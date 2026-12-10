@@ -3,14 +3,22 @@ use std::{ffi::OsString, net::SocketAddr, os::unix::ffi::OsStringExt};
 use lumio_api::{Config, ConfigError, database_url};
 
 const OWNER_DATABASE_URL: &str = "LUMIO_OWNER_DATABASE_URL";
+const DATABASE_URL: (&str, &str) = (
+    "LUMIO_DATABASE_URL",
+    "postgres://lumio_app:s3cret@127.0.0.1:5432/lumio",
+);
 
-fn lookup_bind_addr(value: &'static str) -> impl Fn(&str) -> Option<OsString> {
-    move |name| (name == "LUMIO_BIND_ADDR").then(|| value.into())
+fn lookup(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+    move |name| {
+        vars.iter()
+            .find(|(var, _)| *var == name)
+            .map(|(_, value)| value.into())
+    }
 }
 
 #[test]
 fn bind_addr_defaults_to_loopback_port_8080() {
-    let config = Config::from_lookup(|_| None).unwrap();
+    let config = Config::from_lookup(lookup(&[DATABASE_URL])).unwrap();
     assert_eq!(
         config.bind_addr,
         "127.0.0.1:8080".parse::<SocketAddr>().unwrap()
@@ -19,7 +27,11 @@ fn bind_addr_defaults_to_loopback_port_8080() {
 
 #[test]
 fn bind_addr_is_read_from_lumio_bind_addr() {
-    let config = Config::from_lookup(lookup_bind_addr("10.0.0.4:9000")).unwrap();
+    let config = Config::from_lookup(lookup(&[
+        ("LUMIO_BIND_ADDR", "10.0.0.4:9000"),
+        DATABASE_URL,
+    ]))
+    .unwrap();
     assert_eq!(
         config.bind_addr,
         "10.0.0.4:9000".parse::<SocketAddr>().unwrap()
@@ -28,7 +40,11 @@ fn bind_addr_is_read_from_lumio_bind_addr() {
 
 #[test]
 fn invalid_bind_addr_is_rejected_with_the_variable_and_value() {
-    let error = Config::from_lookup(lookup_bind_addr("localhost:8080")).unwrap_err();
+    let error = Config::from_lookup(lookup(&[
+        ("LUMIO_BIND_ADDR", "localhost:8080"),
+        DATABASE_URL,
+    ]))
+    .unwrap_err();
     let message = error.to_string();
     assert!(message.contains("LUMIO_BIND_ADDR"), "{message}");
     assert!(message.contains("localhost:8080"), "{message}");
@@ -92,4 +108,51 @@ fn database_url_errors_name_the_variable_and_never_echo_its_value() {
         "{message}"
     );
     assert!(!message.contains("s3cret"), "{message}");
+}
+
+#[test]
+fn database_url_is_required() {
+    let message = Config::from_lookup(lookup(&[])).unwrap_err().to_string();
+    assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
+}
+
+#[test]
+fn invalid_database_url_is_rejected_without_echoing_it() {
+    let invalid = (
+        "LUMIO_DATABASE_URL",
+        "postgres://lumio_app:s3cret@db:notaport/lumio",
+    );
+    let message = Config::from_lookup(lookup(&[invalid]))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
+    assert!(!message.contains("s3cret"), "{message}");
+}
+
+#[test]
+fn non_utf8_database_url_is_rejected_without_echoing_it() {
+    let error = Config::from_lookup(|name| {
+        (name == "LUMIO_DATABASE_URL")
+            .then(|| OsString::from_vec(b"postgres://lumio_app:pa\xffss@127.0.0.1/lumio".to_vec()))
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigError::DatabaseUrlNotUtf8 {
+                name: "LUMIO_DATABASE_URL"
+            }
+        ),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
+    assert!(!message.contains("ss@127.0.0.1"), "{message}");
+}
+
+#[test]
+fn debug_output_hides_the_database_password() {
+    let config = Config::from_lookup(lookup(&[DATABASE_URL])).unwrap();
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("s3cret"), "{debug}");
 }

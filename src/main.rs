@@ -1,6 +1,9 @@
-use std::{io, process::ExitCode, time::Duration};
+use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
-use lumio_api::Config;
+use lumio_api::{
+    Config,
+    db::{self, Database},
+};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -11,6 +14,10 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 // The 1 GiB VM cannot afford tokio's default of 512 blocking threads with 2 MiB stacks.
 // 4 still fits the 2 to 4 concurrent password hashes planned for the blocking pool.
 const MAX_BLOCKING_THREADS: usize = 4;
+
+// The stack doc's one shared pool of about 6, inside PostgreSQL's max_connections of about 20 on
+// the VM.
+const DATABASE_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(6).unwrap();
 
 // A stalled client must not hold a restart until the service manager kills the process.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
@@ -50,12 +57,13 @@ fn main() -> ExitCode {
 }
 
 async fn serve(config: Config) -> io::Result<()> {
+    let database = Database::new(db::pool(&config.database_url, DATABASE_MAX_CONNECTIONS));
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
     let (stopping_tx, stopping_rx) = oneshot::channel();
-    let server = axum::serve(listener, lumio_api::app())
+    let server = axum::serve(listener, lumio_api::app(database))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
