@@ -1,1 +1,5 @@
 /target
+
+# Personal Claude Code files, see CONTRIBUTING.md
+.claude/settings.local.json
+CLAUDE.local.md
