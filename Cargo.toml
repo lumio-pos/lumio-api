@@ -1,0 +1,12 @@
+[package]
+name = "lumio-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+thiserror = "2.0.21"
+
+[lints.rust]
+unsafe_code = "forbid"
