@@ -1,0 +1,10 @@
+disallowed-methods = [
+    { path = "utoipa_axum::router::OpenApiRouter::route", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "utoipa_axum::router::OpenApiRouter::route_service", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "utoipa_axum::router::OpenApiRouter::nest_service", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "axum::Router::route", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "axum::Router::route_service", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "axum::Router::nest", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "axum::Router::nest_service", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+    { path = "axum::Router::merge", reason = "register routes with OpenApiRouter::routes(routes!(..)) so they are documented" },
+]

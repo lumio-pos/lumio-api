@@ -1,0 +1,195 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Lumio API",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the NotFound response (404), and a known path called with a method it does not accept gets the MethodNotAllowed response (405). Every response carries an x-request-id header, as the x-request-id parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers) or 431 (headers too large or too many), an empty body and no x-request-id. Every GET route also answers HEAD with the same status and headers and no body.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health/live": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Check that the process is up",
+        "description": "Answers 204 with no body while the process accepts HTTP requests. It checks no dependency, so a failure means the process itself is down or stuck.",
+        "operationId": "getLiveness",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The process is up.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Get this OpenAPI document",
+        "description": "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API.",
+        "operationId": "getOpenApiDocument",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI 3.1 document of this API, as JSON.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "description": "Body of every error response.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Machine-readable error code. Clients branch on this value, never on `message`.\n\n- `not_found`: status 404. No route matches the path.\n- `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.",
+            "enum": [
+              "not_found",
+              "method_not_allowed"
+            ],
+            "examples": [
+              "not_found",
+              "method_not_allowed"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "No route matches this path."
+            ],
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "responses": {
+      "MethodNotAllowed": {
+        "description": "The path exists but does not accept the request method.",
+        "headers": {
+          "Allow": {
+            "$ref": "#/components/headers/Allow"
+          },
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "code": "method_not_allowed",
+              "message": "This path does not accept this method. The Allow header lists the methods it does accept."
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No route matches the request path.",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "code": "not_found",
+              "message": "No route matches this path."
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "RequestId": {
+        "name": "x-request-id",
+        "in": "header",
+        "description": "Optional correlation id for this request. Used when it is 1 to 64 characters, each a letter A to Z (either case), a digit, a dot, an underscore or a hyphen. Otherwise it is ignored and the service generates a UUID v4. If the header is sent more than once, only the first value is checked.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "examples": [
+            "till-7-0042"
+          ],
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        }
+      }
+    },
+    "headers": {
+      "Allow": {
+        "schema": {
+          "type": "string",
+          "examples": [
+            "GET,HEAD"
+          ]
+        },
+        "description": "Comma-separated methods this path accepts."
+      },
+      "RequestId": {
+        "schema": {
+          "type": "string",
+          "examples": [
+            "till-7-0042",
+            "66d7ad82-d118-41ed-8c42-1c3e2535c06d"
+          ],
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "description": "Always present. Correlation id of this request: the id the client sent when it was usable, otherwise a generated UUID v4. Quote it when reporting a problem."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Process health checks for the reverse proxy and uptime monitors."
+    },
+    {
+      "name": "meta",
+      "description": "This API's own description."
+    }
+  ]
+}

@@ -3,10 +3,11 @@ mod health;
 
 use axum::{
     Router,
-    extract::{MatchedPath, Request},
-    http::HeaderName,
+    body::Bytes,
+    extract::{MatchedPath, Request, State},
+    http::{HeaderName, header},
     middleware,
-    routing::get,
+    response::IntoResponse,
 };
 use tower::ServiceBuilder;
 use tower_http::{
@@ -14,17 +15,33 @@ use tower_http::{
     trace::{DefaultOnResponse, TraceLayer},
 };
 use tracing::{Level, Span};
+use utoipa::openapi::{
+    ComponentsBuilder, InfoBuilder, ObjectBuilder, OpenApi, OpenApiBuilder, Ref, RefOr, Required,
+    Response, Type,
+    header::HeaderBuilder,
+    path::{ParameterBuilder, ParameterIn},
+    tag::TagBuilder,
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use error::ApiError;
 
+const HEALTH_TAG: &str = "health";
+const META_TAG: &str = "meta";
+
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
+const REQUEST_ID_COMPONENT: &str = "RequestId";
+
+#[derive(Clone)]
+struct OpenApiDocument(Bytes);
 
 pub fn app() -> Router {
-    Router::new()
-        .route("/health/live", get(health::liveness))
+    let (router, openapi) = api_router().split_for_parts();
+    router
         .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
         .fallback(|| async { ApiError::NotFound })
+        .with_state(OpenApiDocument(Bytes::from(to_json(&openapi))))
         .layer(
             ServiceBuilder::new()
                 .layer(middleware::map_request(drop_unusable_request_id))
@@ -36,6 +53,144 @@ pub fn app() -> Router {
                 )
                 .layer(PropagateRequestIdLayer::x_request_id()),
         )
+}
+
+pub fn openapi_json() -> String {
+    to_json(&api_router().into_openapi())
+}
+
+fn api_router() -> OpenApiRouter<OpenApiDocument> {
+    let mut router = OpenApiRouter::with_openapi(base_document())
+        .routes(routes!(health::liveness))
+        .routes(routes!(openapi_document));
+    document_request_id(router.get_openapi_mut());
+    router
+}
+
+fn base_document() -> OpenApi {
+    OpenApiBuilder::new()
+        .info(
+            InfoBuilder::new()
+                .title("Lumio API")
+                .version(env!("CARGO_PKG_VERSION"))
+                .description(Some(
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the NotFound response (404), and a known path called with a method it does not accept gets the MethodNotAllowed response (405). Every response carries an x-request-id header, as the x-request-id parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers) or 431 (headers too large or too many), an empty body and no x-request-id. Every GET route also answers HEAD with the same status and headers and no body.",
+                )),
+        )
+        .tags(Some([
+            TagBuilder::new()
+                .name(HEALTH_TAG)
+                .description(Some("Process health checks for the reverse proxy and uptime monitors."))
+                .build(),
+            TagBuilder::new()
+                .name(META_TAG)
+                .description(Some("This API's own description."))
+                .build(),
+        ]))
+        .components(Some(error::document(ComponentsBuilder::new()).build()))
+        .build()
+}
+
+// Runs on the finished document in api_router, so every registered operation gets it.
+fn document_request_id(openapi: &mut OpenApi) {
+    let id = |examples: &[&str]| {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .min_length(Some(1))
+            .max_length(Some(MAX_REQUEST_ID_LEN))
+            .pattern(Some("^[A-Za-z0-9._-]+$"))
+            .examples(examples.iter().copied())
+    };
+    let components = openapi.components.get_or_insert_default();
+    components.parameters.insert(
+        REQUEST_ID_COMPONENT.into(),
+        ParameterBuilder::new()
+            .name(X_REQUEST_ID.as_str())
+            .parameter_in(ParameterIn::Header)
+            .required(Required::False)
+            .description(Some(
+                "Optional correlation id for this request. Used when it is 1 to 64 characters, each a letter A to Z (either case), a digit, a dot, an underscore or a hyphen. Otherwise it is ignored and the service generates a UUID v4. If the header is sent more than once, only the first value is checked.",
+            ))
+            .schema(Some(id(&["till-7-0042"])))
+            .build()
+            .into(),
+    );
+    components.headers.insert(
+        REQUEST_ID_COMPONENT.into(),
+        HeaderBuilder::new()
+            .description(Some(
+                "Always present. Correlation id of this request: the id the client sent when it was usable, otherwise a generated UUID v4. Quote it when reporting a problem.",
+            ))
+            .schema(Some(id(&["till-7-0042", "66d7ad82-d118-41ed-8c42-1c3e2535c06d"])))
+            .build()
+            .into(),
+    );
+
+    for response in components.responses.values_mut() {
+        reference_request_id_header(response);
+    }
+
+    for item in openapi.paths.paths.values_mut() {
+        for operation in [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.options,
+            &mut item.head,
+            &mut item.patch,
+            &mut item.trace,
+            &mut item.query,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(item.additional_operations.values_mut())
+        {
+            operation
+                .parameters
+                .get_or_insert_default()
+                .push(RefOr::Ref(Ref::new(format!(
+                    "#/components/parameters/{REQUEST_ID_COMPONENT}"
+                ))));
+            for response in operation.responses.responses.values_mut() {
+                reference_request_id_header(response);
+            }
+        }
+    }
+}
+
+fn reference_request_id_header(response: &mut RefOr<Response>) {
+    if let RefOr::T(response) = response {
+        response.headers.insert(
+            X_REQUEST_ID.to_string(),
+            RefOr::Ref(Ref::new(format!(
+                "#/components/headers/{REQUEST_ID_COMPONENT}"
+            ))),
+        );
+    }
+}
+
+fn to_json(openapi: &OpenApi) -> String {
+    openapi
+        .to_pretty_json()
+        .expect("the OpenAPI document serialises to JSON")
+}
+
+#[utoipa::path(
+    get,
+    path = "/openapi.json",
+    operation_id = "getOpenApiDocument",
+    tag = META_TAG,
+    summary = "Get this OpenAPI document",
+    description = "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API.",
+    responses(
+        (status = OK, description = "The OpenAPI 3.1 document of this API, as JSON.", content_type = "application/json", body = Object),
+    ),
+)]
+async fn openapi_document(
+    State(OpenApiDocument(json)): State<OpenApiDocument>,
+) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/json")], json)
 }
 
 // A client id ends up in every log line, so only short ids of safe characters are kept.
