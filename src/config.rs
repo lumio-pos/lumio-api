@@ -3,6 +3,8 @@ use std::{
     net::{AddrParseError, SocketAddr},
 };
 
+use crate::db::DatabaseUrl;
+
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
@@ -20,6 +22,28 @@ pub enum ConfigError {
         value: String,
         source: AddrParseError,
     },
+    #[error("{name} is not set")]
+    MissingDatabaseUrl { name: &'static str },
+    #[error("{name} is not valid UTF-8")]
+    DatabaseUrlNotUtf8 { name: &'static str },
+    // The value is left out: it holds the password.
+    #[error("{name} is not a valid PostgreSQL URL: {source}")]
+    InvalidDatabaseUrl {
+        name: &'static str,
+        source: sqlx::Error,
+    },
+}
+
+pub fn database_url(
+    name: &'static str,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Result<DatabaseUrl, ConfigError> {
+    lookup(name)
+        .ok_or(ConfigError::MissingDatabaseUrl { name })?
+        .into_string()
+        .map_err(|_| ConfigError::DatabaseUrlNotUtf8 { name })?
+        .parse()
+        .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
 }
 
 impl Config {
