@@ -2,9 +2,12 @@
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained. testcontainers 0.28.0, the latest, needs it to copy files into containers, which the tests never do (dev-only)." },
+]
 
 [licenses]
-allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
 
 [bans]
