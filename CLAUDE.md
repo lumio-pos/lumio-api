@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`) and later the desktop cashier (`lumio-desktop`).
+
+@CONTRIBUTING.md
+
+## Fixed
+
+Decided by the owner. Do not reopen these without the owner.
+
+Decided on 10 December 2026:
+
+- Stack: Rust with axum on tokio, PostgreSQL, SeaORM on SQLx, utoipa. Versions live in `Cargo.toml`. The PostgreSQL major version, the tokio line, the migration tool and the job library are team working defaults in `docs/open-questions.md`, not owner decisions.
+- Lumio serves retail and counter-service F&B only. Tables, kitchen routing and courses wait for phase 2.
+- Hosting: one Azure VM with 1 vCPU and 1 GB RAM.
+- Identity is built in-house in Rust, not bought from a hosted provider.
+- Tenant model: tenant, optional legal entity, outlet, device. No brand level.
+- Tenant isolation is PostgreSQL row-level security. The app role owns nothing and cannot bypass it, and every tenant query runs in a transaction that sets the tenant first.
+- A device sells offline for up to 7 days, then it locks. Refunds, catalogue edits and staff management are online-only at first. No LAN mode at launch.
+- Payments at launch are manual tenders only: cash plus configurable non-cash tenders (EDC card, EDC QRIS, static QRIS, bank transfer) that the cashier confirms, with an optional reference number. No payment gateway. Dynamic QRIS and ECR-linked EDC are phase 2.
+- Stock: deducted at payment, negative stock allowed and flagged, moving-average cost, recipes versioned from the first release.
+- Billing: priced per outlet, paid monthly or yearly, one plan with everything included. A 30-day trial and no free tier. After a lapse comes a grace period, then read-only: selling is blocked, reports and export stay available. Billing happens on the web only, never in the Android apps.
+- Lumio is not PKP yet. Invoices are designed so PPN can be switched on later.
+- The owner phone app is read-only at launch.
+
+Decided on 11 December 2026:
+
+- The release split is confirmed. Release 1 is the Android apps and the full web back office (`lumio-web`). `docs/research/client-needs.md` lists the features of each release once it exists. The desktop cashier for Windows and Linux (`lumio-desktop`, Rust with GPUI) follows after release 1.
+- Sync: the cashier syncs through a custom operation log in this API, on the one VM. No PowerSync.
+- Staff PINs have 6 digits for everyone. On the cashier a staff member picks their own profile and enters the PIN, with no email. A PIN works only on a device enrolled to the outlet. An email is required only to sign in to the back office. Easy PINs such as 123456 are rejected, and repeated wrong PINs lock the profile.
+- Roles: release 1 ships the templates Owner, Manager and Cashier, which a tenant clones and edits.
+- Retail in release 1: one unit and one barcode per item. No variants, multiple units, price levels or customer debt.
+- Release 1 has recipes that are mixed per order only. Stocked prep items and production batches stay in phase 2.
+- A shift belongs to the till, records who opened and closed it, and must be open to sell. Till close is a day-close report per outlet and business date with totals per tender, plus manual matching of non-cash tenders by reference number.
+- Each order gets a short daily order number. An order ticket prints as a second slip, and each outlet can switch it off.
+- Payment gateway and digital receipts (phase 2) are switched on per tenant by platform staff only. GoFood is the first integration after release 1.
+
+## Not decided
+
+Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
+
+## API contract
+
+The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
+
+## Checks
+
+The `check` job in `.github/workflows/ci.yml` runs these. A change to one list changes the other in the same pull request.
+
+```
+cargo fmt --check
+cargo deny --locked check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+## Releases
+
+- The version is `package.version` in `Cargo.toml`, and `Cargo.lock` changes with it. It is `0.1.0` today, so a first release `v0.1.0` gets the empty release commit that `/release` describes.
+- Tag `vX.Y.Z`, release name `vX.Y.Z`.
+- The GitHub Release carries no files until the owner answers how clients get the API contract.
+
+## Claude Code
+
+- Always loaded: `.claude/rules/git-workflow.md`, `code-quality.md`, `subagents.md`.
+- Path rules:
+
+| Rule | Loads for |
+|---|---|
+| `.claude/rules/openapi.md` | `src/**/*.rs`, `openapi.json` |
+| `.claude/rules/rust.md` | `src/**/*.rs`, `tests/**/*.rs`, `examples/**/*.rs` |
