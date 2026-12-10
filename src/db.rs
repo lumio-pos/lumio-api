@@ -80,6 +80,13 @@ impl Database {
     pub async fn ping(&self) -> Result<(), DbErr> {
         self.0.ping().await
     }
+
+    // Outside the pool, so the error says why the pool cannot connect: sqlx retries a refused
+    // connection and too_many_connections silently until its acquire timeout.
+    pub async fn connect_once(&self) -> Result<(), sqlx::Error> {
+        let options = self.0.get_postgres_connection_pool().connect_options();
+        PgConnection::connect_with(&options).await?.close().await
+    }
 }
 
 // The tenant setting lives only inside this transaction, so every statement for the tenant must

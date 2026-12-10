@@ -6,6 +6,7 @@ use std::{
 use crate::db::DatabaseUrl;
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
+const DATABASE_URL: &str = "LUMIO_DATABASE_URL";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -13,6 +14,7 @@ const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
 #[derive(Debug)]
 pub struct Config {
     pub bind_addr: SocketAddr,
+    pub database_url: DatabaseUrl,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +63,9 @@ impl Config {
                 value: value.into_owned(),
                 source,
             })?;
-        Ok(Self { bind_addr })
+        Ok(Self {
+            bind_addr,
+            database_url: database_url(DATABASE_URL, lookup)?,
+        })
     }
 }

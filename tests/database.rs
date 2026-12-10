@@ -1,5 +1,9 @@
 use std::num::NonZeroU32;
 
+use axum::{
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
 use lumio_api::db::{
     self, Database, DatabaseUrl, TenantTx,
     entity::{device, legal_entity, outlet, tenant},
@@ -15,6 +19,7 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
     runners::AsyncRunner,
 };
+use tower::ServiceExt;
 
 const POSTGRES_TAG: &str = "18.7";
 const TABLES: [&str; 4] = ["tenant", "legal_entity", "outlet", "device"];
@@ -961,4 +966,17 @@ async fn tenant_tx_holds_one_connection_for_its_whole_life() {
         assert_eq!(tenant_ids(&a_tx).await, [a.tenant]);
     }
     a_tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn readiness_answers_204_when_the_database_answers() {
+    let test_db = TestDb::start().await;
+    let app = lumio_api::app(test_db.database());
+    let response = app
+        .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(body.is_empty());
 }

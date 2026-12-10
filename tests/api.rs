@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, io::ErrorKind, num::NonZeroU32};
 
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
+use lumio_api::db::{self, Database};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -19,8 +20,17 @@ impl Reply {
     }
 }
 
+// The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
+fn unreachable_database() -> Database {
+    let url = "postgres://lumio_app@127.0.0.1:1/lumio".parse().unwrap();
+    Database::new(db::pool(&url, NonZeroU32::MIN))
+}
+
 async fn send(request: Request<Body>) -> Reply {
-    let response = lumio_api::app().oneshot(request).await.unwrap();
+    let response = lumio_api::app(unreachable_database())
+        .oneshot(request)
+        .await
+        .unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -55,6 +65,35 @@ async fn liveness_answers_204_without_body() {
     let reply = get("/health/live").await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     assert!(reply.body.is_empty());
+}
+
+#[tokio::test]
+async fn readiness_answers_the_documented_503_without_detail_when_the_database_is_down() {
+    let reply = get("/health/ready").await;
+    assert_json_error(
+        &reply,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "database_unavailable",
+    );
+    let body = String::from_utf8(reply.body.clone()).unwrap();
+    for detail in ["127.0.0.1", "refused", "lumio_app"] {
+        assert!(!body.contains(detail), "{body}");
+    }
+    let document = get("/openapi.json").await.json();
+    assert_eq!(
+        document["paths"]["/health/ready"]["get"]["responses"]["503"]["content"]["application/json"]
+            ["example"],
+        reply.json()
+    );
+}
+
+#[tokio::test]
+async fn connect_once_reports_why_the_database_cannot_be_reached() {
+    let error = unreachable_database().connect_once().await.unwrap_err();
+    assert!(
+        matches!(&error, sqlx::Error::Io(io) if io.kind() == ErrorKind::ConnectionRefused),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

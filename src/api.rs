@@ -4,7 +4,7 @@ mod health;
 use axum::{
     Router,
     body::Bytes,
-    extract::{MatchedPath, Request, State},
+    extract::{FromRef, MatchedPath, Request, State},
     http::{HeaderName, header},
     middleware,
     response::IntoResponse,
@@ -24,6 +24,7 @@ use utoipa::openapi::{
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+use crate::db::Database;
 use error::ApiError;
 
 const HEALTH_TAG: &str = "health";
@@ -36,12 +37,33 @@ const REQUEST_ID_COMPONENT: &str = "RequestId";
 #[derive(Clone)]
 struct OpenApiDocument(Bytes);
 
-pub fn app() -> Router {
+#[derive(Clone)]
+struct AppState {
+    openapi: OpenApiDocument,
+    database: Database,
+}
+
+impl FromRef<AppState> for OpenApiDocument {
+    fn from_ref(state: &AppState) -> Self {
+        state.openapi.clone()
+    }
+}
+
+impl FromRef<AppState> for Database {
+    fn from_ref(state: &AppState) -> Self {
+        state.database.clone()
+    }
+}
+
+pub fn app(database: Database) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     router
         .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
         .fallback(|| async { ApiError::NotFound })
-        .with_state(OpenApiDocument(Bytes::from(to_json(&openapi))))
+        .with_state(AppState {
+            openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
+            database,
+        })
         .layer(
             ServiceBuilder::new()
                 .layer(middleware::map_request(drop_unusable_request_id))
@@ -59,9 +81,10 @@ pub fn openapi_json() -> String {
     to_json(&api_router().into_openapi())
 }
 
-fn api_router() -> OpenApiRouter<OpenApiDocument> {
+fn api_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(base_document())
         .routes(routes!(health::liveness))
+        .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
     document_request_id(router.get_openapi_mut());
     router
@@ -80,7 +103,7 @@ fn base_document() -> OpenApi {
         .tags(Some([
             TagBuilder::new()
                 .name(HEALTH_TAG)
-                .description(Some("Process health checks for the reverse proxy and uptime monitors."))
+                .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
             TagBuilder::new()
                 .name(META_TAG)

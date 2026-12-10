@@ -20,12 +20,14 @@ const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
 ///
 /// - `not_found`: status 404. No route matches the path.
 /// - `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
+/// - `database_unavailable`: status 503. The service cannot reach its database. Retry later.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-#[schema(examples("not_found", "method_not_allowed"))]
+#[schema(examples("not_found", "method_not_allowed", "database_unavailable"))]
 pub enum ApiError {
     NotFound,
     MethodNotAllowed,
+    DatabaseUnavailable,
 }
 
 /// Body of every error response.
@@ -46,6 +48,10 @@ impl ApiError {
                 StatusCode::METHOD_NOT_ALLOWED,
                 "This path does not accept this method. The Allow header lists the methods it does accept.",
             ),
+            Self::DatabaseUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The service cannot reach its database. Retry later.",
+            ),
         };
         (
             status,
@@ -64,8 +70,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-// The examples are serialised from the bodies the fallbacks really send, so they cannot drift.
-fn error_response(error: ApiError, description: &str) -> ResponseBuilder {
+// The examples are serialised from the bodies the service really sends, so they cannot drift.
+pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuilder {
     let (_, body) = error.parts();
     ResponseBuilder::new().description(description).content(
         "application/json",
