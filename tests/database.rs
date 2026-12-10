@@ -1,5 +1,15 @@
-use lumio_api::db::{self, DatabaseUrl};
-use sqlx::{Connection, PgConnection, Row, error::DatabaseError};
+use std::num::NonZeroU32;
+
+use lumio_api::db::{
+    self, Database, DatabaseUrl, TenantTx,
+    entity::{device, legal_entity, outlet, tenant},
+};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
+    QueryResult, RuntimeErr, Set, Statement,
+    prelude::{Expr, Uuid},
+};
+use sqlx::{Connection, PgConnection, PgPool, Row, error::DatabaseError};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
@@ -18,8 +28,10 @@ struct TestDb {
 }
 
 struct Hierarchy {
-    tenant: String,
-    outlet: String,
+    tenant: Uuid,
+    legal_entity: Uuid,
+    outlet: Uuid,
+    device: Uuid,
 }
 
 impl TestDb {
@@ -63,6 +75,18 @@ impl TestDb {
             .unwrap()
     }
 
+    fn app_pool(&self, max_connections: u32) -> PgPool {
+        db::pool(
+            &self.url("lumio_app"),
+            NonZeroU32::new(max_connections).unwrap(),
+        )
+    }
+
+    // Roomy enough that a test may hold several transactions at once.
+    fn database(&self) -> Database {
+        Database::new(self.app_pool(6))
+    }
+
     // As the superuser, which bypasses row-level security: seeding is not the code under test.
     async fn seed(&self, name: &str) -> Hierarchy {
         let row = sqlx::query(
@@ -73,7 +97,8 @@ impl TestDb {
                         select tenant_id, id, $1 || ' Pusat' from l returning tenant_id, id),
                   d as (insert into device (tenant_id, outlet_id, name)
                         select tenant_id, id, 'Kasir 1' from o returning id)
-             select t.id::text as tenant, o.id::text as outlet from t, o, d",
+             select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device
+             from t, l, o, d",
         )
         .bind(name)
         .fetch_one(&mut self.connect("postgres").await)
@@ -81,7 +106,9 @@ impl TestDb {
         .unwrap();
         Hierarchy {
             tenant: row.get("tenant"),
+            legal_entity: row.get("legal_entity"),
             outlet: row.get("outlet"),
+            device: row.get("device"),
         }
     }
 }
@@ -98,6 +125,67 @@ fn assert_sqlstate(error: &sqlx::Error, sqlstate: &str) {
         Some(sqlstate),
         "{error}"
     );
+}
+
+fn driver_error(error: &DbErr) -> &sqlx::Error {
+    match error {
+        DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error)) => {
+            error
+        }
+        _ => panic!("not a driver error: {error}"),
+    }
+}
+
+fn assert_denied(error: DbErr) {
+    assert_sqlstate(driver_error(&error), "42501");
+}
+
+fn raw(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+}
+
+fn uuids(rows: &[QueryResult]) -> Vec<Uuid> {
+    rows.iter()
+        .map(|row| row.try_get("", "id").unwrap())
+        .collect()
+}
+
+fn model_ids<M>(rows: &[M], id: impl Fn(&M) -> Uuid) -> Vec<Uuid> {
+    rows.iter().map(id).collect()
+}
+
+// On the connection the TenantTx used: its tenant setting is gone and the table reads empty.
+async fn assert_session_after_release(pool: &PgPool, tx_pid: i32, context: &str) {
+    let after = sqlx::query(
+        "select pg_backend_pid() as pid,
+                current_setting('app.tenant_id', true) as setting,
+                (select count(*) from outlet) as outlets,
+                (select count(*) from pg_locks
+                 where locktype = 'advisory' and pid = pg_backend_pid()) as advisory_locks,
+                (select count(*) from pg_listening_channels()) as channels",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(after.get::<i32, _>("pid"), tx_pid, "{context}");
+    // '' is the value that makes a bare ''::uuid cast fail, so the count proves nullif works.
+    assert_eq!(
+        after.get::<Option<String>, _>("setting").as_deref(),
+        Some(""),
+        "{context}"
+    );
+    assert_eq!(after.get::<i64, _>("outlets"), 0, "{context}");
+    assert_eq!(after.get::<i64, _>("advisory_locks"), 0, "{context}");
+    assert_eq!(after.get::<i64, _>("channels"), 0, "{context}");
+}
+
+async fn backend_pid(tx: &TenantTx) -> i32 {
+    tx.query_one_raw(raw("select pg_backend_pid() as pid", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "pid")
+        .unwrap()
 }
 
 #[tokio::test]
@@ -325,9 +413,9 @@ async fn names_must_be_trimmed_printable_and_bounded() {
     let mut superuser = test_db.connect("postgres").await;
     let mut insert = async |table: &str, name: &str| {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "insert into {table} (tenant_id, name) values ($1::uuid, $2)"
+            "insert into {table} (tenant_id, name) values ($1, $2)"
         )))
-        .bind(&a.tenant)
+        .bind(a.tenant)
         .bind(name)
         .execute(&mut superuser)
         .await
@@ -404,16 +492,59 @@ async fn parent_link_cannot_cross_tenants() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let b = test_db.seed("B").await;
+    let database = test_db.database();
+    let assert_rejected = |error: DbErr, constraint: &str| {
+        let error = driver_error(&error);
+        assert_sqlstate(error, "23503");
+        assert_eq!(database_error(error).constraint(), Some(constraint));
+    };
 
-    // As the superuser, which bypasses row-level security: the schema alone holds the link.
-    let error = sqlx::query(
-        "insert into device (tenant_id, outlet_id, name) values ($1::uuid, $2::uuid, 'x')",
-    )
-    .bind(&a.tenant)
-    .bind(&b.outlet)
-    .execute(&mut test_db.connect("postgres").await)
+    // An error aborts the transaction, so each attempt gets its own.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = outlet::ActiveModel {
+        tenant_id: Set(a.tenant),
+        legal_entity_id: Set(Some(b.legal_entity)),
+        name: Set("A Cabang".to_owned()),
+        ..Default::default()
+    }
+    .insert(&tx)
     .await
     .unwrap_err();
+    assert_rejected(error, "outlet_tenant_id_legal_entity_id_fkey");
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = device::ActiveModel {
+        tenant_id: Set(a.tenant),
+        outlet_id: Set(b.outlet),
+        name: Set("Kasir 2".to_owned()),
+        ..Default::default()
+    }
+    .insert(&tx)
+    .await
+    .unwrap_err();
+    assert_rejected(error, "device_tenant_id_outlet_id_fkey");
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let mut a_outlet: outlet::ActiveModel = outlet::Entity::find_by_id((a.tenant, a.outlet))
+        .one(&tx)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    a_outlet.legal_entity_id = Set(Some(b.legal_entity));
+    let error = a_outlet.update(&tx).await.unwrap_err();
+    assert_rejected(error, "outlet_tenant_id_legal_entity_id_fkey");
+    drop(tx);
+
+    // As the superuser, which bypasses row-level security: the schema alone holds the link.
+    let error = sqlx::query("insert into device (tenant_id, outlet_id, name) values ($1, $2, 'x')")
+        .bind(a.tenant)
+        .bind(b.outlet)
+        .execute(&mut test_db.connect("postgres").await)
+        .await
+        .unwrap_err();
     assert_sqlstate(&error, "23503");
     assert_eq!(
         database_error(&error).constraint(),
@@ -435,10 +566,399 @@ async fn query_outside_tenant_tx_sees_no_rows() {
                 .unwrap();
         assert_eq!(count, 0, "{table}");
     }
-    let error = sqlx::query("insert into outlet (tenant_id, name) values ($1::uuid, 'x')")
-        .bind(&a.tenant)
+    let error = sqlx::query("insert into outlet (tenant_id, name) values ($1, 'x')")
+        .bind(a.tenant)
         .execute(&mut app)
         .await
         .unwrap_err();
     assert_sqlstate(&error, "42501");
+}
+
+#[tokio::test]
+async fn seaorm_reads_see_only_the_current_tenant() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let tenants = tenant::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&tenants, |row| row.id), [a.tenant]);
+    let legal_entities = legal_entity::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&legal_entities, |row| row.id), [a.legal_entity]);
+    let outlets = outlet::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&outlets, |row| row.id), [a.outlet]);
+    let devices = device::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&devices, |row| row.id), [a.device]);
+
+    let b_outlets = outlet::Entity::find()
+        .filter(outlet::Column::TenantId.eq(b.tenant))
+        .all(&tx)
+        .await
+        .unwrap();
+    assert!(b_outlets.is_empty());
+    let b_outlet = outlet::Entity::find_by_id((b.tenant, b.outlet))
+        .one(&tx)
+        .await
+        .unwrap();
+    assert!(b_outlet.is_none());
+    let b_tenant = tenant::Entity::find_by_id(b.tenant).one(&tx).await.unwrap();
+    assert!(b_tenant.is_none());
+    let a_outlet = outlet::Entity::find_by_id((a.tenant, a.outlet))
+        .one(&tx)
+        .await
+        .unwrap();
+    assert!(a_outlet.is_some());
+}
+
+// Exact equality throughout: a lost tenant setting returns zero rows, which must fail the test.
+#[tokio::test]
+async fn raw_sql_reads_see_only_the_current_tenant() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let outlets = tx
+        .query_all_raw(raw("select id from outlet", []))
+        .await
+        .unwrap();
+    assert_eq!(uuids(&outlets), [a.outlet]);
+    let devices = tx
+        .query_all_raw(raw(
+            "select d.id from device d
+             join outlet o on o.tenant_id = d.tenant_id and o.id = d.outlet_id",
+            [],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(uuids(&devices), [a.device]);
+    let b_legal_entities = tx
+        .query_all_raw(raw(
+            "select id from legal_entity where tenant_id = $1",
+            [b.tenant.into()],
+        ))
+        .await
+        .unwrap();
+    assert!(b_legal_entities.is_empty());
+}
+
+#[tokio::test]
+async fn inserts_for_another_tenant_are_rejected() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = test_db.database();
+
+    // An error aborts the transaction, so each attempt gets its own.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let legal_entity = legal_entity::ActiveModel {
+        tenant_id: Set(b.tenant),
+        name: Set("PT Lain".to_owned()),
+        ..Default::default()
+    };
+    assert_denied(legal_entity.insert(&tx).await.unwrap_err());
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let outlet = outlet::ActiveModel {
+        tenant_id: Set(b.tenant),
+        name: Set("B Cabang".to_owned()),
+        ..Default::default()
+    };
+    assert_denied(outlet.insert(&tx).await.unwrap_err());
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let device = device::ActiveModel {
+        tenant_id: Set(b.tenant),
+        outlet_id: Set(b.outlet),
+        name: Set("Kasir 2".to_owned()),
+        ..Default::default()
+    };
+    assert_denied(device.insert(&tx).await.unwrap_err());
+    drop(tx);
+
+    // execute_unprepared takes no parameters, so the id is part of the SQL.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_unprepared(&format!(
+            "insert into legal_entity (tenant_id, name) values ('{}', 'PT Lain')",
+            b.tenant
+        ))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let inserted = legal_entity::ActiveModel {
+        tenant_id: Set(a.tenant),
+        name: Set("PT A Dua".to_owned()),
+        ..Default::default()
+    }
+    .insert(&tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(inserted.id.get_version_num(), 7);
+    assert_eq!(inserted.created_at, inserted.updated_at);
+}
+
+#[tokio::test]
+async fn tenant_tx_cannot_create_or_delete_a_tenant() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    // No tenant has this id, so the policy would admit the row: only the missing INSERT privilege
+    // stops a TenantTx from creating a tenant.
+    let c = Uuid::from_u128(0xcc);
+    let tx = TenantTx::begin(&database, c).await.unwrap();
+    let error = tx
+        .execute_raw(raw(
+            "insert into tenant (id, name) values ($1, 'C')",
+            [c.into()],
+        ))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    drop(tx);
+
+    // With a DELETE privilege the restrict foreign keys would raise 23503 instead.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_raw(raw("delete from tenant where id = $1", [a.tenant.into()]))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+}
+
+#[tokio::test]
+async fn updates_and_deletes_cannot_touch_another_tenant() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let renamed = outlet::Entity::update_many()
+        .col_expr(outlet::Column::Name, Expr::value("taken"))
+        .filter(outlet::Column::Id.eq(b.outlet))
+        .exec(&tx)
+        .await
+        .unwrap();
+    assert_eq!(renamed.rows_affected, 0);
+    let deleted = device::Entity::delete_many()
+        .filter(device::Column::TenantId.eq(b.tenant))
+        .exec(&tx)
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected, 0);
+    let renamed = tx
+        .execute_raw(raw(
+            "update tenant set name = 'taken' where id = $1",
+            [b.tenant.into()],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(renamed.rows_affected(), 0);
+    let deleted = tx
+        .execute_raw(raw(
+            "delete from legal_entity where tenant_id = $1",
+            [b.tenant.into()],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 0);
+    let renamed = tx
+        .execute_unprepared(&format!(
+            "update outlet set name = 'taken' where tenant_id = '{}'",
+            b.tenant
+        ))
+        .await
+        .unwrap();
+    assert_eq!(renamed.rows_affected(), 0);
+    let deleted = tx
+        .execute_unprepared(&format!(
+            "delete from device where tenant_id = '{}'",
+            b.tenant
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 0);
+    tx.commit().await.unwrap();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_raw(raw("update outlet set tenant_id = $1", [b.tenant.into()]))
+        .await
+        .unwrap_err();
+    assert_sqlstate(driver_error(&error), "42501");
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, b.tenant).await.unwrap();
+    let b_outlet = outlet::Entity::find_by_id((b.tenant, b.outlet))
+        .one(&tx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_outlet.name, "B Pusat");
+    let devices = device::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&devices, |row| row.id), [b.device]);
+    let b_legal_entity = legal_entity::Entity::find_by_id((b.tenant, b.legal_entity))
+        .one(&tx)
+        .await
+        .unwrap();
+    assert!(b_legal_entity.is_some());
+}
+
+#[tokio::test]
+async fn dropping_a_tenant_tx_discards_its_writes() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    // One connection, so the second TenantTx reuses the connection the dropped one held.
+    let database = Database::new(test_db.app_pool(1));
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    legal_entity::ActiveModel {
+        tenant_id: Set(a.tenant),
+        name: Set("PT A Dua".to_owned()),
+        ..Default::default()
+    }
+    .insert(&tx)
+    .await
+    .unwrap();
+    drop(tx);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let legal_entities = legal_entity::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&legal_entities, |row| row.id), [a.legal_entity]);
+}
+
+#[tokio::test]
+async fn renaming_bumps_updated_at_and_nothing_else() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let seeded = outlet::Entity::find_by_id((a.tenant, a.outlet))
+        .one(&tx)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rename: outlet::ActiveModel = seeded.clone().into();
+    rename.name = Set("A Baru".to_owned());
+    let renamed = rename.update(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(renamed.updated_at > seeded.updated_at, "{renamed:?}");
+    assert_eq!(
+        (renamed.tenant_id, renamed.id, renamed.created_at),
+        (seeded.tenant_id, seeded.id, seeded.created_at)
+    );
+
+    // A new transaction, so now() differs: only the unchanged row keeps updated_at as it was.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let same_name = outlet::Entity::update_many()
+        .col_expr(outlet::Column::Name, Expr::value("A Baru"))
+        .filter(outlet::Column::Id.eq(a.outlet))
+        .exec(&tx)
+        .await
+        .unwrap();
+    assert_eq!(same_name.rows_affected, 1);
+    let reread = outlet::Entity::find_by_id((a.tenant, a.outlet))
+        .one(&tx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reread.updated_at, renamed.updated_at);
+}
+
+#[tokio::test]
+async fn no_tenant_context_after_tenant_tx_ends() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    // One connection, so the query after the TenantTx runs on the connection it used.
+    let pool = test_db.app_pool(1);
+    let database = Database::new(pool.clone());
+
+    for commit in [true, false] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let tx_pid = backend_pid(&tx).await;
+        let outlets = tx
+            .query_all_raw(raw("select id from outlet", []))
+            .await
+            .unwrap();
+        assert_eq!(uuids(&outlets), [a.outlet]);
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            drop(tx);
+        }
+
+        assert_session_after_release(&pool, tx_pid, &format!("commit: {commit}")).await;
+    }
+}
+
+#[tokio::test]
+async fn session_state_set_in_a_tenant_tx_does_not_reach_the_next_borrower() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    // One connection, so every borrow below gets the connection the first TenantTx used.
+    let pool = test_db.app_pool(1);
+    let database = Database::new(pool.clone());
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let tx_pid = backend_pid(&tx).await;
+    tx.execute_unprepared(&format!("set app.tenant_id = '{}'", a.tenant))
+        .await
+        .unwrap();
+    tx.execute_unprepared("declare c cursor with hold for select id from outlet")
+        .await
+        .unwrap();
+    tx.execute_unprepared("listen tenant_events; select pg_advisory_lock(1)")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_session_after_release(&pool, tx_pid, "commit").await;
+
+    let tx = TenantTx::begin(&database, b.tenant).await.unwrap();
+    assert_eq!(backend_pid(&tx).await, tx_pid);
+    let error = tx.execute_unprepared("fetch all from c").await.unwrap_err();
+    assert_sqlstate(driver_error(&error), "34000");
+}
+
+// Settles whether a SeaORM transaction keeps one pooled connection for its whole life. A
+// connection swapped underneath would carry no tenant setting and return zero rows, not an
+// error, so the reads assert exact rows.
+#[tokio::test]
+async fn tenant_tx_holds_one_connection_for_its_whole_life() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = Database::new(test_db.app_pool(3));
+    let tenant_ids = async |tx: &TenantTx| {
+        uuids(
+            &tx.query_all_raw(raw("select id from tenant", []))
+                .await
+                .unwrap(),
+        )
+    };
+
+    let a_tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let a_pid = backend_pid(&a_tx).await;
+    for _ in 0..5 {
+        let b_tx = TenantTx::begin(&database, b.tenant).await.unwrap();
+        let b_pid = backend_pid(&b_tx).await;
+        assert_eq!(tenant_ids(&b_tx).await, [b.tenant]);
+        b_tx.commit().await.unwrap();
+        assert_ne!(b_pid, a_pid);
+        assert_eq!(backend_pid(&a_tx).await, a_pid);
+        assert_eq!(tenant_ids(&a_tx).await, [a.tenant]);
+    }
+    a_tx.commit().await.unwrap();
 }
