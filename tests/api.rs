@@ -56,9 +56,44 @@ async fn liveness_answers_204_without_body() {
 }
 
 #[tokio::test]
-async fn unknown_path_gets_json_404() {
+async fn request_id_is_generated_when_the_client_sends_none() {
+    let first = get("/health/live").await;
+    let second = get("/health/live").await;
+    let first_id = first.headers["x-request-id"].to_str().unwrap();
+    let second_id = second.headers["x-request-id"].to_str().unwrap();
+    assert!(!first_id.is_empty());
+    assert_ne!(first_id, second_id);
+}
+
+#[tokio::test]
+async fn request_id_from_the_client_is_echoed() {
+    let request = Request::get("/health/live")
+        .header("x-request-id", "till-7-0042")
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(request).await;
+    assert_eq!(reply.headers["x-request-id"], "till-7-0042");
+}
+
+#[tokio::test]
+async fn request_id_from_the_client_is_replaced_when_unusable() {
+    for unusable in ["", "a b", &"x".repeat(65)] {
+        let request = Request::get("/health/live")
+            .header("x-request-id", unusable)
+            .body(Body::empty())
+            .unwrap();
+        let reply = send(request).await;
+        let echoed = reply.headers["x-request-id"].to_str().unwrap();
+        assert_ne!(echoed, unusable);
+        assert_eq!(echoed.len(), 36, "not a generated UUID: {echoed:?}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_path_gets_json_404_with_request_id() {
     let reply = get("/no/such/route").await;
     assert_json_error(&reply, StatusCode::NOT_FOUND, "not_found");
+    assert!(reply.headers.contains_key("x-request-id"));
 }
 
 #[tokio::test]
