@@ -1,0 +1,274 @@
+# Stack
+
+The owner fixed the backend stack on 10 December 2026. Every component below was checked that
+day against its current release and against the hosting decision: one Azure VM with 1 vCPU and
+1 GB RAM (owner decision Q16). PostgreSQL runs on that same VM. Q numbers refer to the owner's
+numbered list of 24 product questions, which `open-questions.md` explains.
+
+The owner decided the same day that identity is built in-house, which is what layers 4 and 12
+assume. Decided by the owner on 11 December 2026 (Q15): cashier devices sync through a custom
+operation log built in this API on the same VM, and PowerSync is not used. So no sync service runs
+beside the API, and the layers and the memory budget below stay as they are. `research/sync.md`
+holds the evidence and the conditions for looking at the choice again. The other answers of that
+day (the release split, staff PINs, role templates, retail scope) do not change the stack, and
+neither does the open part of Q19 (supervisor approvals), which is in `open-questions.md`.
+
+Fifteen choices inside these layers are working defaults that the owner has not confirmed one by
+one. `open-questions.md` lists them under "The team decides", with the reason for each default.
+
+A sentence marked "assessment" is a judgement, not a sourced fact. Memory figures are estimates.
+Nothing here was measured on the VM. All versions and sources were checked on 10 December 2026.
+
+## The stack at a glance
+
+| # | Layer | Pick | Version checked |
+|---|---|---|---|
+| 1 | Language and web framework | Rust with axum | axum 0.8.9 (2026-04-14, MSRV 1.80, newest and newest stable on crates.io) |
+| 2 | Async runtime | tokio, LTS line | tokio 1.53.x LTS (latest patch 1.53.3, supported until September 2027). The newest stable is 1.54.1 (2026-10-21, MSRV 1.85). 1.54.0 is yanked. |
+| 3 | HTTP middleware, rate limiting and sync ingest budget | tower, tower-http, governor | tower 0.5.3, tower-http 0.7.1 (2026-08-31), governor 0.10.4 (2025-12-16). Alternative: tower_governor 0.8.0 (2025-08-14). |
+| 4 | Sessions and tokens | jsonwebtoken for native apps, own session table for the web | jsonwebtoken 12.0.0 (2026-11-13, MSRV 1.88). Alternatives: tower-sessions 0.15.0 (2026-02-01), tower-sessions-sqlx-store 0.16.0 (2026-11-11, on sqlx ^0.9), axum-login 0.19.0 (2026-11-21). |
+| 5 | Secrets and signing keys | outside the repo and the binary | not verified |
+| 6 | OpenAPI and client code | utoipa with utoipa-axum | utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4) |
+| 7 | Database engine and version | PostgreSQL 18 on the same VM | PostgreSQL 18.7 (2026-11-12, supported until 2030-11-14) |
+| 8 | Database access layer | SeaORM 2 on SQLx 0.9 | sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02) |
+| 9 | Migrations | sqlx migrate, a separate deploy step | sqlx and sqlx-cli 0.9.1 |
+| 10 | Tenant isolation mechanics (row-level security, per-transaction settings, database roles, pooling) | forced RLS, non-owner app role, TenantTx, no pooler | not verified (practice, not a versioned component) |
+| 11 | Background jobs and scheduling | apalis with apalis-postgres and apalis-cron | apalis 1.3.0 (2026-11-28), apalis-postgres 1.2.0 (2026-11-22), apalis-cron 1.3.0 (2026-12-06) |
+| 12 | Password hashing | Argon2id, capped concurrency | argon2 0.6.0 (2026-08-27, MSRV 1.85), password-hash 0.6.1 (0.6.0 is yanked) |
+| 13 | Observability, alerting and log retention | tracing to JSON logs, optional OTLP | tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89) |
+| 14 | Testing | testcontainers, proptest, cargo-deny | testcontainers 0.28.0, testcontainers-modules 0.15.0, proptest 1.12.0, turmoil 0.7.2, cargo-deny 0.22.3, cargo-audit 0.23.0 |
+| 15 | Build, deployment and process supervision | CI builds, systemd on the VM | not verified (the distro's systemd version, current docs show systemd 262) |
+| 16 | TLS and reverse proxy | Caddy | Caddy v2.11.9 (05 Nov, year inferred as 2026 from asset timestamps) |
+| 17 | Backups and restore | pgBackRest to Azure Blob | pgBackRest v2.60.1 (2026-11-16) |
+
+## Layer notes
+
+### 1. Language and web framework
+
+- **Pick.** Rust with axum, one stateless API service on the fixed VM. Live owner dashboards use axum's built-in SSE (`axum::response::sse`). Open streams are capped by an explicit tokio Semaphore, because axum 0.8.9 has no connection cap. The toolchain is pinned to Rust 1.94 or newer, which is the highest MSRV among the runtime crates (SeaORM 2.0.4 and SQLx 0.9.1).
+- **Version.** axum 0.8.9 (2026-04-14, MSRV 1.80, newest and newest stable on crates.io).
+- **Maturity.** Stable, but still 0.x. No 0.9 is published. The Unreleased changelog section already lists breaking items.
+- **Why.** The earlier desktop point of sale, an existing product and not the new `lumio-desktop` cashier, already embeds axum, so the team's knowledge carries over. A single stateless Rust process is the smallest kind of API server for a 1 GB VM (assessment).
+- **Risk.** Code ported from that earlier desktop app breaks if that app is on axum 0.7. 0.8 changed path syntax to `/{id}`, and the old syntax panics. The next axum release carries breaking changes. The default body limit is 2 MB, so sync batch routes need an explicit limit. `ListenerExt::limit_connections` is only in Unreleased, so it cannot cap SSE connections in 0.8.9. Per-stream memory, the default keep-alive interval and slow-client backpressure are undocumented. A request-wide TimeoutLayer would cut SSE streams.
+- **Alternative.** actix-web (not compared in any source, and it throws away existing axum knowledge).
+- **Sources.** <https://crates.io/api/v1/crates/axum>, <https://github.com/tokio-rs/axum/blob/main/axum/CHANGELOG.md>, <https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html>, <https://docs.rs/axum/latest/axum/response/sse/index.html>, <https://docs.rs/axum/latest/axum/middleware/index.html>, <https://docs.rs/crate/sea-orm/2.0.4/source/Cargo.toml>, <https://crates.io/api/v1/crates/sqlx>
+
+### 2. Async runtime
+
+- **Pick.** tokio multi-thread runtime. It gets one worker on 1 vCPU by default. Set `max_blocking_threads` low, or put a tokio Semaphore around `spawn_blocking`, so Argon2 hashing is capped.
+- **Version.** tokio 1.53.x LTS (latest patch 1.53.3, supported until September 2027). The newest stable is 1.54.1 (2026-10-21, MSRV 1.85). 1.54.0 is yanked.
+- **Maturity.** Stable (LTS line).
+- **Why.** Every other crate in the stack runs on tokio. The LTS line gives a patch window to September 2027 without chasing monthly minors.
+- **Risk.** `max_blocking_threads` defaults to 512 with 2 MiB stacks, so without an explicit cap a login burst can start many concurrent hashes and exhaust RAM. Never let `Cargo.lock` sit on the yanked 1.54.0. Nobody checked whether any crate here requires tokio 1.54.
+- **Alternative.** tokio 1.54.1 (current line), or the current_thread flavour.
+- **Sources.** <https://crates.io/api/v1/crates/tokio>, <https://github.com/tokio-rs/tokio>, <https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html>, <https://raw.githubusercontent.com/tokio-rs/tokio/master/tokio/CHANGELOG.md>
+
+### 3. HTTP middleware, rate limiting and sync ingest budget
+
+- **Pick.** tower for layering, plus a global ConcurrencyLimitLayer around login and reset routes. tower-http provides TraceLayer, TimeoutLayer (not on SSE routes), RequestBodyLimitLayer and request IDs. Keyed limits use governor directly through a thin in-house axum middleware: per IP before auth, per tenant and per device after auth, with periodic `retain_recent` cleanup and one shared limiter instance. The client IP is taken only from the forwarded header that Caddy sets, never from arbitrary client headers. Sync push gets its own budget (assessment): a maximum batch size, paging until a 7-day backlog drains, a separate generous per-device push limit, and server-side ingest concurrency of 1 to 2.
+- **Version.** tower 0.5.3, tower-http 0.7.1 (2026-08-31), governor 0.10.4 (2025-12-16). Alternative: tower_governor 0.8.0 (2025-08-14).
+- **Maturity.** tower and tower-http are stable 0.x. governor is 0.x. tower_governor is 0.x with no release or commit since 14 Aug 2025.
+- **Why.** tower's own RateLimitLayer takes only a count and a period, with no key. axum issue 2634 is open and reports cloned layers getting separate state. governor is the maintained engine under tower_governor. Since an in-house wrapper is written anyway, going straight to governor drops a stale dependency that could block a future axum upgrade (assessment).
+- **Risk.** The governor API itself was not read. The `retain_recent` cleanup in tower_governor's README implies an in-memory key map (not stated), and memory per key is undocumented, so the map must be bounded. Every scanned IP adds a key. Several tills in one shop share one NAT IP at shift start, so per-IP limits must not throttle them. A 429 on a backlog push must not push a device toward its 7-day lock, so a throttled push still counts as contact (assessment). tower-http 0.7 broke 0.6 examples, including compression behaviour.
+- **Alternative.** tower_governor 0.8.0 (keyed extractors, including SmartIpKeyExtractor, and real usage, but stale), or per-IP limits in the reverse proxy.
+- **Sources.** <https://crates.io/api/v1/crates/tower>, <https://docs.rs/tower/0.5.3/tower/limit/rate/struct.RateLimitLayer.html>, <https://github.com/tokio-rs/axum/issues/2634>, <https://crates.io/api/v1/crates/tower-http>, <https://github.com/tower-rs/tower-http/blob/main/tower-http/CHANGELOG.md>, <https://crates.io/api/v1/crates/governor>, <https://crates.io/api/v1/crates/tower_governor>, <https://github.com/benwis/tower-governor>, <https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html>
+
+### 4. Sessions and tokens
+
+- **Pick.** Native apps use jsonwebtoken 12.x for short-lived access JWTs, with rotating refresh tokens and device-signature refresh built in-house. The web back office uses an own tenant-scoped opaque-token session table that shares storage and expiry jobs with the refresh-token store (assessment). tower-sessions and axum-login are not used unless the team finds a feature that outweighs their risks.
+- **Version.** jsonwebtoken 12.0.0 (2026-11-13, MSRV 1.88). Alternatives: tower-sessions 0.15.0 (2026-02-01), tower-sessions-sqlx-store 0.16.0 (2026-11-11, on sqlx ^0.9), axum-login 0.19.0 (2026-11-21).
+- **Maturity.** jsonwebtoken is stable but had two breaking majors (11.0.0 and 12.0.0) in four months. 12.0.0 is the floor. The own session table is not a versioned component. tower-sessions and axum-login are pre-1.0.
+- **Why.** jsonwebtoken 12.0.0 adds type-confusion fixes for `sub`, `iss` and `aud` on top of the 10.3.0 fix for `exp` and `nbf`. An own table keeps sessions inside tenant RLS, avoids two pre-1.0 crates whose cookie defaults and session-ID cycling are undocumented, and reuses expiry logic the refresh tokens need anyway (assessment).
+- **Risk.** Cookie flags (Secure, HttpOnly, SameSite), session-ID rotation on login and CSRF handling become the team's own code and need tests. Expired rows need a purge job. The jsonwebtoken crypto backend feature names and validation defaults were inferred, not read.
+- **Alternative.** tower-sessions 0.15.0 with the Postgres store and a hand-written extractor, or axum-login 0.19.0 on top of it.
+- **Sources.** <https://crates.io/api/v1/crates/jsonwebtoken>, <https://github.com/Keats/jsonwebtoken/blob/master/CHANGELOG.md>, <https://crates.io/api/v1/crates/tower-sessions>, <https://docs.rs/tower-sessions/0.15.0/tower_sessions/>, <https://crates.io/api/v1/crates/tower-sessions-sqlx-store/0.16.0/dependencies>, <https://crates.io/api/v1/crates/axum-login>
+
+### 5. Secrets and signing keys
+
+- **Pick.** Assessment, not researched: secrets (JWT signing keys, refresh-token pepper, Postgres role passwords, pgBackRest settings) live outside the repo and the binary, readable only by the service user, for example through systemd credentials (LoadCredential) on the VM or Azure Key Vault through the VM's managed identity. JWTs carry a `kid`. Rotation keeps the old and new verification keys side by side for longer than the 7-day offline window plus the refresh-token lifetime, so offline devices are not logged out. A written procedure covers a leaked key.
+- **Version.** Not verified.
+- **Maturity.** Not a versioned component.
+- **Why.** No source checked here covers secrets storage or key rotation. Devices stay offline for up to 7 days, so key rotation without an overlap would lock them out (assessment).
+- **Risk.** LoadCredential and Key Vault were not checked in any source. The systemd.exec page was read only in part. A key that leaks forces a rotation that must still honour offline devices, which needs device re-enrolment as a fallback.
+- **Alternative.** An environment file with mode 600 owned by root (simplest, weakest).
+- **Sources.** <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>
+
+### 6. OpenAPI and client code
+
+- **Pick.** utoipa plus utoipa-axum (OpenApiRouter and `routes!`), serving a JSON spec at `GET /openapi.json`. The web back office (React, in the repository `lumio-web`) builds a TypeScript client from it, and the Android apps build Kotlin code from it. The TypeScript tool was not researched. What the Kotlin side needs from the spec is in `research/client-needs.md`.
+- **Version.** utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4).
+- **Maturity.** Stable, new major (three months old).
+- **Why.** Handlers and spec live in one place, so the client apps stay in step. The spec is built at compile time, so there is almost no runtime memory cost (assessment).
+- **Risk.** axum 0.8.9, utoipa 6.0.0 and utoipa-axum 0.3.0 must move together. Tutorials written for 5.x may not compile (YAML now uses yaml_serde, and expression ignore was removed). Nested-router behaviour is undocumented. Settled in the code: `openapi.json` declares OpenAPI 3.1.0.
+- **Alternative.** aide (not checked).
+- **Sources.** <https://crates.io/api/v1/crates/utoipa>, <https://raw.githubusercontent.com/juhaku/utoipa/master/utoipa/CHANGELOG.md>, <https://crates.io/api/v1/crates/utoipa-axum>, <https://docs.rs/utoipa-axum/latest/utoipa_axum/>
+
+### 7. Database engine and version
+
+- **Pick.** PostgreSQL 18, self-run on the same VM and tuned small, kept on the current minor.
+- **Version.** PostgreSQL 18.7 (2026-11-12, supported until 2030-11-14).
+- **Maturity.** Stable, seventh minor.
+- **Why.** 19.0 is three weeks old with no minor release, and it ships 22 migration items. The pgBackRest release entries that were read list PG 19 support only up to 19beta4, rc1 and rc2, and none mention 19.0 final (page only partly read). 18 is supported to 2030.
+- **Risk.** It shares 1 GB with the app. The docs give a 25% shared_buffers starting point only for a dedicated server, so real settings must be measured. 18.7 asks for REINDEX of some index types after updating, and for a new full backup if incremental backups are used. Choosing 18 means a later pg_upgrade or dump and restore to 19, so plan that window. pgBackRest's PG 18 support began as experimental in v2.55.0, and no entry read shows that label removed, so the support level in 2.60.1 is unconfirmed.
+- **Alternative.** PostgreSQL 19.0 (2026-11-19, supported until 2031-11-19, JIT off by default, max_locks_per_transaction default 128).
+- **Sources.** <https://www.postgresql.org/support/versioning/>, <https://www.postgresql.org/docs/release/18.7/>, <https://www.postgresql.org/docs/release/19.0/>, <https://www.postgresql.org/docs/19/runtime-config-resource.html>, <https://pgbackrest.org/release.html>
+
+### 8. Database access layer
+
+- **Pick.** SeaORM 2.0 on SQLx 0.9, with one small explicit sqlx PgPool. SeaORM is built from that pool with `SqlxPostgresConnector::from_sqlx_postgres_pool`. Raw SQL goes through the `*_raw` methods. rust_decimal is used for quantities. Money stays in integer columns or bounded NUMERIC.
+- **Version.** sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02).
+- **Maturity.** Stable. SeaORM 2.x has been stable since 2026-07-19. SQLx is 0.x.
+- **Why.** The team already knows SeaORM. 2.0.4 sits on sqlx 0.9.x, so the job backend can share one sqlx major. SQLx 0.9.1 fixes a pool bug that could wedge maintenance in a CPU spin, which matters on 1 vCPU.
+- **Risk.** Pool defaults are not documented, so set `max_connections`, `acquire_timeout` and `idle_timeout` by hand. Code ported from the desktop app needs an upgrade pass: DatabaseConnection is now a struct, ExprTrait must be imported, and Postgres auto-increment is now an identity column. SeaQL says the 1.0 API still works in 2.0, so the upgrade can be incremental. Decoding a NUMERIC wider than about 28 digits into Decimal fails.
+- **Alternative.** SQLx directly with `.sql` queries.
+- **Sources.** <https://crates.io/api/v1/crates/sea-orm>, <https://docs.rs/crate/sea-orm/2.0.4/source/Cargo.toml>, <https://www.sea-ql.org/blog/2026-07-27-sea-orm-2.0/>, <https://docs.rs/sea-orm/2.0.4/sea_orm/struct.SqlxPostgresConnector.html>, <https://crates.io/api/v1/crates/sqlx>, <https://raw.githubusercontent.com/launchbadge/sqlx/main/CHANGELOG.md>, <https://docs.rs/sqlx/0.9.1/sqlx/postgres/types/index.html>, <https://crates.io/api/v1/crates/rust_decimal>
+
+### 9. Migrations
+
+- **Pick.** sqlx migrate: plain `.sql` files embedded with `sqlx::migrate!`, with sqlx-cli for authoring. Migrations, including apalis-postgres's own, run as a separate deploy step under an owner role, not from the API process with the app role (assessment). RLS policies, FORCE ROW LEVEL SECURITY and grants are written as reviewable SQL. Schema changes are expand first, contract later: a column is dropped only after the minimum supported client version and the 7-day offline window no longer need it (assessment).
+- **Version.** sqlx and sqlx-cli 0.9.1.
+- **Maturity.** Stable (0.x crate).
+- **Why.** It adds no dependency beyond SQLx. Each migration runs in a transaction by default, under the Migrator lock. RLS-heavy schemas are easier to review as SQL than as Rust string literals.
+- **Risk.** The `-- no-transaction` directive was read from main-branch source (not the 0.9.1 tag), and the up and down rules come from the sqlx-cli README, so both need a check against 0.9.1. SeaORM entities are not derived from these migrations automatically. apalis-postgres runs its own migrations in its own schema and needs hstore. Expand-only schema alone does not keep 7-day-old clients working: the server must also keep accepting old op versions (assessment). How an older binary behaves against a newer schema after a rollback is unchecked. Long DDL such as CREATE INDEX CONCURRENTLY needs a no-transaction migration and a test on 1 vCPU.
+- **Alternative.** sea-orm-migration 2.0.4 (Rust migrations, pinned ~2.0.4 to sea-orm).
+- **Sources.** <https://docs.rs/sqlx/0.9.1/sqlx/migrate/trait.MigrationSource.html>, <https://docs.rs/sqlx/0.9.1/sqlx/macro.migrate.html>, <https://docs.rs/sqlx/0.9.1/sqlx/migrate/struct.Migrator.html>, <https://raw.githubusercontent.com/launchbadge/sqlx/main/sqlx-core/src/migrate/source.rs>, <https://github.com/launchbadge/sqlx/blob/main/sqlx-cli/README.md>, <https://crates.io/api/v1/crates/sea-orm-migration>
+
+### 10. Tenant isolation mechanics (row-level security, per-transaction settings, database roles, pooling)
+
+- **Pick.** The app connects as a non-owner, non-BYPASSRLS role, with FORCE ROW LEVEL SECURITY on every tenant table. Named access paths (assessment):
+  1. TenantTx for all tenant data: begin, then `SELECT set_config('app.tenant_id', $1, true)`, then all queries on that transaction handle.
+  2. A narrow IdentityTx for lookups before a tenant is known (login by email, refresh, device enrolment), through SECURITY DEFINER functions or a separate role limited to those tables.
+  3. apalis job tables under grants limited to the apalis schema.
+  4. An owner role used only by the deploy-time migration step.
+
+  Each path is covered by the two-tenant CI test. No PgBouncer: the sqlx pool is capped and `max_connections` is lowered to match. One dedicated direct connection runs LISTEN for the SSE fan-out. NOTIFY carries only the tenant id and a rollup key, and each subscriber re-reads data through TenantTx. On a dropped LISTEN connection the service reconnects and sends a full refresh.
+- **Version.** Not verified (practice, not a versioned component).
+- **Maturity.** Not a versioned component.
+- **Why.** PostgreSQL documents that `set_config` with `is_local = true` lasts only for the transaction, and that a plain SET persists on the session and leaks through a pool. PgBouncer adds little with a single app process, marks LISTEN and SET/RESET as "Never" in transaction pooling, and does not mention `set_config`.
+- **Risk.** No SQLx or SeaORM page documents this pattern. A SeaORM DatabaseTransaction pins one connection for its whole life, which the test `tenant_tx_holds_one_connection_for_its_whole_life` in `tests/database.rs` shows. A two-tenant test on a shared pool stays mandatory. A plain SET or a query outside TenantTx leaks tenant context. The SSE fan-out bypasses RLS, so tenant filtering in application code needs its own cross-tenant test (assessment).
+- **Alternative.** PgBouncer 1.26.1 in transaction mode (`set_config` behaviour there is unverified, and LISTEN needs a bypass connection).
+- **Sources.** <https://www.postgresql.org/docs/19/functions-admin.html>, <https://www.postgresql.org/docs/19/sql-set.html>, <https://www.postgresql.org/docs/19/ddl-rowsecurity.html>, <https://www.pgbouncer.org/features.html>, <https://pgbouncer.org/config.html>, <https://docs.rs/sqlx/0.9.1/sqlx/pool/struct.PoolOptions.html>, <https://www.postgresql.org/docs/current/kernel-resources.html>
+
+### 11. Background jobs and scheduling
+
+- **Pick.** apalis with apalis-postgres for the queue and apalis-cron for in-app schedules (rollups, exports, session and refresh-token purges, personal-data retention purges, lapsed-tenant deletion), running inside the API process with low worker concurrency and a share of 2 to 3 connections. OS-level tasks (pgBackRest full and differential backups, restore drill, log cleanup) run from systemd timers (assessment, not checked). Every job is listed with an owner.
+- **Version.** apalis 1.3.0 (2026-11-28), apalis-postgres 1.2.0 (2026-11-22), apalis-cron 1.3.0 (2026-12-06).
+- **Maturity.** Stable 1.x since 1.0.0 shipped on 2026-10-12, with fast churn: four releases (1.1.0, 1.1.1, 1.2.0, 1.3.0) in about seven weeks, one with a breaking fix.
+- **Why.** The backend claims jobs with FOR UPDATE SKIP LOCKED, has heartbeats and re-enqueues orphaned jobs, and sits on sqlx 0.9. A stable cron crate exists.
+- **Risk.** Migrations create the hstore extension. The schema is still changing after 1.0. No minimum PostgreSQL version and no MSRV are stated. apalis-cron 1.3.0 is newer than apalis-postgres 1.2.0, so version alignment must be checked. The apalis-cron API was not read, so read it before committing. Whether apalis-postgres can share the app's PgPool or opens its own was not checked.
+- **Alternative.** A hand-written SELECT ... FOR UPDATE SKIP LOCKED job table (no dependency, but retries, heartbeats and cron are written by hand), or graphile_worker 0.15.0 (pre-1.0, cron built in).
+- **Sources.** <https://crates.io/api/v1/crates/apalis>, <https://github.com/apalis-dev/apalis/releases>, <https://crates.io/api/v1/crates/apalis-postgres>, <https://docs.rs/apalis-postgres/1.2.0/apalis_postgres/>, <https://raw.githubusercontent.com/apalis-dev/apalis-postgres/main/migrations/20260826101335_metadata_hstore.sql>, <https://raw.githubusercontent.com/apalis-dev/apalis-postgres/main/CHANGELOG.md>, <https://crates.io/api/v1/crates/apalis-cron>, <https://www.postgresql.org/docs/current/sql-select.html>
+
+### 12. Password hashing
+
+- **Pick.** Argon2id through the RustCrypto argon2 crate, PHC strings, a semaphore of 2 concurrent hashes (up to 4 if measured safe), rate limiting before hashing, and a dummy hash for unknown emails. The parameter row is chosen by a sustained benchmark on the VM, judged on CPU time as well as RAM, between 12 MiB t=3, 9 MiB t=4 and 19 MiB t=2.
+- **Version.** argon2 0.6.0 (2026-08-27, MSRV 1.85), password-hash 0.6.1 (0.6.0 is yanked).
+- **Maturity.** Stable (0.x crates).
+- **Why.** OWASP lists the 46, 19, 12, 9 and 7 MiB rows as an equal level of defence that trades CPU against RAM. None of them is stronger than the others, and 19 MiB is not required on a 1 GB host. Memory per in-flight hash equals m, so lower rows save RAM.
+- **Risk.** Lower memory means more passes, so more CPU per hash on the single vCPU, where autovacuum, backups and ingest also run. If the VM is a burstable series, a benchmark taken while credits are banked overstates speed (assessment, the series was not checked). OWASP still names 19 MiB t=2 as the headline minimum. 0.6.0 renamed the `simple` feature to `password-hash` and removed `std`.
+- **Alternative.** 19 MiB t=2 with a cap of 2.
+- **Sources.** <https://crates.io/api/v1/crates/argon2>, <https://github.com/RustCrypto/password-hashes/blob/master/argon2/CHANGELOG.md>, <https://crates.io/api/v1/crates/password-hash>, <https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html>
+
+### 13. Observability, alerting and log retention
+
+- **Pick.** tracing with tracing-subscriber writing newline-delimited JSON to stdout and journald, with a journald size cap and retention period, Postgres log rotation, and personal fields (emails, IPs, device ids) redacted or hashed. No OpenTelemetry Collector on the VM. OTLP export straight from the app is optional, behind a config switch, with sampled traces and a small batch queue, and only once a receiving backend is chosen. Alerting (assessment, tool not researched): an uptime or heartbeat check from outside the VM, disk, memory, swap and WAL-archive-failure checks, and one job that turns the named domain events (quarantined sales, unsynced-sale age, auth lockouts, device clock skew) into notifications. Error reporting through sentry's ErrorLayer is optional (see `open-questions.md`).
+- **Version.** tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89).
+- **Maturity.** tracing is stable 0.1. OpenTelemetry Rust is 0.x, with traces Beta and metrics and logs Stable. sentry is 0.x.
+- **Why.** JSON logs to journald add no process. The OpenTelemetry docs list "no additional moving parts" for the no-collector setup. The Collector has no documented footprint and its docs example uses limit_mib 4000. Nothing on the VM can report that the VM itself is down, so one check must live outside it (assessment).
+- **Risk.** No alert tool, log store or OTLP backend is chosen yet, so alerts are a launch blocker. The OpenTelemetry crates and tracing-opentelemetry must be upgraded as a set, and the 0.34 and 0.33 pairing is unverified. The export batch queue lives in the API process with undocumented memory. sentry's tracing layer API changed in 0.49.4. Logs share a small disk with data, WAL and the pgBackRest spool.
+- **Alternative.** OpenTelemetry Collector v0.166.0 with memory_limiter (a separate Go process).
+- **Sources.** <https://crates.io/api/v1/crates/tracing>, <https://docs.rs/tracing-subscriber/0.3.23/tracing_subscriber/fmt/index.html>, <https://github.com/open-telemetry/opentelemetry-rust>, <https://opentelemetry.io/docs/languages/rust/>, <https://opentelemetry.io/docs/collector/deploy/other/no-collector/>, <https://opentelemetry.io/docs/collector/configuration/>, <https://crates.io/api/v1/crates/tracing-opentelemetry>, <https://github.com/getsentry/sentry-rust/blob/master/CHANGELOG.md>
+
+### 14. Testing
+
+- **Pick.** CI only, never on the VM: testcontainers with the Postgres module for the RLS checks (two tenants, every access path, and the SSE fan-out), proptest state machines for sync, turmoil only after a spike, a load test that replays a 7-day backlog from several devices, and cargo-deny for advisories, licences and sources (prebuilt binary).
+- **Version.** testcontainers 0.28.0, testcontainers-modules 0.15.0, proptest 1.12.0, turmoil 0.7.2, cargo-deny 0.22.3, cargo-audit 0.23.0.
+- **Maturity.** proptest is stable 1.x. testcontainers, turmoil and cargo-deny are 0.x.
+- **Why.** The isolation tests need a real Postgres. proptest is a mature 1.x line. cargo-deny covers cargo-audit's advisory check plus licences, bans and sources.
+- **Risk.** testcontainers needs Docker. Compatibility between modules 0.15.0 and core 0.28.0 is unchecked. turmoil 0.7.2 simulates its own network, so real sqlx and Postgres connections are probably outside it (assessment, needs the spike). axum appears only in an example. Panic forwarding points to tokio unstable features (assessment). cargo-deny's MSRV is reported as both 1.95.0 and 1.88.0.
+- **Alternative.** A CI service container for Postgres. Plain tokio fault injection instead of turmoil.
+- **Sources.** <https://crates.io/api/v1/crates/testcontainers>, <https://crates.io/api/v1/crates/testcontainers-modules>, <https://crates.io/api/v1/crates/proptest>, <https://docs.rs/turmoil/0.7.2/turmoil/>, <https://crates.io/api/v1/crates/cargo-deny>, <https://crates.io/api/v1/crates/cargo-audit>
+
+### 15. Build, deployment and process supervision
+
+- **Pick.** The binary is built in CI, never on the VM (assessment: compiling this crate set on 1 vCPU and 1 GB is unrealistic). Deploy copies a versioned binary, keeps the previous one, runs migrations as a separate step, then restarts and runs a smoke test (assessment). systemd units, no Docker. The API runs with MemoryHigh (throttle), a generous MemoryMax, and hardening (NoNewPrivileges, ProtectSystem). PostgreSQL follows its documented OOM pattern: the postmaster at oom_score_adj -1000 set by a root-owned startup script, and children reset through PG_OOM_ADJUST_FILE and PG_OOM_ADJUST_VALUE. A modest swap file sits on the Azure temporary disk, created by cloud-init on each boot, if the VM size has one.
+- **Version.** Not verified (the distro's systemd version, current docs show systemd 262).
+- **Maturity.** Stable.
+- **Why.** systemd gives the same cgroup memory controls as containers without a resident daemon whose size is undocumented. MemoryHigh throttles instead of killing.
+- **Risk.** Applying -1000 through the unit's OOMScoreAdjust option is untested: every forked backend may inherit it and become unkillable unless the child reset is set, so check `/proc/<pid>/oom_score_adj` of a backend. The app and Postgres backends can still be killed. Too low a MemoryMax turns a spike into an OOM kill and restart of the API. Strict overcommit (`vm.overcommit_memory=2`) on 1 GB with little swap can make allocations fail early, so test it before adopting. Whether the VM size has a temporary disk is unknown. Microsoft advises against swap on the OS or data disks. Rollback after a migration may fail the Migrator check (not checked).
+- **Alternative.** Docker Engine 29.10.1 with `--memory` limits.
+- **Sources.** <https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html>, <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>, <https://www.postgresql.org/docs/current/kernel-resources.html>, <https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html>, <https://learn.microsoft.com/en-gb/troubleshoot/azure/virtual-machines/linux/create-swap-file-linux-vm>, <https://learn.microsoft.com/en-us/azure/virtual-machines/managed-disks-overview>, <https://docs.docker.com/engine/containers/resource_constraints/>
+
+### 16. TLS and reverse proxy
+
+- **Pick.** Caddy in front of axum, with automatic ACME certificates and HTTP-to-HTTPS redirect. Caddy sets the forwarded client-IP header that the rate limiter trusts. The request timeout must not cut SSE streams.
+- **Version.** Caddy v2.11.9 (05 Nov, year inferred as 2026 from asset timestamps).
+- **Maturity.** Stable.
+- **Why.** ACME is built in and the config is short. nginx needs the separate nginx-acme dynamic module (0.x), whose README contradicts nginx.org on challenge types.
+- **Risk.** Resident memory is undocumented, so measure it. Ports 80 and 443 must be open in the Azure network rules, and Caddy needs a persistent writable home directory for certificates.
+- **Alternative.** nginx 1.30.9 (stable) with ngx_http_acme_module (nginx-acme v0.4.2), or with Certbot.
+- **Sources.** <https://github.com/caddyserver/caddy/releases>, <https://caddyserver.com/docs/automatic-https>, <https://nginx.org/>, <https://nginx.org/en/docs/http/ngx_http_acme_module.html>, <https://github.com/nginx/nginx-acme/blob/main/README.md>
+
+### 17. Backups and restore
+
+- **Pick.** pgBackRest to Azure Blob (off the VM) with managed-identity auth, repository encryption, process-max 1, archive-async with a bounded local spool and an alert when it grows, scheduled full or differential backups from systemd timers, and continuous WAL archiving for point-in-time recovery. The plan states RPO, RTO and retention, and runs a recurring restore drill off the production VM that checks row counts per tenant (assessment). The window N in which a device can re-push acknowledged ops (rule 8 of the sync checklist in `research/sync.md`) is set to at least the backup interval plus detection time plus the 7-day offline window (assessment). The per-tenant COPY export job stays for single-tenant recovery.
+- **Version.** pgBackRest v2.60.1 (2026-11-16).
+- **Maturity.** Stable.
+- **Why.** It documents Azure Blob, managed identity (since v2.58.0), point-in-time recovery, process-max and async archiving. v2.60.1 fixes a bug where each process could retain up to 64 MiB.
+- **Risk.** Losing the VM loses everything since the last archived WAL. Server-only data (identity, refunds, catalogue, subscriptions, audit) has no device copy, so device re-push cannot rebuild it (assessment). An unreachable Blob container with async archiving fills the spool and then the disk (assessment). A restore drill does not fit next to production on the same 1 GB VM (assessment). The Azure container must exist and must not have hierarchical namespace enabled. Single-tenant restore from the pooled cluster is not documented. The PG 18 support level in 2.60.1 is unconfirmed (experimental since 2.55.0). A backup run competes with Postgres for the single vCPU, so schedule it off-peak.
+- **Alternative.** WAL-G v3.0.10 (16 upload streams by default, and its Azure buffer defaults contradict each other, so it must be tuned down by hand).
+- **Sources.** <https://pgbackrest.org/release.html>, <https://pgbackrest.org/>, <https://pgbackrest.org/configuration.html>, <https://pgbackrest.org/user-guide.html>, <https://github.com/wal-g/wal-g/releases>, <https://github.com/wal-g/wal-g/blob/master/docs/STORAGES.md>
+
+## Memory budget on the 1 GB VM
+
+| Item | Estimate | Basis |
+|---|---|---|
+| Linux kernel, systemd, journald, sshd, Azure guest agent | about 150 MiB | Assessment: typical idle footprint of a minimal Ubuntu-class VM. Not measured on this VM. Usable RAM below 1024 MiB was not checked. |
+| PostgreSQL shared_buffers | 128 MiB | Assessment: the docs give 25% (256 MiB) only for a dedicated server with 1 GB or more (<https://www.postgresql.org/docs/19/runtime-config-resource.html>). This host is shared, so about half. |
+| PostgreSQL background processes (checkpointer, WAL writer, background writer, autovacuum launcher, archiver) and wal_buffers | about 20 to 40 MiB | Assessment: no source gives these figures. Must be measured. |
+| PostgreSQL backends. Connection arithmetic: one shared sqlx pool of about 6 for API and SeaORM, 2 for apalis (shared or own pool, not checked), 1 LISTEN, 1 deploy-time migration, 1 to 2 for pgBackRest, 3 superuser reserve. That is about 14 to 15, so max_connections is about 20. work_mem stays at the 4 MB default. | about 80 to 120 MiB under load | Assessment: per-backend overhead plus work_mem per sort or hash. The docs warn that total use can be many times work_mem (<https://www.postgresql.org/docs/19/runtime-config-resource.html>). |
+| Autovacuum and maintenance (maintenance_work_mem lowered to about 32 MiB, autovacuum_max_workers 1 to 2) | up to about 64 MiB peak | <https://www.postgresql.org/docs/current/runtime-config-resource.html> (autovacuum can use maintenance_work_mem times autovacuum_max_workers, and the default is 64 MB each) |
+| Rollup and per-tenant COPY export jobs (extra work_mem allocations while running) | about 20 to 40 MiB while running | Assessment: several work_mem allocations per query. Not measured. |
+| axum API process baseline (tokio with one worker, sqlx pool, apalis workers, governor key map, capped SSE streams, OTLP batch queue if on) | about 60 to 100 MiB | Assessment: no source gives axum, tokio, apalis or governor memory figures. Must be measured. |
+| Argon2id hashes in flight (semaphore of 2) | 24 MiB at 12 MiB t=3, 18 MiB at 9 MiB t=4 (76 MiB if 4 hashes at 19 MiB) | <https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html> (m is the memory per hash) |
+| Blocking-pool thread stacks | a few MiB with a low max_blocking_threads | <https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html> (2 MiB default stack, up to 512 threads by default) |
+| Caddy reverse proxy | about 30 to 50 MiB | Assessment: a Go binary. Caddy publishes no footprint, so it must be measured. |
+| pgBackRest: async archive-push runs continuously, plus scheduled backups (process-max 1) | about 30 to 70 MiB while running | Assessment: no source gives pgBackRest resident memory at process-max 1, so it must be measured. The release page (<https://pgbackrest.org/release.html>) only documents a fixed bug where each process could retain up to 64 MiB. |
+| OS page cache for Postgres data files | whatever is left, about 230 to 420 MiB | Assessment: Postgres relies on the OS cache in addition to shared_buffers. It shrinks first under pressure. |
+| Swap file on the Azure temporary disk (if the VM size has one) | about 1 to 2 GiB of disk, not RAM | <https://learn.microsoft.com/en-gb/troubleshoot/azure/virtual-machines/linux/create-swap-file-linux-vm> |
+
+All figures are estimates, none measured. Summing every fixed item and every peak gives about
+600 to 790 MiB, which is a worst case where autovacuum, a backup, an export or rollup job and a
+login burst all coincide. In that case the page cache shrinks to about 230 MiB. The steady state
+is lower because those peaks rarely overlap. The lines that can actually overflow are the
+unbounded ones: work_mem multiples in report or rollup queries, an uncapped governor key map,
+uncapped SSE streams, and uncapped Argon2 hashes. Under pressure, page cache goes first, then
+swap, then the OOM killer, which can take the API, Caddy or a Postgres backend (the postmaster is
+protected by the documented oom_score_adj pattern), or MemoryMax restarts the API. CPU likely
+saturates before RAM does, because Argon2, backups, ingest and autovacuum share one vCPU
+(assessment). Measure free memory and peaks on the real VM before launch.
+
+## Unknowns
+
+- Measured RAM of PostgreSQL 18, the axum process, Caddy and pgBackRest on this VM, and how much of the 1 GB is usable after the guest OS. Every budget figure is an estimate.
+- The Azure VM series, whether it is a burstable size with CPU credits, and whether it has a temporary disk for swap. The owner decision states only 1 vCPU and 1 GB RAM.
+- Argon2id timing for 12 MiB t=3, 9 MiB t=4 and 19 MiB t=2 on the VM under sustained load, and the DEFAULT_M_COST of argon2 0.6.0.
+- Whether `set_config(..., true)` behaves correctly behind PgBouncer transaction mode (only matters if a pooler is added).
+- Memory per open SSE stream, axum's default keep-alive interval and slow-client backpressure.
+- The governor 0.10.4 API and memory per key, and how to bound its key map.
+- The apalis-cron API, version alignment between apalis-cron 1.3.0 and apalis-postgres 1.2.0, whether apalis-postgres can share the app's PgPool, and its minimum PostgreSQL version.
+- The pgBackRest 2.60.1 support level for PostgreSQL 18 (experimental since 2.55.0, no later entry read), support for 19.0 final, and whether any tool can restore one tenant from the pooled cluster.
+- The correct tracing-opentelemetry pairing for opentelemetry 0.33.x, and the OTel BatchConfig defaults.
+- jsonwebtoken 12.0.0 crypto backend feature names and validation defaults.
+- Whether testcontainers-modules 0.15.0 works with testcontainers 0.28.0.
+- Whether any crate in the stack requires tokio 1.54 rather than the 1.53 LTS line.
+- The desktop app's axum version, so the size of the 0.7 to 0.8 porting step is unknown.
+- Which TypeScript tool builds a client from utoipa 6's OpenAPI output (not researched).
+- Whether a Kotlin tool handles the real spec.
+- Where secrets live and how keys rotate: systemd LoadCredential and Azure Key Vault were not checked.
+- Which alert tool, log store and outside-the-VM uptime check to use (not researched).
+- How an older binary behaves against a newer schema at the sqlx Migrator check, which decides whether rollback works.
+- Whether the `-- no-transaction` directive and the up and down rules behave the same in the sqlx 0.9.1 tag as on main.
+- Which data is server-only and has no device copy, as a confirmed list.
+- RPO, RTO, retention and the re-push window N, which the team has not set.
+- Why tokio 1.54.0 was yanked.
