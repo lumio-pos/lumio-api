@@ -1,12 +1,14 @@
-use std::{collections::HashSet, io::ErrorKind, num::NonZeroU32};
+use std::{collections::HashSet, io::ErrorKind};
 
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
-use lumio_api::db::{self, Database};
 use serde_json::Value;
 use tower::ServiceExt;
+
+mod common;
+use common::unreachable_database;
 
 struct Reply {
     status: StatusCode,
@@ -18,12 +20,6 @@ impl Reply {
     fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
     }
-}
-
-// The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
-fn unreachable_database() -> Database {
-    let url = "postgres://lumio_app@127.0.0.1:1/lumio".parse().unwrap();
-    Database::new(db::pool(&url, NonZeroU32::MIN))
 }
 
 async fn send(request: Request<Body>) -> Reply {

@@ -20,7 +20,7 @@ const CAUSE_TIMEOUT: Duration = Duration::from_secs(1);
     operation_id = "getLiveness",
     tag = super::HEALTH_TAG,
     summary = "Check that the process is up",
-    description = "Answers 204 with no body while the process accepts HTTP requests. It checks no dependency, so a failure means the process itself is down or stuck.",
+    description = "Succeeds while the process accepts HTTP requests. It checks no dependency, so a failure means the process itself is down or stuck.",
     responses(
         (status = NO_CONTENT, description = "The process is up."),
     ),

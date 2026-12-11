@@ -15,19 +15,22 @@ use utoipa::{
 const ALLOW: &str = "Allow";
 const NOT_FOUND_COMPONENT: &str = "NotFound";
 const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
+const INTERNAL_COMPONENT: &str = "Internal";
 
 /// Machine-readable error code. Clients branch on this value, never on `message`.
 ///
 /// - `not_found`: status 404. No route matches the path.
 /// - `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
 /// - `database_unavailable`: status 503. The database cannot serve the request now, because it is unreachable or busy. Retry later.
+/// - `internal`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-#[schema(examples("not_found", "method_not_allowed", "database_unavailable"))]
+#[schema(examples("not_found", "method_not_allowed", "database_unavailable", "internal"))]
 pub enum ApiError {
     NotFound,
     MethodNotAllowed,
     DatabaseUnavailable,
+    Internal,
 }
 
 /// Body of every error response.
@@ -51,6 +54,10 @@ impl ApiError {
             Self::DatabaseUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The database cannot serve the request now, because it is unreachable or busy. Retry later.",
+            ),
+            Self::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "An unexpected error stopped this request. Quote the x-request-id when reporting it.",
             ),
         };
         (
@@ -83,8 +90,9 @@ pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuil
     )
 }
 
-// The 404 and 405 come from the router's fallbacks, not from any one route, so no operation can
-// declare them. They are reusable responses that clients and tools can reference by name.
+// The 404 and 405 come from the router's fallbacks and the 500 from the panic handler, not from
+// any one route, so no operation can declare them. They are reusable responses that clients and
+// tools can reference by name.
 pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
     let allow = ObjectBuilder::new()
         .schema_type(Type::String)
@@ -102,6 +110,13 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
                 "The path exists but does not accept the request method.",
             )
             .header_ref(ALLOW, Ref::new(format!("#/components/headers/{ALLOW}"))),
+        )
+        .response(
+            INTERNAL_COMPONENT,
+            error_response(
+                ApiError::Internal,
+                "An unexpected error stopped the request. The cause is logged, never returned.",
+            ),
         )
         .header(
             ALLOW,
