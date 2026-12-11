@@ -31,6 +31,50 @@
         }
       }
     },
+    "/health/ready": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Check that the service can reach its database",
+        "description": "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 204 with no body when PostgreSQL answered in time. Otherwise it answers 503 with an `ErrorBody` whose code is `database_unavailable`, within 2 seconds, for one of three causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, or PostgreSQL did not answer in time. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
+        "operationId": "getReadiness",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "PostgreSQL answered within 1 second.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL could not be reached, or within 1 second no pooled connection was free or PostgreSQL did not answer.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "code": "database_unavailable",
+                  "message": "The database cannot serve the request now, because it is unreachable or busy. Retry later."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": [
@@ -76,14 +120,16 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code. Clients branch on this value, never on `message`.\n\n- `not_found`: status 404. No route matches the path.\n- `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.",
+            "description": "Machine-readable error code. Clients branch on this value, never on `message`.\n\n- `not_found`: status 404. No route matches the path.\n- `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `database_unavailable`: status 503. The database cannot serve the request now, because it is unreachable or busy. Retry later.",
             "enum": [
               "not_found",
-              "method_not_allowed"
+              "method_not_allowed",
+              "database_unavailable"
             ],
             "examples": [
               "not_found",
-              "method_not_allowed"
+              "method_not_allowed",
+              "database_unavailable"
             ]
           },
           "message": {
@@ -185,7 +231,7 @@
   "tags": [
     {
       "name": "health",
-      "description": "Process health checks for the reverse proxy and uptime monitors."
+      "description": "Health checks of the process and its database, for the reverse proxy and uptime monitors."
     },
     {
       "name": "meta",

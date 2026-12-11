@@ -2,25 +2,60 @@
 
 The stateless HTTP API of Lumio, a multi-tenant cloud point of sale.
 
+## Database
+
+PostgreSQL 18. Two roles: `lumio_owner` owns the schema and runs the migrations, `lumio_app` is
+the role the API connects as. Every tenant table has forced row-level security, so `lumio_app`
+sees only the rows of the tenant its transaction is set to.
+
+Once per database, as a superuser:
+
+```
+createdb lumio
+psql -v ON_ERROR_STOP=1 --dbname=lumio --file=db/bootstrap.sql
+psql --dbname=lumio
+\password lumio_owner
+\password lumio_app
+```
+
+Apply the migrations in `migrations/` before starting the API, and again after every update.
+They are built into the `lumio-migrate` binary:
+
+```
+LUMIO_OWNER_DATABASE_URL=postgres://lumio_owner:<password>@127.0.0.1:5432/lumio cargo run --bin lumio-migrate
+```
+
+The API never runs migrations itself and never sees the owner's credentials.
+
+`lumio_owner` is NOBYPASSRLS and row-level security is forced, so a migration sees no tenant rows.
+A data migration lifts FORCE on the tables it touches and restores it in the same migration, or
+sets `app.tenant_id` for each tenant. Otherwise its statements change nothing and it still counts
+as applied.
+
 ## Run
 
 ```
-cargo run
+LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio cargo run
 ```
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
 
 ```
 curl -i http://127.0.0.1:8080/health/live
+curl -i http://127.0.0.1:8080/health/ready
 ```
 
-This answers `204 No Content`.
+Both answer `204 No Content`. The second one answers `503` while the database cannot be reached.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `LUMIO_DATABASE_URL` | none, required | PostgreSQL URL of the `lumio_app` role. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. |
+
+`LUMIO_OWNER_DATABASE_URL`, the PostgreSQL URL of the `lumio_owner` role, is read by
+`lumio-migrate` only.
 
 ## Test
 
@@ -28,6 +63,7 @@ This answers `204 No Content`.
 cargo test
 ```
 
+The database tests start `postgres:18.7` containers, so Docker must be running.
 CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml` lists.
 
 ## OpenAPI
