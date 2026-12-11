@@ -13,6 +13,12 @@ Once per database, as a superuser:
 ```
 createdb lumio
 psql -v ON_ERROR_STOP=1 --dbname=lumio --file=db/bootstrap.sql
+```
+
+The roles belong to the cluster, so set their passwords once, after the first bootstrap creates
+them:
+
+```
 psql --dbname=lumio
 \password lumio_owner
 \password lumio_app
@@ -39,6 +45,8 @@ LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio cargo ru
 ```
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
+It sets no timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
+to cut slow clients. Do not expose it directly.
 
 ```
 curl -i http://127.0.0.1:8080/health/live
@@ -52,7 +60,7 @@ Both answer `204 No Content`. The second one answers `503` while the database ca
 | `LUMIO_DATABASE_URL` | none, required | PostgreSQL URL of the `lumio_app` role. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
-| `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. |
+| `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |
 
 `LUMIO_OWNER_DATABASE_URL`, the PostgreSQL URL of the `lumio_owner` role, is read by
 `lumio-migrate` only.

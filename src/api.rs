@@ -1,16 +1,19 @@
 mod error;
 mod health;
 
+use std::any::Any;
+
 use axum::{
     Router,
     body::Bytes,
     extract::{FromRef, MatchedPath, Request, State},
     http::{HeaderName, header},
     middleware,
-    response::IntoResponse,
+    response::{self, IntoResponse},
 };
 use tower::ServiceBuilder;
 use tower_http::{
+    catch_panic::CatchPanicLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     trace::{DefaultOnResponse, TraceLayer},
 };
@@ -57,24 +60,42 @@ impl FromRef<AppState> for Database {
 
 pub fn app(database: Database) -> Router {
     let (router, openapi) = api_router().split_for_parts();
-    router
-        .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
-        .fallback(|| async { ApiError::NotFound })
-        .with_state(AppState {
-            openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
-            database,
-        })
-        .layer(
-            ServiceBuilder::new()
-                .layer(middleware::map_request(drop_unusable_request_id))
-                .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-                .layer(
-                    TraceLayer::new_for_http()
-                        .make_span_with(request_span)
-                        .on_response(DefaultOnResponse::new().level(Level::INFO)),
-                )
-                .layer(PropagateRequestIdLayer::x_request_id()),
-        )
+    with_middleware(
+        router
+            .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
+            .fallback(|| async { ApiError::NotFound })
+            .with_state(AppState {
+                openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
+                database,
+            }),
+    )
+}
+
+fn with_middleware(router: Router) -> Router {
+    router.layer(
+        ServiceBuilder::new()
+            .layer(middleware::map_request(drop_unusable_request_id))
+            .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+            .layer(
+                TraceLayer::new_for_http()
+                    .make_span_with(request_span)
+                    .on_response(DefaultOnResponse::new().level(Level::INFO)),
+            )
+            .layer(PropagateRequestIdLayer::x_request_id())
+            // Innermost, so the 500 still gets the request id and the request log.
+            .layer(CatchPanicLayer::custom(internal_error)),
+    )
+}
+
+// Without this a panic drops the connection with no response, no body and no request id.
+fn internal_error(panic: Box<dyn Any + Send + 'static>) -> response::Response {
+    let message = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("panic payload is not a string");
+    tracing::error!(panic = message, "request handler panicked");
+    ApiError::Internal.into_response()
 }
 
 pub fn openapi_json() -> String {
@@ -97,7 +118,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the NotFound response (404), and a known path called with a method it does not accept gets the MethodNotAllowed response (405). Every response carries an x-request-id header, as the x-request-id parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers) or 431 (headers too large or too many), an empty body and no x-request-id. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -246,4 +267,86 @@ fn request_span(request: &Request) -> Span {
             .get::<MatchedPath>()
             .map_or("<unmatched>", MatchedPath::as_str),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use axum::{
+        body::{Body, to_bytes},
+        http::StatusCode,
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn panics() -> StatusCode {
+        panic!("handler bug")
+    }
+
+    // The only test in this binary, so no other thread caches the log callsites as disabled.
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a route only this test needs, kept out of the documented API"
+    )]
+    async fn a_panicking_handler_gets_the_internal_response_and_a_log_with_the_request_id() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let router = with_middleware(Router::new().route("/panic", get(panics)));
+        let response = router
+            .oneshot(
+                Request::get("/panic")
+                    .header(&X_REQUEST_ID, "till-7-0042")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()[&X_REQUEST_ID], "till-7-0042");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&openapi_json()).unwrap();
+        assert_eq!(
+            body,
+            document["components"]["responses"]["Internal"]["content"]["application/json"]["example"]
+        );
+
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let panic_event = logs
+            .lines()
+            .find(|line| line.contains("request handler panicked"))
+            .unwrap_or_else(|| panic!("no panic event in {logs}"));
+        assert!(
+            panic_event.contains(r#""request_id":"till-7-0042""#),
+            "{panic_event}"
+        );
+        assert!(panic_event.contains("handler bug"), "{panic_event}");
+    }
 }

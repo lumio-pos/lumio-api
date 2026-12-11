@@ -923,7 +923,14 @@ async fn dropping_a_tenant_tx_mid_statement_releases_a_clean_connection() {
 async fn a_pool_for_a_role_that_bypasses_rls_cannot_connect() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
-    for role in ["postgres", "lumio_owner"] {
+    sqlx::raw_sql(
+        "create role bypasser login nosuperuser bypassrls;
+         grant connect on database lumio to bypasser",
+    )
+    .execute(&mut test_db.connect("postgres").await)
+    .await
+    .unwrap();
+    for role in ["postgres", "lumio_owner", "bypasser"] {
         let database = Database::new(db::pool(&test_db.url(role), NonZeroU32::MIN));
         let error = database.connect_once().await.unwrap().unwrap_err();
         assert!(

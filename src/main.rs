@@ -7,7 +7,6 @@ use lumio_api::{
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
-    sync::oneshot,
 };
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -19,7 +18,7 @@ const MAX_BLOCKING_THREADS: usize = 4;
 // the VM.
 const DATABASE_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(6).unwrap();
 
-// A stalled client must not hold a restart until the service manager kills the process.
+// Long enough for a normal request, short enough that a stalled client cannot hold a restart.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
@@ -62,26 +61,11 @@ async fn serve(config: Config) -> io::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
-    let (stopping_tx, stopping_rx) = oneshot::channel();
-    let server = axum::serve(listener, lumio_api::app(database))
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-            tracing::info!("shutting down, waiting for open requests");
-            let _ = stopping_tx.send(());
-        })
-        .into_future();
-    tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result,
-        Ok(()) = stopping_rx => match tokio::time::timeout(SHUTDOWN_DRAIN, server).await {
-            Ok(result) => result,
-            Err(_) => {
-                tracing::warn!("open requests did not finish in time, closing them");
-                Ok(())
-            }
-        },
-    }
+    let shutdown = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
+    lumio_api::serve(listener, lumio_api::app(database), shutdown, SHUTDOWN_DRAIN).await
 }
