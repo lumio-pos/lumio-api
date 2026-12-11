@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
@@ -167,7 +167,9 @@ async fn assert_session_after_release(pool: &PgPool, tx_pid: i32, context: &str)
                 (select count(*) from outlet) as outlets,
                 (select count(*) from pg_locks
                  where locktype = 'advisory' and pid = pg_backend_pid()) as advisory_locks,
-                (select count(*) from pg_listening_channels()) as channels",
+                (select count(*) from pg_listening_channels()) as channels,
+                current_setting('statement_timeout') as statement_timeout,
+                current_setting('idle_in_transaction_session_timeout') as idle_timeout",
     )
     .fetch_one(pool)
     .await
@@ -182,6 +184,13 @@ async fn assert_session_after_release(pool: &PgPool, tx_pid: i32, context: &str)
     assert_eq!(after.get::<i64, _>("outlets"), 0, "{context}");
     assert_eq!(after.get::<i64, _>("advisory_locks"), 0, "{context}");
     assert_eq!(after.get::<i64, _>("channels"), 0, "{context}");
+    // The pool's timeouts survive the reset on release.
+    assert_eq!(
+        after.get::<String, _>("statement_timeout"),
+        "5s",
+        "{context}"
+    );
+    assert_eq!(after.get::<String, _>("idle_timeout"), "10s", "{context}");
 }
 
 async fn backend_pid(tx: &TenantTx) -> i32 {
@@ -303,6 +312,42 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
     .await
     .unwrap();
     assert!(!app_touches_migrations);
+
+    // Column grants keep the keys, the timestamps and a device's outlet out of the app's hands. A
+    // table-wide grant would pass the cross-tenant tests, because WITH CHECK also raises 42501.
+    let writable_protected_columns: Vec<String> = sqlx::query_scalar(
+        "select c.relname || '.' || a.attname || ' ' || p.privilege
+         from pg_class c
+         join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+         cross join (values ('INSERT'), ('UPDATE')) p (privilege)
+         where c.relnamespace = 'public'::regnamespace
+           and c.relkind in ('r', 'p')
+           and c.relname <> '_sqlx_migrations'
+           and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
+           and (a.attname in ('id', 'created_at', 'updated_at')
+                or (p.privilege = 'UPDATE' and a.attname = 'tenant_id')
+                or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
+         order by 1",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    assert!(
+        writable_protected_columns.is_empty(),
+        "{writable_protected_columns:#?}"
+    );
+
+    // The checks above read only the public schema, so no other schema may be open to the app.
+    let other_schemas: Vec<String> = sqlx::query_scalar(
+        "select nspname::text from pg_namespace
+         where has_schema_privilege('lumio_app', oid, 'usage')
+           and nspname not in ('public', 'pg_catalog', 'information_schema')
+         order by 1",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    assert!(other_schemas.is_empty(), "{other_schemas:?}");
 
     // A SECURITY DEFINER or app-callable function owned by lumio_owner could lift FORCE or read
     // across tenants.
@@ -440,6 +485,9 @@ async fn names_must_be_trimmed_printable_and_bounded() {
                 "Pusat\u{a0}",
                 "\u{200b}",
                 "Pu\u{2028}sat",
+                "Pu\u{7f}sat",
+                "Pu\u{85}sat",
+                "Pu\u{9b}sat",
             ],
         ),
         ("outlet_name_check", &["", &too_long]),
@@ -842,6 +890,55 @@ async fn dropping_a_tenant_tx_discards_its_writes() {
     assert_eq!(model_ids(&legal_entities, |row| row.id), [a.legal_entity]);
 }
 
+// A client that disconnects drops its TenantTx while a statement is still running.
+#[tokio::test]
+async fn dropping_a_tenant_tx_mid_statement_releases_a_clean_connection() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    // One connection, so the reads below run on the connection the dropped TenantTx used.
+    let pool = test_db.app_pool(1);
+    let database = Database::new(pool.clone());
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let tx_pid = backend_pid(&tx).await;
+    let slow = tx.query_all_raw(raw("select pg_sleep(1), id from outlet", []));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), slow)
+            .await
+            .is_err()
+    );
+    drop(tx);
+
+    assert_session_after_release(&pool, tx_pid, "dropped mid-statement").await;
+    let tx = TenantTx::begin(&database, b.tenant).await.unwrap();
+    let outlets = tx
+        .query_all_raw(raw("select id from outlet", []))
+        .await
+        .unwrap();
+    assert_eq!(uuids(&outlets), [b.outlet]);
+}
+
+#[tokio::test]
+async fn a_pool_for_a_role_that_bypasses_rls_cannot_connect() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    for role in ["postgres", "lumio_owner"] {
+        let database = Database::new(db::pool(&test_db.url(role), NonZeroU32::MIN));
+        let error = database.connect_once().await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, sqlx::Error::Configuration(message)
+                if message.to_string().contains("bypass row-level security")),
+            "{role}: {error:?}"
+        );
+        // The pool keeps retrying until its acquire timeout, so this takes 5 s.
+        assert!(
+            TenantTx::begin(&database, a.tenant).await.is_err(),
+            "{role}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn renaming_bumps_updated_at_and_nothing_else() {
     let test_db = TestDb::start().await;
@@ -979,4 +1076,16 @@ async fn readiness_answers_204_when_the_database_answers() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(body.is_empty());
+}
+
+// Readiness probes that all time out at once open one direct connection between them.
+#[tokio::test]
+async fn only_one_cause_check_connects_at_a_time() {
+    let test_db = TestDb::start().await;
+    let database = test_db.database();
+    let (first, second) = tokio::join!(database.connect_once(), database.connect_once());
+    assert!(matches!(first, Some(Ok(()))), "{first:?}");
+    assert!(second.is_none(), "{second:?}");
+    let third = database.connect_once().await;
+    assert!(matches!(third, Some(Ok(()))), "{third:?}");
 }

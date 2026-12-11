@@ -1,16 +1,17 @@
 pub mod entity;
 
-use std::{fmt, num::NonZeroU32, str::FromStr, time::Duration};
+use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc, time::Duration};
 
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, ExecResult,
     QueryResult, SqlxPostgresConnector, Statement, TransactionTrait, prelude::Uuid,
 };
 use sqlx::{
-    Connection, PgConnection, PgPool,
+    Connection, PgConnection, PgPool, Row,
     migrate::{MigrateError, Migrator},
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+use tokio::sync::Semaphore;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -45,6 +46,7 @@ pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
         .max_connections(max_connections.get())
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(IDLE_TIMEOUT)
+        .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection)))
         // A plain SET, a WITH HOLD cursor, a LISTEN or a session advisory lock from one TenantTx
         // outlives its transaction and must not reach the next borrower. This is DISCARD ALL
         // without the parts that would drop sqlx's cached prepared statements. An error closes
@@ -57,7 +59,13 @@ pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
                 Ok(true)
             })
         })
-        .connect_lazy_with(url.0.clone())
+        // Six statements stuck on a lock, or six transactions left open, would hold the whole
+        // pool. Startup options are the session defaults, so the reset on release keeps them. A
+        // route that needs longer raises the limit with SET LOCAL inside its transaction.
+        .connect_lazy_with(url.0.clone().options([
+            ("statement_timeout", "5s"),
+            ("idle_in_transaction_session_timeout", "10s"),
+        ]))
 }
 
 pub async fn migrate(owner_url: &DatabaseUrl) -> Result<(), MigrateError> {
@@ -70,22 +78,41 @@ pub async fn migrate(owner_url: &DatabaseUrl) -> Result<(), MigrateError> {
 // The connection stays private, so code holding a Database has nothing to query with: tenant
 // data is reachable only through TenantTx.
 #[derive(Clone)]
-pub struct Database(DatabaseConnection);
+pub struct Database {
+    connection: DatabaseConnection,
+    // One permit, so readiness probes that all time out open one extra backend, not one each.
+    cause_check: Arc<Semaphore>,
+}
 
 impl Database {
     pub fn new(pool: PgPool) -> Self {
-        Self(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
+        Self {
+            connection: SqlxPostgresConnector::from_sqlx_postgres_pool(pool),
+            cause_check: Arc::new(Semaphore::new(1)),
+        }
     }
 
     pub async fn ping(&self) -> Result<(), DbErr> {
-        self.0.ping().await
+        self.connection.ping().await
     }
 
     // Outside the pool, so the error says why the pool cannot connect: sqlx retries a refused
-    // connection and too_many_connections silently until its acquire timeout.
-    pub async fn connect_once(&self) -> Result<(), sqlx::Error> {
-        let options = self.0.get_postgres_connection_pool().connect_options();
-        PgConnection::connect_with(&options).await?.close().await
+    // connection and too_many_connections silently until its acquire timeout. None when another
+    // call is still connecting.
+    pub async fn connect_once(&self) -> Option<Result<(), sqlx::Error>> {
+        let _permit = self.cause_check.try_acquire().ok()?;
+        let options = self
+            .connection
+            .get_postgres_connection_pool()
+            .connect_options();
+        Some(
+            async {
+                let mut connection = PgConnection::connect_with(&options).await?;
+                refuse_rls_bypass(&mut connection).await?;
+                connection.close().await
+            }
+            .await,
+        )
     }
 }
 
@@ -95,7 +122,7 @@ pub struct TenantTx(DatabaseTransaction);
 
 impl TenantTx {
     pub async fn begin(database: &Database, tenant_id: Uuid) -> Result<Self, DbErr> {
-        let transaction = database.0.begin().await?;
+        let transaction = database.connection.begin().await?;
         // is_local = true ends the setting with the transaction. A plain SET would stay on the
         // session until the pool resets it on release.
         transaction
@@ -136,4 +163,27 @@ impl ConnectionTrait for TenantTx {
     async fn query_all_raw(&self, statement: Statement) -> Result<Vec<QueryResult>, DbErr> {
         self.0.query_all_raw(statement).await
     }
+}
+
+// A superuser, a BYPASSRLS role or a member of the owner role would skip row-level security
+// without any error, so a URL for such a role fails every connection instead. The pool retries a
+// failed connection until its acquire timeout, so only the cause check reports this error.
+// A simple query, so no prepared statement stays cached on every backend.
+async fn refuse_rls_bypass(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    let bypasses_rls: bool = sqlx::raw_sql(
+        "select rolsuper or rolbypassrls or exists (
+             select from pg_roles o
+             where o.rolname = 'lumio_owner' and pg_has_role(current_user, o.oid, 'member')
+         )
+         from pg_roles where rolname = current_user",
+    )
+    .fetch_one(connection)
+    .await?
+    .try_get(0)?;
+    if bypasses_rls {
+        return Err(sqlx::Error::Configuration(
+            "the database role can bypass row-level security, connect as lumio_app".into(),
+        ));
+    }
+    Ok(())
 }
