@@ -7,12 +7,12 @@ begin
 end
 $$;
 
--- Plain btrim strips only U+0020 and [[:cntrl:]] misses Unicode blanks, so the blanks are listed
--- as code points, which also keeps the check independent of the cluster locale.
+-- Plain btrim strips only U+0020, and regex classes such as [[:cntrl:]] follow the cluster locale,
+-- so the blanks and the control characters (C0, DEL, C1, U+2028, U+2029) are listed as code points.
 create domain display_name as text
     constraint display_name_check check (
         value = btrim(value, U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\200B\202F\205F\3000\FEFF')
-        and value !~ U&'[[:cntrl:]\2028\2029]'
+        and value !~ U&'[\0001-\001F\007F-\009F\2028\2029]'
     );
 
 create table tenant (

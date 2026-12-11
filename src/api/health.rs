@@ -35,7 +35,7 @@ pub(super) async fn liveness() -> StatusCode {
     operation_id = "getReadiness",
     tag = super::HEALTH_TAG,
     summary = "Check that the service can reach its database",
-    description = "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 204 with no body when PostgreSQL answered in time. Otherwise it answers 503 with an ErrorBody whose code is database_unavailable, within 2 seconds, for one of three causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, or PostgreSQL did not answer in time. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
+    description = "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 204 with no body when PostgreSQL answered in time. Otherwise it answers 503 with an `ErrorBody` whose code is `database_unavailable`, within 2 seconds, for one of three causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, or PostgreSQL did not answer in time. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
     responses(
         (status = NO_CONTENT, description = "PostgreSQL answered within 1 second."),
         (status = SERVICE_UNAVAILABLE, response = inline(DatabaseUnavailable)),
@@ -46,8 +46,11 @@ pub(super) async fn readiness(State(database): State<Database>) -> Result<Status
         Ok(Ok(())) => return Ok(StatusCode::NO_CONTENT),
         Ok(Err(error)) => tracing::warn!(%error, "database readiness check failed"),
         Err(_) => match tokio::time::timeout(CAUSE_TIMEOUT, database.connect_once()).await {
-            Ok(Err(error)) => tracing::warn!(%error, "database readiness check failed"),
-            Ok(Ok(())) => tracing::warn!(
+            Ok(None) => tracing::warn!(
+                "database readiness check failed: no answer within 1 s, another request is checking why"
+            ),
+            Ok(Some(Err(error))) => tracing::warn!(%error, "database readiness check failed"),
+            Ok(Some(Ok(()))) => tracing::warn!(
                 "database readiness check failed: no free pooled connection within 1 s"
             ),
             Err(_) => tracing::warn!(

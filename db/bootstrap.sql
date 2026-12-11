@@ -1,8 +1,16 @@
--- Run once per cluster by a superuser, as README.md describes. Passwords are set with \password,
--- so none is stored here.
+-- Run once per database by a superuser, as README.md describes. Passwords are set with \password,
+-- so none is stored here. Roles belong to the cluster, so a second database reuses them.
 
-create role lumio_owner login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
-create role lumio_app login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+do $$
+begin
+    if not exists (select from pg_roles where rolname = 'lumio_owner') then
+        create role lumio_owner login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+    end if;
+    if not exists (select from pg_roles where rolname = 'lumio_app') then
+        create role lumio_app login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+    end if;
+end
+$$;
 
 -- The database name differs between machines, so these grants are built from current_database().
 do $$

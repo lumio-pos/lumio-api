@@ -89,7 +89,11 @@ async fn readiness_answers_the_documented_503_without_detail_when_the_database_i
 
 #[tokio::test]
 async fn connect_once_reports_why_the_database_cannot_be_reached() {
-    let error = unreachable_database().connect_once().await.unwrap_err();
+    let error = unreachable_database()
+        .connect_once()
+        .await
+        .unwrap()
+        .unwrap_err();
     assert!(
         matches!(&error, sqlx::Error::Io(io) if io.kind() == ErrorKind::ConnectionRefused),
         "{error:?}"

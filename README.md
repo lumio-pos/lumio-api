@@ -8,7 +8,7 @@ PostgreSQL 18. Two roles: `lumio_owner` owns the schema and runs the migrations,
 the role the API connects as. Every tenant table has forced row-level security, so `lumio_app`
 sees only the rows of the tenant its transaction is set to.
 
-Once per PostgreSQL cluster, as a superuser:
+Once per database, as a superuser:
 
 ```
 createdb lumio
@@ -26,6 +26,11 @@ LUMIO_OWNER_DATABASE_URL=postgres://lumio_owner:<password>@127.0.0.1:5432/lumio 
 ```
 
 The API never runs migrations itself and never sees the owner's credentials.
+
+`lumio_owner` is NOBYPASSRLS and row-level security is forced, so a migration sees no tenant rows.
+A data migration lifts FORCE on the tables it touches and restores it in the same migration, or
+sets `app.tenant_id` for each tenant. Otherwise its statements change nothing and it still counts
+as applied.
 
 ## Run
 
