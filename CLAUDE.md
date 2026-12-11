@@ -63,6 +63,7 @@ cargo test --locked
 ## Claude Code
 
 - Always loaded: `.claude/rules/git-workflow.md`, `code-quality.md`, `subagents.md`.
+- Agents: researcher, research-lead, implementer, reviewer. When to use each is in `.claude/rules/subagents.md`.
 - Path rules:
 
 | Rule | Loads for |
