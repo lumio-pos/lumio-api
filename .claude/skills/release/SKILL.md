@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Release
 
-The process, version rule, tag and release name are in `CONTRIBUTING.md`, "Releases". Where the version is set and which files to attach are in `CLAUDE.md`, "Releases". If `CLAUDE.md` says either is not set up yet, stop and say so.
+The process, version rule, tag and release name are in `CONTRIBUTING.md`, "Releases". Where the version is set and which files to attach are in `CLAUDE.md`, "Releases". If `CLAUDE.md` says either is not set up yet, stop and say so. Release and back-merge commits and pull request titles carry no issue id.
 
 0. **Find where the release stands.** `git fetch origin --tags`, then `gh pr list --head release/X.Y.Z --base main --state all --json number,state,mergeCommit`. No pull request: step 1. Open: stop, it waits for the owner. Merged and `git tag -l <tag>` empty: step 5. Tag present and `gh release view <tag>` fails: step 6. Release published: step 7.
 1. **Agree the version.** Find the last tag with `git describe --tags --abbrev=0 origin/main`. List what is new with `git log --first-parent --format=%s <last-tag>..origin/develop`, or `git log --first-parent --format=%s origin/develop` when there is no tag yet. Leave out the `chore: merge ... back into develop` subjects. Propose the version by the SemVer rule and wait for the owner to confirm it. In the Android repository also confirm the version code `N`.

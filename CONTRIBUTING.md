@@ -8,16 +8,22 @@ This file is identical in every Lumio repository. What only one repository has (
 - **Developer**: the person or Claude Code session that makes a change. The Android developer works in the Android repository and the web developer in the web repository. Claude Code sessions build the API and desktop repositories.
 - **Reviewer**: whoever reviews a pull request before the owner merges it, the owner included.
 
+## Issues
+
+- Issues live in YouTrack at https://kerkom.youtrack.cloud, project Lumio. An issue id has the form `LUM-n`.
+- Every change has an issue before its work branch is cut.
+- The issue field Platform names the repository the work is in: API, Android, Web or Desktop. It stays empty when the work is the same in every repository, such as a change to this file.
+
 ## Branches
 
 | Branch | Role | Takes |
 |---|---|---|
 | `develop` | default branch, integration | pull requests only |
 | `main` | released code | release pull requests from `release/X.Y.Z` only |
-| `type/short-description` | one change | the developer's commits |
+| `type/LUM-n-short-description` | one change | the developer's commits |
 | `release/X.Y.Z` | one release | the version commit only |
 
-- Cut a work branch from `develop`. `type` is a commit type from the table below. The rest is lowercase kebab-case English, for example `feat/product-photo-grid` or `fix/cart-lost-on-sync-timeout`.
+- Cut a work branch from `develop`. `type` is a commit type from the table below. `LUM-n` is the issue id. The rest is lowercase kebab-case English, for example `feat/LUM-12-product-photo-grid` or `fix/LUM-31-cart-lost-on-sync-timeout`.
 - Never push or force push to `develop` or `main`. GitHub rulesets refuse it.
 - Rewrite only your own work branch, and push a rewrite with `--force-with-lease`.
 - GitHub deletes the head branch when its pull request is merged.
@@ -26,7 +32,7 @@ This file is identical in every Lumio repository. What only one repository has (
 ## Commits
 
 ```
-type: description
+type: description LUM-n
 ```
 
 | Type | Use for |
@@ -41,18 +47,21 @@ type: description
 | `ci` | CI configuration |
 | `chore` | anything else, releases included |
 
-- No scope in parentheses and no issue id.
-- The description is English, imperative, starts lowercase and has no final period. The whole subject fits in 72 characters.
+- No scope in parentheses.
+- The issue id is the last thing on the subject line, written without `#`. YouTrack links a commit to the issue its message names. With `#` in front of the id, it reads the rest of the line as a command for that issue.
+- Release and back-merge commits carry no issue id: `chore: release vX.Y.Z`, `chore: merge vX.Y.Z back into develop`.
+- The description is English, imperative, starts lowercase and has no final period. The whole subject, the id included, fits in 72 characters.
 - A body is optional. After a blank line it says why, wrapped at 72 characters.
 - One concern per commit, and each commit builds. No `wip`, `fixup!` or `squash!` commit in a pushed branch.
 
-Right: `fix: keep the cart when the sync request times out`, `feat: show product photos in the catalogue grid`.
-Wrong: `fix(sync): retry on timeout` (scope), `Fix: Retry on timeout.` (capital, period), `update stuff` (no type).
+Right: `fix: keep the cart when the sync request times out LUM-31`, `feat: show product photos in the catalogue grid LUM-12`.
+Wrong: `fix(sync): retry on timeout` (scope), `Fix: Retry on timeout.` (capital, period), `update stuff` (no type), `fix: keep the cart when the sync request times out` (no issue id).
 
 ## Pull requests
 
 - One change per pull request, from a work branch into `develop`.
-- The title uses the commit format. With one commit the title is its subject. The squash commit on `develop` takes the title.
+- The title uses the commit format, issue id included. With one commit the title is its subject. The squash commit on `develop` takes the title, so it carries the id. YouTrack links a pull request through the id in its title or description.
+- Release and back-merge pull request titles carry no issue id.
 - The body is `.github/pull_request_template.md`. Fill every section and delete Notes when it is empty.
 - Plain, short English. Say what changed and why.
 - Open it with the `/open-pr` skill, or by hand in the same format.
