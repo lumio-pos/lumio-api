@@ -2,7 +2,7 @@
 name = "lumio-api"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100"
 publish = false
 # Two binaries: `cargo run` keeps starting the API.
 default-run = "lumio-api"

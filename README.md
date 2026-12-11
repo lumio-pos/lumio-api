@@ -13,6 +13,12 @@ Once per database, as a superuser:
 ```
 createdb lumio
 psql -v ON_ERROR_STOP=1 --dbname=lumio --file=db/bootstrap.sql
+```
+
+The roles belong to the cluster, so set their passwords once, after the first bootstrap creates
+them:
+
+```
 psql --dbname=lumio
 \password lumio_owner
 \password lumio_app

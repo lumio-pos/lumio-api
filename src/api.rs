@@ -271,6 +271,11 @@ fn request_span(request: &Request) -> Span {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
     use axum::{
         body::{Body, to_bytes},
         http::StatusCode,
@@ -280,25 +285,68 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     async fn panics() -> StatusCode {
         panic!("handler bug")
     }
 
+    // The only test in this binary, so no other thread caches the log callsites as disabled.
     #[tokio::test]
     #[expect(
         clippy::disallowed_methods,
         reason = "a route only this test needs, kept out of the documented API"
     )]
-    async fn a_panicking_handler_gets_the_internal_response() {
+    async fn a_panicking_handler_gets_the_internal_response_and_a_log_with_the_request_id() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
         let router = with_middleware(Router::new().route("/panic", get(panics)));
         let response = router
-            .oneshot(Request::get("/panic").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/panic")
+                    .header(&X_REQUEST_ID, "till-7-0042")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(response.headers().contains_key(&X_REQUEST_ID));
+        assert_eq!(response.headers()[&X_REQUEST_ID], "till-7-0042");
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], "internal");
+        let document: serde_json::Value = serde_json::from_str(&openapi_json()).unwrap();
+        assert_eq!(
+            body,
+            document["components"]["responses"]["Internal"]["content"]["application/json"]["example"]
+        );
+
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let panic_event = logs
+            .lines()
+            .find(|line| line.contains("request handler panicked"))
+            .unwrap_or_else(|| panic!("no panic event in {logs}"));
+        assert!(
+            panic_event.contains(r#""request_id":"till-7-0042""#),
+            "{panic_event}"
+        );
+        assert!(panic_event.contains("handler bug"), "{panic_event}");
     }
 }

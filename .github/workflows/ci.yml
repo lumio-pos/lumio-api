@@ -6,9 +6,14 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  # Weekly on the default branch, so a new RustSec advisory against a locked crate fails a run
+  # without waiting for a pull request.
+  schedule:
+    - cron: "0 2 * * 1"
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event name keeps a scheduled run from replacing a pending develop push run.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   # A cancelled develop or main run would not save the cache that pull requests restore.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

@@ -3,8 +3,10 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 use axum::Router;
 use tokio::{net::TcpListener, sync::Notify};
 
-// Stops accepting once `shutdown` resolves, then gives open requests `drain` to finish. A stalled
-// client must not hold a restart until the service manager kills the process.
+// Stops accepting once `shutdown` resolves, then gives open requests `drain` to finish. After that
+// it returns even if requests are still open: their connections run on spawned tasks and end when
+// the caller drops the runtime, as `main` does. So a stalled client cannot hold a restart until
+// the service manager kills the process.
 pub async fn serve(
     listener: TcpListener,
     app: Router,
@@ -27,7 +29,7 @@ pub async fn serve(
         () = stopping.notified() => match tokio::time::timeout(drain, server).await {
             Ok(result) => result,
             Err(_) => {
-                tracing::warn!("open requests did not finish in time, closing them");
+                tracing::warn!("open requests did not finish in time, they end when the runtime stops");
                 Ok(())
             }
         },

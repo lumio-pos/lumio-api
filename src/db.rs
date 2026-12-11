@@ -165,10 +165,10 @@ impl ConnectionTrait for TenantTx {
     }
 }
 
-// A superuser, a BYPASSRLS role or a member of the owner role would skip row-level security
-// without any error, so a URL for such a role fails every connection instead. The pool retries a
-// failed connection until its acquire timeout, so only the cause check reports this error.
-// A simple query, so no prepared statement stays cached on every backend.
+// A superuser or a BYPASSRLS role skips row-level security without any error, and a member of
+// lumio_owner can lift FORCE or drop the policies, so a URL for such a role fails every connection.
+// sqlx logs each refused connection, and the readiness cause check logs the reason next to the
+// failed check. A simple query, so no prepared statement stays cached on every backend.
 async fn refuse_rls_bypass(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     let bypasses_rls: bool = sqlx::raw_sql(
         "select rolsuper or rolbypassrls or exists (

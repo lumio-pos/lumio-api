@@ -44,6 +44,7 @@ async fn request_logs_name_the_route_not_the_path() {
     let response = app
         .oneshot(
             Request::get("/no/such/route?token=secret")
+                .header("x-request-id", "till-7-0042")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -53,7 +54,7 @@ async fn request_logs_name_the_route_not_the_path() {
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains(r#""route":"<unmatched>""#), "{logs}");
-    assert!(logs.contains(r#""request_id":""#), "{logs}");
+    assert!(logs.contains(r#""request_id":"till-7-0042""#), "{logs}");
     assert!(!logs.contains("secret"), "{logs}");
     assert!(!logs.contains("/no/such"), "{logs}");
 }

@@ -21,7 +21,7 @@ const INTERNAL_COMPONENT: &str = "Internal";
 ///
 /// - `not_found`: status 404. No route matches the path.
 /// - `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
-/// - `database_unavailable`: status 503. The database cannot serve the request now, because it is unreachable or busy. Retry later.
+/// - `database_unavailable`: status 503. The database cannot serve the request now. Retry later.
 /// - `internal`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +53,7 @@ impl ApiError {
             ),
             Self::DatabaseUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "The database cannot serve the request now, because it is unreachable or busy. Retry later.",
+                "The database cannot serve the request now. Retry later.",
             ),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
