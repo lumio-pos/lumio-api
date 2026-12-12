@@ -1,3 +1,4 @@
+mod envelope;
 mod error;
 mod health;
 
@@ -118,7 +119,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -337,6 +338,7 @@ mod tests {
             body,
             document["components"]["responses"]["Internal"]["content"]["application/json"]["example"]
         );
+        assert_eq!(body["errors"][0]["code"], "E-100001");
 
         let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         let panic_event = logs

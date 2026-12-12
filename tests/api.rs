@@ -4,11 +4,14 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 mod common;
 use common::unreachable_database;
+
+// The one operation whose body is the OpenAPI document itself, not an envelope.
+const RAW_BODY_OPERATION: &str = "getOpenApiDocument";
 
 struct Reply {
     status: StatusCode,
@@ -48,29 +51,41 @@ fn assert_json_error(reply: &Reply, status: StatusCode, code: &str) {
     assert_eq!(reply.status, status);
     assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
     let body = reply.json();
-    assert_eq!(body["code"], code);
-    assert!(
-        body["message"]
-            .as_str()
-            .is_some_and(|message| !message.is_empty())
+    let message = &body["message"];
+    assert!(non_empty_str(message), "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "success": false,
+            "message": message,
+            "meta": {},
+            "errors": [{"code": code, "field": "_root", "message": message}],
+            "result": null,
+        })
     );
 }
 
 #[tokio::test]
-async fn liveness_answers_204_without_body() {
+async fn liveness_answers_the_documented_200() {
     let reply = get("/health/live").await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
-    assert!(reply.body.is_empty());
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(
+        reply.body,
+        br#"{"success":true,"message":"OK.","meta":{},"errors":[],"result":null}"#
+    );
+    let document = get("/openapi.json").await.json();
+    assert_eq!(
+        document["paths"]["/health/live"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["example"],
+        reply.json()
+    );
 }
 
 #[tokio::test]
 async fn readiness_answers_the_documented_503_without_detail_when_the_database_is_down() {
     let reply = get("/health/ready").await;
-    assert_json_error(
-        &reply,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "database_unavailable",
-    );
+    assert_json_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004");
     let body = String::from_utf8(reply.body.clone()).unwrap();
     for detail in ["127.0.0.1", "refused", "lumio_app"] {
         assert!(!body.contains(detail), "{body}");
@@ -150,7 +165,11 @@ async fn only_the_first_request_id_header_is_checked() {
 #[tokio::test]
 async fn unknown_path_gets_json_404_with_request_id() {
     let reply = get("/no/such/route").await;
-    assert_json_error(&reply, StatusCode::NOT_FOUND, "not_found");
+    assert_json_error(&reply, StatusCode::NOT_FOUND, "E-100002");
+    assert_eq!(
+        reply.body,
+        br#"{"success":false,"message":"No route matches this path.","meta":{},"errors":[{"code":"E-100002","field":"_root","message":"No route matches this path."}],"result":null}"#
+    );
     assert!(reply.headers.contains_key("x-request-id"));
 }
 
@@ -162,7 +181,7 @@ async fn wrong_method_gets_json_405_with_allow_header() {
         .body(Body::empty())
         .unwrap();
     let reply = send(request).await;
-    assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
     assert!(
         reply.headers[header::ALLOW]
             .to_str()
@@ -295,7 +314,7 @@ async fn every_operation_is_fully_documented() {
                 "{at} {status}: no x-request-id header"
             );
             // The OpenAPI document is the one body that cannot have a named schema.
-            if operation["operationId"] != "getOpenApiDocument" {
+            if operation["operationId"] != RAW_BODY_OPERATION {
                 assert_named_bodies(&format!("{at} {status}"), response);
             }
         }
@@ -440,7 +459,11 @@ fn assert_property_documented(at: &str, definition: &Value) {
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);
     }
-    if let Some(items) = definition.get("items") {
+    // A referenced schema is checked on its own in the components loop.
+    if let Some(items) = definition
+        .get("items")
+        .filter(|items| items.get("$ref").is_none())
+    {
         assert_property_documented(&format!("{at}[]"), items);
     }
 }
@@ -461,5 +484,83 @@ async fn every_schema_property_has_description_and_example() {
         for (property, definition) in properties.unwrap() {
             assert_property_documented(&format!("{name}.{property}"), definition);
         }
+    }
+}
+
+#[tokio::test]
+async fn every_reference_resolves() {
+    fn check(document: &Value, node: &Value) {
+        match node {
+            Value::Object(object) => {
+                if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+                    assert!(
+                        reference.starts_with("#/"),
+                        "external reference {reference}"
+                    );
+                    resolve(document, node);
+                }
+                object.values().for_each(|value| check(document, value));
+            }
+            Value::Array(items) => items.iter().for_each(|value| check(document, value)),
+            _ => {}
+        }
+    }
+    let document = get("/openapi.json").await.json();
+    check(&document, &document);
+}
+
+#[tokio::test]
+async fn every_success_response_is_an_envelope() {
+    let document = get("/openapi.json").await.json();
+    for (path, method, operation) in operations(&document) {
+        // The OpenAPI document is the one body that is not an envelope.
+        if operation["operationId"] == RAW_BODY_OPERATION {
+            continue;
+        }
+        let responses = operation["responses"].as_object().unwrap();
+        for (status, response) in responses
+            .iter()
+            .filter(|(status, _)| status.starts_with('2'))
+        {
+            let at = format!("{method} {path} {status}");
+            let content = resolve(&document, response)["content"].as_object();
+            let content = content.filter(|content| !content.is_empty());
+            for media in content.unwrap_or_else(|| panic!("{at}: no body")).values() {
+                let schema = resolve(&document, &media["schema"]);
+                assert_eq!(
+                    schema["required"],
+                    json!(["success", "message", "meta", "errors", "result"]),
+                    "{at}"
+                );
+                assert_eq!(
+                    schema["properties"]["success"]["enum"],
+                    json!([true]),
+                    "{at}"
+                );
+                assert_eq!(schema["properties"]["errors"]["maxItems"], 0, "{at}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_codes_follow_the_registry_format() {
+    let document = get("/openapi.json").await.json();
+    let code = &document["components"]["schemas"]["ErrorDetail"]["properties"]["code"];
+    let description = code["description"].as_str().unwrap();
+    let codes = code["enum"].as_array().unwrap();
+    let mut seen = HashSet::new();
+    for code in codes {
+        let code = code.as_str().unwrap();
+        let digits = code.strip_prefix("E-").unwrap_or_default();
+        assert!(
+            digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_digit()),
+            "{code} is not E-<dd><nnnn>"
+        );
+        assert!(seen.insert(code), "{code} is listed twice");
+        assert!(
+            description.contains(&format!("- `{code}`: status ")),
+            "{code} has no line in the code description"
+        );
     }
 }

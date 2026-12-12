@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
@@ -20,11 +20,25 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
             "description": "The process is up.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
               }
             }
           }
@@ -37,7 +51,7 @@
           "health"
         ],
         "summary": "Check that the service can reach its database",
-        "description": "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 204 with no body when PostgreSQL answered in time. Otherwise it answers 503 with an `ErrorBody` whose code is `database_unavailable`, within 2 seconds, for one of four causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, PostgreSQL did not answer in time, or the configured database role can bypass row-level security. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
+        "description": "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 200 when PostgreSQL answered in time. Otherwise it answers 503 with the code `E-100004`, within 2 seconds, for one of four causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, PostgreSQL did not answer in time, or the configured database role can bypass row-level security. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
         "operationId": "getReadiness",
         "parameters": [
           {
@@ -45,11 +59,25 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
             "description": "PostgreSQL answered within 1 second.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
               }
             }
           },
@@ -66,8 +94,17 @@
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
-                  "code": "database_unavailable",
-                  "message": "The database cannot serve the request now. Retry later."
+                  "success": false,
+                  "message": "The database cannot serve the request now. Retry later.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100004",
+                      "field": "_root",
+                      "message": "The database cannot serve the request now. Retry later."
+                    }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -110,29 +147,153 @@
   },
   "components": {
     "schemas": {
+      "EmptySuccessBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns no data.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. No route sends any yet, so it is always an empty object.",
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "null",
+            "description": "Always `null`: this response returns no data.",
+            "examples": [
+              null
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Body of every error response.",
         "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Why the request failed, never empty. A reason that is not about one request field has the field `_root`.",
+            "examples": [
+              [
+                {
+                  "code": "E-100002",
+                  "field": "_root",
+                  "message": "No route matches this path."
+                }
+              ]
+            ],
+            "minItems": 1
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "No route matches this path."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. No route sends any yet, so it is always an empty object.",
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "null",
+            "description": "Always `null`: this response returns no data.",
+            "examples": [
+              null
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `false` on an error response.",
+            "enum": [
+              false
+            ],
+            "examples": [
+              false
+            ]
+          }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "description": "One reason the request failed.",
+        "required": [
           "code",
+          "field",
           "message"
         ],
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code. Clients branch on this value, never on `message`.\n\n- `not_found`: status 404. No route matches the path.\n- `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `database_unavailable`: status 503. The database cannot serve the request now. Retry later.\n- `internal`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.",
             "enum": [
-              "not_found",
-              "method_not_allowed",
-              "database_unavailable",
-              "internal"
+              "E-100001",
+              "E-100002",
+              "E-100003",
+              "E-100004"
             ],
             "examples": [
-              "not_found",
-              "method_not_allowed",
-              "database_unavailable",
-              "internal"
+              "E-100002"
             ]
+          },
+          "field": {
+            "type": "string",
+            "description": "Name of the request field this reason is about, or `_root` when it is not about one field.",
+            "examples": [
+              "_root"
+            ],
+            "minLength": 1
           },
           "message": {
             "type": "string",
@@ -159,8 +320,17 @@
               "$ref": "#/components/schemas/ErrorBody"
             },
             "example": {
-              "code": "internal",
-              "message": "An unexpected error stopped this request. Quote the x-request-id when reporting it."
+              "success": false,
+              "message": "An unexpected error stopped this request. Quote the x-request-id when reporting it.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-100001",
+                  "field": "_root",
+                  "message": "An unexpected error stopped this request. Quote the x-request-id when reporting it."
+                }
+              ],
+              "result": null
             }
           }
         }
@@ -181,8 +351,17 @@
               "$ref": "#/components/schemas/ErrorBody"
             },
             "example": {
-              "code": "method_not_allowed",
-              "message": "This path does not accept this method. The Allow header lists the methods it does accept."
+              "success": false,
+              "message": "This path does not accept this method. The Allow header lists the methods it does accept.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-100003",
+                  "field": "_root",
+                  "message": "This path does not accept this method. The Allow header lists the methods it does accept."
+                }
+              ],
+              "result": null
             }
           }
         }
@@ -200,8 +379,17 @@
               "$ref": "#/components/schemas/ErrorBody"
             },
             "example": {
-              "code": "not_found",
-              "message": "No route matches this path."
+              "success": false,
+              "message": "No route matches this path.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-100002",
+                  "field": "_root",
+                  "message": "No route matches this path."
+                }
+              ],
+              "result": null
             }
           }
         }
