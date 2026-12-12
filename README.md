@@ -53,7 +53,7 @@ curl -i http://127.0.0.1:8080/health/live
 curl -i http://127.0.0.1:8080/health/ready
 ```
 
-Both answer `204 No Content`. The second one answers `503` while the database cannot be reached.
+Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"result":null}`. The second one answers `503` with the error code `E-100004` while the database cannot be reached.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -77,7 +77,8 @@ CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml`
 ## OpenAPI
 
 `openapi.json` is the route reference. The service also serves it at `GET /openapi.json`.
-It is generated. After changing a route or a schema, regenerate and commit it:
+Every body except `GET /openapi.json` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
+`openapi.json` is generated. After changing a route or a schema, regenerate and commit it:
 
 ```
 cargo run --example openapi > openapi.json

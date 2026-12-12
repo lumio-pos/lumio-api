@@ -1,12 +1,15 @@
 use std::time::Duration;
 
-use axum::{extract::State, http::StatusCode};
+use axum::{Json, extract::State};
 use utoipa::{
     ToResponse,
     openapi::{RefOr, Response},
 };
 
-use super::error::{ApiError, error_response};
+use super::{
+    envelope::EmptySuccessBody,
+    error::{ApiError, error_response},
+};
 use crate::db::Database;
 
 // A pooled ping that times out cannot say why, so it gets 1 s and one direct connection gets the
@@ -22,11 +25,11 @@ const CAUSE_TIMEOUT: Duration = Duration::from_secs(1);
     summary = "Check that the process is up",
     description = "Succeeds while the process accepts HTTP requests. It checks no dependency, so a failure means the process itself is down or stuck.",
     responses(
-        (status = NO_CONTENT, description = "The process is up."),
+        (status = OK, description = "The process is up.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
     ),
 )]
-pub(super) async fn liveness() -> StatusCode {
-    StatusCode::NO_CONTENT
+pub(super) async fn liveness() -> Json<EmptySuccessBody> {
+    Json(EmptySuccessBody::ok())
 }
 
 #[utoipa::path(
@@ -35,15 +38,17 @@ pub(super) async fn liveness() -> StatusCode {
     operation_id = "getReadiness",
     tag = super::HEALTH_TAG,
     summary = "Check that the service can reach its database",
-    description = "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 204 with no body when PostgreSQL answered in time. Otherwise it answers 503 with an `ErrorBody` whose code is `database_unavailable`, within 2 seconds, for one of four causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, PostgreSQL did not answer in time, or the configured database role can bypass row-level security. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
+    description = "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 200 when PostgreSQL answered in time. Otherwise it answers 503 with the code `E-100004`, within 2 seconds, for one of four causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, PostgreSQL did not answer in time, or the configured database role can bypass row-level security. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
     responses(
-        (status = NO_CONTENT, description = "PostgreSQL answered within 1 second."),
+        (status = OK, description = "PostgreSQL answered within 1 second.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
         (status = SERVICE_UNAVAILABLE, response = inline(DatabaseUnavailable)),
     ),
 )]
-pub(super) async fn readiness(State(database): State<Database>) -> Result<StatusCode, ApiError> {
+pub(super) async fn readiness(
+    State(database): State<Database>,
+) -> Result<Json<EmptySuccessBody>, ApiError> {
     match tokio::time::timeout(PING_TIMEOUT, database.ping()).await {
-        Ok(Ok(())) => return Ok(StatusCode::NO_CONTENT),
+        Ok(Ok(())) => return Ok(Json(EmptySuccessBody::ok())),
         Ok(Err(error)) => tracing::warn!(%error, "database readiness check failed"),
         Err(_) => match tokio::time::timeout(CAUSE_TIMEOUT, database.connect_once()).await {
             Ok(None) => tracing::warn!(

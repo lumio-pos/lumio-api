@@ -7,40 +7,68 @@ use serde::Serialize;
 use utoipa::{
     ToSchema,
     openapi::{
-        ComponentsBuilder, ContentBuilder, ObjectBuilder, Ref, Type, header::HeaderBuilder,
-        response::ResponseBuilder,
+        ComponentsBuilder, ContentBuilder, ObjectBuilder, Ref, Schema, Type, header::HeaderBuilder,
+        response::ResponseBuilder, schema::ArrayBuilder,
     },
 };
+
+use super::envelope::{Meta, meta, no_result, success_false};
 
 const ALLOW: &str = "Allow";
 const NOT_FOUND_COMPONENT: &str = "NotFound";
 const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
 const INTERNAL_COMPONENT: &str = "Internal";
+// core's ROOT_FIELD: the reason is not about one request field.
+const ROOT_FIELD: &str = "_root";
 
-/// Machine-readable error code. Clients branch on this value, never on `message`.
+// The format follows the core API. The numbers are Lumio's own and are not shared with core. A code
+// is never renumbered or reused.
+/// Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.
 ///
-/// - `not_found`: status 404. No route matches the path.
-/// - `method_not_allowed`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
-/// - `database_unavailable`: status 503. The database cannot serve the request now. Retry later.
-/// - `internal`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
+/// - `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
+/// - `E-100002`: status 404. No route matches the path.
+/// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
+/// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
 #[derive(Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-#[schema(examples("not_found", "method_not_allowed", "database_unavailable", "internal"))]
+#[schema(examples("E-100002"))]
 pub enum ApiError {
-    NotFound,
-    MethodNotAllowed,
-    DatabaseUnavailable,
+    #[serde(rename = "E-100001")]
     Internal,
+    #[serde(rename = "E-100002")]
+    NotFound,
+    #[serde(rename = "E-100003")]
+    MethodNotAllowed,
+    #[serde(rename = "E-100004")]
+    DatabaseUnavailable,
+}
+
+/// One reason the request failed.
+#[derive(Serialize, ToSchema)]
+pub(super) struct ErrorDetail {
+    #[schema(inline)]
+    code: ApiError,
+    /// Name of the request field this reason is about, or `_root` when it is not about one field.
+    #[schema(min_length = 1, examples("_root"))]
+    field: &'static str,
+    /// Explanation in English for developers. Not meant to be shown to end users.
+    #[schema(min_length = 1, examples("No route matches this path."))]
+    message: &'static str,
 }
 
 /// Body of every error response.
 #[derive(Serialize, ToSchema)]
-pub struct ErrorBody {
-    #[schema(inline)]
-    code: ApiError,
+pub(super) struct ErrorBody {
+    #[schema(schema_with = success_false)]
+    success: bool,
     /// Explanation in English for developers. Not meant to be shown to end users.
     #[schema(min_length = 1, examples("No route matches this path."))]
     message: &'static str,
+    #[schema(schema_with = meta)]
+    meta: Meta,
+    #[schema(schema_with = error_details)]
+    errors: [ErrorDetail; 1],
+    #[schema(schema_with = no_result)]
+    result: (),
 }
 
 impl ApiError {
@@ -63,8 +91,15 @@ impl ApiError {
         (
             status,
             ErrorBody {
-                code: self,
+                success: false,
                 message,
+                meta: Meta {},
+                errors: [ErrorDetail {
+                    code: self,
+                    field: ROOT_FIELD,
+                    message,
+                }],
+                result: (),
             },
         )
     }
@@ -75,6 +110,18 @@ impl IntoResponse for ApiError {
         let (status, body) = self.parts();
         (status, Json(body)).into_response()
     }
+}
+
+fn error_details() -> Schema {
+    let (_, body) = ApiError::NotFound.parts();
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name(ErrorDetail::name()))
+        .min_items(Some(1))
+        .description(Some(
+            "Why the request failed, never empty. A reason that is not about one request field has the field `_root`.",
+        ))
+        .examples([serde_json::to_value(body.errors).expect("error details serialise to JSON")])
+        .into()
 }
 
 // The examples are serialised from the bodies the service really sends, so they cannot drift.
@@ -99,6 +146,7 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
         .examples(["GET,HEAD"]);
     components
         .schema_from::<ErrorBody>()
+        .schema_from::<ErrorDetail>()
         .response(
             NOT_FOUND_COMPONENT,
             error_response(ApiError::NotFound, "No route matches the request path."),

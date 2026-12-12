@@ -1073,16 +1073,22 @@ async fn tenant_tx_holds_one_connection_for_its_whole_life() {
 }
 
 #[tokio::test]
-async fn readiness_answers_204_when_the_database_answers() {
+async fn readiness_answers_the_documented_200_when_the_database_answers() {
     let test_db = TestDb::start().await;
     let app = lumio_api::app(test_db.database());
     let response = app
         .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(body.is_empty());
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let document: serde_json::Value = serde_json::from_str(&lumio_api::openapi_json()).unwrap();
+    assert_eq!(
+        body,
+        document["paths"]["/health/ready"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["example"]
+    );
 }
 
 // Readiness probes that all time out at once open one direct connection between them.
