@@ -96,7 +96,7 @@ Each of these has no recorded answer. The recommendations are the proposal's own
 These are the choices inside the fixed stack, plus one detail of the staff PIN decision that the
 owner left to the team (16), and the contract and delivery points that the clients raised (17 to
 28). The owner has not confirmed them one by one. Until that happens, each recommendation is the
-working default for the build. Items 18 and 19 have a working default. Items 17 and 20 to 28 have a recommendation and no working default yet. Nobody builds on them until the team, with the client repositories, agrees one. The first two milestones (service skeleton and
+working default for the build. Items 17 to 28 took their working default on 12 and 13 December 2026. Each one names what is still open inside it, and nobody builds on an open part until it is settled. The first two milestones (service skeleton and
 tenant isolation) already build on four of them: the PostgreSQL version, the tokio line, where
 migrations run, and no pooler. The others are not built yet. Reasons marked "assessment" are
 judgements. The sources are in `stack.md`.
@@ -233,7 +233,9 @@ judgements. The sources are in `stack.md`.
 
 - **Question.** Which algorithm turns a staff PIN into the verifier that the server stores and syncs to the outlet's devices, with which parameters, and how is the salt encoded? The devices check PINs offline, so each cashier must check exactly what the server creates. The Android and desktop cashier repositories both say their PIN check waits until the API states it.
 - **Options.** A) PBKDF2-HMAC-SHA256 over a random salt, with the iteration count and the salt length stated in the contract. B) Argon2id over a random salt, with the parameter row of team choice 9.
-- **Recommendation.** Assessment: A. `research/staff-pin-and-device-auth.md` leaves the verifier at "Argon2id or PBKDF2 over a random salt". The Android cashier is in release 1. Its notes say PBKDF2-HMAC-SHA256 is a platform call, while Argon2id needs a native library whose 16 KB page alignment is unverified. A 6-digit PIN has one million values, so a copied till database can be guessed against whichever hash is chosen (see the Linux till note in the research file). The hash only raises the cost of that guessing. The key store of the device and its failure counter carry the defence. The iteration count is set by timing on the weakest supported till, which has not been done. Owner and manager passwords stay on Argon2id (team choice 9).
+- **Working default.** A, adopted on 13 December 2026. The verifier is PBKDF2-HMAC-SHA256 over a random salt. The iteration count, the salt length and the salt encoding are still open. The count is set by timing on the weakest supported till, which has not been done. Owner and manager passwords stay on Argon2id (team choice 9).
+- **Reason.** Assessment. `research/staff-pin-and-device-auth.md` leaves the verifier at "Argon2id or PBKDF2 over a random salt". The Android cashier is in release 1. Its notes say PBKDF2-HMAC-SHA256 is a platform call, while Argon2id needs a native library whose 16 KB page alignment is unverified. A 6-digit PIN has one million values, so a copied till database can be guessed against whichever hash is chosen (see the Linux till note in the research file). The hash only raises the cost of that guessing. The key store of the device and its failure counter carry the defence.
+- **In the code.** Not built yet.
 - **What waits on it.** The offline PIN check of both cashiers, and the staff PIN endpoints that set and reset a PIN. Under B, the Argon2id row of team choice 9 also fixes what a verifier costs on a till.
 
 ### 18. Money on the wire
@@ -258,61 +260,79 @@ judgements. The sources are in `stack.md`.
 
 - **Question.** Which paging style does each list endpoint use, and does it return a total? Raised by `lumio-web` T3.
 - **Options.** A) Offset paging with a total. B) Cursor paging with a `hasMore` flag. C) Offset with a total for bounded lists, and a cursor for long lists that keep growing.
-- **Recommendation.** Assessment: C. Offset with a total suits items, staff and devices. A cursor suits sales and other long lists, and a total on those costs a count query on a 1 vCPU database. Every list also needs server-side sorting. The sync pull cursor is a separate matter (`research/sync.md`).
+- **Working default.** C, adopted on 13 December 2026. Bounded lists such as items, staff and devices use offset paging with a total. Long lists that keep growing, such as sales, use a cursor and return no total. Every list sorts on the server. The paging facts travel in `meta` of the envelope (item 19). Their field names are still open.
+- **Reason.** Assessment. A total on a long list costs a count query on a 1 vCPU database. The sync pull cursor is a separate matter (`research/sync.md`).
+- **In the code.** Not built yet.
 - **What waits on it.** Every list endpoint in `openapi.json` and every list screen of the web back office.
 
 ### 21. Report dates: business dates or instants
 
 - **Question.** Do report endpoints take and return business dates, or instants? Raised by `lumio-web` T4.
 - **Options.** A) They take plain business dates and the outlet, apply the outlet's business day cut-off on the server, and return business dates per row. B) They take and return instants, and the client applies the cut-off.
-- **Recommendation.** Assessment: A. The server holds the cut-off and the outlet's time zone, and an owner may sit in another zone than the outlet. The day-close report per outlet and business date, decided by the owner on 11 December 2026, has this shape. The outlet resource should carry its IANA time zone, so clients can show instants in the outlet's zone.
+- **Working default.** A, adopted on 13 December 2026. Report endpoints take plain business dates and the outlet, apply the outlet's business day cut-off on the server and return a business date per row. The outlet resource carries its IANA time zone, so clients can show instants in the outlet's zone.
+- **Reason.** Assessment. The server holds the cut-off and the outlet's time zone, and an owner may sit in another zone than the outlet. The day-close report per outlet and business date, decided by the owner on 11 December 2026, has this shape.
+- **In the code.** Not built yet.
 - **What waits on it.** The report and day-close endpoints, the keys of the rollup tables, and the report screens of the web back office.
 
 ### 22. API path prefix and origin
 
 - **Question.** Do the web back office and the API share one origin, and how are API paths told apart from app paths? Raised by `lumio-web` O3. The web app's own hosting is still being researched there. `lumio-web` lists this as an owner decision (O3). The team proposes the prefix and the origin, and the owner decides them with O3.
 - **Options.** A) One origin, with API paths under a prefix such as `/api`. B) One origin, with a fixed list of API paths held in the Caddy file. C) Two subdomains, such as `app.` and `api.`, which are cross-origin and need CORS with credentials, one exact allowed origin and care with `Sec-Fetch-Site: same-site`. D) Two registrable domains, where the session cookie becomes a third-party cookie.
-- **Recommendation.** Assessment: A. It removes CORS and preflight requests, allows a `__Host-` cookie and keeps the CSRF checks simple. B must change with every new route. C works but costs more. Avoid D. The prefix changes every path in `openapi.json`, so it is cheapest to settle early.
+- **Working default.** A, adopted on 13 December 2026. The web back office and the API share one origin, and API paths sit under one prefix. The proposed prefix is `/api`. The owner still decides the prefix and the origin with `lumio-web` O3.
+- **Reason.** Assessment. One origin removes CORS and preflight requests, allows a `__Host-` cookie and keeps the CSRF checks simple. B must change with every new route. C works but costs more. D turns the session cookie into a third-party cookie. The prefix changes every path in `openapi.json`, so it is cheapest to settle early.
+- **In the code.** Not built yet. The health routes and `GET /openapi.json` have no prefix today.
 - **What waits on it.** The paths in `openapi.json`, the Caddy file (team choice 13), the cookie name (item 23), a CORS layer if the origins differ, and the base URL of every client.
 
 ### 23. Back-office session timeouts, cookie and CSRF contract
 
 - **Question.** How long does a back-office session last, and what are the cookie and CSRF rules that the web app must follow? Raised by `lumio-web` O4 (timeouts) and T5 (cookie and CSRF). The web repository lists the timeout values as an owner decision. The team's part is to propose them and state the server rule.
 - **Options.** Timeouts: an idle timeout, an absolute timeout, or both, with a value for each. Cookie: `SameSite=Strict` or `SameSite=Lax`, and the `__Host-` prefix only on one origin (item 22). CSRF: a synchroniser token kept in the session row, returned in the sign-in and session responses and sent back in a header, or a double-submit cookie, which OWASP discourages in its naive form.
-- **Recommendation.** Assessment: both timeouts, enforced by the server, with values the owner confirms because the back office holds sales and money data. `SameSite=Strict` after a test of every sign-in path, with `Lax` as the fallback. A synchroniser token in a header, plus Fetch Metadata and an exact `Origin` check on every unsafe method. JSON only, and no state change on GET. Declare the session security scheme, the cookie name, the CSRF header name and the sign-in, sign-out and current-session routes in `openapi.json`.
+- **Working default.** The recommendation, adopted on 13 December 2026. A session has an idle timeout and an absolute timeout, and the server enforces both. The two values are still open, and the owner confirms them (`lumio-web` O4). The cookie is `SameSite=Strict` after a test of every sign-in path, with `Lax` as the fallback, and it takes the `__Host-` prefix on one origin (item 22). CSRF protection is a synchroniser token kept in the session row, returned in the sign-in and session responses and sent back in a header, plus Fetch Metadata and an exact `Origin` check on every unsafe method. Requests are JSON only, and no GET changes state. `openapi.json` declares the session security scheme, the cookie name, the CSRF header name and the sign-in, sign-out and current-session routes.
+- **Reason.** Assessment. The back office holds sales and money data, so the server ends a session and does not leave that to the browser. The double-submit cookie is left out because OWASP discourages its naive form.
+- **In the code.** Not built yet.
 - **What waits on it.** The session code (team choice 3), the security scheme in `openapi.json`, the request layer of the web app, and the sign-in step of its end-to-end tests.
 
 ### 24. Push sender for the owner app
 
 - **Question.** Which component sends push alerts to owner phones (shift closed, low stock, a device silent for too long), and with which credentials? The Android owner app registers a Firebase Cloud Messaging (FCM) token with the API after sign-in and updates it when it changes. `stack.md` has no push layer.
 - **Options.** A) The API sends through FCM from a background job (team choice 6), and the FCM credentials sit with the other secrets (team choice 10). B) No push, and the owner app loads its alerts when it is opened.
-- **Recommendation.** Assessment: A. The Android notes say the owner phone app is opened rarely and can fall into the restricted background bucket, so push is the only way an alert reaches a closed app. A push can carry only the event type, and the app loads the data after a tap, as those notes plan. FCM is an outside service, so the data residency check in `research/data-protection.md` applies.
+- **Working default.** A, adopted on 13 December 2026. The API sends push alerts through FCM from a background job (team choice 6), and the FCM credentials sit with the other secrets (team choice 10). A push carries only the event type, and the app loads the data after a tap.
+- **Reason.** Assessment. The Android notes say the owner phone app is opened rarely and can fall into the restricted background bucket, so push is the only way an alert reaches a closed app. FCM is an outside service, so the data residency check in `research/data-protection.md` applies.
+- **In the code.** Not built yet.
 - **What waits on it.** The token registration endpoint, the shift-closed, low-stock and stale-device alerts of the owner app, and the job that sends them. Live totals do not wait on it (team choice 15).
 
 ### 25. Product photo storage and thumbnails
 
 - **Question.** Where are product photos stored, and who makes the thumbnails that the cashier apps prefetch? The web back office uploads the photos with the catalogue. The Android and desktop cashiers need small thumbnails offline, and a changed photo needs a new URL. The desktop repository asks the thumbnail part as `lumio-desktop` T7.
 - **Options.** Storage: A) files on the VM's disk, or B) an Azure Blob container next to the backups. Thumbnails: C) the API makes a few fixed small sizes at upload, D) each till makes its own from the original, or E) no photos on the desktop product grid.
-- **Recommendation.** Assessment: B and C. The backups already use Azure Blob with managed identity (`stack.md`, layer 17), and the size of the VM's disk is not recorded. Fixed sizes made by the API mean no till downloads or decodes a large photo, and the desktop notes say its image call decodes every image at full size. Resizing costs CPU on 1 vCPU, so it runs as a bounded background job (team choice 6). The upload route needs its own body limit and size cap. The region of the storage follows O10.
+- **Working default.** B and C, adopted on 13 December 2026. Product photos are stored in an Azure Blob container. The API makes a few fixed small sizes at upload, in a bounded background job (team choice 6). The upload route has its own body limit and size cap. The sizes and the limits are still open. The region of the storage follows O10.
+- **Reason.** Assessment. The owner fixed the hosting on Azure on 10 December 2026, and the backups already use Azure Blob with managed identity (`stack.md`, layer 17), so photos need no second cloud account and no new access keys. The size of the VM's disk is not recorded. Fixed sizes made by the API mean no till downloads or decodes a large photo, and the desktop notes say its image call decodes every image at full size. Resizing costs CPU on 1 vCPU, which is why it runs as a bounded job.
+- **In the code.** Not built yet.
 - **What waits on it.** The upload endpoint, the thumbnail list that apps prefetch, and the photo fields of the catalogue. It is a release 1 choice, because the Android cashier shows thumbnails.
 
 ### 26. Recording a tender as matched
 
 - **Question.** At till close the owner matches non-cash tenders by reference number against the bank statement or the EDC slip (decided by the owner on 11 December 2026). Does the back office record that a tender was matched, or only list the tenders for checking?
 - **Options.** A) List only: the day-close report shows each non-cash tender with its reference number, and the owner checks them outside the app. B) Record it: a tender carries a matched flag with who set it and when, written to the audit log.
-- **Recommendation.** Assessment: A for release 1. The decision says matching is manual and automatic matching comes later, and B needs rules for what happens when a matched sale is later changed. Revisit B if owners ask to see which days are fully checked.
+- **Working default.** A for release 1, adopted on 13 December 2026. The day-close report lists each non-cash tender with its reference number, and the owner checks them outside the app. Nothing records a tender as matched.
+- **Reason.** Assessment. The owner's decision says matching is manual and automatic matching comes later, and B needs rules for what happens when a matched sale is later changed. Revisit B if owners ask to see which days are fully checked.
+- **In the code.** Not built yet.
 - **What waits on it.** The day-close report fields, the tender records and the matching screen of the web back office.
 
 ### 27. Does the web back office use the live stream?
 
 - **Question.** The owner app gets live totals from a server-sent events stream (Q12, team choice 15). Does the web back office use the same stream, or only fetch its reports on request? No decision says.
 - **Options.** A) No stream for the web app in release 1. B) The web app uses the same stream, so the stream route accepts the cookie session next to a bearer token.
-- **Recommendation.** Assessment: A. The web back office is a report and settings tool, and no decision asks for live totals there. The web notes say a live dashboard could be added later with server-sent events, which work with cookie sessions.
+- **Working default.** A, adopted on 13 December 2026. The web back office has no live stream in release 1, and the stream route accepts a bearer token only.
+- **Reason.** Assessment. The web back office is a report and settings tool, and no decision asks for live totals there. The web notes say a live dashboard could be added later with server-sent events, which work with cookie sessions.
+- **In the code.** Not built yet.
 - **What waits on it.** The authentication schemes the stream route accepts, and how many open streams the semaphore cap must allow (team choice 15).
 
 ### 28. Google sign-in for the back office
 
 - **Question.** Does back-office sign-in offer Google next to email and password, and by which flow? Raised by `lumio-web` T12. The owner decided on 10 December 2026 that identity is built in-house, and on 11 December 2026 that owners and managers sign in to the back office with an email. Neither decision covers Google.
 - **Options.** A) Email and password only. B) Sign In With Google through Google's script library in the web app, which hands an ID token to the API's ID-token endpoint. C) Sign in with Google through a redirect flow that the API handles on the server: authorization code with PKCE, `state` and `nonce`, and the API sets the session cookie at the end.
-- **Recommendation.** Assessment: email and password always work, whatever is chosen. If Google is offered on the web, C, because it keeps the web app's strict `script-src 'self'` and adds no frame source, while B needs Google's sources in the Content Security Policy and may need a looser Cross-Origin-Opener-Policy (`lumio-web` T12). B would reuse the one ID-token endpoint that the Android owner app needs anyway (`research/identity-and-auth.md`), so C costs the API a second flow. Both flows identify the user by `iss` and `sub` and link a Google identity only from a signed-in session.
+- **Working default.** The recommendation, adopted on 13 December 2026. Email and password always work. Whether the web back office also offers Google is still open. If it does, the flow is C. Both flows identify the user by `iss` and `sub` and link a Google identity only from a signed-in session.
+- **Reason.** Assessment. C keeps the web app's strict `script-src 'self'` and adds no frame source, while B needs Google's sources in the Content Security Policy and may need a looser Cross-Origin-Opener-Policy (`lumio-web` T12). B would reuse the one ID-token endpoint that the Android owner app needs anyway (`research/identity-and-auth.md`), so C costs the API a second flow.
+- **In the code.** Not built yet.
 - **What waits on it.** The sign-in routes and the session code (team choice 3), the Google client IDs and redirect URI, account linking, and the sign-in page and security headers of the web back office.
