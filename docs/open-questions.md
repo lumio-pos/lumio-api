@@ -96,7 +96,7 @@ Each of these has no recorded answer. The recommendations are the proposal's own
 These are the choices inside the fixed stack, plus one detail of the staff PIN decision that the
 owner left to the team (16), and the contract and delivery points that the clients raised (17 to
 28). The owner has not confirmed them one by one. Until that happens, each recommendation is the
-working default for the build. Items 17 to 28 have a recommendation and no working default yet. Nobody builds on them until the team, with the client repositories, agrees one. The first two milestones (service skeleton and
+working default for the build. Item 18 has a working default. Items 17 and 19 to 28 have a recommendation and no working default yet. Nobody builds on them until the team, with the client repositories, agrees one. The first two milestones (service skeleton and
 tenant isolation) already build on four of them: the PostgreSQL version, the tokio line, where
 migrations run, and no pooler. The others are not built yet. Reasons marked "assessment" are
 judgements. The sources are in `stack.md`.
@@ -240,8 +240,10 @@ judgements. The sources are in `stack.md`.
 
 - **Question.** How does an amount of money appear in JSON requests and responses, and which integer format does `openapi.json` declare for it? How money is stored in the database is a separate point (`stack.md`, layer 8). Raised by `lumio-web` T1.
 - **Options.** A) Integer rupiah as a JSON integer, with `int64` declared as its format. B) A decimal string. C) Integer rupiah for amounts, and a decimal string only for fields that need fractions, such as a moving-average unit cost from recipes.
-- **Recommendation.** Assessment: A for sale and payment amounts. The Android cashier holds whole rupiah as a 64-bit integer, and the web back office types the same value as a number. First settle whether stock cost fields need fractions, because the stock ledger keeps a moving-average cost. If they do, C. Agree one answer with the Android, web and desktop repositories, because all three generate types from the same file.
-- **What waits on it.** Every money field in the contract, the generated types of all three clients, the sale line snapshot, the stock cost fields and the reports.
+- **Working default.** C, agreed by the team on 12 December 2026. Prices, totals, payments and discounts are whole rupiah as a JSON integer with `format: int64`. Fields that need fractions, such as moving-average unit cost and quantity by weight, are decimal strings. A percent discount or service charge is rounded to whole rupiah when it is computed. The rounding rule is still open.
+- **Reason.** Midtrans sends `gross_amount` as a Long in IDR with the note "Do not add decimal" ([Midtrans: transaction details](https://docs.midtrans.com/reference/transaction-details-object), checked 2026-12-12). Adyen gives IDR 0 minor units and notes that this differs from ISO 4217, which gives IDR 2 ([Adyen: currency codes](https://docs.adyen.com/development-resources/currency-codes), [ISO 4217](https://en.wikipedia.org/wiki/ISO_4217), both checked 2026-12-12). Square sends money as a 64-bit integer and stock quantity as a decimal string with up to 5 decimal places ([Square: Money](https://developer.squareup.com/reference/square/objects/Money), [Square: InventoryCount](https://developer.squareup.com/reference/square/objects/InventoryCount), both checked 2026-12-12). I-JSON says a receiver cannot be expected to treat an integer beyond 2^53 - 1 as exact ([RFC 7493, 2.2](https://www.rfc-editor.org/rfc/rfc7493), checked 2026-12-12). Assessment: whole rupiah stays far below that limit, so a web client can read it as a number. A JSON number with a fraction is read as a binary float, so a fraction travels as a string.
+- **In the code.** Not built yet.
+- **What waits on it.** Every money field in the contract, the generated types of all three clients, the sale line snapshot, the stock cost fields, the reports, and the rounding rule for percent discounts and service charge.
 
 ### 19. Field-level errors in ErrorBody
 
