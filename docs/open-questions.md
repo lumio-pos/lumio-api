@@ -96,7 +96,7 @@ Each of these has no recorded answer. The recommendations are the proposal's own
 These are the choices inside the fixed stack, plus one detail of the staff PIN decision that the
 owner left to the team (16), and the contract and delivery points that the clients raised (17 to
 28). The owner has not confirmed them one by one. Until that happens, each recommendation is the
-working default for the build. Item 18 has a working default. Items 17 and 19 to 28 have a recommendation and no working default yet. Nobody builds on them until the team, with the client repositories, agrees one. The first two milestones (service skeleton and
+working default for the build. Items 18 and 19 have a working default. Items 17 and 20 to 28 have a recommendation and no working default yet. Nobody builds on them until the team, with the client repositories, agrees one. The first two milestones (service skeleton and
 tenant isolation) already build on four of them: the PostgreSQL version, the tokio line, where
 migrations run, and no pooler. The others are not built yet. Reasons marked "assessment" are
 judgements. The sources are in `stack.md`.
@@ -248,9 +248,11 @@ judgements. The sources are in `stack.md`.
 ### 19. Field-level errors in ErrorBody
 
 - **Question.** How does the API say which field of a request failed? Raised by `lumio-web` T2.
-- **Options.** A) `ErrorBody` gains a list of field errors, each with a field path and a code, next to its code and message. B) `ErrorBody` keeps only its code and message, and forms show one error for the whole form.
-- **Recommendation.** Assessment: A, with a stable list of codes that the clients translate, because `message` is English for developers. The staff PIN rules (6 digits, easily guessed PINs rejected) need a field code, because a generated schema cannot hold a rule that the contract does not state.
-- **What waits on it.** Every form of the web back office, the staff PIN set and reset endpoints, and the error codes in `openapi.json`.
+- **Options.** A) `ErrorBody` gains a list of field errors, each with a field path and a code, next to its code and message. B) `ErrorBody` keeps only its code and message, and forms show one error for the whole form. C) The response envelope of the team's `core` API (SIMSDIG), for errors and for success.
+- **Working default.** C, agreed by the team on 12 December 2026. Every response body is `{success, message, meta, errors, result}`. A success has `success: true`, `errors: []` and its data in `result`. An error has `success: false`, `result: null` and at least one entry in `errors`. Each entry is `{field, code, message}`. `field` is the request field name, or `_root` for an error that is not about one field. `code` is a stable code of the form `E-<dd><nnnn>`, where `dd` names the feature and `nnnn` counts within it. The HTTP status is not part of the code. `meta` carries paging and other response facts, such as `retryAfterSeconds` on a 429.
+- **Reason.** The same team builds `core` and its clients, so the Android and web clients can reuse its envelope readers and its field-error routing to form inputs. A code per entry lets the PIN rules (6 digits, easily guessed PINs rejected) name the field and the rule. `message` stays English for developers, and the clients translate `code`. Against it: `success` repeats what the HTTP status already says. Assessment.
+- **In the code.** Not built yet. Today `ErrorBody` is `{code, message}` with lowercase codes such as `not_found`. The change replaces it, its codes and every success body.
+- **What waits on it.** Every response body in `openapi.json`, the error code registry and its feature blocks, every form of the web back office, the staff PIN set and reset endpoints, and the shape of `meta` for paging (team item 20).
 
 ### 20. Paging and sorting of lists
 
