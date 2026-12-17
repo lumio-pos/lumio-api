@@ -93,8 +93,8 @@ judgement, not a sourced fact.
 
 Decided by the owner on 11 December 2026 (Q19, in part): release 1 ships generic role templates
 (Owner, Manager, Cashier) that a tenant clones and edits, and the defaults for a cafe are tuned
-after the head bar interview. The default list of actions that need a supervisor, and which
-approvals must work offline, wait on that interview (Q19 in `../open-questions.md`).
+after the head bar interview. Decided on 17 December 2026 (Q19): no action needs a supervisor
+approval, and an action the staff member's role lacks is refused.
 
 ### Findings
 

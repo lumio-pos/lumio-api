@@ -29,16 +29,16 @@ file cites that id. Questions of other repositories are named by their own id, f
 `lumio-web` O5.
 
 How to read this file. Each need has a "Why" and a "Basis". A basis is an owner decision (a Q
-number from the owner's list of 24 questions, answered on 10 December 2026, or an answer of 11
-December 2026), a sourced fact with its link and check date, or "assessment" for a judgement.
+number from the owner's list of 24 questions, answered on 10 December 2026, or an answer of 11 or
+17 December 2026), a sourced fact with its link and check date, or "assessment" for a judgement.
 
 ## Tenancy and configuration
 
 ### Tenant, outlet and device hierarchy
 
 - **Need.** `outlet_id` on every outlet-scoped row. Short-lived enrolment codes bound to one outlet. A time zone and business-day cut-off per outlet. Item availability and the tender list per outlet. The outlet time zone and the PBJT setting in each device's configuration.
-- **Why.** Shifts and day totals group by outlet and by a business date computed once at ingest. Business days differ across WIB, WITA and WIT, and the tenant enters its own PBJT rate. Outlets are managed in the web back office.
-- **Basis.** The hierarchy is decided (Q17: tenant, optional legal entity, outlet, device). Multiple outlets per business are in release 1 (decided by the owner on 11 December 2026). The tenant enters the PBJT rate (Q21, not yet confirmed by the owner). Where the PBJT rate lives (tenant or outlet) is open (O3). The rest is assessment.
+- **Why.** Shifts and day totals group by outlet and by a business date computed once at ingest. Business days differ across WIB, WITA and WIT, and the tenant enters its own PBJT rate, which an outlet can override. Outlets are managed in the web back office.
+- **Basis.** The hierarchy is decided (Q17: tenant, optional legal entity, outlet, device). Multiple outlets per business are in release 1 (decided by the owner on 11 December 2026). The PBJT rate is set per tenant and an outlet can override it (decided by the owner on 17 December 2026). The rest is assessment.
 - **First slice is a proposal.** Per-outlet item availability and per-outlet tenders.
 
 ### Subscription state
@@ -97,10 +97,10 @@ such as offline editing of shared open bills.
 
 ### Sale line snapshots
 
-- **Need.** Each sale line stores the name, list price, applied price, modifiers, note text, discount allocation with reason, beneficiary and approver, tax and cost.
+- **Need.** Each sale line stores the name, list price, applied price, modifiers, note text, discount allocation with reason and beneficiary, tax and cost.
 - **Why.** Reports and refunds must not change when the catalogue changes later, and PBJT is computed on the price after discount.
-- **Basis.** Assessment. PBJT's base is the payment received after discounts ([Ortax: PBJT makanan dan minuman](https://ortax.org/pbjt-makanan-minuman), checked 2026-12-09). Modifiers and order notes, promotions and the employee discount are in release 1 (decided by the owner on 11 December 2026).
-- **First slice is a proposal.** Whether promotions include named preset discounts (O5), the employee discount rules (O6), and whether a drink size is a modifier or a separate item (O4).
+- **Basis.** Assessment. PBJT's base is the payment received after discounts ([Ortax: PBJT makanan dan minuman](https://ortax.org/pbjt-makanan-minuman), checked 2026-12-09). Modifiers and order notes, promotions and the employee discount are in release 1 (decided by the owner on 11 December 2026). A manager creates the discounts, a cashier picks from them, and they have no ceiling (decided by the owner on 17 December 2026).
+- **First slice is a proposal.** The employee discount rules (O6), and whether a drink size is a modifier or a separate item (O4).
 
 ### Retail items
 
@@ -117,7 +117,7 @@ such as offline editing of shared open bills.
 
 ### Refunds
 
-- **Need.** Online-only refund records linked to the original sale, with approval, the tender paid back, a cash movement in the open shift, and either a stock reversal or a waste entry.
+- **Need.** Online-only refund records linked to the original sale, the tender paid back, a cash movement in the open shift, and either a stock reversal or a waste entry.
 - **Why.** Refunds are online-only at launch.
 - **Basis.** Q13.
 
@@ -169,14 +169,13 @@ such as offline editing of shared open bills.
 
 ### Roles and approvals
 
-- **Need.** Role templates (Owner, Manager, Cashier) that a tenant clones and edits, roles with fixed permission strings, memberships with an outlet scope, single-use supervisor approval records, audit events written in the same transaction, and a role version stamped on the role snapshot that devices pull.
-- **Why.** Permission checks and approvals must work offline. Roles are edited in the web back office.
-- **Basis.** Decided by the owner on 11 December 2026: release 1 ships generic role templates (Owner, Manager, Cashier) that a tenant clones and edits, and the cafe defaults are tuned after the head bar interview. The default list of actions that need a supervisor, and which approvals must work offline, wait on Q19. The table shapes are assessment.
-- **First slice is a proposal.** A discount ceiling per role with supervisor override above it, and staff assigned to several outlets (O3).
+- **Need.** Role templates (Owner, Manager, Cashier) that a tenant clones and edits, roles with fixed permission strings, memberships with an outlet scope, audit events written in the same transaction, and a role version stamped on the role snapshot that devices pull.
+- **Why.** Permission checks must work offline. Roles are edited in the web back office.
+- **Basis.** Decided by the owner on 11 December 2026: release 1 ships generic role templates (Owner, Manager, Cashier) that a tenant clones and edits, and the cafe defaults are tuned after the head bar interview. The default permissions of each template are part of the roles first slice (O1). No action needs a supervisor approval, a staff member can work in several outlets, and a manual discount is a permission in the role (decided by the owner on 17 December 2026). The table shapes are assessment.
 
 ### Staff profiles and PINs
 
-- **Need.** Staff profiles with a name, an email only for people who sign in to the back office, and a verifier of a 6-digit PIN synced to the outlet's enrolled devices, with the verifier algorithm, its parameters and its salt encoding stated in the contract (team choice 17). A blocklist check that rejects easily guessed PINs such as 123456 and 000000 when a PIN is set. A per-profile lock after repeated wrong PINs, with lock events reported on sync. Invitations with hashed single-use tokens for back-office users, online PIN reset, device revoke, and a bounded pool for Argon2id hashing on the server (owner and manager passwords, and PIN verifiers if team choice 17 picks Argon2id).
+- **Need.** Staff profiles with a name, an email only for people who sign in to the back office, and a verifier of a 6-digit PIN synced to the enrolled devices of every outlet the staff member works in, with the verifier algorithm, its parameters and its salt encoding stated in the contract (team choice 17). A blocklist check that rejects easily guessed PINs such as 123456 and 000000 when a PIN is set. A per-profile lock after repeated wrong PINs, with lock events reported on sync. Invitations with hashed single-use tokens for back-office users, online PIN reset, device revoke, and a bounded pool for Argon2id hashing on the server (owner and manager passwords, and PIN verifiers if team choice 17 picks Argon2id).
 - **Why.** A cashier picks their profile name on a shared till and enters the PIN, with no email. A PIN works only on a device enrolled to the outlet. The till checks the PIN offline, so both cashiers must check exactly what the server creates, and the Android cashier (release 1) waits for the algorithm. The server has 1 vCPU and 1 GB RAM (Q16). Staff are managed in the web back office.
 - **Basis.** Decided by the owner on 11 December 2026 (Q18b): every staff PIN has 6 digits, a cashier picks the profile name and enters the PIN without an email, an email is required only for back-office users, easily guessed PINs are rejected, a PIN works only on an enrolled device of the outlet, and repeated wrong PINs lock the profile. The number of wrong PINs before the lock, and how a locked profile is released, are team choice 16 in `../open-questions.md`. The verifier algorithm is team choice 17, and the 6-digit PIN rule needs a field error code (team choice 19). The rest is assessment, see `staff-pin-and-device-auth.md`. The memory per hash depends on the Argon2id row, which is team choice 9: OWASP lists rows from 46 MiB down to 7 MiB with equal defence ([OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), checked 2026-12-10).
 

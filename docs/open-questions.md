@@ -6,8 +6,8 @@ sourced fact. Nobody builds on an owner question until it is answered. When a qu
 decided, the same pull request removes it here and records the decision where it belongs.
 
 Q numbers refer to the owner's numbered list of 24 product questions, answered on 10 December
-2026, with further answers on 11 December 2026. Most are decided. Still open and relevant to the
-API: Q19, Q23 and Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a
+2026, with further answers on 11 and 17 December 2026. Most are decided. Still open and relevant
+to the API: Q23 and Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a
 Q number came up later, while the release scope was being drafted. Each has a permanent id O1,
 O2 and so on. Team items have a number. Ids are never reused
 or renumbered, and a new item takes the next free one.
@@ -15,23 +15,16 @@ or renumbered, and a new item takes the next free one.
 The owner confirmed the release split on 11 December 2026: which features go into release 1,
 phase 2 and phase 3. `research/client-needs.md` lists them. What each release 1 feature does in
 its first version is decided only where an owner decision covers it. The rest stays a proposal,
-which O1 and the feature details O3 to O6 cover.
+which O1 and the feature details O4 and O6 cover.
 
 ## The owner decides
 
 ### O1. First slice of each release 1 feature
 
-- **Question.** What does each release 1 feature do in its first version? The owner confirmed on 11 December 2026 which features go into release 1. Their first slices are decided only where an owner decision covers them: till close, the queue number and the order ticket, shifts, staff PINs, role templates, the retail scope, sync, and recipes mixed per order. Every other first slice stays as the proposal wrote it until the owner or the team reviews it. The details that touch the API are O3 to O6 below.
+- **Question.** What does each release 1 feature do in its first version? The owner confirmed on 11 December 2026 which features go into release 1. Their first slices are decided only where an owner decision covers them: till close, the queue number and the order ticket, shifts, staff PINs, role templates, the retail scope, sync, recipes mixed per order, approvals, discounts, staff in several outlets, and the PBJT rate. Every other first slice stays as the proposal wrote it until the owner or the team reviews it. The details that touch the API are O4 and O6 below.
 - **Options.** A) Review each first slice before the milestone that builds it. B) Review them all at once now.
 - **Recommendation.** Assessment: A. The API is built one milestone at a time, so each review can come before its milestone and use what the earlier milestones showed.
 - **What waits on it.** The endpoints of each release 1 milestone beyond what the decisions cover, and every need in `research/client-needs.md` marked "First slice is a proposal".
-
-### Q19. Supervisor approvals
-
-- **Question.** Which actions need a supervisor by default, and which approvals must work offline? The role templates are decided (see `research/identity-and-auth.md`). Both points here wait for the owner's interview with the head bar of a cafe, which has 20 prepared questions.
-- **Options.** For the default list: A) set it from the interview, or B) ship a short generic list now (discounts above the role's ceiling, the employee discount, cash pay-outs, and a shift close with a cash difference) and tune it after the interview. For offline approvals: A) every approval the till can ask for works offline with the supervisor's PIN on that till, or B) only approvals on the selling path work offline, and the rest wait for the connection. Refunds are online-only either way (Q13).
-- **Recommendation.** Assessment: run the interview before the roles milestone. If it comes later, B for the list, so release 1 has working defaults. A for offline approvals, because a till sells offline for up to 7 days and an approval that needs the network would block a sale or a shift close.
-- **What waits on it.** The default permissions in each template, which approval types the role snapshot carries to devices, blind close and variance approval, discount limits and refund approval. The template tables, the permission vocabulary and the approval records do not wait on it (assessment).
 
 ### Q23. What to port from the existing app
 
@@ -58,15 +51,13 @@ which O1 and the feature details O3 to O6 cover.
 
 Each of these has no recorded answer. The recommendations are the proposal's own and are assessments.
 
-- **O3. Staff in several outlets, and where the PBJT rate lives.** Options: one outlet per staff member at launch, or several. PBJT rate per tenant or per outlet. Recommendation: staff assigned to outlets through outlet-scoped memberships, and the PBJT rate entered per outlet, because outlets in different regions can have different rates. Waits: membership scope and the tax settings table.
 - **O4. Drink size.** Options: a modifier, or a separate variant item. No recommendation in the proposal. Waits: the catalogue model for F&B and how stock and price snapshots are stored on the sale line.
-- **O5. Promotions at launch.** Options: manual line and cart discounts only, or also named preset discounts. Recommendation: both, with a ceiling per role and supervisor override above it, and the full promotions engine in phase 2. Which promos the first cafes run today is a head bar interview question. Waits: the discount tables and the sale line snapshot.
-- **O6. Employee discount rules.** Options: which staff, how much, how often, who approves. Recommendation: a preset discount applied with the staff member picked from the staff list and the usual permission or supervisor PIN, with free staff meals logged as waste with a staff-meal reason. Waits: discount records that name a beneficiary and an approver.
+- **O6. Employee discount rules.** Options: which staff, how much and how often. Nobody approves it at the till, because no action needs a supervisor approval (decided on 17 December 2026). Recommendation: a discount that a manager creates, applied with the staff member picked from the staff list by someone whose role has the permission, with free staff meals logged as waste with a staff-meal reason. Waits: discount records that name a beneficiary.
 
 ### Details in decided answers that the owner has not confirmed
 
 - **Q4b. Lapse timings.** The owner decided a grace period, then read-only (selling blocked, reports and export stay). The 7-day grace and 12-month data retention were in the option text and are not separately confirmed. Options: confirm, or set other values. Recommendation: confirm before the billing state machine and the lapsed-tenant deletion job are built (assessment). Waits: subscription state timings and the retention purge job.
-- **Q21. PBJT and cash rounding.** The owner decided that the tenant enters its own PBJT rate and that there is no default cash rounding, and added the note "samar" (not yet confirmed). Options: confirm, or change. Recommendation: confirm, together with the per-outlet PBJT question (O3) (assessment). Waits: tax and rounding settings and the bill calculation order.
+- **Q21. PBJT and cash rounding.** The owner decided that the tenant enters its own PBJT rate and that there is no default cash rounding, and added the note "samar" (not yet confirmed). The owner decided on 17 December 2026 that the rate is set per tenant and an outlet can override it, so the cash rounding answer is the part still to confirm. Options: confirm, or change. Recommendation: confirm (assessment). Waits: rounding settings and the bill calculation order.
 - **Q18a. Security test.** The external security test before launch was in the option text for the identity decision and is not separately confirmed. Options: an external test before the paid launch, or none. Recommendation: assessment, confirm it, because identity is built in-house. Waits: the launch checklist, not the code.
 - **O7. Open shift when selling is blocked.** No answer says what happens to an open shift when the subscription lapses to read-only or a device reaches the 7-day lock. Options: the shift can still be closed and reports printed, or the shift stays open until the block lifts. Recommendation: assessment, allow closing and reports. Waits: which ops a blocked device may still push.
 

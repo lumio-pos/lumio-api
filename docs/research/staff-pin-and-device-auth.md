@@ -62,7 +62,7 @@ All pages were read on 10 December 2026.
 
 ### Assessment
 
-- Assessment: at a counter the main threat is a colleague who watches or is told the PIN, and length barely helps against that. What helps: random PINs offered by default, a blocklist, name-first sign-in, and re-entering the supervisor PIN for each approval.
+- Assessment: at a counter the main threat is a colleague who watches or is told the PIN, and length barely helps against that. What helps: random PINs offered by default, a blocklist and name-first sign-in.
 - Assessment: for the lock, a defensible default is a per-staff counter of 5 failures then a timed lock, and a hard disable after 10 that needs a manager reset online. The numbers are team choice 16 in `../open-questions.md`.
 
 ## Enrolling and revoking a device
@@ -104,8 +104,8 @@ All pages were read on 10 December 2026.
 
 ### Assessment
 
-- Assessment: a staff profile holds a name, role memberships per outlet, and a PIN verifier (Argon2id or PBKDF2 over a random salt, team choice 17 in `../open-questions.md`), never the PIN. The verifier syncs to the outlet's devices, which check PINs offline and keep a per-staff failure counter.
+- Assessment: a staff profile holds a name, role memberships per outlet, and a PIN verifier (Argon2id or PBKDF2 over a random salt, team choice 17 in `../open-questions.md`), never the PIN. The verifier syncs to the devices of every outlet the staff member works in, which check PINs offline and keep a per-staff failure counter.
 - Assessment: PIN resets and hard-disable releases are online-only actions by a manager.
-- Assessment: every approval is stored with both the requester and the approver, bound to the specific void, refund or discount. A shared team PIN is not offered.
+- No action needs a supervisor approval (decided by the owner on 17 December 2026), so no approval records are stored. A shared team PIN is not offered.
 - Assessment: fingerprint login would make the merchant process specific personal data (explicit consent, DPIA). It is left out.
 - Assessment: on a Linux till without a TPM, someone who copies the local database and key can brute-force a 6-digit PIN offline. Linux tills come with the desktop cashier after release 1 (decided by the owner on 11 December 2026), so accept that risk explicitly before they ship, and offset it with server-side anomaly checks on sync.

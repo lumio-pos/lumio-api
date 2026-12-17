@@ -35,6 +35,13 @@ Decided on 11 December 2026:
 - Each order gets a short daily order number. An order ticket prints as a second slip, and each outlet can switch it off.
 - Payment gateway and digital receipts (phase 2) are switched on per tenant by platform staff only. GoFood is the first integration after release 1.
 
+Decided on 17 December 2026:
+
+- No action needs a supervisor approval. An action the staff member's role lacks is refused.
+- A staff member can work in several outlets.
+- The PBJT rate is set per tenant, and an outlet can override it.
+- Discounts have no ceiling. A manager creates the discounts and a cashier picks from them. A manual discount is a permission in the role, and the Cashier template does not have it.
+
 ## Not decided
 
 Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.

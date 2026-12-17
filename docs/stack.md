@@ -11,7 +11,8 @@ operation log built in this API on the same VM, and PowerSync is not used. So no
 beside the API, and the layers and the memory budget below stay as they are. `research/sync.md`
 holds the evidence and the conditions for looking at the choice again. The other answers of that
 day (the release split, staff PINs, role templates, retail scope) do not change the stack, and
-neither does the open part of Q19 (supervisor approvals), which is in `open-questions.md`.
+neither do the answers of 17 December 2026 (no supervisor approvals, staff in several outlets,
+the PBJT rate, discounts).
 
 Fifteen choices inside these layers are working defaults that the owner has not confirmed one by
 one. `open-questions.md` lists them under "The team decides", with the reason for each default.
