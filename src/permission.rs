@@ -40,85 +40,44 @@ enum Permission {
     AuditView,
 }
 
-impl Permission {
-    const ALL: [Self; 35] = [
-        Self::SalesSell,
-        Self::SalesManualDiscount,
-        Self::SalesView,
-        Self::SalesRefund,
-        Self::ShiftsOpen,
-        Self::ShiftsClose,
-        Self::ShiftsCashMovement,
-        Self::ShiftsView,
-        Self::ShiftsForceClose,
-        Self::DayCloseReportsView,
-        Self::CatalogueView,
-        Self::CatalogueManage,
-        Self::RecipesManage,
-        Self::StockView,
-        Self::StockManage,
-        Self::CostsView,
-        Self::SellingSettingsView,
-        Self::TendersManage,
-        Self::BillSettingsManage,
-        Self::DiscountsManage,
-        Self::ReceiptSettingsManage,
-        Self::PrintersManage,
-        Self::ReportsView,
-        Self::ReportsExport,
-        Self::StaffView,
-        Self::StaffManage,
-        Self::DevicesView,
-        Self::DevicesManage,
-        Self::OutletsView,
-        Self::OutletsManage,
-        Self::RolesView,
-        Self::RolesManage,
-        Self::BillingView,
-        Self::BillingManage,
-        Self::AuditView,
-    ];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::SalesSell => "sales.sell",
-            Self::SalesManualDiscount => "sales.manual-discount",
-            Self::SalesView => "sales.view",
-            Self::SalesRefund => "sales.refund",
-            Self::ShiftsOpen => "shifts.open",
-            Self::ShiftsClose => "shifts.close",
-            Self::ShiftsCashMovement => "shifts.cash-movement",
-            Self::ShiftsView => "shifts.view",
-            Self::ShiftsForceClose => "shifts.force-close",
-            Self::DayCloseReportsView => "day-close-reports.view",
-            Self::CatalogueView => "catalogue.view",
-            Self::CatalogueManage => "catalogue.manage",
-            Self::RecipesManage => "recipes.manage",
-            Self::StockView => "stock.view",
-            Self::StockManage => "stock.manage",
-            Self::CostsView => "costs.view",
-            Self::SellingSettingsView => "selling-settings.view",
-            Self::TendersManage => "tenders.manage",
-            Self::BillSettingsManage => "bill-settings.manage",
-            Self::DiscountsManage => "discounts.manage",
-            Self::ReceiptSettingsManage => "receipt-settings.manage",
-            Self::PrintersManage => "printers.manage",
-            Self::ReportsView => "reports.view",
-            Self::ReportsExport => "reports.export",
-            Self::StaffView => "staff.view",
-            Self::StaffManage => "staff.manage",
-            Self::DevicesView => "devices.view",
-            Self::DevicesManage => "devices.manage",
-            Self::OutletsView => "outlets.view",
-            Self::OutletsManage => "outlets.manage",
-            Self::RolesView => "roles.view",
-            Self::RolesManage => "roles.manage",
-            Self::BillingView => "billing.view",
-            Self::BillingManage => "billing.manage",
-            Self::AuditView => "audit.view",
-        }
-    }
-}
+// Every permission with its name, in the order of the table in `docs/contract/roles.md`.
+const NAMED: [(Permission, &str); 35] = [
+    (Permission::SalesSell, "sales.sell"),
+    (Permission::SalesManualDiscount, "sales.manual-discount"),
+    (Permission::SalesView, "sales.view"),
+    (Permission::SalesRefund, "sales.refund"),
+    (Permission::ShiftsOpen, "shifts.open"),
+    (Permission::ShiftsClose, "shifts.close"),
+    (Permission::ShiftsCashMovement, "shifts.cash-movement"),
+    (Permission::ShiftsView, "shifts.view"),
+    (Permission::ShiftsForceClose, "shifts.force-close"),
+    (Permission::DayCloseReportsView, "day-close-reports.view"),
+    (Permission::CatalogueView, "catalogue.view"),
+    (Permission::CatalogueManage, "catalogue.manage"),
+    (Permission::RecipesManage, "recipes.manage"),
+    (Permission::StockView, "stock.view"),
+    (Permission::StockManage, "stock.manage"),
+    (Permission::CostsView, "costs.view"),
+    (Permission::SellingSettingsView, "selling-settings.view"),
+    (Permission::TendersManage, "tenders.manage"),
+    (Permission::BillSettingsManage, "bill-settings.manage"),
+    (Permission::DiscountsManage, "discounts.manage"),
+    (Permission::ReceiptSettingsManage, "receipt-settings.manage"),
+    (Permission::PrintersManage, "printers.manage"),
+    (Permission::ReportsView, "reports.view"),
+    (Permission::ReportsExport, "reports.export"),
+    (Permission::StaffView, "staff.view"),
+    (Permission::StaffManage, "staff.manage"),
+    (Permission::DevicesView, "devices.view"),
+    (Permission::DevicesManage, "devices.manage"),
+    (Permission::OutletsView, "outlets.view"),
+    (Permission::OutletsManage, "outlets.manage"),
+    (Permission::RolesView, "roles.view"),
+    (Permission::RolesManage, "roles.manage"),
+    (Permission::BillingView, "billing.view"),
+    (Permission::BillingManage, "billing.manage"),
+    (Permission::AuditView, "audit.view"),
+];
 
 // What the Manager template lacks. It holds every other permission.
 const MANAGER_LACKS: [Permission; 4] = [
@@ -135,31 +94,27 @@ const CASHIER_HOLDS: [Permission; 4] = [
     Permission::ShiftsCashMovement,
 ];
 
-/// The permission names of each template, comma-separated, as the sign-up function takes them.
+/// The permission names of each template, as the sign-up function takes them.
 pub struct RoleTemplates {
-    pub owner: String,
-    pub manager: String,
-    pub cashier: String,
+    pub owner: Vec<String>,
+    pub manager: Vec<String>,
+    pub cashier: Vec<String>,
 }
 
 impl RoleTemplates {
     pub fn release_1() -> Self {
         Self {
-            owner: join(Permission::ALL),
-            manager: join(
-                Permission::ALL
-                    .into_iter()
-                    .filter(|permission| !MANAGER_LACKS.contains(permission)),
-            ),
-            cashier: join(CASHIER_HOLDS),
+            owner: names(|_| true),
+            manager: names(|permission| !MANAGER_LACKS.contains(&permission)),
+            cashier: names(|permission| CASHIER_HOLDS.contains(&permission)),
         }
     }
 }
 
-fn join(permissions: impl IntoIterator<Item = Permission>) -> String {
-    permissions
+fn names(keep: impl Fn(Permission) -> bool) -> Vec<String> {
+    NAMED
         .into_iter()
-        .map(Permission::name)
-        .collect::<Vec<_>>()
-        .join(",")
+        .filter(|&(permission, _)| keep(permission))
+        .map(|(_, name)| name.to_owned())
+        .collect()
 }

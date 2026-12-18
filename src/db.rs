@@ -114,10 +114,7 @@ impl Database {
             .await,
         )
     }
-}
 
-// Not part of the public interface: only `crate::identity` uses it.
-impl Database {
     // One statement on a pooled connection, outside any TenantTx, for the narrow SECURITY DEFINER
     // identity functions that run before a tenant exists. The app role has no grant on the tables
     // behind them, so a statement that is not such a call reads nothing.

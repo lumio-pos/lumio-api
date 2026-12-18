@@ -864,7 +864,7 @@ async fn the_identity_tables_are_closed_to_the_app_role() {
             assert_sqlstate(&error, "42501");
         }
     }
-    // Only a call of an identity function gets through, and it stores nothing for a repeat.
+    // Only a call of an identity function gets through.
     let status: String =
         sqlx::query_scalar("select identity_start_registration('siti@example.test', '123456')")
             .fetch_one(&mut app)

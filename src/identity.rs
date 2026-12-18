@@ -9,13 +9,6 @@ pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 
-// The statuses the SQL functions return, which `identity_*` in the identity migration documents.
-const CODE_STORED: &str = "code_stored";
-const ACCOUNT_EXISTS: &str = "account_exists";
-const DROPPED: &str = "dropped";
-const CREATED: &str = "created";
-const WRONG_CODE: &str = "wrong_code";
-
 #[derive(Debug, Error)]
 pub enum IdentityError {
     #[error("the code is wrong, expired or tried too often")]
@@ -32,7 +25,7 @@ pub enum IdentityError {
 
 /// What `start_registration` decided, so the caller can mail after it has answered.
 pub enum StartOutcome {
-    CodeStored(RegistrationCode),
+    CodeStored,
     AccountExists,
     Dropped,
 }
@@ -62,10 +55,11 @@ impl Identity {
                 [email.as_str().into(), code.as_str().into()],
             )
             .await?;
+        // The statuses the SQL functions return, which `identity_*` in the identity migration documents.
         match status.as_str() {
-            CODE_STORED => Ok(StartOutcome::CodeStored(code)),
-            ACCOUNT_EXISTS => Ok(StartOutcome::AccountExists),
-            DROPPED => Ok(StartOutcome::Dropped),
+            "code_stored" => Ok(StartOutcome::CodeStored),
+            "account_exists" => Ok(StartOutcome::AccountExists),
+            "dropped" => Ok(StartOutcome::Dropped),
             _ => Err(IdentityError::UnknownStatus(status)),
         }
     }
@@ -107,8 +101,8 @@ impl Identity {
             )
             .await?;
         match status.as_str() {
-            CREATED => Ok(()),
-            WRONG_CODE => Err(IdentityError::WrongCode),
+            "created" => Ok(()),
+            "wrong_code" => Err(IdentityError::WrongCode),
             _ => Err(IdentityError::UnknownStatus(status)),
         }
     }

@@ -1,5 +1,4 @@
 use rand::{TryRng, rngs::SysRng};
-use thiserror::Error;
 
 const EMAIL_LEN: std::ops::RangeInclusive<usize> = 3..=254;
 const PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=128;
@@ -15,27 +14,19 @@ const BLANKS: [char; 19] = [
     '\u{205f}', '\u{3000}', '\u{feff}',
 ];
 
-/// A field of a request is not acceptable. The caller knows which field it parsed.
-#[derive(Debug, Error)]
-#[error("invalid input")]
-pub struct InvalidInput;
-
 /// An address of one `@` between two non-empty parts, trimmed and lowercased.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Email(String);
 
 impl Email {
-    pub fn parse(raw: &str) -> Result<Self, InvalidInput> {
+    pub fn parse(raw: &str) -> Option<Self> {
         // ASCII only, so Rust's lowercase and PostgreSQL's lower() agree on every address.
         let email = raw.trim().to_ascii_lowercase();
-        let shape_ok = email.is_ascii()
-            && email.chars().all(|c| c.is_ascii_graphic())
+        let shape_ok = email.chars().all(|c| c.is_ascii_graphic())
             && email.split_once('@').is_some_and(|(local, domain)| {
                 !local.is_empty() && !domain.is_empty() && !domain.contains('@')
             });
-        (EMAIL_LEN.contains(&email.len()) && shape_ok)
-            .then_some(Self(email))
-            .ok_or(InvalidInput)
+        (EMAIL_LEN.contains(&email.len()) && shape_ok).then_some(Self(email))
     }
 
     pub fn as_str(&self) -> &str {
@@ -47,11 +38,10 @@ impl Email {
 pub struct Password(String);
 
 impl Password {
-    pub fn parse(raw: String) -> Result<Self, InvalidInput> {
+    pub fn parse(raw: String) -> Option<Self> {
         PASSWORD_LEN
             .contains(&raw.chars().count())
             .then_some(Self(raw))
-            .ok_or(InvalidInput)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -65,14 +55,14 @@ impl Password {
 pub struct BusinessName(String);
 
 impl BusinessName {
-    pub fn parse(raw: String) -> Result<Self, InvalidInput> {
+    pub fn parse(raw: String) -> Option<Self> {
         let is_blank = |c: char| BLANKS.contains(&c);
         let is_control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         let ok = BUSINESS_NAME_LEN.contains(&raw.chars().count())
             && !raw.starts_with(is_blank)
             && !raw.ends_with(is_blank)
             && !raw.chars().any(is_control);
-        ok.then_some(Self(raw)).ok_or(InvalidInput)
+        ok.then_some(Self(raw))
     }
 
     pub fn as_str(&self) -> &str {
@@ -97,10 +87,9 @@ impl RegistrationCode {
         Ok(Self(format!("{value:0CODE_DIGITS$}")))
     }
 
-    pub fn parse(raw: &str) -> Result<Self, InvalidInput> {
+    pub fn parse(raw: &str) -> Option<Self> {
         (raw.len() == CODE_DIGITS && raw.bytes().all(|byte| byte.is_ascii_digit()))
             .then(|| Self(raw.to_owned()))
-            .ok_or(InvalidInput)
     }
 
     pub fn as_str(&self) -> &str {

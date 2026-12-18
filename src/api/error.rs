@@ -21,6 +21,7 @@ const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
 const INTERNAL_COMPONENT: &str = "Internal";
 const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
 const PAYLOAD_TOO_LARGE_COMPONENT: &str = "PayloadTooLarge";
+const DATABASE_UNAVAILABLE_COMPONENT: &str = "DatabaseUnavailable";
 // core's ROOT_FIELD: the reason is not about one request field.
 const ROOT_FIELD: &str = "_root";
 
@@ -34,7 +35,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
-/// - `E-110001`: status 400, field `email`. Not one address of 3 to 254 characters.
+/// - `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
 /// - `E-110002`: status 400, field `password`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
@@ -124,7 +125,7 @@ impl ApiError {
             ),
             Self::InvalidEmail => (
                 StatusCode::BAD_REQUEST,
-                "The email is not one address of 3 to 254 characters.",
+                "The email is not one ASCII address of 3 to 254 characters.",
             ),
             Self::InvalidPassword => (
                 StatusCode::BAD_REQUEST,
@@ -241,6 +242,25 @@ impl<'r> ToResponse<'r> for CrossSiteRequest {
     }
 }
 
+fn database_unavailable_response() -> ResponseBuilder {
+    error_response(
+        ApiError::DatabaseUnavailable,
+        "PostgreSQL could not be reached or no pooled connection was free in time.",
+    )
+}
+
+// Every operation that touches the database can return the 503.
+pub(super) struct DatabaseUnavailable;
+
+impl<'r> ToResponse<'r> for DatabaseUnavailable {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            DATABASE_UNAVAILABLE_COMPONENT,
+            database_unavailable_response().build().into(),
+        )
+    }
+}
+
 // The body extractor sends the 413 for every operation that takes a body.
 pub(super) struct PayloadTooLarge;
 
@@ -284,6 +304,10 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
         )
         .response(CROSS_SITE_COMPONENT, cross_site_response())
         .response(PAYLOAD_TOO_LARGE_COMPONENT, payload_too_large_response())
+        .response(
+            DATABASE_UNAVAILABLE_COMPONENT,
+            database_unavailable_response(),
+        )
         .header(
             ALLOW,
             HeaderBuilder::new()

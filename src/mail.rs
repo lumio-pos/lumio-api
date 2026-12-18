@@ -1,20 +1,14 @@
-use crate::identity::{Email, RegistrationCode};
-
 /// An email the API sends.
-#[expect(
-    dead_code,
-    reason = "the log transport reads neither field, the sender of LUM-14 reads both"
-)]
 pub enum Message {
-    RegistrationCode { to: Email, code: RegistrationCode },
-    AccountExists { to: Email },
+    RegistrationCode,
+    AccountExists,
 }
 
 impl Message {
     fn kind(&self) -> &'static str {
         match self {
-            Self::RegistrationCode { .. } => "registration_code",
-            Self::AccountExists { .. } => "account_exists",
+            Self::RegistrationCode => "registration_code",
+            Self::AccountExists => "account_exists",
         }
     }
 }

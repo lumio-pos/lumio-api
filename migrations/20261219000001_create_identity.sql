@@ -158,6 +158,14 @@ grant select, insert (tenant_id, actor_staff_id, actor_device_id, action, entity
 -- lumio_owner with a fixed search_path. They return a status and never raise on a wrong code, because
 -- an exception would roll back the count of wrong attempts.
 
+-- The one way a code is hashed. Invoker rights and no grant: only the definer functions call it.
+create function identity_code_hash(p_email text, p_code text)
+returns bytea
+language sql
+immutable
+parallel safe
+as $$ select sha256(convert_to(p_email || ':' || p_code, 'UTF8')) $$;
+
 -- Stores a hash of the code, or tells the caller to send the account-exists notice, or drops the
 -- start. A known email is stored too, so the two answers cost the same writes. Its pending row is
 -- never usable: identity_confirm_registration refuses an email that has an account.
@@ -168,7 +176,7 @@ security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 declare
-    v_has_account boolean := exists (select from account where email = p_email);
+    v_has_account boolean;
 begin
     -- 100 wrong codes in 24 hours: nothing is stored and the answer is the same.
     if exists (
@@ -180,12 +188,15 @@ begin
     end if;
 
     insert into pending_registration (email, code_hash, expires_at)
-    values (p_email, sha256(convert_to(p_email || ':' || p_code, 'UTF8')), now() + interval '10 minutes')
+    values (p_email, identity_code_hash(p_email, p_code), now() + interval '10 minutes')
     on conflict (email) do update
         set code_hash = excluded.code_hash,
             expires_at = excluded.expires_at,
             created_at = now();
 
+    -- Read after the upsert, which waits on the row a running confirm holds, so a confirm that just
+    -- created the account is seen.
+    v_has_account := exists (select from account where email = p_email);
     return case when v_has_account then 'account_exists' else 'code_stored' end;
 end
 $$;
@@ -211,7 +222,7 @@ begin
         return false;
     end if;
     -- Both sides are hashes of different inputs, so a timing difference says nothing about the code.
-    if v_pending.code_hash = sha256(convert_to(p_email || ':' || p_code, 'UTF8')) then
+    if v_pending.code_hash = identity_code_hash(p_email, p_code) then
         return true;
     end if;
 
@@ -242,9 +253,9 @@ create function identity_confirm_registration(
     p_code text,
     p_password_hash text,
     p_business_name text,
-    p_owner_permissions text,
-    p_manager_permissions text,
-    p_cashier_permissions text
+    p_owner_permissions text[],
+    p_manager_permissions text[],
+    p_cashier_permissions text[]
 )
 returns text
 language plpgsql
@@ -268,9 +279,9 @@ begin
     perform set_config('app.tenant_id', v_tenant::text, true);
     insert into tenant (id, name) values (v_tenant, p_business_name);
     insert into role (tenant_id, id, name, is_owner, permissions) values
-        (v_tenant, v_owner_role, 'Owner', true, string_to_array(p_owner_permissions, ',')),
-        (v_tenant, uuidv7(), 'Manager', false, string_to_array(p_manager_permissions, ',')),
-        (v_tenant, uuidv7(), 'Cashier', false, string_to_array(p_cashier_permissions, ','));
+        (v_tenant, v_owner_role, 'Owner', true, p_owner_permissions),
+        (v_tenant, uuidv7(), 'Manager', false, p_manager_permissions),
+        (v_tenant, uuidv7(), 'Cashier', false, p_cashier_permissions);
     insert into account (id, tenant_id, email, password_hash)
     values (v_account, v_tenant, p_email, p_password_hash);
     insert into staff (tenant_id, id, name, role_id, has_all_outlets, account_id)
@@ -286,11 +297,12 @@ begin
 end
 $$;
 
+revoke all on function identity_code_hash(text, text) from public;
 revoke all on function identity_start_registration(text, text) from public;
 revoke all on function identity_check_registration_code(text, text) from public;
-revoke all on function identity_confirm_registration(text, text, text, text, text, text, text)
+revoke all on function identity_confirm_registration(text, text, text, text, text[], text[], text[])
     from public;
 grant execute on function identity_start_registration(text, text) to lumio_app;
 grant execute on function identity_check_registration_code(text, text) to lumio_app;
-grant execute on function identity_confirm_registration(text, text, text, text, text, text, text)
+grant execute on function identity_confirm_registration(text, text, text, text, text[], text[], text[])
     to lumio_app;

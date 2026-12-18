@@ -1,21 +1,55 @@
-use std::collections::HashSet;
+use std::time::Duration;
 
 use argon2::{Argon2, PasswordVerifier};
 use axum::{Router, http::StatusCode};
 use sea_orm::prelude::Uuid;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
-use tokio::task::JoinSet;
 
 mod common;
-use common::{Reply, TestDb, app, post_json};
+use common::{
+    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, Reply, START, TestDb, app, assert_error, assert_ok,
+    confirm_all, confirm_body, know_the_code, post_json,
+};
 
-const START: &str = "/api/auth/sign-up/email";
-const CONFIRM: &str = "/api/auth/verify-email";
-const EMAIL: &str = "siti@warungsiti.example";
-const CODE: &str = "482913";
-const PASSWORD: &str = "kopi-tubruk-pagi";
-const BUSINESS: &str = "Warung Bu Siti";
+// The names of `docs/contract/roles.md`, "Permission list", in the order of its table.
+const ALL_PERMISSIONS: [&str; 35] = [
+    "sales.sell",
+    "sales.manual-discount",
+    "sales.view",
+    "sales.refund",
+    "shifts.open",
+    "shifts.close",
+    "shifts.cash-movement",
+    "shifts.view",
+    "shifts.force-close",
+    "day-close-reports.view",
+    "catalogue.view",
+    "catalogue.manage",
+    "recipes.manage",
+    "stock.view",
+    "stock.manage",
+    "costs.view",
+    "selling-settings.view",
+    "tenders.manage",
+    "bill-settings.manage",
+    "discounts.manage",
+    "receipt-settings.manage",
+    "printers.manage",
+    "reports.view",
+    "reports.export",
+    "staff.view",
+    "staff.manage",
+    "devices.view",
+    "devices.manage",
+    "outlets.view",
+    "outlets.manage",
+    "roles.view",
+    "roles.manage",
+    "billing.view",
+    "billing.manage",
+    "audit.view",
+];
 
 struct Fixture {
     // Held so the container lives as long as the test.
@@ -44,20 +78,8 @@ impl Fixture {
         post_json(&self.app, CONFIRM, confirm_body(email, code)).await
     }
 
-    // The code is random and only its hash is stored, so a test replaces the hash with the hash of
-    // a code it knows.
     async fn know_the_code(&mut self, email: &str, code: &str) {
-        let changed = sqlx::query(
-            "update pending_registration
-             set code_hash = sha256(convert_to($1 || ':' || $2, 'UTF8')) where email = $1",
-        )
-        .bind(email)
-        .bind(code)
-        .execute(&mut self.superuser)
-        .await
-        .unwrap()
-        .rows_affected();
-        assert_eq!(changed, 1, "no pending sign-up for {email}");
+        know_the_code(&mut self.superuser, email, code).await;
     }
 
     async fn start_and_know_the_code(&mut self, email: &str) {
@@ -74,6 +96,14 @@ impl Fixture {
         .unwrap()
     }
 
+    async fn pending(&mut self, email: &str) -> i64 {
+        sqlx::query_scalar("select count(*) from pending_registration where email = $1")
+            .bind(email)
+            .fetch_one(&mut self.superuser)
+            .await
+            .unwrap()
+    }
+
     async fn wrong_codes(&mut self, email: &str) -> Option<i32> {
         sqlx::query_scalar("select wrong_code_count from registration_failure where email = $1")
             .bind(email)
@@ -81,23 +111,6 @@ impl Fixture {
             .await
             .unwrap()
     }
-}
-
-fn confirm_body(email: &str, code: &str) -> Value {
-    json!({"email": email, "code": code, "password": PASSWORD, "businessName": BUSINESS})
-}
-
-fn assert_error(reply: &Reply, status: StatusCode, code: &str, field: &str) {
-    assert_eq!(reply.status, status, "{}", reply.body);
-    assert_eq!(reply.body["success"], false);
-    assert_eq!(reply.body["errors"][0]["code"], code, "{}", reply.body);
-    assert_eq!(reply.body["errors"][0]["field"], field, "{}", reply.body);
-}
-
-fn assert_ok(reply: &Reply) {
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["success"], true);
-    assert_eq!(reply.body["result"], Value::Null);
 }
 
 #[tokio::test]
@@ -138,20 +151,18 @@ async fn signing_up_creates_the_tenant_its_roles_the_owner_and_one_audit_event()
             "shifts.cash-movement"
         ]
     );
-    let owner = permissions(2);
-    assert_eq!(owner.iter().collect::<HashSet<_>>().len(), 35);
-    let manager = permissions(1);
-    assert_eq!(manager.len(), 31);
-    assert!(manager.iter().all(|name| owner.contains(name)));
-    for lacked in [
+    assert_eq!(permissions(2), ALL_PERMISSIONS);
+    let manager_lacks = [
         "outlets.manage",
         "roles.manage",
         "billing.view",
         "billing.manage",
-    ] {
-        assert!(owner.iter().any(|name| name == lacked), "{lacked}");
-        assert!(!manager.iter().any(|name| name == lacked), "{lacked}");
-    }
+    ];
+    let manager_holds: Vec<&str> = ALL_PERMISSIONS
+        .into_iter()
+        .filter(|name| !manager_lacks.contains(name))
+        .collect();
+    assert_eq!(permissions(1), manager_holds);
 
     let profile = sqlx::query(
         "select s.id, s.name::text as name, s.has_all_outlets, r.is_owner, a.email,
@@ -277,6 +288,45 @@ async fn a_known_email_gets_the_same_answer_and_cannot_register_again() {
     assert_eq!(f.count("pending_registration", "true").await, 0);
 }
 
+// The function answers the status itself, so the test calls it on a connection of the app role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_waits_for_a_confirm_sees_the_account_it_created() {
+    let mut f = Fixture::new().await;
+    f.start_and_know_the_code(EMAIL).await;
+    let mut app = f._db.connect("lumio_app").await;
+
+    // The open transaction stands for a confirm that holds the pending row and is about to commit.
+    let mut confirm = f._db.connect("postgres").await;
+    sqlx::query("begin").execute(&mut confirm).await.unwrap();
+    sqlx::query("select from pending_registration where email = $1 for update")
+        .bind(EMAIL)
+        .execute(&mut confirm)
+        .await
+        .unwrap();
+    let start = tokio::spawn(async move {
+        let status: String = sqlx::query_scalar("select identity_start_registration($1, '111111')")
+            .bind(EMAIL)
+            .fetch_one(&mut app)
+            .await
+            .unwrap();
+        status
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!start.is_finished(), "the start did not wait for the row");
+
+    sqlx::query(
+        "with t as (insert into tenant (name) values ('Warung') returning id)
+         insert into account (tenant_id, email, password_hash)
+         select id, $1, 'hash' from t",
+    )
+    .bind(EMAIL)
+    .execute(&mut confirm)
+    .await
+    .unwrap();
+    sqlx::query("commit").execute(&mut confirm).await.unwrap();
+    assert_eq!(start.await.unwrap(), "account_exists");
+}
+
 #[tokio::test]
 async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_the_same() {
     let mut f = Fixture::new().await;
@@ -293,11 +343,7 @@ async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_th
     let dropped = f.start(EMAIL).await;
     assert_ok(&dropped);
     assert_eq!(dropped.body, normal.body);
-    assert_eq!(
-        f.count("pending_registration", "email = 'siti@warungsiti.example'")
-            .await,
-        0
-    );
+    assert_eq!(f.pending(EMAIL).await, 0);
 
     // The window is 24 hours long.
     sqlx::query("update registration_failure set window_started_at = now() - interval '25 hours'")
@@ -305,11 +351,7 @@ async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_th
         .await
         .unwrap();
     assert_ok(&f.start(EMAIL).await);
-    assert_eq!(
-        f.count("pending_registration", "email = 'siti@warungsiti.example'")
-            .await,
-        1
-    );
+    assert_eq!(f.pending(EMAIL).await, 1);
 }
 
 #[tokio::test]
@@ -330,11 +372,7 @@ async fn bad_fields_are_refused_with_their_codes_and_store_nothing() {
     }
     // The server trims and lowercases the address.
     assert_ok(&f.start("  Siti@WarungSiti.Example ").await);
-    assert_eq!(
-        f.count("pending_registration", "email = 'siti@warungsiti.example'")
-            .await,
-        1
-    );
+    assert_eq!(f.pending(EMAIL).await, 1);
 
     let confirm = |change: &dyn Fn(&mut Value)| {
         let mut body = confirm_body(EMAIL, CODE);
@@ -343,24 +381,37 @@ async fn bad_fields_are_refused_with_their_codes_and_store_nothing() {
     };
     let reply = confirm(&|body| body["email"] = json!("nope")).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110001", "email");
-    for password in ["short", &"p".repeat(129)] {
-        let reply = confirm(&|body| body["password"] = json!(password)).await;
-        assert_error(&reply, StatusCode::BAD_REQUEST, "E-110002", "password");
-    }
-    for name in [
-        "",
-        " Warung",
-        "Warung ",
-        "War\nung",
-        "\u{a0}Warung",
-        &"w".repeat(101),
-    ] {
-        let reply = confirm(&|body| body["businessName"] = json!(name)).await;
-        assert_error(&reply, StatusCode::BAD_REQUEST, "E-110003", "businessName");
-    }
-    for code in ["", "12345", "1234567", "12345a", "١٢٣٤٥٦"] {
-        let reply = confirm(&|body| body["code"] = json!(code)).await;
-        assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
+    let bad_values = [
+        (
+            "password",
+            "E-110002",
+            vec!["short".to_owned(), "p".repeat(129)],
+        ),
+        (
+            "businessName",
+            "E-110003",
+            vec![
+                String::new(),
+                " Warung".to_owned(),
+                "Warung ".to_owned(),
+                "War\nung".to_owned(),
+                "\u{a0}Warung".to_owned(),
+                "w".repeat(101),
+            ],
+        ),
+        (
+            "code",
+            "E-110004",
+            ["", "12345", "1234567", "12345a", "١٢٣٤٥٦"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+    ];
+    for (field, code, values) in bad_values {
+        for value in values {
+            let reply = confirm(&|body| body[field] = json!(value)).await;
+            assert_error(&reply, StatusCode::BAD_REQUEST, code, field);
+        }
     }
     for body in [json!({}), json!({"email": EMAIL}), json!({"email": 1})] {
         let reply = post_json(&f.app, CONFIRM, body).await;
@@ -380,14 +431,10 @@ async fn wrong_codes_cost_no_hash_and_every_one_is_counted() {
     let mut f = Fixture::new().await;
     f.start_and_know_the_code(EMAIL).await;
 
-    let mut set = JoinSet::new();
-    for _ in 0..4 {
-        let app = f.app.clone();
-        set.spawn(async move { post_json(&app, CONFIRM, confirm_body(EMAIL, "000000")).await });
-    }
-    while let Some(reply) = set.join_next().await {
+    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, "000000"); 4]).await;
+    for reply in &replies {
         // More than the 2 hashes that may run at once, and none is refused with 429.
-        assert_error(&reply.unwrap(), StatusCode::BAD_REQUEST, "E-110004", "code");
+        assert_error(reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     }
     assert_eq!(f.wrong_codes(EMAIL).await, Some(4));
 }
@@ -397,15 +444,7 @@ async fn of_two_concurrent_confirms_with_the_right_code_one_creates_the_account(
     let mut f = Fixture::new().await;
     f.start_and_know_the_code(EMAIL).await;
 
-    let mut set = JoinSet::new();
-    for _ in 0..2 {
-        let app = f.app.clone();
-        set.spawn(async move { post_json(&app, CONFIRM, confirm_body(EMAIL, CODE)).await });
-    }
-    let mut replies = Vec::new();
-    while let Some(reply) = set.join_next().await {
-        replies.push(reply.unwrap());
-    }
+    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, CODE); 2]).await;
     let created = replies
         .iter()
         .filter(|reply| reply.status == StatusCode::OK)
@@ -429,18 +468,14 @@ async fn a_confirm_over_the_hash_cap_gets_e_110009_and_keeps_its_code() {
         f.start_and_know_the_code(email).await;
     }
 
-    let mut set = JoinSet::new();
-    for email in emails.clone() {
-        let app = f.app.clone();
-        set.spawn(async move {
-            let reply = post_json(&app, CONFIRM, confirm_body(&email, CODE)).await;
-            (email, reply)
-        });
-    }
+    let bodies = emails
+        .iter()
+        .map(|email| confirm_body(email, CODE))
+        .collect();
+    let replies = confirm_all(&f.app, bodies).await;
     let mut busy = Vec::new();
     let mut created = 0;
-    while let Some(result) = set.join_next().await {
-        let (email, reply) = result.unwrap();
+    for (email, reply) in emails.iter().zip(replies) {
         match reply.status {
             StatusCode::OK => created += 1,
             _ => {

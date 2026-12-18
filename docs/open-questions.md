@@ -97,7 +97,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** 12 MiB t=3 or 9 MiB t=4 (equal-defence OWASP rows), or OWASP's headline 19 MiB t=2.
 - **Working default.** Benchmark on the VM under sustained load, then choose on CPU and RAM together.
 - **Reason.** No timing exists on 1 vCPU. Lower memory costs more CPU, and CPU is likely the tighter resource (assessment).
-- **In the code.** Not built yet.
+- **In the code.** 19 MiB, t=2, p=1 with at most 2 hashes at once, in `src/identity/password.rs` (LUM-13), until the benchmark.
 - **What waits on it.** Owner and manager sign-in.
 
 ### 10. Secrets storage
@@ -182,5 +182,5 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** The values of LUM-A-29 section 8.5 and of `contract/questions.md`, row C81, plus a per-IP limit for each route.
 - **Working default.** The values of LUM-A-29 section 8.5 and row C81 (access tokens 15 minutes, refresh tokens 30 days), settled by the session on 19 December 2026. The per-IP limits are still open and are set in LUM-39.
 - **Reason.** Assessment. One shop router can serve several back-office users, so a per-IP limit must leave room for them (`stack.md`, layer 3).
-- **In the code.** Not built yet.
+- **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in and reset are not built yet.
 - **What waits on it.** The rate limiter on the sign-up, sign-in and password routes (LUM-39).

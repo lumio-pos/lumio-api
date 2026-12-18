@@ -8,7 +8,7 @@ use utoipa::{
 
 use super::{
     envelope::EmptySuccessBody,
-    error::{ApiError, CrossSiteRequest, PayloadTooLarge, error_response},
+    error::{ApiError, CrossSiteRequest, DatabaseUnavailable, PayloadTooLarge, error_response},
     json::ApiJson,
 };
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 /// Request body of `startRegistration`.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct RegistrationStart {
-    /// The address to register and to send the code to. The server trims it and makes it lowercase.
+    /// The address to register and to send the code to. The server trims it and makes it lowercase. ASCII only.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
 }
@@ -31,7 +31,7 @@ pub(super) struct RegistrationStart {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RegistrationConfirm {
-    /// The address the code was sent to. The server trims it and makes it lowercase.
+    /// The address the code was sent to. The server trims it and makes it lowercase. ASCII only.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
     /// The 6 digits that were sent to the address.
@@ -62,7 +62,7 @@ pub(super) struct RegistrationConfirm {
         (status = BAD_REQUEST, response = inline(InvalidStartRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
-        (status = SERVICE_UNAVAILABLE, response = inline(DatabaseUnavailable)),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn start_registration(
@@ -70,20 +70,18 @@ pub(super) async fn start_registration(
     State(mailer): State<Mailer>,
     ApiJson(body): ApiJson<RegistrationStart>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
-    let email = Email::parse(&body.email).map_err(|_| ApiError::InvalidEmail)?;
+    let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
     let outcome = identity
         .start_registration(&email)
         .await
         .map_err(identity_error)?;
     let message = match outcome {
-        StartOutcome::CodeStored(code) => Some(Message::RegistrationCode { to: email, code }),
-        StartOutcome::AccountExists => Some(Message::AccountExists { to: email }),
-        StartOutcome::Dropped => None,
+        StartOutcome::CodeStored => Message::RegistrationCode,
+        StartOutcome::AccountExists => Message::AccountExists,
+        StartOutcome::Dropped => return Ok(Json(EmptySuccessBody::ok())),
     };
-    if let Some(message) = message {
-        // After the answer, so the mail does not slow it down or show which case it was.
-        tokio::spawn(async move { mailer.send(message).await });
-    }
+    // After the answer, so the mail does not slow it down or show which case it was.
+    tokio::spawn(async move { mailer.send(message).await });
     Ok(Json(EmptySuccessBody::ok()))
 }
 
@@ -110,19 +108,19 @@ pub(super) async fn start_registration(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = inline(TooManyPasswordChecks)),
-        (status = SERVICE_UNAVAILABLE, response = inline(DatabaseUnavailable)),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn confirm_registration(
     State(identity): State<Identity>,
     ApiJson(body): ApiJson<RegistrationConfirm>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
-    let email = Email::parse(&body.email).map_err(|_| ApiError::InvalidEmail)?;
-    let password = Password::parse(body.password).map_err(|_| ApiError::InvalidPassword)?;
+    let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
+    let password = Password::parse(body.password).ok_or(ApiError::InvalidPassword)?;
     let business_name =
-        BusinessName::parse(body.business_name).map_err(|_| ApiError::InvalidBusinessName)?;
+        BusinessName::parse(body.business_name).ok_or(ApiError::InvalidBusinessName)?;
     // A code that is not 6 digits cannot be right, and guessing it is not an attempt to count.
-    let code = RegistrationCode::parse(&body.code).map_err(|_| ApiError::InvalidCode)?;
+    let code = RegistrationCode::parse(&body.code).ok_or(ApiError::InvalidCode)?;
     identity
         .confirm_registration(&email, &code, password, &business_name)
         .await
@@ -151,7 +149,7 @@ impl<'r> ToResponse<'r> for InvalidStartRequest {
     fn response() -> (&'r str, RefOr<Response>) {
         let response = error_response(
             ApiError::InvalidEmail,
-            "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one address of 3 to 254 characters (`E-110001`).",
+            "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
         );
         ("InvalidStartRequest", RefOr::T(response.build()))
     }
@@ -163,7 +161,7 @@ impl<'r> ToResponse<'r> for InvalidConfirmRequest {
     fn response() -> (&'r str, RefOr<Response>) {
         let response = error_response(
             ApiError::InvalidCode,
-            "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
+            "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
         );
         ("InvalidConfirmRequest", RefOr::T(response.build()))
     }
@@ -178,17 +176,5 @@ impl<'r> ToResponse<'r> for TooManyPasswordChecks {
             "Two passwords are already being hashed. The code was not used. Retry in a few seconds.",
         );
         ("TooManyPasswordChecks", RefOr::T(response.build()))
-    }
-}
-
-struct DatabaseUnavailable;
-
-impl<'r> ToResponse<'r> for DatabaseUnavailable {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::DatabaseUnavailable,
-            "PostgreSQL could not be reached or no pooled connection was free in time.",
-        );
-        ("DatabaseUnavailable", RefOr::T(response.build()))
     }
 }

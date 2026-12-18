@@ -10,13 +10,10 @@ use std::{
 use serde_json::json;
 
 mod common;
-use common::{TestDb, app, post_json};
-
-const START: &str = "/api/auth/sign-up/email";
-const CONFIRM: &str = "/api/auth/verify-email";
-const EMAIL: &str = "siti@warungsiti.example";
-const PASSWORD: &str = "kopi-tubruk-pagi";
-const BUSINESS: &str = "Warung Bu Siti";
+use common::{
+    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, TestDb, app, assert_ok, confirm_body,
+    know_the_code, post_json,
+};
 
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
@@ -68,22 +65,8 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
     assert_eq!(logs.mails("registration_code"), 1);
     assert_eq!(logs.mails("account_exists"), 0);
 
-    // Only the hash of the code is stored, so the test searches the 1,000,000 codes for it.
-    let code: String = sqlx::query_scalar(
-        "select lpad(n::text, 6, '0')
-         from pending_registration p, generate_series(0, 999999) n
-         where p.code_hash = sha256(convert_to(p.email || ':' || lpad(n::text, 6, '0'), 'UTF8'))",
-    )
-    .fetch_one(&mut superuser)
-    .await
-    .unwrap();
-    let confirmed = post_json(
-        &app,
-        CONFIRM,
-        json!({"email": EMAIL, "code": code, "password": PASSWORD, "businessName": BUSINESS}),
-    )
-    .await;
-    assert_eq!(confirmed.status, 200, "{}", confirmed.body);
+    know_the_code(&mut superuser, EMAIL, CODE).await;
+    assert_ok(&post_json(&app, CONFIRM, confirm_body(EMAIL, CODE)).await);
 
     post_json(&app, START, json!({"email": EMAIL})).await;
     let_the_mail_task_run().await;
@@ -104,7 +87,7 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
 
     let text = logs.text();
     assert!(text.contains("email not sent"), "{text}");
-    for secret in [&code, PASSWORD, EMAIL, BUSINESS] {
+    for secret in [CODE, PASSWORD, EMAIL, BUSINESS] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

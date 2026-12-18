@@ -1,14 +1,10 @@
 use std::time::Duration;
 
 use axum::{Json, extract::State};
-use utoipa::{
-    ToResponse,
-    openapi::{RefOr, Response},
-};
 
 use super::{
     envelope::EmptySuccessBody,
-    error::{ApiError, error_response},
+    error::{ApiError, DatabaseUnavailable},
 };
 use crate::db::Database;
 
@@ -41,7 +37,7 @@ pub(super) async fn liveness() -> Json<EmptySuccessBody> {
     description = "Takes a connection from the shared database pool and waits for PostgreSQL to answer, at most 1 second in all, including the wait for a free pooled connection. Answers 200 when PostgreSQL answered in time. Otherwise it answers 503 with the code `E-100004`, within 2 seconds, for one of four causes: PostgreSQL refused the connection or could not be reached, no pooled connection was free, PostgreSQL did not answer in time, or the configured database role can bypass row-level security. It reads no table and needs no tenant. The cause of a 503 is logged, never returned.",
     responses(
         (status = OK, description = "PostgreSQL answered within 1 second.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
-        (status = SERVICE_UNAVAILABLE, response = inline(DatabaseUnavailable)),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn readiness(
@@ -64,17 +60,4 @@ pub(super) async fn readiness(
         },
     }
     Err(ApiError::DatabaseUnavailable)
-}
-
-// Documents the readiness 503 with the body the handler really sends.
-struct DatabaseUnavailable;
-
-impl<'r> ToResponse<'r> for DatabaseUnavailable {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::DatabaseUnavailable,
-            "PostgreSQL could not be reached, within 1 second no pooled connection was free or PostgreSQL did not answer, or the configured database role can bypass row-level security.",
-        );
-        ("DatabaseUnavailable", RefOr::T(response.build()))
-    }
 }

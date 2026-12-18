@@ -12,7 +12,7 @@ use lumio_api::{
     WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
@@ -22,6 +22,12 @@ use testcontainers::{
 use tower::ServiceExt;
 
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
+pub const START: &str = "/api/auth/sign-up/email";
+pub const CONFIRM: &str = "/api/auth/verify-email";
+pub const EMAIL: &str = "siti@warungsiti.example";
+pub const CODE: &str = "482913";
+pub const PASSWORD: &str = "kopi-tubruk-pagi";
+pub const BUSINESS: &str = "Warung Bu Siti";
 const POSTGRES_TAG: &str = "18.7";
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
@@ -39,13 +45,6 @@ pub struct Reply {
     pub body: Value,
 }
 
-impl Reply {
-    // The code of the first entry of `errors`, or None on a success.
-    pub fn error_code(&self) -> Option<&str> {
-        self.body["errors"][0]["code"].as_str()
-    }
-}
-
 pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
     let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
@@ -58,6 +57,55 @@ pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
         status,
         body: serde_json::from_slice(&bytes).unwrap(),
     }
+}
+
+pub fn confirm_body(email: &str, code: &str) -> Value {
+    json!({"email": email, "code": code, "password": PASSWORD, "businessName": BUSINESS})
+}
+
+// Sends the bodies to `CONFIRM` at the same time and returns the replies in the order of the bodies.
+pub async fn confirm_all(app: &Router, bodies: Vec<Value>) -> Vec<Reply> {
+    let tasks: Vec<_> = bodies
+        .into_iter()
+        .map(|body| {
+            let app = app.clone();
+            tokio::spawn(async move { post_json(&app, CONFIRM, body).await })
+        })
+        .collect();
+    let mut replies = Vec::new();
+    for task in tasks {
+        replies.push(task.await.unwrap());
+    }
+    replies
+}
+
+pub fn assert_error(reply: &Reply, status: StatusCode, code: &str, field: &str) {
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert_eq!(reply.body["success"], false);
+    assert_eq!(reply.body["errors"][0]["code"], code, "{}", reply.body);
+    assert_eq!(reply.body["errors"][0]["field"], field, "{}", reply.body);
+}
+
+pub fn assert_ok(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["success"], true);
+    assert_eq!(reply.body["result"], Value::Null);
+}
+
+// The code is random and only its hash is stored, so a test replaces the hash with the hash of a
+// code it knows.
+pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str) {
+    let changed = sqlx::query(
+        "update pending_registration
+         set code_hash = identity_code_hash($1, $2) where email = $1",
+    )
+    .bind(email)
+    .bind(code)
+    .execute(superuser)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(changed, 1, "no pending sign-up for {email}");
 }
 
 // One container per test: each test gets a fresh schema, and the container is removed when its

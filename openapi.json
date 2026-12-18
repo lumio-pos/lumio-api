@@ -60,7 +60,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one address of 3 to 254 characters (`E-110001`).",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -76,13 +76,13 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "The email is not one address of 3 to 254 characters.",
+                  "message": "The email is not one ASCII address of 3 to 254 characters.",
                   "meta": {},
                   "errors": [
                     {
                       "code": "E-110001",
                       "field": "email",
-                      "message": "The email is not one address of 3 to 254 characters."
+                      "message": "The email is not one ASCII address of 3 to 254 characters."
                     }
                   ],
                   "result": null
@@ -97,35 +97,7 @@
             "$ref": "#/components/responses/PayloadTooLarge"
           },
           "503": {
-            "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
-            "headers": {
-              "cache-control": {
-                "$ref": "#/components/headers/CacheControl"
-              },
-              "x-request-id": {
-                "$ref": "#/components/headers/RequestId"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "success": false,
-                  "message": "The database cannot serve the request now. Retry later.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-100004",
-                      "field": "_root",
-                      "message": "The database cannot serve the request now. Retry later."
-                    }
-                  ],
-                  "result": null
-                }
-              }
-            }
+            "$ref": "#/components/responses/DatabaseUnavailable"
           }
         }
       }
@@ -187,7 +159,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -255,35 +227,7 @@
             }
           },
           "503": {
-            "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
-            "headers": {
-              "cache-control": {
-                "$ref": "#/components/headers/CacheControl"
-              },
-              "x-request-id": {
-                "$ref": "#/components/headers/RequestId"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "success": false,
-                  "message": "The database cannot serve the request now. Retry later.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-100004",
-                      "field": "_root",
-                      "message": "The database cannot serve the request now. Retry later."
-                    }
-                  ],
-                  "result": null
-                }
-              }
-            }
+            "$ref": "#/components/responses/DatabaseUnavailable"
           }
         }
       }
@@ -370,35 +314,7 @@
             }
           },
           "503": {
-            "description": "PostgreSQL could not be reached, within 1 second no pooled connection was free or PostgreSQL did not answer, or the configured database role can bypass row-level security.",
-            "headers": {
-              "cache-control": {
-                "$ref": "#/components/headers/CacheControl"
-              },
-              "x-request-id": {
-                "$ref": "#/components/headers/RequestId"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "success": false,
-                  "message": "The database cannot serve the request now. Retry later.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-100004",
-                      "field": "_root",
-                      "message": "The database cannot serve the request now. Retry later."
-                    }
-                  ],
-                  "result": null
-                }
-              }
-            }
+            "$ref": "#/components/responses/DatabaseUnavailable"
           }
         }
       }
@@ -570,7 +486,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110007`: status 403. A browser request that comes from another site.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110007`: status 403. A browser request that comes from another site.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -636,7 +552,7 @@
           },
           "email": {
             "type": "string",
-            "description": "The address the code was sent to. The server trims it and makes it lowercase.",
+            "description": "The address the code was sent to. The server trims it and makes it lowercase. ASCII only.",
             "examples": [
               "siti@warungsiti.example"
             ],
@@ -664,7 +580,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "The address to register and to send the code to. The server trims it and makes it lowercase.",
+            "description": "The address to register and to send the code to. The server trims it and makes it lowercase. ASCII only.",
             "examples": [
               "siti@warungsiti.example"
             ],
@@ -699,6 +615,37 @@
                   "code": "E-110007",
                   "field": "_root",
                   "message": "This request comes from another site and is refused."
+                }
+              ],
+              "result": null
+            }
+          }
+        }
+      },
+      "DatabaseUnavailable": {
+        "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
+        "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "success": false,
+              "message": "The database cannot serve the request now. Retry later.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-100004",
+                  "field": "_root",
+                  "message": "The database cannot serve the request now. Retry later."
                 }
               ],
               "result": null
