@@ -1,20 +1,19 @@
 use axum::{
     Router,
-    body::Body,
-    http::{Method, Request, StatusCode, header},
+    http::{Method, StatusCode, header},
 };
-use serde_json::{Value, json};
-use sqlx::{PgConnection, Row};
+use serde_json::json;
+use sqlx::PgConnection;
 
 mod common;
 use common::{
-    EMAIL, PASSWORD, Reply, TestDb, app, assert_error, assert_ok, post_json, send, sign_up,
+    COOKIE_NAME, EMAIL, PASSWORD, Reply, SignedIn, TestDb, WRONG_PASSWORD, app, assert_error,
+    assert_ok, post_json, request, send, sign_up,
 };
 
 const SIGN_IN: &str = "/api/auth/sign-in/email";
 const GET_SESSION: &str = "/api/auth/get-session";
 const SIGN_OUT: &str = "/api/auth/sign-out";
-const COOKIE_NAME: &str = "__Host-lumio_session";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
 struct Fixture {
@@ -52,9 +51,22 @@ impl Fixture {
     }
 
     async fn signed_in(&self) -> SignedIn {
-        let reply = self.sign_in(EMAIL, PASSWORD).await;
+        self.signed_in_as(EMAIL).await
+    }
+
+    async fn signed_in_as(&self, email: &str) -> SignedIn {
+        let reply = self.sign_in(email, PASSWORD).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         SignedIn::of(&reply)
+    }
+
+    async fn assert_live(&self, cookie: &str) {
+        let reply = self.get_session(Some(cookie)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+
+    async fn credentials(&mut self) -> i64 {
+        self.scalar("select count(*) from credential").await
     }
 
     async fn get_session(&self, cookie: Option<&str>) -> Reply {
@@ -85,43 +97,6 @@ impl Fixture {
             .await
             .unwrap();
     }
-}
-
-struct SignedIn {
-    token: String,
-    cookie: String,
-    csrf: String,
-    result: Value,
-}
-
-impl SignedIn {
-    fn of(reply: &Reply) -> Self {
-        let set_cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
-        let (pair, _) = set_cookie.split_once(';').unwrap();
-        Self {
-            token: pair
-                .strip_prefix("__Host-lumio_session=")
-                .unwrap()
-                .to_owned(),
-            cookie: pair.to_owned(),
-            csrf: reply.body["result"]["csrfToken"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
-            result: reply.body["result"].clone(),
-        }
-    }
-}
-
-fn request(method: Method, path: &str, cookie: Option<&str>, csrf: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(path);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    if let Some(csrf) = csrf {
-        builder = builder.header("x-csrf-token", csrf);
-    }
-    builder.body(Body::empty()).unwrap()
 }
 
 fn is_token(value: &str) -> bool {
@@ -170,26 +145,22 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert_eq!(session["email"], EMAIL);
     assert_eq!(session["role"]["name"], "Owner");
     assert_eq!(session["permissions"].as_array().unwrap().len(), 35);
-    let ids: Vec<String> = sqlx::query(
-        "select a.id::text as account, a.tenant_id::text as tenant, s.id::text as staff,
-                r.id::text as role, (select id::text from outlet) as outlet
-         from account a
-         join staff s on s.account_id = a.id
-         join role r on r.tenant_id = s.tenant_id and r.id = s.role_id",
-    )
-    .fetch_one(&mut f.superuser)
-    .await
-    .map(|row| {
-        ["account", "tenant", "staff", "role", "outlet"]
-            .map(|column| row.get::<String, _>(column))
-            .to_vec()
-    })
-    .unwrap();
-    assert_eq!(session["accountId"], ids[0]);
-    assert_eq!(session["tenantId"], ids[1]);
-    assert_eq!(session["staffId"], ids[2]);
-    assert_eq!(session["role"]["id"], ids[3]);
-    assert_eq!(session["outletIds"], json!([ids[4]]));
+    let (account, tenant, staff, role, outlet) =
+        sqlx::query_as::<_, (String, String, String, String, String)>(
+            "select a.id::text, a.tenant_id::text, s.id::text, r.id::text,
+                    (select id::text from outlet)
+             from account a
+             join staff s on s.account_id = a.id
+             join role r on r.tenant_id = s.tenant_id and r.id = s.role_id",
+        )
+        .fetch_one(&mut f.superuser)
+        .await
+        .unwrap();
+    assert_eq!(session["accountId"], account);
+    assert_eq!(session["tenantId"], tenant);
+    assert_eq!(session["staffId"], staff);
+    assert_eq!(session["role"]["id"], role);
+    assert_eq!(session["outletIds"], json!([outlet]));
     assert!(session["idleExpiresAt"].as_str().unwrap() < session["expiresAt"].as_str().unwrap());
 
     // The database holds the hash of the token and the limits of `auth.md`.
@@ -227,12 +198,9 @@ async fn every_sign_in_makes_a_new_token_and_each_one_works() {
     let second = f.signed_in().await;
     assert_ne!(first.token, second.token);
     assert_ne!(first.csrf, second.csrf);
-    assert_eq!(f.scalar::<i64>("select count(*) from credential").await, 2);
+    assert_eq!(f.credentials().await, 2);
     for signed_in in [&first, &second] {
-        assert_eq!(
-            f.get_session(Some(&signed_in.cookie)).await.status,
-            StatusCode::OK
-        );
+        f.assert_live(&signed_in.cookie).await;
     }
 }
 
@@ -257,10 +225,7 @@ async fn the_current_session_needs_a_live_cookie() {
     }
     // Among other cookies the right one is found.
     let among_others = format!("theme=dark; {}; lang=id", signed_in.cookie);
-    assert_eq!(
-        f.get_session(Some(&among_others)).await.status,
-        StatusCode::OK
-    );
+    f.assert_live(&among_others).await;
 }
 
 #[tokio::test]
@@ -288,10 +253,7 @@ async fn the_idle_limit_moves_at_most_once_a_minute_and_never_past_the_absolute_
     let snapshot = "select last_used_at::text || ' ' || idle_expires_at::text from credential";
 
     let before: String = f.scalar(snapshot).await;
-    assert_eq!(
-        f.get_session(Some(&signed_in.cookie)).await.status,
-        StatusCode::OK
-    );
+    f.assert_live(&signed_in.cookie).await;
     assert_eq!(f.scalar::<String>(snapshot).await, before);
 
     f.run(
@@ -299,10 +261,7 @@ async fn the_idle_limit_moves_at_most_once_a_minute_and_never_past_the_absolute_
                               idle_expires_at = now() + interval '10 minutes'",
     )
     .await;
-    assert_eq!(
-        f.get_session(Some(&signed_in.cookie)).await.status,
-        StatusCode::OK
-    );
+    f.assert_live(&signed_in.cookie).await;
     let moved: bool = f
         .scalar("select idle_expires_at > now() + interval '29 minutes' from credential")
         .await;
@@ -342,11 +301,8 @@ async fn a_post_needs_the_csrf_token_of_its_session() {
         let reply = f.sign_out(&signed_in.cookie, csrf).await;
         assert_error(&reply, StatusCode::FORBIDDEN, "E-110007", "_root");
     }
-    assert_eq!(f.scalar::<i64>("select count(*) from credential").await, 2);
-    assert_eq!(
-        f.get_session(Some(&signed_in.cookie)).await.status,
-        StatusCode::OK
-    );
+    assert_eq!(f.credentials().await, 2);
+    f.assert_live(&signed_in.cookie).await;
 
     // Without a session it is a 401 whatever the header says.
     assert_not_signed_in(
@@ -367,21 +323,18 @@ async fn signing_out_ends_the_session_and_clears_the_cookie() {
         reply.headers[header::SET_COOKIE],
         format!("{COOKIE_NAME}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
     );
-    assert_eq!(f.scalar::<i64>("select count(*) from credential").await, 1);
+    assert_eq!(f.credentials().await, 1);
     assert_not_signed_in(&f.get_session(Some(&signed_in.cookie)).await);
     assert_not_signed_in(&f.sign_out(&signed_in.cookie, Some(&signed_in.csrf)).await);
     // Another session of the account stays.
-    assert_eq!(
-        f.get_session(Some(&other.cookie)).await.status,
-        StatusCode::OK
-    );
+    f.assert_live(&other.cookie).await;
 }
 
 #[tokio::test]
 async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
     let mut f = Fixture::signed_up().await;
     for _ in 0..5 {
-        assert_refused(&f.sign_in(EMAIL, "not-the-password").await);
+        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     let locked = "select locked_until::text from account";
     let until: String = f.scalar(locked).await;
@@ -392,32 +345,28 @@ async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
 
     // Even the right password fails, and the lock is not extended.
     assert_refused(&f.sign_in(EMAIL, PASSWORD).await);
-    assert_refused(&f.sign_in(EMAIL, "not-the-password").await);
+    assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     assert_eq!(f.scalar::<String>(locked).await, until);
-    assert_eq!(f.scalar::<i64>("select count(*) from credential").await, 0);
+    assert_eq!(f.credentials().await, 0);
 
+    // A lock that has ended starts the count again: it takes five more wrong passwords to lock.
     f.run("update account set locked_until = now() - interval '1 second'")
         .await;
+    for _ in 0..4 {
+        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+    }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
-    let cleared: bool = f
-        .scalar("select failed_sign_ins = 0 and locked_until is null from account")
-        .await;
-    assert!(cleared);
 }
 
 #[tokio::test]
 async fn a_right_password_clears_the_count_of_wrong_ones() {
-    let mut f = Fixture::signed_up().await;
+    let f = Fixture::signed_up().await;
     for _ in 0..4 {
-        assert_refused(&f.sign_in(EMAIL, "not-the-password").await);
+        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
-    assert_eq!(
-        f.scalar::<i32>("select failed_sign_ins from account").await,
-        0
-    );
     for _ in 0..4 {
-        assert_refused(&f.sign_in(EMAIL, "not-the-password").await);
+        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
 }
@@ -425,7 +374,7 @@ async fn a_right_password_clears_the_count_of_wrong_ones() {
 #[tokio::test]
 async fn every_refusal_gives_the_same_answer() {
     let mut f = Fixture::signed_up().await;
-    let wrong_password = f.sign_in(EMAIL, "not-the-password").await;
+    let wrong_password = f.sign_in(EMAIL, WRONG_PASSWORD).await;
     assert_refused(&wrong_password);
 
     let mut refusals = vec![
@@ -447,7 +396,7 @@ async fn every_refusal_gives_the_same_answer() {
         assert_eq!(refusal.body, wrong_password.body);
         assert!(!refusal.headers.contains_key(header::SET_COOKIE));
     }
-    assert_eq!(f.scalar::<i64>("select count(*) from credential").await, 0);
+    assert_eq!(f.credentials().await, 0);
 }
 
 #[tokio::test]
@@ -472,11 +421,7 @@ async fn two_tenants_see_only_their_own_session() {
     .await;
 
     let siti = f.signed_in().await;
-    let budi = {
-        let reply = f.sign_in(OTHER_EMAIL, PASSWORD).await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        SignedIn::of(&reply)
-    };
+    let budi = f.signed_in_as(OTHER_EMAIL).await;
 
     let siti_now = f.get_session(Some(&siti.cookie)).await.body["result"].clone();
     let budi_now = f.get_session(Some(&budi.cookie)).await.body["result"].clone();
@@ -493,4 +438,31 @@ async fn two_tenants_see_only_their_own_session() {
             .await
             .unwrap();
     assert_eq!(budi_now["outletIds"], json!(own_outlets));
+}
+
+#[tokio::test]
+async fn a_change_to_the_profile_applies_at_the_next_request() {
+    let mut f = Fixture::signed_up().await;
+    let signed_in = f.signed_in().await;
+
+    f.run(
+        "update staff set role_id = (select id from role where name = 'Manager' and tenant_id = staff.tenant_id)",
+    )
+    .await;
+    let reply = f.get_session(Some(&signed_in.cookie)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let manager_permissions: Vec<String> = sqlx::query_scalar(
+        "select p from role, unnest(permissions) p where name = 'Manager' order by p collate \"C\"",
+    )
+    .fetch_all(&mut f.superuser)
+    .await
+    .unwrap();
+    let mut permissions: Vec<String> =
+        serde_json::from_value(reply.body["result"]["permissions"].clone()).unwrap();
+    permissions.sort();
+    assert_eq!(reply.body["result"]["role"]["name"], "Manager");
+    assert_eq!(permissions, manager_permissions);
+
+    f.run("update staff set account_id = null").await;
+    assert_not_signed_in(&f.get_session(Some(&signed_in.cookie)).await);
 }

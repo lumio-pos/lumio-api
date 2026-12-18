@@ -4,7 +4,7 @@ use utoipa::{
     ToSchema,
     openapi::{
         ObjectBuilder, Ref, Schema, Type,
-        schema::{AllOfBuilder, ArrayBuilder},
+        schema::{AllOfBuilder, ArrayBuilder, SchemaFormat},
     },
 };
 
@@ -14,8 +14,7 @@ use super::{
 };
 use crate::{identity, permission};
 
-// utoipa has no uuid format without its `uuid` feature, and `Uuid` has no `Serialize` here, so ids
-// are strings that carry this pattern.
+// Uuid has no Serialize here, so ids are strings with the uuid format and this pattern.
 const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /// The signed-in back-office user.
@@ -24,18 +23,21 @@ const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 pub(super) struct Session {
     /// The back-office account.
     #[schema(
+        format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d")
     )]
     account_id: String,
     /// The tenant of the account.
     #[schema(
+        format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e")
     )]
     tenant_id: String,
     /// The staff profile linked to the account. Every audit entry of the user names it.
     #[schema(
+        format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f")
     )]
@@ -143,7 +145,9 @@ fn role() -> Schema {
     ObjectBuilder::new()
         .property(
             "id",
-            text("The role.", "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1").pattern(Some(UUID_PATTERN)),
+            text("The role.", "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1")
+                .format(Some(SchemaFormat::Custom("uuid".to_owned())))
+                .pattern(Some(UUID_PATTERN)),
         )
         .required("id")
         .property("name", text("The name of the role.", "Owner"))
@@ -161,6 +165,7 @@ fn outlet_ids() -> Schema {
         .items(
             ObjectBuilder::new()
                 .schema_type(Type::String)
+                .format(Some(SchemaFormat::Custom("uuid".to_owned())))
                 .pattern(Some(UUID_PATTERN))
                 .description(Some("An outlet of the tenant."))
                 .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"]),

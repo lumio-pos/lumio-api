@@ -882,77 +882,48 @@ async fn the_identity_tables_are_closed_to_the_app_role() {
     assert_eq!(status, "code_stored");
 }
 
-// The functions take the time as an argument, so the limits are checked here with a moved clock.
+// The API checks a password against the hash it read, then completes the sign-in. A reset that
+// replaces the hash in between must not leave the checked password a session.
 #[tokio::test]
-async fn a_session_ends_at_its_idle_and_absolute_limits_by_the_clock_it_is_given() {
+async fn a_password_checked_against_a_replaced_hash_starts_no_session() {
     let test_db = TestDb::start().await;
-    let tenant = test_db.seed("A").await.tenant;
+    let a = test_db.seed("A").await;
     let mut superuser = test_db.connect("postgres").await;
     let account: Uuid = sqlx::query_scalar(
         "insert into account (tenant_id, email, password_hash)
-         values ($1, 'siti@example.test', 'not-a-hash') returning id",
+         values ($1, 'siti@example.test', 'current-hash') returning id",
     )
-    .bind(tenant)
+    .bind(a.tenant)
     .fetch_one(&mut superuser)
     .await
     .unwrap();
-    sqlx::query(
-        "insert into credential (tenant_id, account_id, kind, token_hash, csrf_token,
-                                 last_used_at, idle_expires_at, expires_at)
-         values ($1, $2, 'web_session', sha256('token'), repeat('a', 64),
-                 now(), now() + interval '30 minutes', now() + interval '12 hours')",
-    )
-    .bind(tenant)
-    .bind(account)
-    .execute(&mut superuser)
-    .await
-    .unwrap();
-
-    let mut app = test_db.connect("lumio_app").await;
-    let mut live_at = async |after: &str| -> bool {
-        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "select count(*) from identity_find_session(sha256('token'), now() + interval '{after}')"
-        )))
-        .fetch_one(&mut app)
-        .await
-        .unwrap();
-        rows == 1
-    };
-    assert!(!live_at("31 minutes").await, "idle limit");
-    assert!(!live_at("13 hours").await, "absolute limit");
-    assert!(live_at("29 minutes").await);
-
-    // The read at 29 minutes moved the idle limit, but never past the absolute one.
-    let idle_moved: bool = sqlx::query_scalar(
-        "select idle_expires_at > now() + interval '58 minutes' from credential",
-    )
-    .fetch_one(&mut superuser)
-    .await
-    .unwrap();
-    assert!(idle_moved);
-    // Idle limit at its widest: only the absolute limit is left to end the session.
-    sqlx::query("update credential set idle_expires_at = expires_at")
+    sqlx::query("update staff set account_id = $1 where id = $2")
+        .bind(account)
+        .bind(a.staff)
         .execute(&mut superuser)
         .await
         .unwrap();
-    assert!(live_at("11 hours 45 minutes").await);
-    let capped: bool = sqlx::query_scalar("select idle_expires_at = expires_at from credential")
+
+    let mut app = test_db.connect("lumio_app").await;
+    let mut complete = async |checked_hash: Option<&str>, token: &str| -> bool {
+        sqlx::query_scalar(
+            "select identity_complete_sign_in('siti@example.test', $1, true, sha256($2), repeat('a', 64))",
+        )
+        .bind(checked_hash)
+        .bind(token.as_bytes())
+        .fetch_one(&mut app)
+        .await
+        .unwrap()
+    };
+    assert!(!complete(Some("replaced-hash"), "first").await);
+    assert!(!complete(None, "second").await);
+    let credentials: i64 = sqlx::query_scalar("select count(*) from credential")
         .fetch_one(&mut superuser)
         .await
         .unwrap();
-    assert!(capped);
-    assert!(
-        !live_at("12 hours 1 minute").await,
-        "absolute limit with the idle limit alive"
-    );
+    assert_eq!(credentials, 0);
 
-    let mut other_connection = test_db.connect("lumio_app").await;
-    let deleted: bool = sqlx::query_scalar("select identity_delete_session(sha256('token'))")
-        .fetch_one(&mut other_connection)
-        .await
-        .unwrap();
-    assert!(deleted);
-    assert!(!live_at("1 minute").await);
+    assert!(complete(Some("current-hash"), "third").await);
 }
 
 #[tokio::test]

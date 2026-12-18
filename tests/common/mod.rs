@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use lumio_api::{
     WebOrigin,
@@ -27,6 +27,8 @@ pub const CONFIRM: &str = "/api/auth/verify-email";
 pub const EMAIL: &str = "siti@warungsiti.example";
 pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
+pub const WRONG_PASSWORD: &str = "not-the-password";
+pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
 const POSTGRES_TAG: &str = "18.7";
 
@@ -185,4 +187,45 @@ impl TestDb {
     pub fn database(&self) -> Database {
         Database::new(self.app_pool(6))
     }
+}
+
+// What a client keeps after a sign-in: the cookie to send back and the CSRF token to repeat.
+pub struct SignedIn {
+    pub token: String,
+    pub cookie: String,
+    pub csrf: String,
+    pub result: Value,
+}
+
+impl SignedIn {
+    pub fn of(reply: &Reply) -> Self {
+        let set_cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
+        let (pair, _) = set_cookie.split_once(';').unwrap();
+        let (_, token) = pair.split_once('=').unwrap();
+        Self {
+            token: token.to_owned(),
+            cookie: pair.to_owned(),
+            csrf: reply.body["result"]["csrfToken"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            result: reply.body["result"].clone(),
+        }
+    }
+}
+
+pub fn request(
+    method: Method,
+    path: &str,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+    builder.body(Body::empty()).unwrap()
 }

@@ -5,12 +5,17 @@ use sha2::{Digest, Sha256};
 
 const TOKEN_BYTES: usize = 32;
 const TOKEN_CHARS: usize = TOKEN_BYTES * 2;
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 // 256 bits from the operating system's CSPRNG, as 64 lowercase hex characters.
 fn random_hex() -> Result<String, rand::rngs::SysError> {
     let mut bytes = [0; TOKEN_BYTES];
     SysRng.try_fill_bytes(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(bytes
+        .iter()
+        .flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0x0f)]])
+        .map(char::from)
+        .collect())
 }
 
 /// The secret in the session cookie. Only its hash is stored. `Debug` hides it, so no log line can

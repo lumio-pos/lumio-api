@@ -3,7 +3,10 @@ use axum::{
     http::{HeaderName, request::Parts},
 };
 
-use super::{auth::identity_error, cookie, error::ApiError};
+use super::{
+    cookie,
+    error::{ApiError, identity_error},
+};
 use crate::identity::{Identity, Session, SessionToken};
 
 const X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
@@ -31,14 +34,13 @@ where
             .await
             .map_err(identity_error)?
             .ok_or(ApiError::NotSignedIn)?;
-        if !parts.method.is_safe() {
-            let presented = parts
+        if !parts.method.is_safe()
+            && !parts
                 .headers
                 .get(&X_CSRF_TOKEN)
-                .map(|value| value.as_bytes());
-            if !presented.is_some_and(|presented| session.csrf_token.matches(presented)) {
-                return Err(ApiError::CrossSiteRequest);
-            }
+                .is_some_and(|value| session.csrf_token.matches(value.as_bytes()))
+        {
+            return Err(ApiError::CrossSiteRequest);
         }
         Ok(Self { session, token })
     }

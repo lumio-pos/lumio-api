@@ -1,5 +1,4 @@
 use axum::{Json, extract::State, http::header::SET_COOKIE, response::IntoResponse};
-use sea_orm::DbErr;
 use serde::Deserialize;
 use utoipa::{
     ToResponse, ToSchema,
@@ -11,17 +10,14 @@ use super::{
     envelope::EmptySuccessBody,
     error::{
         ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge,
-        error_response,
+        error_response, identity_error,
     },
     json::ApiJson,
     principal::Principal,
     session::SessionBody,
 };
 use crate::{
-    identity::{
-        BusinessName, Email, HashError, Identity, IdentityError, Password, RegistrationCode,
-        StartOutcome,
-    },
+    identity::{BusinessName, Email, Identity, Password, RegistrationCode, StartOutcome},
     mail::{Mailer, Message},
 };
 
@@ -151,7 +147,7 @@ pub(super) async fn confirm_registration(
     operation_id = "createSession",
     tag = super::AUTH_TAG,
     summary = "Sign in to the back office",
-    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account, and each costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
     request_body(
         content = SessionCreate,
         description = "The email and the password.",
@@ -246,24 +242,9 @@ pub(super) async fn delete_session(
         .await
         .map_err(identity_error)?;
     Ok((
-        [(SET_COOKIE, cookie::clear())],
+        [(SET_COOKIE, cookie::clear()?)],
         Json(EmptySuccessBody::ok()),
     ))
-}
-
-pub(super) fn identity_error(error: IdentityError) -> ApiError {
-    match error {
-        IdentityError::WrongCode => ApiError::InvalidCode,
-        IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
-        IdentityError::Database(DbErr::ConnectionAcquire(_) | DbErr::Conn(_)) => {
-            tracing::warn!(%error, "database unavailable for an identity operation");
-            ApiError::DatabaseUnavailable
-        }
-        error => {
-            tracing::error!(%error, "identity operation failed");
-            ApiError::Internal
-        }
-    }
 }
 
 struct InvalidStartRequest;

@@ -5,7 +5,6 @@ use crate::{db::TenantTx, permission};
 
 /// The signed-in back-office user, read afresh for every request, so a change to the role or the
 /// outlets applies at the next request.
-#[derive(Debug)]
 pub struct Session {
     pub account_id: Uuid,
     pub tenant_id: Uuid,
@@ -19,7 +18,6 @@ pub struct Session {
     pub outlet_ids: Vec<Uuid>,
 }
 
-#[derive(Debug)]
 pub struct Role {
     pub id: Uuid,
     pub name: String,
@@ -36,14 +34,15 @@ impl Identity {
         let stored_hash: Option<String> = self
             .call("select identity_find_account($1)", [email.as_str().into()])
             .await?;
-        let password_ok = self.hasher.verify(password, stored_hash).await?;
+        let password_ok = self.hasher.verify(password, stored_hash.clone()).await?;
         let token = SessionToken::generate()?;
         let csrf_token = CsrfToken::generate()?;
         let signed_in: bool = self
             .call(
-                "select identity_complete_sign_in($1, $2, $3, $4, now())",
+                "select identity_complete_sign_in($1, $2, $3, $4, $5)",
                 [
                     email.as_str().into(),
+                    stored_hash.into(),
                     password_ok.into(),
                     token.hash().into(),
                     csrf_token.as_str().into(),
@@ -58,7 +57,7 @@ impl Identity {
         let Some(row) = self
             .call_row(
                 "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
-                 from identity_find_session($1, now())",
+                 from identity_find_session($1)",
                 [token.hash().into()],
             )
             .await?
@@ -68,36 +67,26 @@ impl Identity {
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
         let account_id: Uuid = row.try_get("", "account_id")?;
 
-        // Row-level security scopes both reads to the tenant of the session.
+        // Row-level security scopes the read to the tenant of the session.
         let tx = TenantTx::begin(&self.database, tenant_id).await?;
         let profile = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "select s.id as staff_id, s.has_all_outlets, r.id as role_id,
-                        r.name::text as role_name, r.is_owner, r.permissions
+                "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
+                        r.permissions,
+                        case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
+                             -- Until the outlets of a staff profile can be chosen, only the all-outlets choice exists.
+                             else '{}'::uuid[] end as outlet_ids
                  from staff s
                  join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
                  where s.account_id = $1",
                 [account_id.into()],
             ))
             .await?;
+        tx.commit().await?;
         let Some(profile) = profile else {
             return Ok(None);
         };
-        let outlet_ids = if profile.try_get::<bool>("", "has_all_outlets")? {
-            tx.query_all_raw(Statement::from_string(
-                DbBackend::Postgres,
-                "select id from outlet order by id",
-            ))
-            .await?
-            .iter()
-            .map(|outlet| outlet.try_get("", "id"))
-            .collect::<Result<_, _>>()?
-        } else {
-            // Until the outlets of a staff profile can be chosen, only "all outlets" exists.
-            Vec::new()
-        };
-        tx.commit().await?;
 
         // The Owner role holds every permission, even one added after its list was stored.
         let permissions = if profile.try_get::<bool>("", "is_owner")? {
@@ -118,7 +107,7 @@ impl Identity {
                 name: profile.try_get("", "role_name")?,
             },
             permissions,
-            outlet_ids,
+            outlet_ids: profile.try_get("", "outlet_ids")?,
         }))
     }
 

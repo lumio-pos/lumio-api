@@ -45,7 +45,7 @@ pub struct PasswordHasher {
 impl PasswordHasher {
     pub fn new() -> Self {
         // Only startup runs this, with parameters that are constants.
-        let dummy_hash = argon2id_hash(&Password::dummy(), &[0; SALT_LEN])
+        let dummy_hash = argon2id_hash(b"no account has this password", &[0; SALT_LEN])
             .expect("the fixed Argon2 parameters are valid");
         Self {
             permits: Arc::new(Semaphore::new(CONCURRENT_HASHES)),
@@ -65,7 +65,7 @@ impl PasswordHasher {
             let _permit = permit;
             let mut salt = [0; SALT_LEN];
             SysRng.try_fill_bytes(&mut salt)?;
-            argon2id_hash(&password, &salt)
+            argon2id_hash(password.as_bytes(), &salt)
         })
         .await?
     }
@@ -88,7 +88,7 @@ impl PasswordHasher {
             let matches = match Argon2::default().verify_password(password.as_bytes(), hash) {
                 Ok(()) => true,
                 Err(PhcError::PasswordInvalid) => false,
-                Err(error) => return Err(HashError::Argon2(error.to_string())),
+                Err(error) => return Err(argon2_failure(error)),
             };
             Ok(matches && stored_hash.is_some())
         })
@@ -96,11 +96,14 @@ impl PasswordHasher {
     }
 }
 
-fn argon2id_hash(password: &Password, salt: &[u8; SALT_LEN]) -> Result<String, HashError> {
-    let params = Params::new(MEMORY_KIB, ITERATIONS, LANES, None)
-        .map_err(|error| HashError::Argon2(error.to_string()))?;
+fn argon2id_hash(password: &[u8], salt: &[u8; SALT_LEN]) -> Result<String, HashError> {
+    let params = Params::new(MEMORY_KIB, ITERATIONS, LANES, None).map_err(argon2_failure)?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_with_salt(password.as_bytes(), salt)
+        .hash_password_with_salt(password, salt)
         .map(|hash| hash.to_string())
-        .map_err(|error| HashError::Argon2(error.to_string()))
+        .map_err(argon2_failure)
+}
+
+fn argon2_failure(error: impl std::fmt::Display) -> HashError {
+    HashError::Argon2(error.to_string())
 }

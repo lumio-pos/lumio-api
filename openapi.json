@@ -58,7 +58,7 @@
           "auth"
         ],
         "summary": "Sign in to the back office",
-        "description": "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account, and each costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+        "description": "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
         "operationId": "createSession",
         "parameters": [
           {
@@ -876,6 +876,7 @@
         "properties": {
           "accountId": {
             "type": "string",
+            "format": "uuid",
             "description": "The back-office account.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d"
@@ -919,6 +920,7 @@
             "type": "array",
             "items": {
               "type": "string",
+              "format": "uuid",
               "description": "An outlet of the tenant.",
               "examples": [
                 "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
@@ -996,6 +998,7 @@
             "properties": {
               "id": {
                 "type": "string",
+                "format": "uuid",
                 "description": "The role.",
                 "examples": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1"
@@ -1019,6 +1022,7 @@
           },
           "staffId": {
             "type": "string",
+            "format": "uuid",
             "description": "The staff profile linked to the account. Every audit entry of the user names it.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
@@ -1027,6 +1031,7 @@
           },
           "tenantId": {
             "type": "string",
+            "format": "uuid",
             "description": "The tenant of the account.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e"

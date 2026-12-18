@@ -3,6 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use sea_orm::DbErr;
 use serde::Serialize;
 use std::borrow::Cow;
 use utoipa::{
@@ -14,6 +15,7 @@ use utoipa::{
 };
 
 use super::envelope::{Meta, meta, no_result, success_false};
+use crate::identity::{HashError, IdentityError};
 
 const ALLOW: &str = "Allow";
 const NOT_FOUND_COMPONENT: &str = "NotFound";
@@ -350,4 +352,19 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
                 .schema(Some(allow))
                 .build(),
         )
+}
+
+pub(super) fn identity_error(error: IdentityError) -> ApiError {
+    match error {
+        IdentityError::WrongCode => ApiError::InvalidCode,
+        IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
+        IdentityError::Database(DbErr::ConnectionAcquire(_) | DbErr::Conn(_)) => {
+            tracing::warn!(%error, "database unavailable for an identity operation");
+            ApiError::DatabaseUnavailable
+        }
+        error => {
+            tracing::error!(%error, "identity operation failed");
+            ApiError::Internal
+        }
+    }
 }

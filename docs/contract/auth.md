@@ -46,6 +46,8 @@ The signed-in user. `createSession` and `getSession` return it as `result`. `get
 | `outletIds` | array of string, uuid | required | read-only | The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. |
 | `subscriptionStatus` | `SubscriptionStatus` | required | read-only | The tenant's subscription state (`billing.md`), so a client needs no second call. |
 
+Until LUM-40 the API leaves `subscriptionStatus` out of `Session` (settled by the session on 19 December 2026).
+
 `SessionRole` has `id` (uuid) and `name` (string). The role, permissions and outlets are read again on every request, so a change applies at the next request (`roles.md`), and a deactivated staff profile ends its sessions at once (`staff.md`).
 
 Basis: C91 for the role, permissions, outlets and subscription status. The `staffId` field and the bearer values of the two expiry fields are proposals.

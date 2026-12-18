@@ -7,12 +7,13 @@ use std::{
     time::Duration,
 };
 
+use axum::http::Method;
 use serde_json::json;
 
 mod common;
 use common::{
-    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, TestDb, app, assert_ok, confirm_body,
-    know_the_code, post_json, send, sign_up,
+    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, SignedIn, TestDb, WRONG_PASSWORD, app,
+    assert_ok, confirm_body, know_the_code, post_json, request, send, sign_up,
 };
 
 #[derive(Clone, Default)]
@@ -116,41 +117,29 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
         json!({"email": EMAIL, "password": PASSWORD}),
     )
     .await;
-    let cookie = reply.headers[axum::http::header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split_once(';')
-        .unwrap()
-        .0
-        .to_owned();
-    let token = cookie.split_once('=').unwrap().1.to_owned();
-    let csrf = reply.body["result"]["csrfToken"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let signed_in = SignedIn::of(&reply);
     for (method, path) in [
-        ("GET", "/api/auth/get-session"),
-        ("POST", "/api/auth/sign-out"),
+        (Method::GET, "/api/auth/get-session"),
+        (Method::POST, "/api/auth/sign-out"),
     ] {
-        let request = axum::http::Request::builder()
-            .method(method)
-            .uri(path)
-            .header(axum::http::header::COOKIE, &cookie)
-            .header("x-csrf-token", &csrf)
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let request = request(method, path, Some(&signed_in.cookie), Some(&signed_in.csrf));
         assert_eq!(send(&app, request).await.status, 200);
     }
     post_json(
         &app,
         "/api/auth/sign-in/email",
-        json!({"email": EMAIL, "password": "not-the-password"}),
+        json!({"email": EMAIL, "password": WRONG_PASSWORD}),
     )
     .await;
 
     let text = logs.text();
     assert!(text.contains("sign-in"), "{text}");
-    for secret in [token.as_str(), csrf.as_str(), PASSWORD, "not-the-password"] {
+    for secret in [
+        signed_in.token.as_str(),
+        signed_in.csrf.as_str(),
+        PASSWORD,
+        WRONG_PASSWORD,
+    ] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

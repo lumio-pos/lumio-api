@@ -47,11 +47,6 @@ impl Password {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
-
-    // The password of the hash that stands in for an account that does not exist.
-    pub(super) fn dummy() -> Self {
-        Self("no account has this password".to_owned())
-    }
 }
 
 /// A tenant name: 1 to 100 characters, no blank at either end and no control character, which is
