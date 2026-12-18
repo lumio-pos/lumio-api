@@ -86,7 +86,7 @@ judgement, not a sourced fact.
 ### Assessment
 
 - Assessment: short-lived access JWTs and opaque refresh tokens stored as hashes, rotated on use, with family revocation on reuse. A short grace window for the previous token covers a device that lost the response, which matters for a till on a weak connection.
-- Assessment: the back-office web app uses an opaque session cookie (team choice 3 in `../open-questions.md`).
+- Assessment: the back-office web app uses an opaque session cookie (layer 4 of `../stack.md`).
 - Assessment: always list `exp` and `nbf` in the jsonwebtoken required claims, and keep the crate at 12.0.0 or later (`../stack.md`, layer 4).
 
 ## Roles and authorisation
@@ -117,7 +117,7 @@ approval, and an action the staff member's role lacks is refused.
 ### Assessment
 
 - Assessment: an in-house build should use ASVS V6, V7 and V9 as its checklist. The API issues its own tokens to its own clients and is not a general OAuth server, so most of V10.4 does not apply.
-- Assessment: the owner's answer included an external security test before launch in the option text. Whether that is confirmed is listed in `../open-questions.md`.
+- Assessment: the owner's answer included an external security test before launch in the option text. `../contract/questions.md` proposes it as row Q18a.
 
 ## How Indonesian owners sign up
 

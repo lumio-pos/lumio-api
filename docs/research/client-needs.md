@@ -23,9 +23,10 @@ GoBiz partner agreement, which takes time to obtain, so the application should s
 
 What each release 1 feature does in its first version is decided only where an owner decision
 covers it. A need marked "First slice is a proposal" names details that rest on the proposal
-alone and may change when the owner or the team reviews them (O1). `../open-questions.md` holds
-every open question of the API named below. Each has an id there (Q, O or a team number), and this
-file cites that id. Questions of other repositories are named by their own id, for example
+alone and may change when the owner or the team reviews them (O1). Every question of the API
+named below has an id (Q, O or a team number). `../open-questions.md` holds it while it is open,
+and `../contract/questions.md` holds its answer once it is settled. This file cites that id.
+Questions of other repositories are named by their own id, for example
 `lumio-web` O5.
 
 How to read this file. Each need has a "Why" and a "Basis". A basis is an owner decision (a Q
@@ -159,7 +160,7 @@ such as offline editing of shared open bills.
 
 - **Need.** Sign-in for owners and managers with an email account (password, and Google if team choice 28 adds it, see `identity-and-auth.md`), and web sessions for the back office: an own opaque-token session table, Secure, HttpOnly and SameSite cookie flags, a new session ID at sign-in and at any role change, no Domain attribute and `Path=/`, and CSRF protection. The contract states the session in `openapi.json`: a security scheme, the cookie name, the sign-in, sign-out and current-session routes and the CSRF header name. The server enforces an idle and an absolute timeout and ends the session at sign-out.
 - **Why.** The web back office is the full back office in release 1, and it is online-only. Its generated client and request layer follow the spec, and the session code is built in-house, so each cookie flag needs a test.
-- **Basis.** Decided by the owner on 11 December 2026: the web back office, and an email only for people who sign in to the back office. The session table is team choice 3 (`../open-questions.md`), and the cookie and CSRF points come from layer 4 of `../stack.md`. The timeouts, cookie and CSRF contract are team choice 23, raised by `lumio-web` O4 and T5. Assessment: if the web app is served from another origin than the API, CORS and the SameSite setting depend on that (team choice 22, raised by `lumio-web` O3), and its hosting is still being researched.
+- **Basis.** Decided by the owner on 11 December 2026: the web back office, and an email only for people who sign in to the back office. The session table and the cookie and CSRF points are in layer 4 of `../stack.md`. The timeouts, cookie and CSRF contract are team choice 23, raised by `lumio-web` O4 and T5. Assessment: if the web app is served from another origin than the API, CORS and the SameSite setting depend on that (team choice 22, raised by `lumio-web` O3), and its hosting is still being researched.
 
 ### Owner app sign-in
 

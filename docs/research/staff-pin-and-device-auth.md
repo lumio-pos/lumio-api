@@ -10,7 +10,7 @@ An email is required only for people who sign in to the back office (owner, mana
 may have no email. Easily guessed PINs such as 123456 and 000000 are rejected. A PIN works only on
 a device that is enrolled to the outlet. Repeated wrong PINs lock the profile. The number of wrong
 PINs before the lock, and how a locked profile is released, are team choice 16 in
-`../open-questions.md`.
+`../contract/questions.md`.
 
 How to read this file. Each bullet under "Findings" is a sourced fact: the link and the check
 date at the end of the bullet cover every sentence in it. "Search summary only" means the page
@@ -63,7 +63,7 @@ All pages were read on 10 December 2026.
 ### Assessment
 
 - Assessment: at a counter the main threat is a colleague who watches or is told the PIN, and length barely helps against that. What helps: random PINs offered by default, a blocklist and name-first sign-in.
-- Assessment: for the lock, a defensible default is a per-staff counter of 5 failures then a timed lock, and a hard disable after 10 that needs a manager reset online. The numbers are team choice 16 in `../open-questions.md`.
+- Assessment: for the lock, a defensible default is a per-staff counter of 5 failures then a timed lock, and a hard disable after 10 that needs a manager reset online. The numbers are team choice 16 in `../contract/questions.md`.
 
 ## Enrolling and revoking a device
 

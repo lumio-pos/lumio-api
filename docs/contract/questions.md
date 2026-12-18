@@ -2,7 +2,7 @@
 
 Every question the eight drafts in this folder raise. The six decisions of 18 December 2026 come first, then a proposed answer for each other question, with the conflicts with the four PRDs in YouTrack (LUM-A-29, LUM-A-32, LUM-A-33, LUM-A-34). Source ids: CAT `catalogue.md`, STK `stock.md`, SYN `sync.md`, SHF `shifts-till-close.md`, SEL `selling-settings.md`, SAL `sales-refunds.md`, REP `reports-owner-app.md`, BIL `billing.md`, PRD the four PRDs. Ids O, Q and team numbers come from `../open-questions.md`. C ids are this file's own. The rules every draft shares are in `conventions.md`.
 
-The decisions of 18 December 2026 are the owner's. Every other proposed answer below is an assessment. None is an owner decision until the owner confirms it.
+The decisions of 18 December 2026 are the owner's. Every other proposed answer below is an assessment. The owner accepted all of them on 19 December 2026 as the basis to build on (`CLAUDE.md`, "Fixed"), which is not a confirmation of each one.
 
 ## Decided by the owner on 18 December 2026
 
