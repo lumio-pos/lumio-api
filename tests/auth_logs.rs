@@ -7,12 +7,13 @@ use std::{
     time::Duration,
 };
 
+use axum::http::Method;
 use serde_json::json;
 
 mod common;
 use common::{
-    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, TestDb, app, assert_ok, confirm_body,
-    know_the_code, post_json,
+    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, SignedIn, TestDb, WRONG_PASSWORD, app,
+    assert_ok, confirm_body, know_the_code, post_json, request, send, sign_up,
 };
 
 #[derive(Clone, Default)]
@@ -88,6 +89,57 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
     let text = logs.text();
     assert!(text.contains("email not sent"), "{text}");
     for secret in [CODE, PASSWORD, EMAIL, BUSINESS] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+// The cookie and the CSRF token are bearer secrets, so no log line of a request that carries or
+// makes one may print either, a failed sign-in included.
+#[tokio::test]
+async fn a_session_token_and_a_csrf_token_are_never_logged() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let db = TestDb::start().await;
+    let app = app(db.database());
+    let mut superuser = db.connect("postgres").await;
+    sign_up(&app, &mut superuser, EMAIL).await;
+
+    let reply = post_json(
+        &app,
+        "/api/auth/sign-in/email",
+        json!({"email": EMAIL, "password": PASSWORD}),
+    )
+    .await;
+    let signed_in = SignedIn::of(&reply);
+    for (method, path) in [
+        (Method::GET, "/api/auth/get-session"),
+        (Method::POST, "/api/auth/sign-out"),
+    ] {
+        let request = request(method, path, Some(&signed_in.cookie), Some(&signed_in.csrf));
+        assert_eq!(send(&app, request).await.status, 200);
+    }
+    post_json(
+        &app,
+        "/api/auth/sign-in/email",
+        json!({"email": EMAIL, "password": WRONG_PASSWORD}),
+    )
+    .await;
+
+    let text = logs.text();
+    assert!(text.contains("sign-in"), "{text}");
+    for secret in [
+        signed_in.token.as_str(),
+        signed_in.csrf.as_str(),
+        PASSWORD,
+        WRONG_PASSWORD,
+    ] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

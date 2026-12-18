@@ -39,7 +39,7 @@ impl EmptySuccessBody {
     }
 }
 
-fn success_true() -> Schema {
+pub(super) fn success_true() -> Schema {
     ObjectBuilder::new()
         .schema_type(Type::Boolean)
         .enum_values(Some([true]))
@@ -67,7 +67,7 @@ pub(super) fn meta() -> Schema {
         .into()
 }
 
-fn no_errors() -> Schema {
+pub(super) fn no_errors() -> Schema {
     ArrayBuilder::new()
         .items(Ref::from_schema_name(ErrorDetail::name()))
         .max_items(Some(0))

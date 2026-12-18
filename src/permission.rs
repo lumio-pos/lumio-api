@@ -104,11 +104,16 @@ pub struct RoleTemplates {
 impl RoleTemplates {
     pub fn release_1() -> Self {
         Self {
-            owner: names(|_| true),
+            owner: all_names(),
             manager: names(|permission| !MANAGER_LACKS.contains(&permission)),
             cashier: names(|permission| CASHIER_HOLDS.contains(&permission)),
         }
     }
+}
+
+/// Every permission name, which the Owner role holds.
+pub fn all_names() -> Vec<String> {
+    names(|_| true)
 }
 
 fn names(keep: impl Fn(Permission) -> bool) -> Vec<String> {

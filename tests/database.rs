@@ -38,10 +38,19 @@ const TABLES: [&str; 7] = [
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
-const IDENTITY_TABLES: [&str; 3] = ["account", "pending_registration", "registration_failure"];
-const IDENTITY_FUNCTIONS: [&str; 3] = [
+const IDENTITY_TABLES: [&str; 4] = [
+    "account",
+    "credential",
+    "pending_registration",
+    "registration_failure",
+];
+const IDENTITY_FUNCTIONS: [&str; 7] = [
     "identity_check_registration_code",
+    "identity_complete_sign_in",
     "identity_confirm_registration",
+    "identity_delete_session",
+    "identity_find_account",
+    "identity_find_session",
     "identity_start_registration",
 ];
 
@@ -871,6 +880,50 @@ async fn the_identity_tables_are_closed_to_the_app_role() {
             .await
             .unwrap();
     assert_eq!(status, "code_stored");
+}
+
+// The API checks a password against the hash it read, then completes the sign-in. A reset that
+// replaces the hash in between must not leave the checked password a session.
+#[tokio::test]
+async fn a_password_checked_against_a_replaced_hash_starts_no_session() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let account: Uuid = sqlx::query_scalar(
+        "insert into account (tenant_id, email, password_hash)
+         values ($1, 'siti@example.test', 'current-hash') returning id",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query("update staff set account_id = $1 where id = $2")
+        .bind(account)
+        .bind(a.staff)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+
+    let mut app = test_db.connect("lumio_app").await;
+    let mut complete = async |checked_hash: Option<&str>, token: &str| -> bool {
+        sqlx::query_scalar(
+            "select identity_complete_sign_in('siti@example.test', $1, true, sha256($2), repeat('a', 64))",
+        )
+        .bind(checked_hash)
+        .bind(token.as_bytes())
+        .fetch_one(&mut app)
+        .await
+        .unwrap()
+    };
+    assert!(!complete(Some("replaced-hash"), "first").await);
+    assert!(!complete(None, "second").await);
+    let credentials: i64 = sqlx::query_scalar("select count(*) from credential")
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(credentials, 0);
+
+    assert!(complete(Some("current-hash"), "third").await);
 }
 
 #[tokio::test]

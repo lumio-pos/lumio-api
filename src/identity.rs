@@ -1,13 +1,17 @@
 mod input;
 mod password;
+mod session;
+mod token;
 
-use sea_orm::{DbBackend, DbErr, Statement, TryGetable, Value};
+use sea_orm::{DbBackend, DbErr, QueryResult, Statement, TryGetable, Value};
 use thiserror::Error;
 
 use crate::{db::Database, permission::RoleTemplates};
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
+pub use session::Session;
+pub use token::{CsrfToken, SessionToken};
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
@@ -112,14 +116,24 @@ impl Identity {
         sql: &str,
         values: impl IntoIterator<Item = Value>,
     ) -> Result<T, IdentityError> {
-        let row = self
+        let row = self.call_row(sql, values).await?.ok_or_else(|| {
+            DbErr::RecordNotFound("an identity function returned no row".to_owned())
+        })?;
+        Ok(row.try_get_by_index(0)?)
+    }
+
+    async fn call_row(
+        &self,
+        sql: &str,
+        values: impl IntoIterator<Item = Value>,
+    ) -> Result<Option<QueryResult>, IdentityError> {
+        Ok(self
             .database
             .identity_call(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 sql,
                 values,
             ))
-            .await?;
-        Ok(row.try_get_by_index(0)?)
+            .await?)
     }
 }

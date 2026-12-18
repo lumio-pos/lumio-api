@@ -1,9 +1,12 @@
 mod auth;
+mod cookie;
 mod envelope;
 mod error;
 mod health;
 mod json;
 mod origin;
+mod principal;
+mod session;
 
 use std::any::Any;
 
@@ -28,6 +31,7 @@ use utoipa::openapi::{
     Response, Type,
     header::HeaderBuilder,
     path::{ParameterBuilder, ParameterIn},
+    security::{ApiKey, ApiKeyValue, SecurityScheme},
     tag::TagBuilder,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -142,6 +146,9 @@ fn api_router() -> OpenApiRouter<AppState> {
     let routes = OpenApiRouter::new()
         .routes(routes!(auth::start_registration))
         .routes(routes!(auth::confirm_registration))
+        .routes(routes!(auth::create_session))
+        .routes(routes!(auth::get_session))
+        .routes(routes!(auth::delete_session))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -163,7 +170,7 @@ fn base_document() -> OpenApi {
         .tags(Some([
             TagBuilder::new()
                 .name(AUTH_TAG)
-                .description(Some("Sign-up of a business owner with an emailed code."))
+                .description(Some("Sign-up of a business owner with an emailed code, and sign-in to the back office with a session cookie."))
                 .build(),
             TagBuilder::new()
                 .name(HEALTH_TAG)
@@ -174,7 +181,25 @@ fn base_document() -> OpenApi {
                 .description(Some("This API's own description."))
                 .build(),
         ]))
-        .components(Some(error::document(ComponentsBuilder::new()).build()))
+        .components(Some(
+            error::document(ComponentsBuilder::new())
+                .schema_from::<session::Session>()
+                .security_scheme(
+                    "session",
+                    SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                        "__Host-lumio_session",
+                        "The session cookie that `createSession` sets. It holds an opaque token of 64 lowercase hex characters.",
+                    ))),
+                )
+                .security_scheme(
+                    "csrf",
+                    SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                        "x-csrf-token",
+                        "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
+                    ))),
+                )
+                .build(),
+        ))
         .build()
 }
 

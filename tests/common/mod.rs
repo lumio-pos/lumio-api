@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use lumio_api::{
     WebOrigin,
@@ -27,6 +27,8 @@ pub const CONFIRM: &str = "/api/auth/verify-email";
 pub const EMAIL: &str = "siti@warungsiti.example";
 pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
+pub const WRONG_PASSWORD: &str = "not-the-password";
+pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
 const POSTGRES_TAG: &str = "18.7";
 
@@ -42,7 +44,20 @@ pub fn app(database: Database) -> Router {
 
 pub struct Reply {
     pub status: StatusCode,
+    pub headers: HeaderMap,
     pub body: Value,
+}
+
+pub async fn send(app: &Router, request: Request<Body>) -> Reply {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Reply {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap(),
+    }
 }
 
 pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
@@ -50,13 +65,17 @@ pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    Reply {
-        status,
-        body: serde_json::from_slice(&bytes).unwrap(),
-    }
+    send(app, request).await
+}
+
+// Signs a business up through the API, as the owner of `email` with `PASSWORD`.
+pub async fn sign_up(app: &Router, superuser: &mut PgConnection, email: &str) {
+    assert_eq!(
+        post_json(app, START, json!({"email": email})).await.status,
+        StatusCode::OK
+    );
+    know_the_code(superuser, email, CODE).await;
+    assert_ok(&post_json(app, CONFIRM, confirm_body(email, CODE)).await);
 }
 
 pub fn confirm_body(email: &str, code: &str) -> Value {
@@ -168,4 +187,45 @@ impl TestDb {
     pub fn database(&self) -> Database {
         Database::new(self.app_pool(6))
     }
+}
+
+// What a client keeps after a sign-in: the cookie to send back and the CSRF token to repeat.
+pub struct SignedIn {
+    pub token: String,
+    pub cookie: String,
+    pub csrf: String,
+    pub result: Value,
+}
+
+impl SignedIn {
+    pub fn of(reply: &Reply) -> Self {
+        let set_cookie = reply.headers[header::SET_COOKIE].to_str().unwrap();
+        let (pair, _) = set_cookie.split_once(';').unwrap();
+        let (_, token) = pair.split_once('=').unwrap();
+        Self {
+            token: token.to_owned(),
+            cookie: pair.to_owned(),
+            csrf: reply.body["result"]["csrfToken"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            result: reply.body["result"].clone(),
+        }
+    }
+}
+
+pub fn request(
+    method: Method,
+    path: &str,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+    builder.body(Body::empty()).unwrap()
 }
