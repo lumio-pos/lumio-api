@@ -1,0 +1,378 @@
+# Offline selling and sync contract draft
+
+Design draft for the owner. No code. Paths use the prefix in [conventions.md](conventions.md), "Path prefix". Error codes use block `20` (sync), for the operation envelope only: payload rules use the codes of the area that owns the payload. The shared rules (envelope, shared failures, device credential states, read-only tenant, caching) are in [conventions.md](conventions.md).
+
+## Scope
+
+- The cashier device syncs through a custom operation log in this API on the one VM. No PowerSync. Basis: owner decision Q15, 11 December 2026. The protocol details below are proposals from the assessments in `docs/research/sync.md` (O1.SYN).
+- Two routes carry all of it. `pushOperations` uploads the device outbox as ordered, idempotent operations with a result per operation. `pullChanges` downloads reference data by a gap-free cursor. The web back office does not sync (online-only). Basis: client-needs "Sync", Q15, proposal for the route shape.
+- Release 1 operation types: `sale.create`, `shift.open`, `shift.close`, `cash_movement.create`, `staff_lock.report`. Refunds, catalogue edits and staff management are online-only (owner decision of 10 December 2026), so they are not operations. A refund is an HTTP call made online by the back office or by the cashier app (owner decision of 18 December 2026, `createRefund` in the sales area), never an operation in the log. Stock writes (goods in, waste, counts) are not operations either: they are back-office writes. Proposal (C13). Basis: Q13.
+- A sale is a fact that already happened. Ingest never drops one (`docs/research/sync.md`, "Safe-build checklist", rules 1 and 2). Only an op the server cannot read (`E-200002`, `E-200003`), or one whose id or sequence it already holds with other content (`E-200004`), is quarantined and its sequence acknowledged. Every other payload problem is accepted and flagged (`SaleFlag`, sales area).
+- A device sells offline for up to 7 days and then locks. The server stamps `serverTime` and `offlineLockAt` on every sync response. Basis: Q13, client-needs "Push" and "Server time", team item 5.
+- Selling is blocked for a revoked device, a device past the lock and a tenant in `read_only`. Upload of sales that already happened is not blocked. Basis: Q4b (read-only blocks selling, reports stay), client-needs "Pushes from blocked devices" (assessment). Which operation each device state may call is in [conventions.md](conventions.md), "Credentials and permissions". A blocked device may push every operation type, so an open shift can be closed and pay-ins and pay-outs are kept. Proposal (O7).
+- The sale payload carries the line snapshots (name, list price, modifiers with their ingredient deltas, note, discounts with reason and beneficiary, tax rate, position, line total), the price mode that applied, tax and tenders with an optional reference number. Basis: client-needs "Sale line snapshots" and "Tenders", Q8, owner decisions of 11 and 17 December 2026 on discounts. This file owns the sale as the device writes it. The sales area reads these field names and adds only server fields.
+- Each tenant has one switch for whether item prices include PBJT (owner decision of 18 December 2026, selling settings). The device bills with the setting it last pulled and records the mode that applied in `SaleCreatePayload.isTaxInclusive`, also when the sale has no tax line. The server stores it as sent and never reads the current switch at ingest, so a later change of the switch does not change a sale that exists.
+- The device makes the short daily order number and the receipt number. The server stores them and uses neither as a key. Basis: owner decision of 11 December 2026 (queue number), client-needs "Order and receipt numbers" (scheme is assessment).
+- Quarantine is read by Lumio staff through the alert and the logs. No back-office route. Proposal (C20).
+- The `deviceId` and `tenantId` of every operation come from the device credential, never from the body. The `outletId` comes from the enrolment of the op's `createdEpoch`, never from the body and never from the credential that pushes it, so a device cannot write to another outlet and an outbox that survives a new enrolment keeps the outlet it was sold in. Proposal (C115). Ids are made on the device. Any valid UUID is accepted, and clients send v4. Proposal (C49). Instants are RFC 3339 UTC `date-time`. Money, quantities and enums follow [conventions.md](conventions.md), "Money, quantities, dates and names". Money here is a whole-rupiah integer with `format: int64`.
+
+## Resources
+
+### Enums
+
+| Enum | Values and meaning |
+|---|---|
+| `SyncOperationType` | `sale.create` a paid sale. `shift.open` a shift opened on the device. `shift.close` a shift closed. `cash_movement.create` a cash in or out inside a shift. `staff_lock.report` a staff PIN profile was locked on the device. |
+| `SyncOperationStatus` | `applied` stored now. A problem flagged on the stored sale or shift does not change the status and is listed in `flags` of the result. `duplicate` stored by an earlier push, nothing changed. `quarantined` the server cannot read the op (`E-200002`, `E-200003`) or already holds its id or sequence with other content (`E-200004`), stored aside, sequence acknowledged, never re-send. `not_processed` skipped, re-send it. |
+| `SyncEntityType` | `outlet` the outlet pull entity, which holds the tenders the outlet accepts and the tenant's `isTaxInclusive` switch. `category`, `item`, `modifier_group`, `modifier` catalogue. `discount` a preset discount a manager created. `role` a role snapshot with its version. `staff_profile` a staff member who works in the outlet. `cash_refund` a cash-out movement the server wrote for a refund in a shift of this device (Proposal, C106). |
+| `SyncChangeAction` | `upsert` the record exists, its body field holds its full current state. `delete` the record is gone for this device (deleted, made unavailable, archived, or the device lost access), all body fields are null. |
+| `TaxType` | `pbjt` regional restaurant tax. PPN is added later without a new enum change on existing clients. |
+| `SyncDeviceStatus` | `active` the device may sync and sell. `revoked` a manager revoked it. It may push its queue, then must wipe local data. |
+| `StaffLockEvent` | `timed_lock` the timed lock began. `hard_lock` the hard lock began, a manager must release it online. Counts are team item 16. |
+
+`TenderKind`, `DiscountKind`, `DiscountScope` and `DiscountOrigin` are defined in [selling-settings.md](selling-settings.md). The subscription state is not an enum here. `SyncDeviceState` embeds `SubscriptionStatus` of the billing area.
+
+### SyncPushRequest
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `deviceEpoch` | string | required | 1 to 64 chars | Epoch the server issued at enrolment or reset. A stale value gets 409. |
+| `clientVersion` | string | required | 1 to 32 chars | App version, for the minimum-version check. The request names its app in a header. Proposal (C83). |
+| `operations` | array of `SyncOperation` | required | 0 to 50 items (proposal, item 5) | Ops of an earlier enrolment first, then ascending `sequence`, contiguous within one `createdEpoch`. An empty array is a contact ping and the drain confirmation of a revoked device. |
+| `pendingOperationCount` | integer int32 | required | minimum 0 | How many ops stay in the outbox after this request. 0 means the device holds nothing unsent. The server keeps `lastSyncAt` of the device as the time of the last push that sent 0. Proposal. |
+
+### SyncOperation
+
+One flat schema for every operation type, with no `oneOf`, because the Kotlin generator does not support it (client-needs "OpenAPI shape"). Proposal (C84). The server reads an unknown `type` leniently and answers it with a per-operation `quarantined` result, not a 400 for the whole batch.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | unique per tenant | Op id made on the device. First idempotency key. |
+| `createdEpoch` | string | required | 1 to 64 chars | The `deviceEpoch` the op was created under, as the enrolment issued it. It never changes, also when the op is pushed under a later epoch. The server takes the outlet of the op from the enrolment of this epoch. Proposal (C115). |
+| `sequence` | integer int64 | required | minimum 1 | Counter per device and `createdEpoch`, gap-free, assigned when the op is queued, never reused. Second idempotency key with the device and `createdEpoch`. |
+| `type` | `SyncOperationType` | required | | Says which payload field below is filled. |
+| `version` | integer int32 | required | minimum 1 | Payload version. Release 1 is 1. The server keeps accepting older versions. |
+| `createdAt` | date-time | required | | Device clock when queued. Informational. The server also stores `receivedAt` and never trusts this for ordering. |
+| `saleCreate` | `SaleCreatePayload` | nullable | filled only when `type` is `sale.create` | Sale. |
+| `shiftOpen` | `ShiftOpenPayload` | nullable | filled only when `type` is `shift.open` | Shift opened. |
+| `shiftClose` | `ShiftClosePayload` | nullable | filled only when `type` is `shift.close` | Shift closed. |
+| `cashMovementCreate` | `CashMovementCreatePayload` | nullable | filled only when `type` is `cash_movement.create` | Pay-in or pay-out. |
+| `staffLockReport` | `StaffLockReportPayload` | nullable | filled only when `type` is `staff_lock.report` | Profile lock. |
+
+Exactly one payload field is non-null, the one that matches `type`. A mismatch is a `quarantined` result with `E-200003`.
+
+`ShiftOpenPayload`, `ShiftClosePayload` and `CashMovementCreatePayload` are defined in [shifts-till-close.md](shifts-till-close.md). The device sends no field that file does not define.
+
+### SaleCreatePayload
+
+The sale totals the device sends (`itemsAmount`, `discountAmount`, `taxAmount`, `totalAmount`, `changeAmount` and the line `netAmount`) are kept so the server can compare them with its own sum and flag `totals_mismatch`. The calculation order is in [selling-settings.md](selling-settings.md), "Bill calculation order".
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | unique per tenant | Sale id. |
+| `shiftId` | uuid | required | a shift opened by `shift.open` on this device | Shift the sale belongs to. |
+| `staffId` | uuid | required | a staff member of the tenant | Who rang the sale. |
+| `soldAt` | date-time | required | | Instant of payment on the device. The server derives the business date from it in the outlet zone and cut-off, once at ingest. |
+| `orderNumber` | string | required | 1 to 16 chars | Short daily number such as `A-017`, a device letter plus the device's own daily sequence. Display only, not unique. |
+| `receiptNumber` | string | required | 1 to 32 chars | Unique per device, built from the device code and a per-device counter. |
+| `orderNote` | string | nullable | max 500 | Free text for the whole order. |
+| `lines` | array of `SaleLine` | required | 1 to 200 items | Sold lines. |
+| `isTaxInclusive` | boolean | required | | The price mode the device billed with: true when item prices already contained PBJT, false when PBJT was added on top. A copy of the tenant switch `isTaxInclusive` at the time of sale, set also when `taxes` is empty. Decided: owner, 18 December 2026. It never changes after the sale. |
+| `taxes` | array of `SaleTax` | required | 0 to 4 items | Tax for the bill, rounded per bill. Empty when the outlet charges none. |
+| `itemsAmount` | integer int64 | required | minimum 0 | Sum of `lineAmount`. |
+| `discountAmount` | integer int64 | required | minimum 0 | Sum of every line's discount allocation. |
+| `taxAmount` | integer int64 | required | minimum 0 | Sum of `taxes[].amount`. |
+| `totalAmount` | integer int64 | required | minimum 0 | What the customer owes. There is no cash rounding field in release 1. Proposal (Q21). |
+| `tenders` | array of `SaleTender` | required | 0 to 5 items, empty exactly when `totalAmount` is 0 | How it was paid. More than one is a split payment (Proposal, C29). A bill discounted to zero has no tender, because discounts have no ceiling (decision of 17 December 2026). |
+| `changeAmount` | integer int64 | required | minimum 0 | Cash change handed back. |
+
+### SaleLine
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Line id. |
+| `position` | integer int32 | required | minimum 1, unique in the sale | Order of the line on the receipt. |
+| `itemId` | uuid | required | an item of the tenant | Catalogue item. The catalogue archives and never deletes, so the id always resolves. |
+| `itemName` | string | required | 1 to 120 | Name at the time of sale. |
+| `barcode` | string | nullable | max 64 | Barcode scanned or on the item. |
+| `recipeVersionId` | uuid | nullable | | Recipe version the device held. Null for an item with no recipe. Stock deduction is owned by the stock area. |
+| `quantity` | integer int32 | required | minimum 1 | Units sold, a whole number. Weighed items are not in release 1 (C19). |
+| `listUnitPrice` | integer int64 | required | minimum 0 | Catalogue price at the time of sale, charged before discounts and modifiers. There is one price per item (11 December 2026 decision). |
+| `modifiers` | array of `SaleLineModifier` | required | 0 to 20 items | Chosen modifiers. |
+| `note` | string | nullable | max 200 | Line note. |
+| `taxRatePercent` | string decimal | nullable | `^[0-9]{1,2}(\.[0-9]{1,2})?$` | Tax rate snapshot for the line. Null, and the line's tax is 0, when the item's `isTaxed` was false at the time of sale (decided 18 December 2026), so the line keeps its own answer if the flag changes later. |
+| `lineAmount` | integer int64 | required | minimum 0 | (`listUnitPrice` plus the modifier `priceDelta` values) times `quantity`, before discounts. Rounded half up per bill. Proposal (conventions.md, "Money, quantities, dates and names"). |
+| `discounts` | array of `SaleLineDiscount` | required | 0 to 5 items | Discount allocations on this line. |
+| `netAmount` | integer int64 | required | minimum 0 | `lineAmount` minus the discount allocations. |
+| `totalAmount` | integer int64 | required | minimum 0 | Amount charged for this line: `netAmount` plus the line's share of tax when the sale's `isTaxInclusive` is false, and equal to `netAmount` when it is true. A line with `taxRatePercent` null has no tax share, so its `totalAmount` equals `netAmount` in both modes. The sales area prorates refunds from it. |
+
+Split across lines. An order discount is split across all lines in proportion to each line's amount after its own line discounts (`lineAmount` minus its line discounts), rounded half up, and the line with the highest `position` takes the remainder. The tax of the bill is split the same way across the taxed lines, in proportion to each taxed line's `netAmount`. Proposal (C97).
+
+The cost snapshot is not sent. Moving-average cost exists only on the server, which stamps it on the line when it writes the stock ledger.
+
+### SaleLineModifier
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `modifierId` | uuid | required | | Catalogue modifier. The catalogue archives and never deletes, so the id always resolves. |
+| `modifierGroupId` | uuid | required | | Its group. |
+| `name` | string | required | 1 to 120 | Name at the time of sale. |
+| `priceDelta` | integer int64 | required | may be negative | Price change per unit of the line. A drink size is a modifier with a price delta. Proposal (O4). |
+| `ingredientDeltas` | array of `IngredientQuantity` | required | 0 to 20 items | Copy of the ingredient deltas of the option, as the device held them at the sale, so a late sync does not use changed deltas. A negative `quantity` removes an ingredient. Empty means no stock effect. Stock reads these, never the current catalogue. Proposal (C62). |
+
+### SaleLineDiscount
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `applicationId` | uuid | required | | Shared by every line that carries a share of one order discount. For a line discount it is unique to it. |
+| `discountId` | uuid | nullable | | The preset a manager created. Null for a manual discount. |
+| `name` | string | required | 1 to 120 | Name at the time of sale. |
+| `kind` | `DiscountKind` | required | | How it was computed. |
+| `scope` | `DiscountScope` | required | | Line or order. |
+| `origin` | `DiscountOrigin` | required | | Preset or manual. A manual discount needs the permission `sales.manual-discount` (name is a proposal, roles PRD LUM-A-32), which the Cashier role lacks. The device enforces it offline. |
+| `percent` | string decimal | nullable | `^[0-9]{1,3}(\.[0-9]{1,2})?$` | Percent when `kind` is `percent`. |
+| `amount` | integer int64 | required | minimum 0 | Rupiah allocated to this line. No ceiling (decision of 17 December 2026). |
+| `reason` | string | nullable | max 200 | Reason text. |
+| `beneficiaryStaffId` | uuid | nullable | | Staff member who gets an employee discount. The discount is one a manager created, with the staff member picked as beneficiary by someone whose role allows it. Proposal (O6). |
+
+### SaleTax
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `taxType` | `TaxType` | required | | Kind of tax. |
+| `ratePercent` | string decimal | required | `^[0-9]{1,2}(\.[0-9]{1,2})?$` | Rate used: the tenant rate or the outlet override (decision of 17 December 2026). |
+| `baseAmount` | integer int64 | required | minimum 0 | Amount the tax is computed on, after discounts. When the sale's `isTaxInclusive` is true it is the amount after discounts less the tax. |
+| `amount` | integer int64 | required | minimum 0 | Tax for the bill. |
+
+### SaleTender
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Payment row id. |
+| `tenderId` | uuid | required | a tender of the tenant | The configured tender. |
+| `kind` | `TenderKind` | required | | Kind at the time of sale. |
+| `name` | string | required | 1 to 60 | Tender name at the time of sale. |
+| `amount` | integer int64 | required | minimum 1 | Amount applied to the bill. |
+| `tenderedAmount` | integer int64 | nullable | minimum `amount` | Cash handed over. Null for non-cash. |
+| `referenceNumber` | string | nullable | max 64 | Optional number the cashier types for a non-cash tender, used to match it at till close. |
+
+The fee per payment exists on the server row, is zero in release 1 and is not in the payload.
+
+### StaffLockReportPayload
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Event id. |
+| `staffId` | uuid | required | | Locked profile. |
+| `event` | `StaffLockEvent` | required | | `timed_lock` or `hard_lock`. |
+| `failedAttempts` | integer int32 | required | 1 to 10 | Wrong PINs counted on this device. |
+| `occurredAt` | date-time | required | | Device instant. |
+
+On a `hard_lock` the server locks the profile for every device of the staff member's outlets and sends the lock in the next pull of `staff_profile` (item 16).
+
+### SyncPushResult
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `results` | array of `SyncOperationResult` | required | one per request op, same order | Outcome of each op. |
+| `lastAckedSequence` | integer int64 | required | minimum 0 | Highest sequence the server holds as processed (applied, duplicate or quarantined) for the `createdEpoch` of the last op of the request, or for the request `deviceEpoch` when the request holds no op. |
+| `serverTime` | date-time | required | | Server clock at the time of the answer. |
+| `deviceState` | `SyncDeviceState` | required | | State the device must obey. |
+
+### SyncOperationResult
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Op id echoed. |
+| `sequence` | integer int64 | required | | Sequence echoed. |
+| `status` | `SyncOperationStatus` | required | | See the enum. The device deletes the outbox row on `applied` and `duplicate`, parks it on `quarantined`, keeps it on `not_processed`. |
+| `flags` | array of string | required | each is a `SaleFlag` value for a sale or a `ShiftFlag` value for a shift op. Empty when none | Flags the server set on the stored record. The op is `applied`. The reason code behind a flag stays on the server record and is not in this result. Proposal (C117). |
+| `errors` | array of `SyncOperationError` | required | empty unless `quarantined` or `not_processed` | Why the op was not applied. |
+
+### SyncOperationError
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `field` | string | required | | Dot path inside the op such as `saleCreate.lines.0.quantity`, or `_root`. |
+| `code` | string | required | `^E-[0-9]{6}$` | Stable code, `E-<dd><nnnn>`: `E-200002` to `E-200005` of this area. Used only for an op that was not applied. |
+| `message` | string | required | | English text for developers. |
+
+### SyncDeviceState
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `status` | `SyncDeviceStatus` | required | | `revoked` means: finish pushing, then wipe local data. |
+| `subscription` | `SubscriptionStatus` | required | | Embedded as the billing area defines it, with its own `sellingAllowed`. No price and no payment link. |
+| `deviceSellingAllowed` | boolean | required | | False when the device is revoked or `subscription.sellingAllowed` is false. |
+| `offlineLockAt` | date-time | required | | `lastContactAt` plus 7 days, a plain value. The device locks selling at this instant on its monotonic clock, not on its wall clock. Proposal (C60). |
+| `minClientVersion` | string | required | | Lowest app version the server asks for. One value per app (cashier Android, owner Android, desktop), set in configuration. Proposal (C83). |
+| `updateRequired` | boolean | required | | True when `clientVersion` is below `minClientVersion`. Sync still works. `updateRequired` never blocks selling: `deviceSellingAllowed` ignores it. |
+
+### SyncPullRequest
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `deviceEpoch` | string | required | 1 to 64 chars | As in the push. |
+| `clientVersion` | string | required | 1 to 32 chars | As in the push. |
+| `cursor` | string | nullable | opaque, max 512 | The `nextCursor` of the last page applied. Null for the first sync. |
+| `limit` | integer int32 | optional | 1 to 500, default 200 (proposal) | Max changes per page. |
+
+### SyncPullResult
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `reset` | boolean | required | | True when the device must delete all local reference data before applying `changes`. Sent for a null cursor, a cursor older than the tombstone horizon (30 days), an unknown or malformed cursor, and a server restore. |
+| `changes` | array of `SyncPullChange` | required | 0 to `limit` | Latest state per record changed after the cursor. |
+| `nextCursor` | string | required | opaque | Store it in the same local transaction as `changes`. |
+| `hasMore` | boolean | required | | True when another page follows. Keep pulling until false. |
+| `serverTime` | date-time | required | | As in the push. |
+| `deviceState` | `SyncDeviceState` | required | | As in the push. |
+
+`nextCursor` and `hasMore` sit in `result`, not in `meta`, because the page also carries `reset` and `deviceState`. The pull is not a list and keeps its cursor in `result` (item 20).
+
+### SyncPullChange
+
+One flat schema, with no `oneOf` (C84).
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `entity` | `SyncEntityType` | required | | Says which body field below is filled. |
+| `action` | `SyncChangeAction` | required | | Upsert or delete. |
+| `id` | uuid | required | | Record id. |
+| `version` | integer int64 | required | | Per-tenant change counter value that stamped this record. Increases with every write. |
+| `outlet` | `DeviceOutletConfig` | nullable | filled when `entity` is `outlet` and `action` is `upsert` | Outlet pull entity. |
+| `category` | object of the catalogue area | nullable | filled when `entity` is `category` and `action` is `upsert` | Category. |
+| `item` | object of the catalogue area | nullable | filled when `entity` is `item` and `action` is `upsert` | Item, with `isStocked` and `currentRecipeVersionId`. |
+| `modifierGroup` | object of the catalogue area | nullable | filled when `entity` is `modifier_group` and `action` is `upsert` | Modifier group. |
+| `modifier` | object of the catalogue area | nullable | filled when `entity` is `modifier` and `action` is `upsert` | Modifier. |
+| `discount` | object of the selling settings area | nullable | filled when `entity` is `discount` and `action` is `upsert` | Preset discount. |
+| `role` | object of the roles area | nullable | filled when `entity` is `role` and `action` is `upsert` | Permission snapshot and role version. |
+| `staffProfile` | object of the staff area | nullable | filled when `entity` is `staff_profile` and `action` is `upsert` | Name, role, PIN verifier and lock state (items 16 and 17). |
+| `cashRefund` | `CashMovement` of the shifts area | nullable | filled when `entity` is `cash_refund` and `action` is `upsert` | A `cash_refund` movement written for a shift of this device. Proposal (C106). |
+
+Every body field is null when `action` is `delete`. Sales are never pulled.
+
+### DeviceOutletConfig
+
+What the till bills and prints with, read from the outlet pull entity. Proposal, built from what the selling settings area says the device needs. The outlets PRD (LUM-A-34) owns the outlet itself. Its other fields that the till needs, such as the outlet name, time zone and the device code letter, are added by the outlets area and are not defined here. This is the one outlet pull entity. Tenders have no separate pull record.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `pbjtRate` | string decimal | required | `^[0-9]{1,2}(\.[0-9]{1,2})?$` | PBJT percent that applies to the outlet: the outlet override, or else the tenant rate. |
+| `isTaxInclusive` | boolean | required | | The tenant switch of the bill settings. No outlet overrides it. |
+| `headerText` | string | nullable | max 300 | Receipt header. Null prints nothing. |
+| `footerText` | string | nullable | max 300 | Receipt footer. Null prints nothing. |
+| `paperWidth` | string | required | `mm58` or `mm80` | Paper width of the outlet's receipt printer, as `PaperWidth` of the selling settings area. |
+| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip. |
+| `tenders` | array of `DeviceTender` | required | active tenders only, in cashier order | Tenders the outlet accepts. A tender turned off leaves this list. |
+| `printers` | array of `DevicePrinter` | required | | Printer records of the pulling device, as the selling settings area defines them. |
+
+`DeviceTender`:
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Tender id. Sales name it in `SaleTender.tenderId`. |
+| `kind` | `TenderKind` | required | | Kind of tender. |
+| `name` | string | required | 1 to 40 | Label the cashier sees, as `Tender.name` of the selling settings area. |
+
+## Operations
+
+Both operations are tagged `sync`, are called by a cashier device with its device credential, and take no role permission. Staff permissions are checked on the device when the op is made (`sales.sell` to sell, `sales.manual-discount` for a manual discount, names are proposals, roles PRD LUM-A-32). Which operation each device state may call, and the 401 and 403 failures, are in [conventions.md](conventions.md), "Credentials and permissions". Shared failures (`invalid_body`, `invalid_query`, `payload_too_large`, `rate_limited`, 500 and 503) are in [conventions.md](conventions.md), "Shared failures". Neither operation is paged, so the cursor of `pullChanges` is its own style.
+
+### pushOperations
+
+- Method and path: `POST /api/sync/push`
+- Request: body `SyncPushRequest`. Header `x-request-id`.
+- Response: 200, `result` is `SyncPushResult`. The device sends batches of at most 50 ops until its outbox is empty.
+- Errors:
+  - 409 `E-200001`: `deviceEpoch` is stale, so the device was reset or enrolled again. Nothing is applied. The device stops and asks for a new enrolment. Its outbox is kept and pushed under the new epoch, see Rules.
+  - `payload_too_large`: body over the push limit (proposal 1 MiB).
+  - `invalid_body`: batch invalid: more than 50 ops, sequences not strictly ascending, an op id repeated in the batch. Field names point at the cause.
+  - `rate_limited`: push budget exceeded. `Retry-After` header and `meta.retryAfterSeconds`. Counts as contact.
+  - 500 and 503: the batch transaction did not commit, so nothing of it is applied. A retry sends the same ops again.
+- Rules:
+  - Idempotency (proposal, `docs/research/sync.md`, "Safe-build checklist", rules 1 and 8): an op is known by `id` and by (device, `createdEpoch`, `sequence`). The server stores a SHA-256 of the canonical JSON (RFC 8785) of `type`, `version` and the filled payload. Same keys and same hash gives `duplicate`. Same (device, `createdEpoch`, `sequence`) with another hash, or same `id` with another hash, gives `quarantined` with `E-200004` and raises an alert (clone or restored device).
+  - Stale epoch (`E-200001`): the request `deviceEpoch` is not the current enrolment of the device, so nothing is applied and the device asks for a new enrolment. The outbox survives it. After the new enrolment the device pushes the surviving ops unchanged, each with the `createdEpoch` and `sequence` it was queued with, oldest epoch first, under the new `deviceEpoch`. New ops take the new epoch and restart at sequence 1. The server books each op to the outlet of the enrolment of its `createdEpoch`, never to the outlet of the credential that pushes it, so the sales of outlet A stay in outlet A after the device is enrolled again for outlet B. An op whose `createdEpoch` is no enrolment of this device is quarantined with `E-200003`. Proposal (C115).
+  - Order: the server takes ops in `sequence` order within each `createdEpoch` and expects the highest acknowledged sequence of that epoch plus 1 next. Sequences at or below it are `duplicate`. A gap stops processing: the op after the gap and all later ops get `not_processed` with `E-200005`. A device that lost ops cannot move on until it fills the gap, so it must never skip a sequence.
+  - Transaction (proposal): a batch is applied in one transaction with a savepoint per operation, so one bad operation rolls back alone and the acknowledged sequence moves with the data. The tenant is set once per batch, first, so row-level security holds.
+  - Quarantine (proposal): an operation is quarantined in three cases only: `E-200002` (unsupported type or version), `E-200003` (not valid JSON for its type, or the filled payload field does not match `type`) and `E-200004` (its id or sequence is already held with other content). Every other broken rule on a readable sale is accepted and flagged. A quarantined op is stored verbatim in a quarantine table, its sequence is acknowledged, its result is `quarantined`. An alert is logged for every quarantine (item 11). A quarantined op is not in reports, and the day-close report shows the count as a warning (`quarantinedOperationCount`, shifts area).
+  - Flags (proposal, C10, C67, C68): every other payload problem is accepted and flagged, and the result is `applied` with the flags set in `SyncOperationResult.flags`. The server checks the sale arithmetic and the staff member's role permission and only flags a mismatch. A sale gets `flags` of `SaleFlag` (sales area): `unknown_reference` (unknown item, tender, staff member or shift, with the reason codes `E-400009`, `E-400010`, `E-400011` and `E-150010`), `receipt_number_reused` (`E-400012`), `totals_mismatch` (`E-400013`), `staff_lacked_permission` and `clock_out_of_range` (no code).
+  - A `shift.open` is never quarantined for a payload problem, so the sales of its shift are never held back.
+  - What ingest does not reject: a sale is never refused because the shift is closed, the subscription lapsed, the device is past 7 days, the clock looks wrong, the catalogue changed since or an item was archived. The server accepts the device's prices as facts and never recomputes them. `soldAt` gives the business date in the outlet zone and cut-off. The server stores the device time and the receive time, and flags a time in the future or older than the lock. Proposal (C68).
+  - `sale.create` effects: writes sale, lines, modifiers, discounts, taxes and tenders. Stock effects are owned by the stock area: an item with a recipe deducts its ingredients by `recipeVersionId`, a stocked item with no recipe deducts itself. The server stamps moving-average cost on the lines, flags negative stock and never rejects for it (Q20). Uniqueness uses the device and its sequence, never the business date.
+  - `shift.open`, `shift.close` and `cash_movement.create` effects are defined by the shifts area. They need an earlier `shift.open` of the same device, which the sequence order guarantees. A second `shift.open` on a device, and a close or movement that arrives after a back-office force close, are accepted and flagged, never quarantined, so no cash fact and no sale that names the shift is lost. A payload problem in these ops is flagged by the shifts area and is not a reason to quarantine. The shifts area codes `E-150010` and `E-150011` have no HTTP status and refuse nothing. Each is the reason behind a flag of an op that ingest accepted, kept on the server record. The result lists the `ShiftFlag` value in `flags`.
+  - `staff_lock.report`: a `hard_lock` locks the profile on every device of the staff member (item 16).
+  - Contact: every authenticated call counts as contact, a throttled one included. The server writes the device's `lastContactAt` at most once a minute per device, and `offlineLockAt` is that time plus 7 days. The rate limiter runs after authentication and the contact check (item 5).
+  - Budget (item 5 working default, numbers are a proposal settled by the 7-day load test): at most 50 ops and 1 MiB per request, one request in flight per device, ingest concurrency 2. A 7-day backlog of about 3,500 sales then drains in about 70 requests. Proposal (5).
+  - Blocked devices (revoked, past the 7-day lock, tenant `read_only`): the server accepts every op type, so the open shift can be closed. Proposal (O7). A revoked device gets `deviceState.status = revoked`. It may push until it sends an empty batch after its outbox is empty, or for 7 days after revocation, whichever is first. Then its credential stops working. Proposal (C69). Reports and export stay available through the web.
+  - Minimum client version (proposal, `docs/research/sync.md`, "Safe-build checklist", rule 6): a device below `minClientVersion` gets `updateRequired: true` and its push is still accepted, old op versions included. `updateRequired` never blocks selling.
+- Status: Proposal (O1.SYN, the protocol details are assessments). The 7-day offline rule, the custom op log and the stock-at-payment rule beneath it are Decided (Q13, Q15, Q20).
+
+### pullChanges
+
+- Method and path: `POST /api/sync/pull`. POST, not GET, so it can stamp contact and carry the epoch and version, and because no GET changes state (item 23). Action-style paths are allowed. Proposal (C85).
+- Request: body `SyncPullRequest`. Header `x-request-id`.
+- Response: 200, `result` is `SyncPullResult`. `hasMore` and `nextCursor` sit in `result`.
+- Errors:
+  - 409 `E-200001`: stale `deviceEpoch`.
+  - `invalid_body`: `limit` out of range.
+  - `rate_limited`: budget exceeded. Counts as contact.
+- Rules:
+  - Gap-free cursor (proposal, `docs/research/sync.md`, "The change-cursor trap in PostgreSQL", assessment): every write to reference data takes the next value `v` of a per-tenant counter as its last statement and stamps the changed rows with it. The row lock is held to commit, so a pull for `v` above the cursor never skips a row. The cursor encodes the last `v` and is opaque to clients. Never `updated_at` alone.
+  - Content: the latest state of each record changed after the cursor and visible to this device (its tenant and outlet), coalesced. A record created and deleted inside the window arrives as one `delete`.
+  - Lost access is a delete and new access is an upsert (proposal): an item made unavailable in the outlet, and a staff member removed from the outlet arrive as `delete`. A tender turned off arrives as an `upsert` of the outlet, because tenders travel inside it. A device moved to another outlet gets `reset: true`.
+  - Tombstones are kept at least 30 days, longer than the 7-day lock plus a margin (`docs/research/sync.md`, "Other traps and how real systems handle them", assessment). An older cursor gets `reset: true` and the first page of a full download.
+  - Full download: a null or reset cursor pages through a snapshot fixed at the first page, then continues with changes after that point. The device deletes its reference data when it sees `reset: true`, applies each page in one local transaction together with `nextCursor`, and keeps pulling while `hasMore`.
+  - A device sells while pulling and must tolerate any order of changes inside one page.
+  - Role snapshot: `role` records carry the version so permission checks work offline.
+  - Server time, lock and state: `serverTime`, `offlineLockAt` and the subscription status come on every page.
+  - A below-minimum client gets `updateRequired: true`, and the server may answer with no changes when it cannot serialise the new entities for the old version (assessment).
+  - A pull counts as contact, so a locked device that pulls learns it is unlocked and a lapsed tenant learns it paid.
+  - Sales are pushed only. A device does not receive another device's sales in release 1.
+  - Refunds are not operations. A refund is an online HTTP call (sales area), so the device never queues one. The device does not pull refunds either. The one effect it needs is cash out of its own shift, which arrives as a `cash_refund` change (Proposal, C106), so a refund made in the back office reaches the device at its next pull and its expected cash and printed close slip include it. A device that refunds must push its outbox first, so the sale and the shift exist on the server.
+- Status: Proposal (O1.SYN). Cursor design, tombstones and reset are assessments of `docs/research/sync.md`. Catalogue, staff and role bodies wait on their own areas.
+
+## Error codes (block 20)
+
+Operation envelope only. Shared failures are in [conventions.md](conventions.md), "Shared failures". Payload rules use the owning area's codes.
+
+| Code | Status | Where | Meaning |
+|---|---|---|---|
+| `E-200001` | 409 | push, pull | Device epoch stale. |
+| `E-200002` | per op | push | Unsupported op type or version. |
+| `E-200003` | per op | push | Payload shape invalid, or the filled payload field does not match `type`. |
+| `E-200004` | per op | push | Same sequence in one epoch, or same op id, seen with different content. |
+| `E-200005` | per op | push | Not processed because of a sequence gap. |
+
+## Open questions
+
+Each question and its proposed answer are in [questions.md](questions.md). The proposed answer is written into the schema or rule it affects, marked `Proposal`.
+
+| Local id | Row in questions.md |
+|---|---|
+| O7 | O7 |
+| O1 | O1.SYN |
+| 5 | 5 |
+| O4 | O4 |
+| O6 | O6 |
+| Q21 | Q21 |
+| 18 | 18 |
+| 16 | 3, 16, 26 |
+| 22 | 22 and `lumio-web` O3 |
+| N1 | C10, C67 |
+| N2 | C20 |
+| N3 | C60 |
+| N4 | C68 |
+| Selling settings N11 | C97 |
+| N13 | C106 |
+| N6 | C29 |
+| N7 | C49 |
+| N8 | C69 |
+| N9 | 12 |
+| N10 | C83 |
+| N11 | C84 |
+| N12 | C85 and 20 |
+| Stock: modifier ingredient deltas | C62 |
+| Stock: offline stock writes | C13 |
+| Outbox after a new enrolment | C115 |
+| Push result flags | C117 |

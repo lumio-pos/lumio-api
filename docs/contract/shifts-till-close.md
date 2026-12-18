@@ -1,0 +1,408 @@
+# Shifts and till close contract draft
+
+Design draft for the owner to review. Paths, the envelope, paging, money, dates and names follow `conventions.md`. Business dates are plain `YYYY-MM-DD` strings (`format: date`) derived on the server from the outlet's cut-off (team item 21). Instants are RFC 3339 UTC (`format: date-time`). Ids are UUIDs.
+
+## Scope
+
+- A shift belongs to the till (the cashier device), records who opened it and who closed it, and must be open to sell. Basis: owner decision, 11 December 2026.
+- Shift open, pay-in, pay-out and close are made on the device, also offline, and reach the server through the sync operation log, not through HTTP routes. The server never drops a pushed fact: an op that conflicts with the shift state is accepted and flags the shift (`ShiftFlag`). Basis: owner decision on the custom op log (11 December 2026) and `client-needs.md`, "Shifts and cash". The server keeps expected cash from the synced ops (assessment in `fnb-and-retail-logic.md`).
+- The back office and the owner app read shifts, their cash movements and the data of the printed shift report over HTTP. Basis: Proposal (O1.SHF).
+- Proposal (C17): a cash refund made on the cashier device leaves that device's open shift, so the refund lowers its expected cash. For a refund made in the back office the manager names an open shift of the sale's outlet. With none open, a cash refund from the back office is refused and the manager pays back with another tender.
+- Till close is a day-close report per outlet and business date with totals per tender and the non-cash tenders with their reference numbers. There is no day lock in release 1. Basis: owner decision, 11 December 2026. The totals, the cash summary and the non-cash list all cover the shifts whose business date is the day. A refund with a `shiftId` counts in the day of that shift. A refund with no `shiftId`, which is a non-cash refund made without a shift, counts in the day close of the refund's own business date. Proposal (C16).
+- Matching of non-cash tenders is manual and outside the app. The report lists each non-cash tender with its reference number, and nothing records a tender as matched. Basis: team item 26, working default (list only).
+- Each device's last sync is listed in the report, and a device that has not synced since the business day ended may hold sales the server cannot see, so the report flags it. Proposal (24). `client-needs.md`, "Rollups, day close and stale devices", calls it assessment.
+- Proposal (O7): a device that cannot sell (read-only tenant or locked device) may still close its shift, add pay-ins and pay-outs and print reports. The server takes every op type from such a device.
+- A manager force-closes a shift on a lost device through one route. Proposal (C30).
+
+## Resources
+
+Every list item below is the data inside `result`. Enum values are snake_case.
+
+### StaffRef
+
+Who did something. Shared with the staff area.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| id | string, uuid | required | | Staff profile id. |
+| name | string | required | 1 to 100 chars | Display name now, not a snapshot. |
+
+### ShiftStatus (enum)
+
+- `open`: opened and not closed.
+- `closed`: closed by the device or by the back office.
+
+### ShiftCloseSource (enum)
+
+- `device`: closed on the cashier device and synced.
+- `back_office`: closed by a manager with `forceCloseShift`.
+
+### ShiftFlag (enum)
+
+A flag marks a fact the server accepted but that the owner should look at.
+
+- `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
+- `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement counts in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
+- `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when it was made (C10). Spelled as in `SaleFlag`.
+- `clock_out_of_range`: the device time of the op is in the future or older than the 7-day lock (C68). Spelled as in `SaleFlag`.
+
+### Shift
+
+One shift of one till. It lags the device by the time the device has not synced.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| id | string, uuid | required | made on the device | Shift id. |
+| outletId | string, uuid | required | | Outlet of the device. |
+| deviceId | string, uuid | required | | The till. |
+| deviceName | string | required | | Device name now. |
+| status | ShiftStatus | required | | State. |
+| businessDate | string, date | required | | Business date of `openedAt` by the outlet cut-off. A shift open across the cut-off keeps this date and is not split. Proposal (C16). |
+| openedAt | string, date-time | required | device clock | When the device opened it. |
+| openReceivedAt | string, date-time | required | server clock | When the server received the open op. |
+| openedBy | StaffRef | required | | Who opened it. |
+| openingFloat | integer, int64 | required | min 0 | Cash in the drawer at open. |
+| expectedCash | integer, int64 | required | | Opening float plus cash sales, minus cash refunds, plus pay-ins, minus pay-outs. Kept on the shift and updated when a sale, refund or cash movement of the shift is ingested. |
+| closedAt | string, date-time | nullable | null while open | Device clock at close. For `back_office` it is the server clock. |
+| closeReceivedAt | string, date-time | nullable | | Server clock when the close was received. |
+| closedBy | StaffRef | nullable | | Who closed it. |
+| closeSource | ShiftCloseSource | nullable | | Where the close came from. |
+| countedCash | integer, int64 | nullable | min 0 | Cash counted at close. |
+| cashDifference | integer, int64 | nullable | | `countedCash` minus `expectedCash`. Negative is a shortage. Null while open. |
+| flags | array of ShiftFlag | required | empty when none | Facts the server accepted and flagged. |
+
+### ShiftCashBreakdown
+
+The parts of `expectedCash`.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| cashSales | integer, int64 | required | min 0 | Cash tendered for sales, less change given. |
+| cashRefunds | integer, int64 | required | min 0 | Cash paid back in refunds. |
+| payIns | integer, int64 | required | min 0 | Sum of pay-ins. |
+| payOuts | integer, int64 | required | min 0 | Sum of pay-outs. |
+
+### TenderTotal
+
+Totals of one tender. Shared with the sales and tender areas.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| tenderId | string, uuid | required | | Tender. |
+| tenderName | string | required | | Name when the payment was taken. |
+| kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. |
+| paymentCount | integer | required | min 0 | Number of payments. |
+| paidAmount | integer, int64 | required | min 0 | Sum of payments. For cash, net of change. |
+| refundedAmount | integer, int64 | required | min 0 | Sum paid back to this tender. |
+| netAmount | integer, int64 | required | | `paidAmount` minus `refundedAmount`. |
+
+### ShiftDetail
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| shift | Shift | required | | The shift. |
+| cashBreakdown | ShiftCashBreakdown | required | | Parts of expected cash. |
+| tenderTotals | array of TenderTotal | required | one per tender used | Totals per tender in this shift. |
+
+### CashMovementKind (enum)
+
+- `pay_in`: cash put in the drawer. Made on the device.
+- `pay_out`: cash taken out. Made on the device.
+- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`).
+
+### CashMovement
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| id | string, uuid | required | made on the device, or by the server for a refund | Movement id. |
+| shiftId | string, uuid | required | | Shift. |
+| kind | CashMovementKind | required | | Kind. |
+| amount | integer, int64 | required | min 1 | Always positive. The kind gives the direction. |
+| note | string | nullable | max 200 chars | Reason typed by the cashier. Required for `pay_in` and `pay_out`, because it is the only record of why cash moved. Null for `cash_refund`. Proposal (C32). |
+| createdBy | StaffRef | required | | Staff member signed in. |
+| createdAt | string, date-time | required | device clock | When it was made. |
+| receivedAt | string, date-time | required | server clock | When the server received it. |
+
+### ShiftReport
+
+Data of the printed shift report. It is `ShiftDetail` plus these fields, computed on the server. The device prints its own copy from local data at close.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| outletName | string | required | | Outlet name. |
+| timeZone | string | required | IANA name | Outlet time zone, for showing instants. |
+| salesCount | integer | required | min 0 | Paid sales in the shift. |
+| totalAmount | integer, int64 | required | | Sum of order totals after discount and tax. |
+| discountAmount | integer, int64 | required | min 0 | Sum of discounts. |
+| taxAmount | integer, int64 | required | min 0 | PBJT collected. The bill calculation order is in `selling-settings.md`. |
+| cashMovements | array of CashMovement | required | oldest first | Every pay-in, pay-out and cash refund. |
+| generatedAt | string, date-time | required | server clock | When computed. |
+
+The four sales fields are owned by the sales and tax areas and follow their names.
+
+### DayCloseDevice
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| deviceId | string, uuid | required | | Device of the outlet, enrolled before `businessDayEndsAt`. A revoked device stays in the list until it reports an empty outbox after its revocation, or 7 days pass since it was revoked. Proposal (C118). |
+| deviceName | string | required | | Name. |
+| lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`). A pull, or a push that left ops in the outbox, does not move it. Null if it never did. Proposal (24). |
+| hasOpenShift | boolean | required | | An open shift of this business date or earlier is on this device. |
+| mayHavePendingSales | boolean | required | | True when `lastSyncAt` is null or earlier than `businessDayEndsAt`. Sales of the day may still be on the device. A backlog that is still uploading keeps this true. It looks only at devices enrolled before the business day ended, so a device enrolled later never makes a past day incomplete. Proposal (24, C118). |
+
+### DayCloseCashSummary
+
+Sum over every shift of the business date.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| openingFloat | integer, int64 | required | | Sum of floats. |
+| breakdown | ShiftCashBreakdown | required | | Sum of the parts. |
+| expectedCash | integer, int64 | required | | Sum of expected cash. |
+| countedCash | integer, int64 | nullable | null if a shift is still open | Sum of counted cash. |
+| cashDifference | integer, int64 | nullable | | `countedCash` minus `expectedCash`. |
+
+### DayCloseReport
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| outletId | string, uuid | required | | Outlet. |
+| businessDate | string, date | required | | The day. |
+| timeZone | string | required | IANA name | Outlet time zone. |
+| businessDayStartsAt | string, date-time | required | | Start of the business day by the cut-off. |
+| businessDayEndsAt | string, date-time | required | | End of the business day. |
+| generatedAt | string, date-time | required | server clock | When the body was built. |
+| isComplete | boolean | required | | True when no shift of the date is open and no device has `mayHavePendingSales`. `quarantinedOperationCount` does not change it. |
+| tenderTotals | array of TenderTotal | required | | Totals per tender for the shifts whose `businessDate` is the day, refunds that carry a `shiftId` included, and the refunds with no `shiftId` whose own business date is the day. |
+| cash | DayCloseCashSummary | required | | Cash summary over the shifts. |
+| shifts | array of Shift | required | oldest first | Shifts opened on this business date. |
+| devices | array of DayCloseDevice | required | | Devices of the outlet. |
+| nonCashPaymentCount | integer | required | min 0 | Rows behind `listDayCloseTenderPayments`. |
+| quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices whose op `createdAt` falls in the business day. Shown as a warning and never changes `isComplete`. A quarantined op is one the server could not read, so no sale can be made from it without a fix on the device, and a sale in it is not in the totals. Lumio staff review quarantined ops (C20). |
+
+### DayCloseTenderPayment
+
+One non-cash payment or refund, for checking against a bank statement or EDC slip.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| kind | DayCloseTenderPaymentKind | required | | Tells a payment taken from a refund paid out. |
+| paymentId | string, uuid | required | | Payment, or the refund when `kind` is `refund`. |
+| saleId | string, uuid | required | | Sale. |
+| receiptNumber | string | required | | Receipt number of the sale. |
+| shiftId | string, uuid | nullable | | Shift of the sale payment, or the shift of the refund. Null for a refund made without a shift. |
+| deviceId | string, uuid | required | | Device that took it. |
+| tenderId | string, uuid | required | | Tender. |
+| tenderName | string | required | | Name when paid. |
+| amount | integer, int64 | required | min 1 | Amount paid in. For a row of kind `refund` it is the amount paid out. |
+| referenceNumber | string | nullable | max 64 chars | Reference number the cashier typed. Null if none. |
+| paidAt | string, date-time | required | device clock | When paid. |
+
+### DayCloseTenderPaymentKind (enum)
+
+- `sale_payment`: a non-cash payment of a sale.
+- `refund`: a non-cash refund paid back to the customer.
+
+### DayCloseSummary
+
+One row of the day list.
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDate | string, date | required | | The day. |
+| isComplete | boolean | required | | As in `DayCloseReport`. |
+| openShiftCount | integer | required | min 0 | Open shifts. |
+| pendingDeviceCount | integer | required | min 0 | Devices with `mayHavePendingSales`. |
+| cashDifference | integer, int64 | nullable | | Day cash difference. Null if a shift is open. |
+| tenderTotals | array of TenderTotal | required | | Totals per tender, on the same basis as `DayCloseReport.tenderTotals`. |
+
+### ShiftForceCloseRequest
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| countedCash | integer, int64 | nullable | min 0 | Cash counted by the manager. Null when nothing was counted, and then `cashDifference` stays null. |
+| note | string | required | 1 to 200 chars | Why the shift was closed here. |
+
+### Sync operations and payloads
+
+The device sends `shift.open`, `shift.close` and `cash_movement.create` as operations of the sync log. They travel through `pushOperations` of `sync.md` and are not HTTP routes. `sync.md` owns the op wrapper (op id, device sequence, version, type, acknowledgement) and links to the three payload schemas below. The device is known from its credential, so no payload names it.
+
+`ShiftOpenPayload`, op type `shift.open`:
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| shiftId | string, uuid | required | unique per tenant | Id made on the device. Ingest upserts by it. |
+| openedAt | string, date-time | required | device clock | When opened. |
+| openedByStaffId | string, uuid | required | | Staff member who opened. |
+| openingFloat | integer, int64 | required | min 0 | Cash in the drawer. |
+
+`ShiftClosePayload`, op type `shift.close`:
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| shiftId | string, uuid | required | | Shift to close. |
+| closedAt | string, date-time | required | device clock | When closed. |
+| closedByStaffId | string, uuid | required | | Staff member who closed. |
+| countedCash | integer, int64 | required | min 0 | Cash counted. A count is required to close. Proposal (C31). |
+
+`CashMovementCreatePayload`, op type `cash_movement.create`:
+
+| Field | Type | Required | Constraints | Meaning |
+|---|---|---|---|---|
+| movementId | string, uuid | required | unique per tenant | Id made on the device. |
+| shiftId | string, uuid | required | | Open shift. |
+| kind | CashMovementKind | required | `pay_in` or `pay_out` only | Direction. |
+| amount | integer, int64 | required | min 1 | Amount. |
+| note | string | required | 1 to 200 chars | Reason. |
+| createdAt | string, date-time | required | device clock | When made. |
+| createdByStaffId | string, uuid | required | | Staff member signed in. |
+
+Ingest rules for the three operations:
+
+- Each is idempotent: by `shiftId` for open and close, by `movementId` for a movement. A repeat acknowledges and changes nothing.
+- The role permission (`shifts.open`, `shifts.close`, `shifts.cash-movement`) is checked on the device from its role snapshot. A pushed op made by a staff member whose role lacked the permission is accepted and flagged, because it is a fact that already happened. Proposal (C10).
+- An op is never quarantined for a payload problem, so the sales of a shift are never held back. The sync area quarantines an op only when it cannot read it (`E-200002`, `E-200003`).
+- The server derives `businessDate` and `openReceivedAt` on open. It stores `countedCash` on close and computes `cashDifference` from the ops it has, so a lost op shows as a difference.
+- A `shift.open` that arrives while the device has an open shift is kept, and the later shift gets `second_open_on_device`.
+- A `shift.close` or movement for a shift that is already closed, also by `forceCloseShift`, is kept and counted, and the shift gets `ops_after_close`. When a device `shift.close` follows a force close, the shift shows the device's count, because it is the counted drawer. Proposal (C82).
+- The owner app gets a push when a shift closes (team item 24, push area).
+- Selling is blocked on a read-only tenant or a locked device. Open, close and movement ops made before or during the block are accepted. Proposal (O7).
+
+## Operations
+
+Rules shared by every operation below:
+
+- Envelope, errors and request id: `conventions.md`, "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `invalid_cursor` and the 401 and 403 cases) are in "Shared failures". Paging and sort names: "Paging and sorting".
+- Outlet scope: "Outlet scope". A shift looked up by its id in an outlet outside the caller's scope answers `E-150001`.
+- Read-only tenant: every read here stays available, because reports and export stay available (`conventions.md`, "Read-only tenant"). `forceCloseShift` is a write and is refused with `tenant_read_only` unless it is on the allow-list there. Proposal (C1).
+- Callers: the web back office with a session cookie, or the owner app with a bearer token (`conventions.md`, "Credentials and permissions"). Permission names are a proposal (O1.ROL).
+- Tag: `shifts`, except the day-close routes, tag `till-close`. Error block for this area: `15`.
+
+Area error codes:
+
+- `E-150001`: shift not found.
+- `E-150003`: the shift is already closed.
+
+Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
+
+- `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`.
+- `E-150011`: an amount is out of range. Reported for `openingFloat` below 0, `countedCash` below 0 and a movement `amount` below 1.
+
+A day that is closed and complete is read from the daily rollup that `reports-owner-app.md` names. Only the current day is computed from the synced data.
+
+### listShifts
+
+- Method and path: `GET /api/shifts`
+- Caller: web back office, owner app.
+- Permission: `shifts.view`.
+- Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
+- Response: 200, `result` is an array of `Shift`. Cursor paging with no total, because shifts keep growing.
+- Errors: `invalid_query` for an unknown `status`, a bad date or `businessDateFrom` after `businessDateTo`. `invalid_cursor`. An unknown `outletId` is answered by the outlets area (block 18).
+- Rules: only outlets the caller's role covers. Reads the shifts as synced, so a shift on an offline device is missing or shows as open until it syncs.
+- Status: Proposal (O1.SHF, O1.ROL).
+
+### getShift
+
+- Method and path: `GET /api/shifts/{shiftId}`
+- Caller: web back office, owner app (after a shift-closed push).
+- Permission: `shifts.view`.
+- Request: path `shiftId` (uuid).
+- Response: 200, `result` is `ShiftDetail`.
+- Errors: 404 `E-150001`.
+- Rules: `expectedCash` is the kept figure, updated as ops are ingested, so a shift that is still open shows the current one.
+- Status: Proposal (O1.SHF, O1.ROL).
+
+### listShiftCashMovements
+
+- Method and path: `GET /api/shifts/{shiftId}/cash-movements`
+- Caller: web back office, owner app.
+- Permission: `shifts.view`.
+- Request: path `shiftId`. Query `kind` (`CashMovementKind`, optional), `page` (default 1), `pageSize` (default 50), `sort` (`createdAt` or `-createdAt`, default `createdAt`).
+- Response: 200, `result` is an array of `CashMovement`. Offset paging with a total, because one shift has a bounded number of movements.
+- Errors: 404 `E-150001`. `invalid_query` for a bad `kind`, `page` or `pageSize`.
+- Rules: includes `cash_refund` rows written by the refund flow.
+- Status: Proposal (O1.SHF, C17, C32).
+
+### getShiftReport
+
+- Method and path: `GET /api/shifts/{shiftId}/report`
+- Caller: web back office, owner app. The cashier prints its own copy offline from local data.
+- Permission: `shifts.view`.
+- Request: path `shiftId`.
+- Response: 200, `result` is `ShiftReport`.
+- Errors: 404 `E-150001`.
+- Rules: computed on every read from synced data. It can differ from the slip the device printed, because a refund made online after the close lowers cash and tender totals (C17) and an op may reach the server after the close. `taxAmount` follows the bill order of Q21, with no cash rounding in release 1. Proposal (Q21). A refund counts on its own business date. Proposal (C2).
+- Status: Proposal (O1.SHF, O1.ROL, C2, C17, Q21).
+
+### forceCloseShift
+
+- Method and path: `POST /api/shifts/{shiftId}/close`. The last segment is an action, not a noun. Proposal (C85).
+- Caller: web back office. Session cookie with CSRF token, and the `Origin` and Fetch Metadata checks (`conventions.md`, "Credentials and permissions").
+- Permission: `shifts.force-close`.
+- Request: path `shiftId`. Body `ShiftForceCloseRequest`.
+- Response: 200, `result` is `ShiftDetail`, with `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock.
+- Errors: 404 `E-150001`. 409 `E-150003` the shift is already closed. `invalid_body` for a field out of range.
+- Rules: online only, like other staff management. A repeat on a closed shift answers 409. A later `shift.close` or `cash_movement.create` op from the device for this shift is accepted and sets `ops_after_close`. Without this route a shift on a lost device stays open forever. Written to the audit log.
+- Status: Proposal (C30, C82, C1, C85, O1.ROL).
+
+### getDayCloseReport
+
+- Method and path: `GET /api/outlets/{outletId}/day-close-reports/{businessDate}`
+- Tag: `till-close`
+- Caller: web back office, owner app.
+- Permission: `day-close-reports.view`.
+- Request: path `outletId` (uuid), `businessDate` (date).
+- Response: 200, `result` is `DayCloseReport`.
+- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a malformed date or a date after the outlet's current business date.
+- Rules: the server applies the outlet cut-off and time zone (team item 21). A closed and complete day is read from the daily rollup. The current day is computed from the synced data. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. A refund with no `shiftId` counts in `tenderTotals` and in the non-cash list of its own business date, and in no shift. Sales reports keep the sale's own date. Proposal (C16).
+- Status: Decided for the report content, meaning totals per tender per outlet and business date (owner, 11 December 2026). Working default for the date handling (team item 21) and the matching (team item 26). Proposal (O1.SHF, 24, C16) for the device list with `lastSyncAt`, `isComplete`, `mayHavePendingSales`, `quarantinedOperationCount` and the embedded shifts.
+
+### listDayCloseTenderPayments
+
+- Method and path: `GET /api/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments`
+- Tag: `till-close`
+- Caller: web back office.
+- Permission: `day-close-reports.view`.
+- Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`).
+- Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
+- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a bad filter or date.
+- Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. Read only: no way to mark a payment matched in release 1 (team item 26).
+- Status: Working default (team item 26, list only).
+
+### listDayCloseReports
+
+- Method and path: `GET /api/outlets/{outletId}/day-close-reports`
+- Tag: `till-close`
+- Caller: web back office, owner app.
+- Permission: `day-close-reports.view`.
+- Request: path `outletId`. Query `businessDateFrom` and `businessDateTo` (inclusive, both required), `page` (default 1), `pageSize` (default 31), `sort` (`businessDate` or `-businessDate`, default `-businessDate`).
+- Response: 200, `result` is an array of `DayCloseSummary`, one per business date in the range, newest first by default. Offset paging with a total.
+- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` when a date is bad or `businessDateFrom` is after `businessDateTo`.
+- Rules: lets the owner see which days are incomplete without opening each one. Closed and complete days come from the daily rollup, as in `getDayCloseReport`.
+- Status: Proposal (O1.SHF).
+
+## Open questions
+
+Questions and their proposed answers are in `questions.md`. This file uses these rows:
+
+| Local id | Row in `questions.md` |
+|---|---|
+| O7 | O7 |
+| Billing N5 | C1 |
+| O1 | O1.SHF |
+| Q21 | Q21 |
+| R7 | C2 |
+| Team 26 | 3, 16, 26 |
+| Team 20 | 20 |
+| Team 24 | 24 |
+| N1 | C30 |
+| N2 | C31 |
+| N3 | C32 |
+| N4 | C10 |
+| N5 | O1.ROL |
+| N6 | C16 |
+| N7 | C17 |
+| N8 | 24 |
+| N10 | C82 |
+| N11 | C85 |
+| Day-close device list | C118 |

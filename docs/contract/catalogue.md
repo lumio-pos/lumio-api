@@ -1,0 +1,375 @@
+# Catalogue contract draft
+
+Design draft for the owner. Nothing here is built. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
+
+## Scope
+
+- Catalogue edits are online-only, made in the web back office. The cashier device never calls these routes. It gets the catalogue through the sync pull. Basis: owner decision 10 December 2026 (refunds, catalogue edits and staff management are online-only).
+- Retail items have one unit, one barcode and one price. No variants, multiple units, price levels or customer debt. Basis: owner decision 11 December 2026 (Q22).
+- Weighed items (a decimal sale quantity, scale barcodes) are not in release 1. Proposal (C19).
+- PBJT is set per item with the flag `isTaxed`, on by default. Basis: owner decision of 18 December 2026 (C107).
+- Counter-service F&B items sell with modifier groups (minimum and maximum choices) and a per-line note. Basis: modifiers and order notes are in release 1 (owner decision 11 December 2026). The group and option shapes are a proposal (O1.CAT). The note is free text on the sale line, so it belongs to the sync and sales areas. Proposal (C33, C54): no preset quick notes, and the note holds up to 200 characters.
+- Recipes are versioned from the first release and mixed per order only. A new version is created on each edit and old versions are never changed. Stocked prep items and production batches are phase 2 and left out. Basis: owner decisions 10 December 2026 (Q20) and 11 December 2026.
+- An ingredient is an `Item` with the flag `isIngredient`. Proposal (C52).
+- A drink size is a modifier group with one choice. A tenant may still make one item per size. Proposal (O4).
+- Item categories group items on the cashier grid and in the back office. Proposal (O1.CAT): no decision mentions them, but the grid and reports need them.
+- Catalogue rows are archived with `isActive` and never deleted. Proposal (C53).
+- Product photos are stored in an Azure Blob container, and the API makes fixed small thumbnails at upload in a background job. A changed photo gets a new URL. Basis: working default of team item 25.
+- There is no business-type setting. Every tenant can use modifier groups and recipes, and a shop that needs none creates none. Assessment.
+
+## Resources
+
+All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date-time`, with offset. Money fields follow conventions.md, "Money, quantities, dates and names": `price` and `priceDelta` are whole rupiah, `format: int64`. A quantity that needs fractions is a decimal string with up to 3 decimals.
+
+### Category
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | required | | Category id. |
+| `name` | `string` | required | 1 to 60 chars, unique per tenant, case-insensitive | Name shown on the grid. |
+| `sortOrder` | `integer`, `int32` | required | min 0 | Position on the cashier grid, lowest first. Ties sort by name. |
+| `isActive` | `boolean` | required | | `false` means archived: hidden from the grid, kept for history. |
+| `createdAt` | `date-time` | required | | |
+| `updatedAt` | `date-time` | required | | |
+
+### CategoryInput
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `name` | `string` | required | 1 to 60 chars | Name shown on the grid. |
+| `sortOrder` | `integer`, `int32` | required | min 0 | Position on the grid. |
+| `isActive` | `boolean` | required | | `false` archives the category. Refused while it holds an active item. |
+
+### Item
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | required | | Item id. |
+| `name` | `string` | required | 1 to 120 chars | Name on the grid and the receipt. Not unique. |
+| `categoryId` | `uuid` | nullable | | Category of the item. `null` means uncategorised. |
+| `barcode` | `string` | nullable | 1 to 64 chars, no whitespace, unique among active items of the tenant | The one barcode of the item, scanned at the till. `null` means none. The API does not check an EAN checksum. |
+| `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | List price in whole rupiah, as the tenant types it. Whether it includes PBJT is the tenant switch `isTaxInclusive` of the bill settings (owner decision of 18 December 2026, selling settings). The API stores the number and never converts it, also when the tenant flips the switch. Proposal (C98). |
+| `unit` | `string` | required | 1 to 16 chars | The one unit the item is sold in, such as `pcs`. For an ingredient it is the base unit of its quantities. Free text in release 1. |
+| `isStocked` | `boolean` | required | | `true` when the item keeps its own stock level. A sale of a stocked item that has no recipe deducts the item itself. An item with a recipe, meaning a current recipe version with lines, deducts its ingredients whatever this flag says (stock area). The flag is also kept for the prep items of phase 2. |
+| `isIngredient` | `boolean` | required | default `false` | `true` when the item is an ingredient that recipes and modifier options point to. It is hidden from the cashier grid and is not in the sync pull. Proposal (C52). |
+| `isTaxed` | `boolean` | required | default `true` | `true` when PBJT applies to the item, `false` for goods that PBJT does not cover. Decided: owner, 18 December 2026. The bill applies PBJT only to taxed lines (selling settings). The sale line keeps its own answer, so a later change of the flag does not change a sale that exists (sync area). |
+| `isActive` | `boolean` | required | | `false` means archived: not sold, kept for history and reports. |
+| `modifierGroupIds` | `array` of `uuid` | required | unique values | Modifier groups offered on this item, in display order. |
+| `unavailableOutletIds` | `array` of `uuid` | required | unique values | Outlets where this item is not sold. Empty means it is sold in every outlet. |
+| `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). |
+| `photo` | `ItemPhoto` | nullable | read-only | The photo, or `null` when the item has none. Set by `uploadItemPhoto`. |
+| `createdAt` | `date-time` | required | | |
+| `updatedAt` | `date-time` | required | | |
+
+### ItemInput
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `name` | `string` | required | 1 to 120 chars | |
+| `categoryId` | `uuid` | nullable | must exist | |
+| `barcode` | `string` | nullable | 1 to 64 chars, no whitespace | |
+| `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | |
+| `unit` | `string` | required | 1 to 16 chars | |
+| `isStocked` | `boolean` | required | | |
+| `isIngredient` | `boolean` | required | default `false` | See `Item.isIngredient`. |
+| `isTaxed` | `boolean` | required | default `true` | See `Item.isTaxed`. |
+| `isActive` | `boolean` | required | | |
+| `modifierGroupIds` | `array` of `uuid` | required | unique, each must exist | Modifier groups offered on this item, in display order. |
+| `unavailableOutletIds` | `array` of `uuid` | required | unique, each must exist | |
+
+### ItemPhoto
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `status` | `string`, enum `PhotoStatus` | required | | State of the thumbnail job. |
+| `originalUrl` | `string`, `uri` | required | | Where the uploaded file is served. A public blob URL with a new name per version. Proposal (C63). Clients treat the URL as opaque. |
+| `thumbnails` | `array` of `PhotoThumbnail` | required | empty until `status` is `ready` | Fixed small sizes, smallest first. The cashier apps prefetch these. |
+| `updatedAt` | `date-time` | required | | When the photo was last replaced. |
+
+Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `ready` (all thumbnails made), `failed` (thumbnails could not be made, upload again).
+
+### PhotoThumbnail
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `width` | `integer`, `int32` | required | min 1 | Width in pixels. The sizes are 160 and 320 (working default, team item 25). |
+| `height` | `integer`, `int32` | required | min 1 | Height in pixels. |
+| `url` | `string`, `uri` | required | | Where the thumbnail is served. Changes when the photo changes. |
+
+### ModifierGroup
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | required | | |
+| `name` | `string` | required | 1 to 80 chars | Name shown to the cashier, such as `Sugar level` or `Size`. |
+| `minChoices` | `integer`, `int32` | required | min 0 | Fewest options the cashier must pick. 0 means the group is optional. |
+| `maxChoices` | `integer`, `int32` | required | min 1, at least `minChoices` | Most options the cashier may pick. 1 means pick one. |
+| `isActive` | `boolean` | required | | `false` archives the group. It disappears from the grid and stays on past sales. |
+| `options` | `array` of `ModifierOption` | required | in display order | The options of the group. |
+| `createdAt` | `date-time` | required | | |
+| `updatedAt` | `date-time` | required | | |
+
+### ModifierOption
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | required | | |
+| `name` | `string` | required | 1 to 80 chars | Name of the option, such as `Extra shot` or `Large`. |
+| `priceDelta` | `integer`, `int64` | required | may be negative | Whole rupiah added to the line price for each unit sold. 0 means free. A negative value lowers the price, as sync and sales allow. |
+| `isActive` | `boolean` | required | | `false` archives the option. |
+| `ingredientDeltas` | `array` of `IngredientQuantity` | required | | Change to the recipe when the option is picked. A negative quantity removes an ingredient, such as `No sugar`. Empty means no stock effect. Proposal (O1.CAT, C62). |
+
+### ModifierGroupInput
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `name` | `string` | required | 1 to 80 chars | |
+| `minChoices` | `integer`, `int32` | required | min 0 | |
+| `maxChoices` | `integer`, `int32` | required | min 1, at least `minChoices` | |
+| `isActive` | `boolean` | required | | |
+| `options` | `array` of `ModifierOptionInput` | required | at least `max(minChoices, 1)` active options when the group is active | The full list of options. See the rules of `updateModifierGroup`. |
+
+### ModifierOptionInput
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | nullable | must belong to this group | Id of an existing option to keep. `null` creates a new option. |
+| `name` | `string` | required | 1 to 80 chars | |
+| `priceDelta` | `integer`, `int64` | required | may be negative | |
+| `isActive` | `boolean` | required | | |
+| `ingredientDeltas` | `array` of `IngredientQuantity` | required | no repeated `ingredientId` | |
+
+### IngredientQuantity
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `ingredientId` | `uuid` | required | must be the id of an `Item` of the tenant with `isIngredient` true | The ingredient. Proposal (C52): an ingredient is an `Item`, so stock keeps one `itemId` for goods and ingredients. |
+| `quantity` | `string`, decimal | required | pattern `^-?\d+(\.\d{1,3})?$`. In a recipe it must be above 0 | Amount in the `unit` of the ingredient item. A decimal string, never a float. |
+
+### RecipeVersion
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | `uuid` | required | | Version id. A sale line stores it. |
+| `itemId` | `uuid` | required | | The item this recipe belongs to. |
+| `versionNumber` | `integer`, `int32` | required | min 1 | 1 for the first recipe of the item, then +1 per version. |
+| `validFrom` | `date-time` | required | | Server time when the version was created. |
+| `lines` | `array` of `IngredientQuantity` | required | each quantity above 0, no repeated `ingredientId` | Ingredients mixed per unit of the item. Empty means the item has no recipe (C119). |
+
+### RecipeVersionInput
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `lines` | `array` of `IngredientQuantity` | required | each quantity above 0, no repeated `ingredientId` | The ingredients of the new version. |
+
+### Create bodies
+
+A create body is the Input schema plus a required `id` (`uuid`), made by the client, as conventions.md, "Creating a record", describes: `CategoryCreate`, `ItemCreate`, `ModifierGroupCreate` and `RecipeVersionCreate`. Update bodies carry no `id`.
+
+### What the sync pull carries for the catalogue
+
+Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
+
+- Category: `id`, `name`, `sortOrder`, `isActive`.
+- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet.
+- ModifierGroup: `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record: `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `ingredientDeltas`.
+
+The device does not need recipe lines. The sale line carries the version as `recipeVersionId` and the server works out stock from it. The sale line also copies the `ingredientDeltas` of each option picked, so a late sync never uses changed deltas. Proposal (C62).
+
+How a change reaches the device:
+
+- Archived categories, items, modifier groups and modifier options (`isActive` false) travel as a `delete`, as sync's `SyncChangeAction.delete` covers archived rows. They are never deleted from the database (C53). An archived row that is made active again travels as an `upsert`.
+- An item that becomes unavailable at an outlet arrives as a `delete` change for the devices of that outlet, because losing access is a delete in sync. When it is made available again it arrives as an `upsert`. Changing `unavailableOutletIds` therefore stamps the item once for each outlet it enters or leaves. A new item that is unavailable at an outlet is simply not sent to it.
+- A device whose cursor is older than the tombstone horizon gets a reset and a full download, as sync describes.
+
+## Operations
+
+Every operation below:
+
+- Tag `catalogue`. Caller: the web back office. The cashier device and the owner app do not call these routes.
+- Auth: back-office session, see conventions.md, "Credentials and permissions". Reads need `catalogue.view`, writes `catalogue.manage`, recipe writes `recipes.manage`. The Owner and Manager templates would hold them and the Cashier template would not. The list waits on the roles PRD (LUM-A-32).
+- Every write is refused with `tenant_read_only` in a read-only tenant (conventions.md, "Read-only tenant"). Reads still work.
+- Shared failures by name (conventions.md, "Shared failures"): a field shape error is `invalid_body` or `invalid_query`, a create repeated with another body is `id_conflict`.
+- Every write runs in one tenant transaction, writes an audit entry with before and after values in the same transaction, and stamps the changed rows with the next change counter value for the sync pull in that same transaction (the gap-free counter of `docs/research/sync.md`, assessment).
+- A price change reaches a device at its next sync. A sale made on a device before that keeps the price on the device, and the server accepts the device's price as the sale fact.
+- Lists use offset paging (conventions.md, "Paging and sorting"). A create answers `201`, and `200` on a repeat of the same `id` and body.
+
+### listCategories
+
+- Method and path: `GET /api/categories`
+- Permission: `catalogue.view`
+- Request: query `page`, `pageSize`, `sort` (`sortOrder` default, `name`, `-sortOrder`, `-name`), `isActive` (boolean, omit for both).
+- Response: `200`, `result` is an array of `Category`.
+- Rules: archived categories are listed unless `isActive=true`.
+- Status: Proposal (O1.CAT).
+
+### createCategory
+
+- Method and path: `POST /api/categories`
+- Permission: `catalogue.manage`
+- Request: body `CategoryCreate`.
+- Response: `201`, `result` is `Category`.
+- Errors: `409` `E-210003` the name is already used by another category.
+- Rules: the name check ignores case and surrounding spaces.
+- Status: Proposal (O1.CAT).
+
+### getCategory
+
+- Method and path: `GET /api/categories/{categoryId}`
+- Permission: `catalogue.view`
+- Request: path `categoryId` (`uuid`).
+- Response: `200`, `result` is `Category`.
+- Errors: `404` `E-210004` no category with this id in the tenant.
+- Rules: another tenant's id also answers `E-210004`, so ids do not leak across tenants.
+- Status: Proposal (O1.CAT).
+
+### updateCategory
+
+- Method and path: `PUT /api/categories/{categoryId}`
+- Permission: `catalogue.manage`
+- Request: path `categoryId`, body `CategoryInput`. The whole resource is replaced.
+- Response: `200`, `result` is `Category`.
+- Errors: `404` `E-210004`. `409` `E-210003` name used. `409` `E-210005` the category is archived while it still holds an active item.
+- Rules: there is no delete route. Archive with `isActive: false` (C53).
+- Status: Proposal (O1.CAT).
+
+### listItems
+
+- Method and path: `GET /api/items`
+- Permission: `catalogue.view`
+- Request: query `page`, `pageSize`, `sort` (`name` default, `price`, `createdAt`, each with an optional `-`), `categoryId` (`uuid`), `isActive` (boolean), `isIngredient` (boolean), `search` (string, 1 to 120 chars, matches the name by prefix or part and the barcode by exact value), `barcode` (string, exact match).
+- Response: `200`, `result` is an array of `Item`.
+- Rules: with no `isActive` filter, archived items are listed. `categoryId` with an unknown id returns an empty list, not an error.
+- Status: Proposal (O1.CAT, C52).
+
+### createItem
+
+- Method and path: `POST /api/items`
+- Permission: `catalogue.manage`
+- Request: body `ItemCreate`.
+- Response: `201`, `result` is `Item`. `photo` and `currentRecipeVersionId` are `null`.
+- Errors: `409` `E-210006` the barcode is used by another active item. `400` `E-210007` a referenced category, modifier group or outlet does not exist (the `field` names which). `price` that is `null` while `isIngredient` is `false` is `invalid_body`.
+- Rules: the barcode rule applies only while the item is active. A new item can reuse the barcode of an archived one.
+- Status: Proposal (O1.CAT). Scope fixed by Q22 (11 December 2026). `isTaxed` decided: owner, 18 December 2026.
+
+### getItem
+
+- Method and path: `GET /api/items/{itemId}`
+- Permission: `catalogue.view`
+- Request: path `itemId`.
+- Response: `200`, `result` is `Item`.
+- Errors: `404` `E-210009` no item with this id in the tenant.
+- Status: Proposal (O1.CAT).
+
+### updateItem
+
+- Method and path: `PUT /api/items/{itemId}`
+- Permission: `catalogue.manage`
+- Request: path `itemId`, body `ItemInput`. The whole resource is replaced. `photo` and `currentRecipeVersionId` are not touched.
+- Response: `200`, `result` is `Item`.
+- Errors: `404` `E-210009`. `409` `E-210006` and `400` `E-210007` as in `createItem`.
+- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53).
+- Status: Proposal (O1.CAT).
+
+### uploadItemPhoto
+
+- Method and path: `PUT /api/items/{itemId}/photo`
+- Permission: `catalogue.manage`
+- Request: path `itemId`. The body is the raw image file with `Content-Type` `image/jpeg`, `image/png` or `image/webp`, up to 5 MiB. No multipart. The route has its own body limit of 6 MiB, separate from the JSON routes. Working default, team item 25.
+- Response: `200`, `result` is `ItemPhoto` with `status` `processing`.
+- Errors: `404` `E-210009`. `413` `payload_too_large` the file is larger than the cap. `415` `E-210010` the content type is not allowed. `400` `E-210011` the bytes are not a readable image.
+- Rules: the file goes to Azure Blob, and a bounded background job makes the thumbnails (team items 6 and 25). A new upload replaces the old photo and gives a new URL. The item row is stamped for sync when the job finishes, so devices pull the thumbnails only when they exist. Clients fetch the file from its public blob URL. Proposal (C63).
+- Status: Working default (team item 25).
+
+### deleteItemPhoto
+
+- Method and path: `DELETE /api/items/{itemId}/photo`
+- Permission: `catalogue.manage`
+- Request: path `itemId`.
+- Response: `200`, `EmptySuccessBody`.
+- Errors: `404` `E-210009`.
+- Rules: succeeds when the item has no photo. The blobs are removed by a background job. The item row is stamped for sync.
+- Status: Working default (team item 25).
+
+### listModifierGroups
+
+- Method and path: `GET /api/modifier-groups`
+- Permission: `catalogue.view`
+- Request: query `page`, `pageSize`, `sort` (`name` default, `-name`), `isActive`.
+- Response: `200`, `result` is an array of `ModifierGroup`, each with its options.
+- Rules: archived groups are listed unless `isActive=true`.
+- Status: Proposal (O1.CAT).
+
+### createModifierGroup
+
+- Method and path: `POST /api/modifier-groups`
+- Permission: `catalogue.manage`
+- Request: body `ModifierGroupCreate`. Every option `id` is `null`.
+- Response: `201`, `result` is `ModifierGroup`.
+- Errors: `400` `E-210012` `minChoices` is above `maxChoices`. `400` `E-210013` the group has fewer active options than `max(minChoices, 1)`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` an option repeats an `ingredientId`.
+- Rules: the group is attached to items by `ItemInput.modifierGroupIds`. A group on no item is allowed. A drink size is a group such as `Size` with `minChoices` 1, `maxChoices` 1 and options that carry a `priceDelta` and `ingredientDeltas`. Proposal (O4): no link field between items, no size grouping in reports, and no size recipes per item are needed. A tenant that makes one item per size has its own recipe and price per item.
+- Status: Proposal (O1.CAT, O4).
+
+### getModifierGroup
+
+- Method and path: `GET /api/modifier-groups/{modifierGroupId}`
+- Permission: `catalogue.view`
+- Request: path `modifierGroupId`.
+- Response: `200`, `result` is `ModifierGroup`.
+- Errors: `404` `E-210015` no modifier group with this id in the tenant.
+- Status: Proposal (O1.CAT).
+
+### updateModifierGroup
+
+- Method and path: `PUT /api/modifier-groups/{modifierGroupId}`
+- Permission: `catalogue.manage`
+- Request: path `modifierGroupId`, body `ModifierGroupInput`.
+- Response: `200`, `result` is `ModifierGroup`.
+- Errors: `404` `E-210015`. `400` `E-210012`, `E-210013`, `E-210007`, `E-210014` as in `createModifierGroup`. `400` `E-210016` an option `id` does not belong to this group.
+- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62).
+- Status: Proposal (O1.CAT, C62).
+
+### listRecipeVersions
+
+- Method and path: `GET /api/items/{itemId}/recipe-versions`
+- Permission: `catalogue.view`
+- Request: path `itemId`. Query `page`, `pageSize`, `sort` (`-versionNumber` default, `versionNumber`).
+- Response: `200`, `result` is an array of `RecipeVersion`, newest first by default, so the first row of page 1 is the current recipe.
+- Errors: `404` `E-210009`.
+- Rules: every version ever made is kept and listed. An item with no recipe returns an empty list.
+- Status: Proposal (O1.CAT). Versioned recipes are decided (Q20, 10 December 2026).
+
+### createRecipeVersion
+
+- Method and path: `POST /api/items/{itemId}/recipe-versions`
+- Permission: `recipes.manage`
+- Request: path `itemId`, body `RecipeVersionCreate`. Its `id` is the new version id.
+- Response: `201`, `result` is `RecipeVersion`. A repeat of the same `id` and body makes no new version.
+- Errors: `404` `E-210009`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` a line repeats an `ingredientId`. `400` `E-210017` a quantity is zero or negative.
+- Rules: this is how a recipe is edited. A version is never changed after it is created. The new version gets `versionNumber` one above the last, `validFrom` is the server time, and `Item.currentRecipeVersionId` points to it in the same transaction. A sale line stores the version its device had when the sale happened, so a sale that syncs late still uses the version of its time. The server keeps every version for as long as the item exists. A version with no lines is allowed and means the item has no recipe: it deducts its own stock when `isStocked` is true (stock area). This is how a recipe is removed from an item. Proposal (C119). A new version is live at once, with no draft state (proposal). Each line points to an ingredient item, and its quantity is in that item's `unit`. Proposal (C52).
+- Status: Proposal (O1.CAT, C52). The versioning rule is decided (Q20).
+
+## Open questions
+
+The questions of this area are in [questions.md](questions.md), with the proposed answers. This table maps the local ids.
+
+| Local id | Row in questions.md |
+|---|---|
+| O1 | O1.CAT, O1.OUT |
+| O4 | O4 |
+| Team item 20 | 20 |
+| Team item 25 | 25, O10 |
+| Team item 18 | 18 |
+| N2 | C53 |
+| N3 | C1 |
+| N4 | C62 |
+| N5 | C63 |
+| N6 | C52 |
+| N7 | C33, C54 |
+| Selling settings N12 | C98 |
+| N9 | C19 |
+| N10 | 19 |
+| N11 | C86 |
+| N12 | C85 |
+| O7 | O7 |
+| Recipe removed from an item | C119 |

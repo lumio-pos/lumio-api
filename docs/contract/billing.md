@@ -1,0 +1,272 @@
+# Billing and subscription contract draft
+
+Release 1. Design draft for the owner to review. No code is written. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+
+## Scope
+
+- One subscription per tenant, priced per outlet, paid monthly or yearly, one plan with everything included. Basis: owner decision of 10 December 2026.
+- A 30-day trial and no free tier. Basis: owner decision of 10 December 2026.
+- A lapse goes to a grace period, then to read-only: selling is blocked, reports and export stay available. Basis: owner decision of 10 December 2026. Proposal (Q4b): grace lasts 7 days and data is kept 12 months after read-only starts.
+- In `read_only`, back-office writes are refused except the allow-list of [conventions.md](conventions.md), "Read-only tenant". The billing operations of this area are on it.
+- Every client learns the subscription state, the cashier device included. The state carries no price and no link to a payment page. Basis: `docs/research/client-needs.md`, "Subscription state"; Google Play rule in `docs/research/indonesia-payments-and-tax.md`. The shape of the read is a proposal.
+- Billing happens on the web only, never in the Android apps. Basis: owner decision of 10 December 2026. Proposal: billing routes refuse a caller that does not hold a back-office web session.
+- Invoices are designed so PPN can be switched on later. Lumio is not PKP yet. Basis: owner decision of 10 December 2026. The field layout is a proposal.
+- Tenants pay the subscription by bank transfer to Lumio, and Lumio staff mark the invoice paid. There is no payment gateway. Basis: owner decision of 18 December 2026. Lumio staff are not tenant users. This draft designs no payment operation and no platform sign-in.
+- An outlet added in the middle of a billing period is billed pro rata on the next invoice. Basis: owner decision of 18 December 2026. The day-count rule is under "InvoiceLine".
+- Add-ons switched on by platform staff (payment gateway, digital receipts) wait for phase 2. This draft has no add-on schema or operation.
+
+## Resources
+
+All timestamps are `string`, `format: date-time`, UTC. Ids are `string`, `format: uuid`. Money fields are whole rupiah, `format: int64`. A rate is a percent decimal string with pattern `^[0-9]{1,2}(\.[0-9]{1,2})?$`. See [conventions.md](conventions.md), "Money, quantities, dates and names".
+
+### SubscriptionStatus
+
+What any signed-in client needs to know. No prices, no links. The sync pull (`SyncDeviceState`) and the session responses embed this schema.
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `state` | string, enum `SubscriptionState` | required | see below | Where the tenant is in the subscription life. |
+| `sellingAllowed` | boolean | required | | The subscription's answer to "may a cashier start a sale". It covers the subscription only. A device can still be locked or revoked, which the sync area reports as `deviceSellingAllowed`. Clients read this flag and never derive it from `state`. |
+| `stateEndsAt` | string, date-time | nullable | | When the current state ends unless the tenant pays: end of trial, end of paid period or end of grace. `null` in `read_only`. |
+| `changedAt` | string, date-time | required | | When the state last changed. |
+
+`SubscriptionState` values and what each means for selling:
+
+- `trial`: the 30-day trial runs. `sellingAllowed` is `true`. It ends in `active` when Lumio staff mark the first invoice paid, and otherwise in `grace`. Proposal (C37).
+- `active`: a paid period runs. `sellingAllowed` is `true`.
+- `grace`: the paid period ended unpaid. `sellingAllowed` is `true`. Proposal (C36).
+- `read_only`: `sellingAllowed` is `false`. Selling is blocked. Reports and export stay available. A device still uploads the sales it already made (sync area).
+
+Marking an invoice paid moves a tenant from `trial`, `grace` or `read_only` to `active`, with a new paid period. A tenant cannot mark its own invoice paid, because no route does it.
+
+### Subscription
+
+The tenant's subscription as the web back office shows it. Web only.
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `status` | `SubscriptionStatus` | required | | The part every client sees. |
+| `billingInterval` | string, enum `BillingInterval` | nullable | `monthly`, `yearly` | `monthly`: billed each month. `yearly`: billed each year. `null` during a trial that no one has converted. |
+| `trialEndsAt` | string, date-time | required | | End of the 30-day trial. Set at tenant creation by the sign-up area. |
+| `currentPeriodStart` | string, date-time | nullable | | Start of the paid period. `null` before the first payment. |
+| `currentPeriodEnd` | string, date-time | nullable | | End of the paid period. `null` before the first payment. |
+| `graceEndsAt` | string, date-time | nullable | | End of the grace period. `null` unless `state` is `grace`. |
+| `billableOutlets` | integer | required | minimum 0 | Outlets counted for the price of the current period. Proposal (C105): active outlets count, and an archived outlet is billed to the end of its period with no refund and no credit. An outlet added mid-period is billed pro rata on the next invoice and is not a separate state here. |
+| `deletionScheduledAt` | string, date-time | nullable | | When a lapsed tenant's data is deleted: 12 months after `read_only` starts. `null` unless `state` is `read_only`. Proposal (Q4b). |
+
+### PlanPrice
+
+Prices of the one plan. Web only, never sent to a bearer-token caller.
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `monthlyPerOutlet` | integer, int64 | required | minimum 0 | Rupiah per outlet for one month. |
+| `yearlyPerOutlet` | integer, int64 | required | minimum 0 | Rupiah per outlet for one year. |
+| `taxMode` | string, enum `InvoiceTaxMode` | required | `none`, `ppn` | `none`: prices carry no PPN. `ppn`: PPN is added on top. Always `none` until Lumio is PKP. |
+| `taxRatePercent` | string, decimal | nullable | pattern above | PPN rate as a percent. `null` when `taxMode` is `none`. |
+
+Proposal (C22): the plan stores both prices as data, and the amounts go on the launch checklist. Examples in the final contract are illustrative.
+
+### Invoice
+
+An invoice for one paid period. Created by a background job, never by a request. The job also amends an open invoice in place (see "Invoice status transitions"). Paid by bank transfer, then marked paid by Lumio staff (owner decision of 18 December 2026).
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | required | | Invoice id. |
+| `number` | string | required | max length 32 | Human invoice number. Proposal (C65): one platform-wide sequence, gaps allowed, because Lumio is not PKP. |
+| `status` | string, enum `InvoiceStatus` | required | `open`, `paid` | `open`: issued, not paid. `paid`: paid in full. |
+| `billingInterval` | `BillingInterval` | required | | Interval the invoice covers. |
+| `periodStart` | date-time | required | | First instant the invoice covers. |
+| `periodEnd` | date-time | required | | End of the covered period. |
+| `issuedAt` | date-time | required | | When the invoice was issued. |
+| `dueAt` | date-time | required | | When payment is due. Equals the end of the paid period before it. |
+| `paidAt` | date-time | nullable | | When the transfer was received, as Lumio staff enter it when they mark the invoice paid. `null` unless `status` is `paid`. |
+| `paymentReference` | string | nullable | max length 64 | Bank reference or note that staff entered when they marked it paid. `null` unless `status` is `paid`. |
+| `transfer` | `InvoiceTransfer` | nullable | | What to transfer and where. `null` unless `status` is `open`. |
+| `lines` | array of `InvoiceLine` | required | min items 1 | The charges: one `outlet_period` line for the period the invoice covers, and one `outlet_pro_rata` line for each outlet added in the middle of an earlier period and not billed yet. |
+| `subtotal` | integer, int64 | required | | Sum of the lines in rupiah, before tax. |
+| `taxMode` | `InvoiceTaxMode` | required | | Tax mode frozen when the invoice was issued. |
+| `taxRatePercent` | string, decimal | nullable | pattern above | Rate frozen at issue. `null` when `taxMode` is `none`. |
+| `taxBase` | integer, int64 | nullable | | Amount PPN is computed on. `null` when `taxMode` is `none`. |
+| `taxAmount` | integer, int64 | required | minimum 0 | PPN in rupiah. `0` when `taxMode` is `none`. |
+| `total` | integer, int64 | required | | `subtotal` plus `taxAmount`. |
+| `buyerName` | string | required | | Tenant name frozen at issue. Proposal (C76): from the tenant. |
+| `buyerTaxId` | string | nullable | | Buyer tax number frozen at issue. `null` when none is on file. Proposal (C76): from the tenant. |
+
+Tax fields exist from the first invoice with `taxMode` `none`, so switching PPN on later adds no field and changes no client. An invoice never changes after issue, except that an open invoice is amended in place (see below) and marking it paid sets `status`, `paidAt` and `paymentReference` and clears `transfer`.
+
+### Invoice status transitions
+
+Proposal (C102). `open` is the only state that changes.
+
+| From | To | When |
+|---|---|---|
+| `open` | `paid` | Lumio staff mark it paid after the transfer arrives. |
+
+`paid` is final. An invoice is `open` or `paid`, and none is cancelled.
+
+Invoice period rule (Proposal, C102):
+
+- An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
+- An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived or the interval changes before it is paid. Its lines and amount change. A transfer the tenant already made against the `number` still matches it.
+- Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the payment date and `periodEnd` follows.
+
+### InvoiceTransfer
+
+What a tenant needs to pay an open invoice by bank transfer. Web only. Proposal (C101): the bank details come from server configuration, one Lumio account for every tenant, and the account goes on the launch checklist.
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `bankName` | string | required | max length 100 | Bank of Lumio's account. |
+| `accountNumber` | string | required | max length 40 | Lumio's account number. |
+| `accountHolder` | string | required | max length 100 | Name on the account. |
+| `reference` | string | required | max length 32 | Text the tenant writes in the transfer note so staff can match it: the invoice `number`. |
+
+The amount to transfer is the invoice `total`.
+
+### InvoiceLineKind (enum)
+
+- `outlet_period`: the outlets counted for the period the invoice covers.
+- `outlet_pro_rata`: one outlet added in the middle of an earlier period, for the whole days from `coveredFrom` to `coveredTo`. An outlet added during the trial has none. Owner decision of 18 December 2026.
+
+### InvoiceLine
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `kind` | string, enum `InvoiceLineKind` | required | | What the line charges. |
+| `description` | string | required | max length 200 | Line text, English. Clients translate nothing here. A pro rata line names the outlet and the number of days. |
+| `quantity` | integer | required | minimum 1 | Number of outlets. 1 for `outlet_pro_rata`. |
+| `unitAmount` | integer, int64 | required | minimum 0 | Rupiah per outlet for the period, or for the days of a pro rata line. |
+| `amount` | integer, int64 | required | minimum 0 | `quantity` times `unitAmount`. |
+| `coveredFrom` | string, date-time | nullable | | Start of the first day a pro rata line covers. `null` for `outlet_period`. |
+| `coveredTo` | string, date-time | nullable | | End of the days a pro rata line covers. `null` for `outlet_period`. |
+
+Pro rata rule (Proposal, C104): count whole days in the outlet's time zone. `coveredFrom` is the later of the day the outlet was added and the start of the first paid period. `coveredTo` is the earlier of the day the outlet was archived and the invoice's `periodStart`. The amount is the per-outlet price of the interval times the days, over the days of the period the outlet was added in, rounded half up to whole rupiah (see [conventions.md](conventions.md), "Money, quantities, dates and names").
+
+### SubscriptionIntervalUpdate (request body)
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `billingInterval` | `BillingInterval` | required | | Interval for the next invoice. |
+
+## Operations
+
+Every operation here has the tag `billing`. Shared failures (`invalid_body`, `invalid_query`, 401 and a missing permission 403, 500, 503) are in [conventions.md](conventions.md), "Shared failures". All operations work in `read_only` (conventions.md, "Read-only tenant"). Credentials: **web session** is the back-office cookie session with the CSRF header on unsafe methods ([conventions.md](conventions.md), "Credentials and permissions"). **Bearer** is a device or owner-app access token. Permissions are `billing.view` and `billing.manage`. Except `getSubscriptionStatus`, every operation is web only, and a bearer caller gets `E-120001`.
+
+### getSubscriptionStatus
+
+- Method and path: `GET /api/subscription/status`
+- Caller: web back office, owner app, cashier device.
+- Permission: any valid web session or bearer token of the tenant, no permission beyond being signed in. A device past its 7-day lock may call it, because it still pulls and pushes with its credential. A revoked device credential gets 403.
+- Request: no parameters.
+- Response: 200, `result` is `SubscriptionStatus`.
+- Rules: the same object is embedded in the sync pull response (`SyncDeviceState`) and in the sign-in and current-session responses, so a client needs no extra call. A device stores the last value it saw and keeps it until the 7-day offline lock stops it. Unsynced sales on a device are always accepted on push, including from a `read_only` tenant: selling is blocked, upload is not. The server never sends text, prices or links. The Android apps show a fixed "contact the administrator" message.
+- Status: Proposal.
+
+### getSubscription
+
+- Method and path: `GET /api/subscription`
+- Caller: web back office.
+- Permission: web session, `billing.view`.
+- Request: no parameters.
+- Response: 200, `result` is `Subscription`.
+- Errors: `E-120001` (403, bearer caller).
+- Rules: works in every state, so the owner can see what to pay.
+- Status: Proposal. The pro rata billing of an added outlet is Decided (owner decision of 18 December 2026).
+
+### getBillingPlan
+
+- Method and path: `GET /api/billing/plan`
+- Caller: web back office.
+- Permission: web session, `billing.view`.
+- Request: no parameters.
+- Response: 200, `result` is `PlanPrice`.
+- Errors: `E-120001`. No Android app can show a price (Google Play rule).
+- Rules: one plan only. No add-on prices, because add-ons are phase 2.
+- Status: Proposal.
+
+### updateSubscriptionInterval
+
+- Method and path: `PATCH /api/subscription`
+- Caller: web back office.
+- Permission: web session, `billing.manage`.
+- Request: body `SubscriptionIntervalUpdate`.
+- Response: 200, `result` is `Subscription`.
+- Errors: `invalid_body` with `field` `billingInterval`. `E-120001`.
+- Rules: sets the interval for the next invoice and changes no state. While an invoice is open, it is amended in place for the new interval. A paid invoice never changes. Moving a tenant to `active` happens only when Lumio staff mark an invoice paid, never here. Idempotent: the same body twice gives the same result. It stays open in `read_only` because billing is how a lapsed tenant leaves that state. Proposal (C38): no cancel operation, and a tenant that stops paying lapses to grace, then read-only.
+- Status: Proposal.
+
+### listInvoices
+
+- Method and path: `GET /api/invoices`
+- Caller: web back office.
+- Permission: web session, `billing.view`.
+- Request: query `status` (optional, `InvoiceStatus`), `page`, `pageSize`, `sort` (`issuedAt` or `-issuedAt`, default `-issuedAt`).
+- Response: 200, `result` is an array of `Invoice`, offset paging (conventions.md, "Paging and sorting"), because the list is bounded.
+- Errors: `invalid_query`. `E-120001`.
+- Rules: only the caller's tenant (row-level security).
+- Status: Proposal.
+
+### getInvoice
+
+- Method and path: `GET /api/invoices/{invoiceId}`
+- Caller: web back office.
+- Permission: web session, `billing.view`.
+- Request: path `invoiceId` (uuid).
+- Response: 200, `result` is `Invoice`.
+- Errors: `E-120002` (404). `E-120001`.
+- Rules: returns the invoice as issued, never recomputed, with `transfer` while it is open. Proposal (C77): no PDF, the back office prints from the JSON.
+- Status: Decided for payment by bank transfer marked paid by Lumio staff, and for pro rata billing of an outlet added mid-period (owner decision of 18 December 2026). Proposal for the rest.
+
+### Operations that do not exist in this draft
+
+- No operation marks an invoice paid. Lumio staff do it outside this HTTP contract. A tenant can pay but cannot mark its own invoice paid.
+- No platform sign-in and no platform route exist in release 1.
+- No operation creates an invoice: a background job issues it (apalis, team item 6).
+- No operation changes the subscription state by hand, for example a trial extension. The state changes only through billing (`client-needs.md`).
+- No add-on operation. Platform staff add-ons wait for phase 2, together with the platform credential and the support process.
+
+### Mark invoice paid (Lumio staff, not an HTTP operation)
+
+Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the transfer arrives. Proposal (C66): an operator command run on the server, outside the HTTP contract, by named Lumio staff, with an audit row. An HTTP operation behind a platform credential would need a platform sign-in designed first. Proposal for what the action does:
+
+- Input: the invoice number, the date the transfer was received (`paidAt`) and an optional bank reference (`paymentReference`).
+- It checks that the invoice is `open` and writes an audit row naming the staff member, in one transaction.
+- It sets `status` to `paid`, `paidAt` and `paymentReference`, and clears `transfer`.
+- It starts the paid period under the invoice period rule, and in `read_only` it moves `periodStart` to the payment date and `periodEnd` with it. It moves the subscription to `active`: it sets `currentPeriodStart` and `currentPeriodEnd`, clears `graceEndsAt` and `deletionScheduledAt`, and stamps `changedAt`.
+- An amount received that differs from the invoice `total` is for Lumio staff to settle with the tenant before they mark the invoice paid. The contract holds no partial payment.
+- Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then.
+
+### Errors of this area
+
+Block `12`.
+
+| Code | Status | When |
+|---|---|---|
+| `E-120001` | 403 | A billing route is called with a bearer token. Billing is web only. |
+| `E-120002` | 404 | The invoice does not exist for this tenant. |
+
+## Open questions
+
+The questions are in [questions.md](questions.md), each with its proposed answer.
+
+| Local id | Row in questions.md |
+|---|---|
+| Q4b | Q4b |
+| O1 | O1.BIL |
+| O7 | O7 |
+| N1 | C66 |
+| N3 | C22 |
+| N4 | C36 |
+| N5 | C1 |
+| N6 | C105 |
+| N7 | C65 |
+| N8 | C76 |
+| N9 | C38 |
+| N10 | C77 |
+| N11 | C37 |
+| N12 | C102 |
+| N13 | C101 |
+| N14 | C104 |
+| Items 3, 20, 22, 23 | Items 3, 20, 22, 23 |

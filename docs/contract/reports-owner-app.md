@@ -1,0 +1,278 @@
+# Reports, owner app and client delivery contract draft
+
+Draft for the owner to review. No code. Error block `60`, so codes read `E-60nnnn`. Paths, the envelope, shared failures, paging, money and date formats, outlet scope and the read-only tenant rule are in [conventions.md](conventions.md) and are not repeated here.
+
+## Scope
+
+- Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row (team item 21, working default). Which reports exist and which fields they carry is a proposal. Proposal (O1.REP): two reports, sales summary and item sales, plus the day-close report of the shifts area. No tender, hour or staff report yet.
+- Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant).
+- Rollups: no endpoint. Daily rollup jobs per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included.
+- Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
+- Push alerts: token registration endpoints for the owner app (team item 24, working default A). The sender is a background job, not an endpoint. Three alerts: shift closed, low stock, device silent too long.
+- Browser error endpoint. Proposal (`lumio-web` O5): the web app sends browser errors to this API, browser errors only, no CSP reports.
+- Not drafted: crash report ingest, APK hosting and the installer and update manifest. No release 1 client says it needs an endpoint (questions.md, "Client repos" and "Not release 1"). Certificate pinning needs no endpoint, only a rotation plan with the clients and the reverse proxy (team item 13).
+- Out of this area: till close and shift reports, listing single sales, stock endpoints, owner app sign-in and tokens, billing.
+
+## Resources
+
+Names, formats, units and money follow conventions.md, "Money, quantities, dates and names".
+
+### SalesTotals
+
+Sales totals of a group of orders. Proposal (Q21): no cash rounding in release 1, and the amounts follow the bill calculation order of selling-settings.md.
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| salesCount | integer, int32 | required | minimum 0 | Paid orders counted. |
+| itemsAmount | integer, int64 | required | | Rupiah, before discounts, at the item prices as entered. For taxed lines it contains PBJT in a sale whose `isTaxInclusive` is true and excludes it when false. Lines of untaxed items hold no PBJT in either mode. For sales without PBJT use `salesExcludingTaxAmount`. |
+| discountAmount | integer, int64 | required | minimum 0 | Rupiah, all discounts on these orders, on the same price basis as `itemsAmount`. |
+| taxAmount | integer, int64 | required | minimum 0 | Rupiah of PBJT charged, on taxed lines only. A line of an item with `isTaxed` false (null `taxRatePercent`, sync area) adds 0. The same meaning in both price modes. |
+| totalAmount | integer, int64 | required | | Rupiah the customers paid for these orders, with PBJT, in both price modes. Gross: refunds are not taken off. |
+| salesExcludingTaxAmount | integer, int64 | required | | `totalAmount` minus `taxAmount`: sales without PBJT, the same meaning in both price modes. |
+| refundAmount | integer, int64 | required | minimum 0 | Rupiah paid back in refunds whose own business date falls in the group. |
+| refundTaxAmount | integer, int64 | required | minimum 0 | Rupiah of PBJT inside `refundAmount`, from taxed lines only. |
+
+Proposal (C2): a refund counts on its own business date, and `totalAmount` stays gross. A report shows gross (`totalAmount`), refunds (`refundAmount`) and net, which is `totalAmount` minus `refundAmount`.
+
+One tenant switch decides whether item prices include PBJT (owner decision of 18 December 2026, selling settings). A report reads the mode stored on each sale (`isTaxInclusive`, sync area), never the current switch, so a range that spans a change of the switch is still right in `taxAmount`, `totalAmount` and `salesExcludingTaxAmount`. Only `itemsAmount` and `discountAmount` then mix two price bases.
+
+### SalesSummaryRow
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDate | string, date | required | | Business date of the outlet, from its cut-off. |
+| outletId | string, uuid | required | | Outlet of the row. |
+| totals | SalesTotals | required | | Totals for that outlet and date. |
+
+### SalesSummaryReport
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDateFrom | string, date | required | | First business date asked. |
+| businessDateTo | string, date | required | | Last business date asked, inclusive. |
+| rows | SalesSummaryRow[] | required | sorted by businessDate, then outletId | One row per outlet and business date that has orders. A date without orders has no row. |
+| grandTotals | SalesTotals | required | | Sum of all rows. |
+| dataAsOf | string, date-time | required | | When the rollups behind the rows last ran. Sales still on an offline device are not in the rows. Proposal (C15): other reports show only this field. The day-close report lists each device's last sync and flags stale ones. |
+
+### ItemSalesRow
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDate | string, date | required | | Business date of the outlet. |
+| outletId | string, uuid | required | | Outlet of the row. |
+| itemId | string, uuid | required | | Catalogue item. |
+| itemName | string | required | min_length 1 | Name as printed on the sale lines (snapshot), so a renamed item keeps its old name on old days. |
+| quantity | integer, int64 | required | minimum 0 | Units sold, a whole number. Weighed items are not in release 1 (C19). |
+| itemsAmount | integer, int64 | required | | Rupiah, before discounts, at the item prices as entered (as `SalesTotals.itemsAmount`). |
+| discountAmount | integer, int64 | required | minimum 0 | Rupiah, on the same price basis. |
+
+### ReportKind
+
+Enum for the export path. `sales_summary`: the sales summary report. `item_sales`: the item sales report.
+
+### OwnerDashboardOutlet
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| outletId | string, uuid | required | | Outlet. |
+| outletName | string | required | min_length 1 | Outlet name, so the app needs no second call. |
+| businessDate | string, date | required | | Current business date of this outlet. Outlets in other zones can differ. |
+| totals | SalesTotals | required | | Totals so far for that date. |
+
+### OwnerDashboard
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| outlets | OwnerDashboardOutlet[] | required | sorted by outletName | The outlets the caller may see. |
+| allOutlets | SalesTotals | required | | Sum of `outlets`. Proposal (C21): each outlet contributes its own current business date, so outlets on different dates are summed as they are. |
+| generatedAt | string, date-time | required | | When the server built this body. |
+
+### OwnerDashboardEventName
+
+Enum of SSE event names. `dashboard`: data is an `OwnerDashboard`, always the whole body, so the app never merges deltas. `closing`: data is a `DashboardStreamClosing`, sent just before the server ends the stream.
+
+### DashboardStreamClosing
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| reason | string, enum | required | `token_expired` | `token_expired`: the access token ran out. The app refreshes it and reconnects. |
+
+SSE frame: `event:` is an `OwnerDashboardEventName`, `id:` is an opaque string, `data:` is the bare JSON of the schema without the envelope. Proposal (C74).
+
+### PushTokenRequest
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| token | string | required | min_length 1, max_length 4096 (Proposal C54) | The FCM registration token of this app install. |
+
+### PushTokenRegistration
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| registeredAt | string, date-time | required | | When the server stored the token. |
+
+### PushAlertType
+
+Enum of the push alert types. The push data message carries only `type` (team item 24); the app loads the data after a tap. `shift_closed`: a shift was closed on a device. `low_stock`: an item's on-hand quantity is at or below its low-stock threshold. An item without a threshold sends no alert. `device_silent`: a device has had no contact for 24 hours. Proposal (24, C78). Documented in the description of `registerPushToken`, and listed in `components.schemas` as `PushAlertPayload` (one field, `type`, required). Proposal (C41): no alert inbox. A tap opens the existing shift, stock or device screen.
+
+### BrowserErrorReport
+
+No page contents, no form values, no session identifiers (`research/client-needs.md`).
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| message | string | required | min_length 1, max_length 1000 (Proposal C54) | Error text. |
+| stack | string | nullable | max_length 8000 (Proposal C54) | Stack trace with file paths and line numbers. |
+| pagePath | string | required | path only, no query, no fragment | Path of the page where it happened. |
+| appVersion | string | required | | Version of the web app build. |
+| occurredAt | string, date-time | required | | Browser clock. The server also logs its own receive time. |
+
+## Operations
+
+Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which today names `GET /openapi.json` as the only one.
+
+The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`.
+
+Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, so a report reaches back no further than that.
+
+### getSalesSummaryReport
+
+- Method and path: `GET /api/reports/sales-summary`
+- Caller: web back office, cookie session.
+- Permission: `reports.view`. Proposal (C50, O1.REP): the exact string and which templates hold it follow the roles PRD (LUM-A-32).
+- Request: query `businessDateFrom` (date, required), `businessDateTo` (date, required), `outletId` (uuid, optional). No `outletId` means every outlet in the caller's outlet scope.
+- Response: 200, `result` is `SalesSummaryReport`. No paging: the range is bounded.
+- Errors:
+  - 400 `E-600001`: `businessDateFrom` is later than `businessDateTo`. Field `businessDateFrom`.
+  - 400 `E-600002`: range longer than 93 days. Proposal (C56). Field `businessDateTo`.
+- Rules:
+  - Dates are business dates of each outlet. The server applies each outlet's cut-off and no client converts instants (item 21).
+  - Reads rollup tables, never raw sales (`research/backend-architecture.md`). The current open business date is included (C57).
+- Status: Proposal. Date rules are the working default of item 21.
+
+### listItemSalesReport
+
+- Method and path: `GET /api/reports/item-sales`
+- Caller: web back office.
+- Permission: as `getSalesSummaryReport`.
+- Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `businessDate`, `-businessDate`, `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`; default `-itemsAmount`); `page` and `pageSize`.
+- Response: 200, `result` is `ItemSalesRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`. Offset paging with total, because the range bounds the list (conventions.md, "Paging and sorting").
+- Errors: as `getSalesSummaryReport`, plus `invalid_query` for an unknown `sort` value or a bad `page` or `pageSize`.
+- Rules: reads the per-product-per-day rollup. Ties sort by `businessDate`, `outletId`, `itemId` so paging is stable.
+- Status: Proposal.
+
+### exportReport
+
+- Method and path: `GET /api/reports/{report}/export`. The path ends in an action segment. Proposal (C85): allowed.
+- Caller: web back office.
+- Permission: `reports.export`. Proposal (C50, O1.REP): it may be held by the same templates as `reports.view`.
+- Request: path `report` (`ReportKind`); query `businessDateFrom`, `businessDateTo`, `outletId` as above.
+- Response: 200, a CSV file in UTF-8. Proposal (C35: CSV, UTF-8; C73: a direct download within the 93-day range cap, with no job, link or file storage). The response is not an envelope (see the exception above). The numbers equal the matching report for the same query, and money in the file is whole rupiah.
+- Errors: `E-600001` and `E-600002` as above.
+- Rules: `Content-Disposition` names a file with the report, the dates and the outlet. The size limit is the range cap.
+- Not drafted: Proposal (C95) says the export also offers a sales and refunds list, one row per sale line and refund line, in the same range limit. That needs a new `ReportKind` value and a row schema from the sales-refunds area, and the draft has neither.
+- Status: Proposal.
+
+### getOwnerDashboard
+
+- Method and path: `GET /api/owner-dashboard`
+- Caller: owner app, bearer access token (sign-in is the auth area).
+- Permission: `reports.view`. Proposal (C9): any back-office account may sign in to the owner app, and each screen needs its own permission.
+- Request: no parameters. It shows each outlet's current business date.
+- Response: 200, `result` is `OwnerDashboard`. No paging: the outlets of a tenant are few.
+- Errors: none of its own.
+- Rules:
+  - The first load for a client that does not open the stream.
+  - Limits outlets to the caller's scope.
+  - Reads the rollup row of the current business date (C57), never raw sales.
+  - If item 15 falls back to polling with ETag, this route would carry the ETag. Not drafted.
+- Status: Proposal.
+
+### streamOwnerDashboard
+
+- Method and path: `GET /api/owner-dashboard/events`
+- Caller: owner app only. Not the web back office (team item 27, working default A: bearer token only, no cookie session).
+- Permission: bearer access token. Same permission as `getOwnerDashboard`.
+- Request: header `Last-Event-ID` (optional, string). No query parameters. Proposal (C74): the server ignores it, because there is no replay.
+- Response: 200 `text/event-stream`. Events are `OwnerDashboardEventName`. The stream opens with a full `dashboard` event after every connect and reconnect. A `dashboard` event follows when the rollup row of the current business date is refreshed, not once per ingested sale. The server sends keep-alive comments every 15 seconds. Proposal (15): a starting value to measure on the VM.
+- Errors:
+  - 503 `E-600004`: the semaphore cap on open streams is reached. Sends `Retry-After`. Proposal (15): 50 open streams, a starting value to measure on the VM.
+  - 401: the token is expired at connect time.
+- Rules:
+  - Only one-way data, read only (Q12).
+  - Closes cleanly when the access token expires: sends `closing` with `token_expired`, then ends the stream.
+  - The request timeout layer must not cut this route (`stack.md`, layers 1 and 4).
+  - Tenant filtering is done in application code, because the fan-out bypasses RLS, so a cross-tenant test is required (`stack.md`, layer 10).
+- Status: Working default (team item 15 for SSE with a hard cap, item 27 for bearer only). The event names and the frame shape are proposals (C74).
+
+### registerPushToken
+
+- Method and path: `PUT /api/push-tokens/current`
+- Caller: owner app, after sign-in and whenever FCM gives a new token. Bearer access token.
+- Request: body `PushTokenRequest`.
+- Response: 200, `result` is `PushTokenRegistration`.
+- Errors: `invalid_body`: the token is empty or too long. Field `token`.
+- Rules:
+  - Idempotent. `current` means the caller's own owner-app sign-in session. Proposal (C64): one token per sign-in session, and the call replaces the stored one, so a changed FCM token needs no delete first. No per-outlet alert switch.
+  - The FCM sender is a background job (team items 6 and 24). It sends a data message that holds only `PushAlertType`.
+  - The residency check for FCM follows the Azure region question (O10).
+- Status: Working default (team item 24, A). The route shape is a proposal (C64).
+
+### deletePushToken
+
+- Method and path: `DELETE /api/push-tokens/current`
+- Caller: owner app, at sign-out. Bearer access token.
+- Request: no parameters.
+- Response: 200, `EmptySuccessBody`. Idempotent: deleting when none is stored also returns 200.
+- Errors: none of its own.
+- Rules: the server also drops the token when the session is revoked or the sign-in is deleted. Without this, a signed-out phone would still get alerts.
+- Status: Proposal (C64).
+
+### createBrowserError
+
+- Method and path: `POST /api/browser-errors`
+- Caller: web back office, including pages before sign-in.
+- Permission: none, because errors happen on the sign-in page too. There is no session, so no CSRF token. Proposal (C75): the `Origin` check and Fetch Metadata of team item 23 apply as on every unsafe method, with a rate limit per IP (team item 4) and a small body limit of its own.
+- Request: body `BrowserErrorReport`.
+- Response: 200, `EmptySuccessBody`.
+- Errors: `invalid_body`: a field is missing or too long. `payload_too_large`. `rate_limited`.
+- Rules:
+  - Writes one JSON log line with the request id and the tenant id if a session exists. Personal fields are redacted (`stack.md`, layer 13). Proposal (11): error data goes to the own JSON logs, with no hosted service until a residency check.
+  - Stores nothing in the database.
+  - Not idempotent, and a repeat only adds a log line.
+  - The route is open, so the subscription state does not apply.
+- Status: Proposal (`lumio-web` O5).
+
+## Open questions
+
+The questions of this area, with their proposed answers, are in [questions.md](questions.md). This table maps this file's ids to its rows.
+
+| Id in this file | Row in questions.md |
+|---|---|
+| O1 | O1.REP |
+| Q21 | Q21 |
+| Q4b | Q4b |
+| Item 20 | 20 |
+| Item 15 | 15 |
+| Item 24 | 24, C78 |
+| `lumio-web` O5 | `lumio-web` O5 |
+| Item 11 | 11 |
+| R1 | O1.REP |
+| R2 | C56 |
+| R3 | C35 |
+| R4 | C73 |
+| R5 | C57 |
+| R6 | C21 |
+| R7 | C9 |
+| R8, R16 | C74 |
+| R9, billing question on writes by a read-only tenant | C1 |
+| R10 | C54 |
+| R11 | C75 |
+| R12 | C64 |
+| R13 | C15 |
+| R14 | C2 |
+| R15 | C41 |
+| R17 | C95 |
+| R18 | C85 |
+| FCM residency (item 24, O10) | O10 |
+| `lumio-desktop` O14, O11 and the Android notes | "Client repos" and "Not release 1" |

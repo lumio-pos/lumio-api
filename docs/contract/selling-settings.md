@@ -1,0 +1,392 @@
+# Selling settings contract draft
+
+Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written.
+
+## Scope
+
+- Tenders: cash plus configurable non-cash tenders (EDC card, EDC QRIS, static QRIS, bank transfer) that the cashier confirms, with an optional reference number. No payment gateway. Basis: owner decision 10 December 2026 and `CLAUDE.md` "Fixed". The per-outlet tender list is a proposal (`client-needs.md`, "Tenancy and configuration").
+- PBJT rate per tenant with an outlet override. Basis: owner decision 17 December 2026.
+- One tenant switch says whether item prices include PBJT or PBJT is added on top of them. The switch is per tenant and an outlet cannot override it. Basis: owner decision of 18 December 2026 (C4). The formulas for each mode and the initial value are proposals (C96, C97, C98).
+- Release 1 has no service charge. Proposal (C5).
+- Release 1 has no cash rounding. Proposal (Q21).
+- The bill calculation order, as far as settings need it. Proposal (C97).
+- Discounts: no ceiling, a manager creates them, a cashier picks from them, a manual discount is a role permission. Basis: owner decision 17 December 2026. The record fields are a proposal (O1.SEL). The employee discount is a proposal (O6): `requiresBeneficiary` on the discount.
+- Receipt settings per outlet (header, footer, paper width), the order ticket switch per outlet, and printer records per device. No printing on the server. Basis: owner decision 11 December 2026 for the ticket and its switch. The settings shape is assessment (`client-needs.md`, "Receipt and printer settings"), so a proposal (O1.SEL).
+- Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. Automatic promotions, such as time windows or buy-two-get-one rules, wait for a later phase.
+- PBJT is set per item. Each item has the flag `isTaxed`, on by default, and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
+- Settings are edited online in the web back office. Devices read them through sync. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
+
+## Resources
+
+Types, formats, money, percent strings and enum naming follow `conventions.md`, "Money, quantities, dates and names". The outlets area creates `OutletBillSettings`, `ReceiptSettings` and the tender list (cash only) with each new outlet. `DevicePrinter` hangs off a device of the devices area.
+
+### Tender
+
+A way a customer can pay, defined once per tenant. Basis: owner decision 10 December 2026 and proposal (O1.SEL).
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Tender id. |
+| `kind` | string, enum `TenderKind` | required | cannot change after create | Kind of tender. |
+| `name` | string | required | 1 to 40 chars, unique per tenant | Label the cashier and the day-close report show, such as "BCA EDC". |
+| `isActive` | boolean | required | | An inactive tender is hidden from new sales and kept for old ones. |
+| `sortOrder` | integer, int32 | required | 0 or more | Position in the cashier list, lowest first. |
+| `createdAt` | string, date-time | required | read-only | |
+| `updatedAt` | string, date-time | required | read-only | |
+
+Enum `TenderKind`:
+
+- `cash`: cash. One per tenant, created with the tenant.
+- `edc_card`: card paid on an EDC terminal that the cashier confirms.
+- `edc_qris`: QRIS paid on an EDC terminal that the cashier confirms.
+- `static_qris`: the merchant's printed static QRIS code that the cashier confirms.
+- `bank_transfer`: bank transfer that the cashier confirms.
+
+The reference number is not a tender field. It belongs to the payment on the sale (`sync.md`, `SaleTender`) and is always optional.
+
+### OutletTenderSelection (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `tenderIds` | array of string, uuid | required | 1 to 20 items, unique, each an active tender of the tenant, must include the `cash` tender | Tenders this outlet accepts, in cashier order (array position). |
+
+### BillSettings
+
+Tenant-wide settings for how a bill is built. One per tenant.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `pbjtRate` | string, decimal | required | pattern `^(0\|[1-9][0-9]?)(\.[0-9]{1,2})?$`, 0 to 10 | PBJT percent. The tenant enters it. Initial value `"0"`, which applies no PBJT. The ceiling of 10 is the statutory maximum in `indonesia-payments-and-tax.md`. Basis: owner decision 17 December 2026 for the setting, proposal for the range. |
+| `isTaxInclusive` | boolean | required | | `true` when item prices already contain PBJT, `false` when PBJT is added on top. One switch for the tenant, so every outlet bills the same way. Decided: owner, 18 December 2026. The initial value `false` is a proposal (C96). |
+| `updatedAt` | string, date-time | required | read-only | |
+
+### OutletBillSettings
+
+Overrides of `BillSettings` for one outlet. A null field means "use the tenant value". Only fields that an outlet can override are listed.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `outletId` | string, uuid | required | read-only | The outlet. |
+| `pbjtRate` | string, decimal | nullable | same as tenant `pbjtRate` | PBJT override. Decided: owner, 17 December 2026. |
+| `updatedAt` | string, date-time | required | read-only | |
+
+### Bill calculation order (not a schema)
+
+The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
+
+1. Line amount: item price as the tenant entered it, plus modifiers, times quantity (items area).
+2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine".
+3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
+   - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
+   - `true`, PBJT inside the price: the amount after discounts already contains PBJT. PBJT is that amount times `pbjtRate` divided by 100 plus `pbjtRate`, and the base is the amount less PBJT. Nothing is added, so PBJT does not change the bill total.
+
+Each percent amount is rounded half up to whole rupiah per bill, not per line (Proposal, `conventions.md`, "Money, quantities, dates and names"). How an order discount and the tax are split across lines is defined in `sync.md`. The device reads `isTaxed` from the item it last pulled, and the sale line keeps the answer (`taxRatePercent` null, `sync.md`). Discount and PBJT are each stored as their own amount on the sale. The sale carries the mode that applied (`isTaxInclusive` on the sale, `sync.md`), also when it has no tax line, so a later change of the switch never changes a sale that exists.
+
+### Discount
+
+A discount a manager creates and a cashier picks. Basis: owner decision 17 December 2026 for who creates and picks, no ceiling and the manual permission. Fields are a proposal (O1.SEL).
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Discount id. |
+| `name` | string | required | 1 to 60 chars, unique per tenant | Label shown to the cashier and snapshotted on the sale line. |
+| `kind` | string, enum `DiscountKind` | required | cannot change after create | How the value is read. |
+| `percent` | string, decimal | nullable | pattern `^(0\|[1-9][0-9]?)(\.[0-9]{1,2})?$\|^100$`, greater than 0, at most 100. Set only when `kind` is `percent`. | Percent off. 100 makes the base free. This is a validity rule, not a ceiling on what a role may give. |
+| `amount` | integer, int64 | nullable | minimum 1. Set only when `kind` is `amount`. | Rupiah off. |
+| `scope` | string, enum `DiscountScope` | required | | Where the discount applies. |
+| `requiresBeneficiary` | boolean | required | | True when the cashier must pick a staff member as beneficiary when applying it, as for an employee discount. The sale line discount then carries `beneficiaryStaffId`. Proposal (O6). |
+| `isActive` | boolean | required | | An inactive discount is hidden from new sales and kept for old ones. |
+| `createdAt` | string, date-time | required | read-only | |
+| `updatedAt` | string, date-time | required | read-only | |
+
+Enum `DiscountKind`:
+
+- `percent`: a percent of the base. `percent` is set, `amount` is null.
+- `amount`: a fixed rupiah amount. `amount` is set, `percent` is null.
+
+Enum `DiscountOrigin` (stored on the sale line discount, `sync.md`):
+
+- `preset`: a discount a manager created and the cashier picked.
+- `manual`: a discount typed by staff whose role has the manual discount permission.
+
+Enum `DiscountScope` (Proposal, C11):
+
+- `line`: applies to one sale line.
+- `order`: applies to the whole order and is allocated to lines on the sale.
+
+A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6): which staff, how much and how often are the manager's choice when creating it.
+
+A manual discount (an amount or percent the cashier types) is not a `Discount` record. It is a permission in the role (owner decision, 17 December 2026). The name `sales.manual-discount` is a proposal, and the roles PRD LUM-A-32 settles the list. It is recorded on the sale line by `sync.md`.
+
+### ReceiptSettings
+
+Receipt and order ticket settings of one outlet. One per outlet, created with the outlet.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `outletId` | string, uuid | required | read-only | The outlet. |
+| `headerText` | string | nullable | max 300 chars, line breaks allowed | Text printed above the receipt body. Null prints nothing. |
+| `footerText` | string | nullable | max 300 chars, line breaks allowed | Text printed below the receipt body. Null prints nothing. |
+| `paperWidth` | string, enum `PaperWidth` | required | | Width of the paper the counter printer uses. |
+| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip after the receipt. Initial value `true`. Decided: owner, 11 December 2026 (an outlet can switch it off). The initial value is assessment. |
+| `updatedAt` | string, date-time | required | read-only | |
+
+Enum `PaperWidth` (values are a proposal, O1.SEL):
+
+- `mm58`: 58 mm roll.
+- `mm80`: 80 mm roll.
+
+### DevicePrinter
+
+A printer a cashier device prints to. Proposal (O1.SEL).
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Printer record id. |
+| `deviceId` | string, uuid | required | read-only | The device that owns it. |
+| `name` | string | required | 1 to 40 chars | Label, such as "Counter". |
+| `connection` | string, enum `PrinterConnection` | required | | How the device reaches the printer. |
+| `address` | string | required | 1 to 100 chars | Bluetooth MAC address, or `host:port` for a network printer, or the USB identifier the device reports. |
+| `paperWidth` | string, enum `PaperWidth` | nullable | | Overrides the outlet paper width for this printer. Null uses the outlet value. |
+| `isDefault` | boolean | required | at most one true per device | The printer for receipts and order tickets. |
+| `createdAt` | string, date-time | required | read-only | |
+| `updatedAt` | string, date-time | required | read-only | |
+
+Enum `PrinterConnection`:
+
+- `bluetooth`: Bluetooth thermal printer.
+- `usb`: printer on a USB cable.
+- `network`: printer on the local network by IP address.
+
+Cable printing on Windows comes with the desktop cashier after release 1, so `usb` is for Android only in release 1.
+
+## Operations
+
+Rules for every operation below, unless the operation says otherwise:
+
+- Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`) and the 401 and 403 cases: "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record" (the three creates here take a client-made `id`). Read-only tenant: "Read-only tenant". Outlet scope: "Outlet scope". An unknown outlet answers with the outlet-not-found code of the outlets area.
+- Caller: web back office with a session and, on unsafe methods, the CSRF header (`conventions.md`, "Credentials and permissions"). The printer operations also accept the device token of the device itself, and name it below.
+- Tags: `tenders`, `bill-settings`, `discounts`, `receipt-settings`, `printers`, as the operation groups below.
+- Permission names are proposals for the roles area to settle: `selling-settings.view` for reads, and `tenders.manage`, `bill-settings.manage`, `discounts.manage`, `receipt-settings.manage`, `printers.manage` for writes.
+- Error block for this area: `14`, "Selling settings".
+- A write that changes a setting is audited in the same transaction. It never changes a sale that already exists, because sale lines hold snapshots. Devices see the change at their next sync.
+
+### listTenders
+
+- Method and path: `GET /api/tenders`
+- Permission: `selling-settings.view`.
+- Request: query `page`, `pageSize`, `sort` (`sortOrder`, `name`, `createdAt`, default `sortOrder`), `isActive` (boolean filter), `kind` (`TenderKind` filter).
+- Response: 200, `result` is an array of `Tender`, offset paging.
+- Rules: returns inactive tenders unless `isActive=true`. Cashier devices do not call it. They get tenders from the outlet pull entity.
+- Status: Proposal (O1.SEL, 20).
+
+### createTender
+
+- Method and path: `POST /api/tenders`
+- Permission: `tenders.manage`.
+- Request: body `TenderCreate`: `id` (uuid, client-made), `kind` (not `cash`), `name`, `isActive` (default true), `sortOrder` (default last).
+- Response: 201, `result` is `Tender`. 200 on a repeat of the same `id` and body.
+- Errors: 409 `E-140001` a tender with this name exists. 400 `E-140002` kind `cash` cannot be created, because one exists per tenant.
+- Rules: the tender is not enabled at any outlet until `replaceOutletTenders` adds it. The four non-cash kinds are the only ones. No gateway kinds exist in release 1.
+- Status: Proposal (O1.SEL). The kinds are decided (10 December 2026).
+
+### updateTender
+
+- Method and path: `PATCH /api/tenders/{tenderId}`
+- Permission: `tenders.manage`.
+- Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
+- Response: 200, `result` is `Tender`.
+- Errors: 404 `E-140003` tender not found. 409 `E-140001` name taken. 409 `E-140004` the `cash` tender cannot be made inactive.
+- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120).
+- Status: Proposal (O1.SEL, C12).
+
+### listOutletTenders
+
+- Method and path: `GET /api/outlets/{outletId}/tenders`
+- Permission: `selling-settings.view`.
+- Request: path `outletId` (uuid). Query `page`, `pageSize`.
+- Response: 200, `result` is an array of `Tender`, in cashier order. It never returns an inactive tender (`updateTender`). Offset paging.
+- Rules: a new outlet starts with the `cash` tender only.
+- Status: Proposal (O1.SEL). Per-outlet tenders are marked "First slice is a proposal" in `client-needs.md`.
+
+### replaceOutletTenders
+
+- Method and path: `PUT /api/outlets/{outletId}/tenders`
+- Permission: `tenders.manage`.
+- Request: path `outletId`. Body `OutletTenderSelection`.
+- Response: 200, `result` is an array of `Tender` with the new selection.
+- Errors: 400 `E-140005` the list lacks the `cash` tender or holds an inactive or unknown tender.
+- Rules: replaces the whole list. Order of the array is the cashier order.
+- Status: Proposal (O1.SEL, C12).
+
+### getBillSettings
+
+- Method and path: `GET /api/bill-settings`
+- Permission: `selling-settings.view`.
+- Request: none.
+- Response: 200, `result` is `BillSettings`.
+- Rules: always exists. A new tenant has `pbjtRate` `"0"` and `isTaxInclusive` false.
+- Status: Decided for `pbjtRate` per tenant (17 December 2026) and for the `isTaxInclusive` switch (18 December 2026). Proposal for the rest, the initial value of the switch included (O1.SEL, C96).
+
+### updateBillSettings
+
+- Method and path: `PATCH /api/bill-settings`
+- Permission: `bill-settings.manage`.
+- Request: body `BillSettingsUpdate` with any of the `BillSettings` fields except `updatedAt`.
+- Response: 200, `result` is `BillSettings`.
+- Errors: 400 `E-140006` `pbjtRate` above 10.
+- Rules: affects bills made after devices sync. Past sales are unchanged, because each sale carries the mode it was billed with. Changing `isTaxInclusive` changes no item price: prices stay as typed and the web back office warns (Proposal, C98).
+- Status: Decided for the PBJT rate and for `isTaxInclusive`. Proposal for the rest (O1.SEL, C96, C97, C98).
+
+### getOutletBillSettings
+
+- Method and path: `GET /api/outlets/{outletId}/bill-settings`
+- Permission: `selling-settings.view`.
+- Request: path `outletId`.
+- Response: 200, `result` is `OutletBillSettings`.
+- Rules: shows the raw overrides, with nulls. The web form shows the tenant value next to a null.
+- Status: Decided for the PBJT override (17 December 2026).
+
+### updateOutletBillSettings
+
+- Method and path: `PATCH /api/outlets/{outletId}/bill-settings`
+- Permission: `bill-settings.manage`.
+- Request: path `outletId`. Body `OutletBillSettingsUpdate` with `pbjtRate`. Sending null clears the override.
+- Response: 200, `result` is `OutletBillSettings`.
+- Errors: 400 `E-140006` `pbjtRate` above 10.
+- Rules: an outlet in another region can hold another rate. There is no override of `isTaxInclusive`: the tenant switch applies to every outlet (owner decision of 18 December 2026). Past sales are unchanged.
+- Status: Decided for the PBJT override.
+
+### listDiscounts
+
+- Method and path: `GET /api/discounts`
+- Permission: `selling-settings.view`.
+- Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
+- Response: 200, `result` is an array of `Discount`, offset paging.
+- Rules: cashier devices get discounts through sync, not through this route.
+- Status: Proposal (O1.SEL, C11).
+
+### createDiscount
+
+- Method and path: `POST /api/discounts`
+- Permission: `discounts.manage` (a manager creates discounts, owner decision 17 December 2026).
+- Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
+- Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
+- Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0 or above 100.
+- Rules: there is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
+- Status: Decided for who creates and no ceiling. Proposal for the fields (O1.SEL, C11).
+
+### getDiscount
+
+- Method and path: `GET /api/discounts/{discountId}`
+- Permission: `selling-settings.view`.
+- Request: path `discountId` (uuid).
+- Response: 200, `result` is `Discount`.
+- Errors: 404 `E-140009` discount not found.
+- Status: Proposal (O1.SEL).
+
+### updateDiscount
+
+- Method and path: `PATCH /api/discounts/{discountId}`
+- Permission: `discounts.manage`.
+- Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
+- Response: 200, `result` is `Discount`.
+- Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind.
+- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted.
+- Status: Proposal (O1.SEL, C11).
+
+### getOutletReceiptSettings
+
+- Method and path: `GET /api/outlets/{outletId}/receipt-settings`
+- Permission: `selling-settings.view`.
+- Request: path `outletId`.
+- Response: 200, `result` is `ReceiptSettings`.
+- Rules: always exists, with `orderTicketEnabled` true, null header and footer, and `paperWidth` `mm58` for a new outlet (the default width is a proposal).
+- Status: Decided for the order ticket switch (11 December 2026). Proposal for header, footer and paper width (O1.SEL).
+
+### updateOutletReceiptSettings
+
+- Method and path: `PUT /api/outlets/{outletId}/receipt-settings`
+- Permission: `receipt-settings.manage`.
+- Request: path `outletId`. Body `ReceiptSettingsUpdate`: `headerText`, `footerText`, `paperWidth`, `orderTicketEnabled`, all required. The body replaces the whole record.
+- Response: 200, `result` is `ReceiptSettings`.
+- Rules: devices apply the new text and the ticket switch from their next sync. A switch off stops the second slip. The switch does not touch the daily order number that each order gets (owner decision 11 December 2026).
+- Status: Decided for `orderTicketEnabled`. Proposal for the rest (O1.SEL).
+
+### listDevicePrinters
+
+- Method and path: `GET /api/devices/{deviceId}/printers`
+- Caller: web back office, or the cashier device itself.
+- Permission: `selling-settings.view`, or the device token of that device. A device may only read its own records. An unknown device answers with the device-not-found code of the devices area.
+- Request: path `deviceId` (uuid). Query `page`, `pageSize`.
+- Response: 200, `result` is an array of `DevicePrinter`, offset paging.
+- Rules: the device states that may call it are in `conventions.md`, "Credentials and permissions".
+- Status: Proposal (O1.SEL, C58).
+
+### createDevicePrinter
+
+- Method and path: `POST /api/devices/{deviceId}/printers`
+- Caller: web back office, or the cashier device itself.
+- Permission: `printers.manage`, or the device token of that device.
+- Request: path `deviceId`. Body `DevicePrinterCreate`: `id` (uuid, client-made), `name`, `connection`, `address`, `paperWidth`, `isDefault`.
+- Response: 201, `result` is `DevicePrinter`. 200 on a repeat of the same `id` and body.
+- Errors: 409 `E-140010` a device holds at most 5 printer records.
+- Rules: a cashier device stores a new printer record on itself first and sends this call when it is online, so a new printer prints while the device is offline (Proposal, C58). The client-made `id` makes the retry safe. The first record of a device becomes the default. Setting `isDefault` true clears it on the others in the same transaction. Printing happens on the device, never on the server.
+- Status: Proposal (O1.SEL, C58). The limit of 5 is a proposal.
+
+### updateDevicePrinter
+
+- Method and path: `PATCH /api/devices/{deviceId}/printers/{printerId}`
+- Caller: web back office, or the cashier device itself.
+- Permission: as `createDevicePrinter`.
+- Request: path `deviceId`, `printerId` (uuid). Body `DevicePrinterUpdate`: any of `name`, `connection`, `address`, `paperWidth`, `isDefault`.
+- Response: 200, `result` is `DevicePrinter`.
+- Errors: 404 `E-140011` printer not found.
+- Rules: setting `isDefault` false on the only default is refused with `invalid_body` (400), so a default always exists while records do.
+- Status: Proposal (O1.SEL, C58).
+
+### deleteDevicePrinter
+
+- Method and path: `DELETE /api/devices/{deviceId}/printers/{printerId}`
+- Caller: web back office, or the cashier device itself.
+- Permission: as `createDevicePrinter`.
+- Request: path `deviceId`, `printerId`.
+- Response: 200, `result` is `null` (`EmptySuccessBody`).
+- Errors: 404 `E-140011` printer not found.
+- Rules: when the default is deleted, the oldest remaining record becomes the default. A printer record is referenced by no sale, so a real delete is safe.
+- Status: Proposal (O1.SEL, C58).
+
+### Error codes for block 14
+
+- `E-140001`: status 409. A tender with this name exists.
+- `E-140002`: status 400. A `cash` tender cannot be created.
+- `E-140003`: status 404. Tender not found.
+- `E-140004`: status 409. The `cash` tender cannot be made inactive.
+- `E-140005`: status 400. An outlet tender list lacks `cash` or holds an inactive or unknown tender.
+- `E-140006`: status 400. `pbjtRate` is above 10.
+- `E-140007`: status 409. A discount with this name exists.
+- `E-140008`: status 400. A discount `kind` does not match its value fields, or `percent` is outside 0 to 100.
+- `E-140009`: status 404. Discount not found.
+- `E-140010`: status 409. A device already holds the maximum of printer records.
+- `E-140011`: status 404. Printer not found.
+
+## Open questions
+
+The questions and their proposed answers are in `questions.md`. This table maps the ids used above to its rows.
+
+| Id here | Row in `questions.md` |
+|---|---|
+| O1 | O1.SEL |
+| Q21 | Q21 |
+| N10 | C96 |
+| N11 | C97 |
+| N12 | C98 |
+| Inactive tender and outlet selections | C120 |
+| O6 | O6 |
+| N2 | C5 |
+| N4 | C11 |
+| N8 | C12 |
+| N9 | C58 |
+| Team 18, 19, 20 | 18, 19, 20 |
+| Billing (writes by a read-only tenant) | C1 |
+| Catalogue N11 (client-made id) | C86 |
