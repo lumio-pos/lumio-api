@@ -1,25 +1,25 @@
 # Release 1 contract: questions and answers
 
-Every question the eight drafts in this folder raised, merged and sorted, with the gaps a review of the drafts found and the conflicts with the four PRDs in YouTrack (LUM-A-29, LUM-A-32, LUM-A-33, LUM-A-34). Source ids: CAT `catalogue.md`, STK `stock.md`, SYN `sync.md`, SHF `shifts-till-close.md`, SEL `selling-settings.md`, SAL `sales-refunds.md`, REP `reports-owner-app.md`, BIL `billing.md`, PRD the four PRDs, REV the review. Ids O, Q and team numbers come from `../open-questions.md`. C ids are this file's own.
-
-Operations counted: 78. That is 75 HTTP operations (CAT 16, STK 11, SYN 2, SHF 8, SEL 19, SAL 5, REP 8, BIL 6) plus the three shift sync ops (`shift.open`, `shift.close`, `cash_movement.create`).
+Every question the eight drafts in this folder raise. The six decisions of 18 December 2026 come first, then a proposed answer for each other question, with the conflicts with the four PRDs in YouTrack (LUM-A-29, LUM-A-32, LUM-A-33, LUM-A-34). Source ids: CAT `catalogue.md`, STK `stock.md`, SYN `sync.md`, SHF `shifts-till-close.md`, SEL `selling-settings.md`, SAL `sales-refunds.md`, REP `reports-owner-app.md`, BIL `billing.md`, PRD the four PRDs. Ids O, Q and team numbers come from `../open-questions.md`. C ids are this file's own. The rules every draft shares are in `conventions.md`.
 
 The decisions of 18 December 2026 are the owner's. Every other proposed answer below is an assessment. None is an owner decision until the owner confirms it.
 
 ## Decided by the owner on 18 December 2026
 
-| Id | Question | Decision |
-|---|---|---|
-| C4 | Do item prices already include PBJT? | Each tenant picks, with one switch, whether its item prices include PBJT or PBJT is added on top. The switch is per tenant (`isTaxInclusive` in the bill settings) and an outlet cannot override it. Each sale records the mode it was billed with. |
-| C7 | How does a tenant pay its Lumio subscription in release 1? | By bank transfer. Lumio staff mark the invoice paid. No payment gateway. |
-| C25 | Where is a refund made? | In the web back office, and also in the cashier app while it is online, by a staff member whose role has the refund permission. |
-| C23 | An outlet added in the middle of a paid period: when is it billed? | Pro rata on the next invoice. |
-| C107 | Does PBJT apply to every item? | No. PBJT is set per item. Each item has a flag, `isTaxed`, on by default. A shop that sells food and other goods turns it off for the goods PBJT does not cover. The bill applies PBJT only to taxed lines, and a sale line keeps its own answer if the flag changes later. |
-| C8 | Are "promotions" the same as discounts? | Yes, in release 1. Promotions are the discounts a manager creates and a cashier picks (decision of 17 December 2026). Automatic promotions, such as time windows or buy-two-get-one rules, wait for a later phase. |
+The decision column quotes `CLAUDE.md`, "Fixed". The column "In the drafts" holds the API consequences. Each is a proposal of the drafts unless the decision says it.
+
+| Id | Question | Decision | In the drafts |
+|---|---|---|---|
+| C4 | Do item prices already include PBJT? | Each tenant picks, with one switch, whether its item prices include PBJT or PBJT is added on top. | Proposal: the switch is `isTaxInclusive` in the bill settings. Proposal: an outlet cannot override it. Proposal: each sale records the mode it was billed with. |
+| C7 | How does a tenant pay its Lumio subscription in release 1? | Tenants pay the subscription by bank transfer, and Lumio staff mark the invoice paid. | No payment gateway and no route that marks an invoice paid (C66). |
+| C25 | Where is a refund made? | A refund is made in the web back office and in the cashier app while it is online, by a staff member whose role has the refund permission. | One operation, `createRefund`, for both callers. Proposal: the device names the staff member in `staffId` (C99). |
+| C23 | An outlet added in the middle of a paid period: when is it billed? | An outlet added in the middle of a paid period is billed pro rata on the next invoice. | Proposal: the day count is C104. |
+| C107 | Does PBJT apply to every item? | PBJT is set per item. Each item has a flag, on by default, and a shop that also sells goods PBJT does not cover turns it off for them. | Proposal: the flag is `isTaxed`. Proposal: the bill applies PBJT only to taxed lines, and a sale line keeps its own answer if the flag changes later. |
+| C8 | Are "promotions" the same as discounts? | Promotions in release 1 are the discounts a manager creates and a cashier picks. Automatic promotions wait for a later phase. | Proposal: no automatic promotion, such as a time window or a buy-two-get-one rule, in the contract. |
 
 ## Needs the owner
 
-Nothing is waiting.
+No question of these drafts waits on the owner. `../open-questions.md` holds the owner questions outside the drafts.
 
 ## Answered for the owner to confirm
 
@@ -33,12 +33,12 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | O1.SHF | Shifts and till close first slice | Shift ops from the device; shift list, detail, cash movements and report; day-close report with totals per tender, the non-cash tenders with reference numbers and each device's last sync; manager force close (C30). | Fixed 11 Dec (shift per till, till close); `fnb-and-retail-logic.md` "Shifts and cash"; team 26 | The named report field or route is dropped. |
 | O1.SEL | Selling settings first slice | Tenders with a per-outlet list; tenant PBJT rate with an outlet override; one tenant switch for prices with or without PBJT, with no outlet override (C4); per-item PBJT flag (C107); discounts that managers create, which are the release 1 promotions (C8); receipt settings and the order ticket switch per outlet; printer records per device. | Fixed 10 Dec (tenders), 11 Dec (ticket), 17 Dec (PBJT, discounts), owner decision of 18 Dec (C4, C107, C8); `client-needs.md` "Receipt and printer settings" | The named setting is dropped or reshaped. |
 | O1.SAL | Sales and refunds first slice | List and read pushed sales; online refunds linked to the sale, made in the back office or in the cashier app while online (C25); no void operation, because a sale exists only after payment and a void after payment is a refund with a reason. | Q13; Fixed 17 Dec; owner decision of 18 Dec (C25); `fnb-and-retail-logic.md` "When stock is deducted, voids and negative stock" | A void route is added. |
-| O1.REP | Reports and owner app first slice (with C14) | Two reports, sales summary and item sales, plus the day-close report of the shifts area; CSV export; owner dashboard snapshot and live stream; push token registration. No tender, hour or staff report yet. | Fixed 10 Dec (owner app read-only, reports and export); Q12; team 15, 21, 24 | More reports are added, which is additive. |
+| O1.REP | Reports and owner app first slice | Two reports, sales summary and item sales, plus the day-close report of the shifts area; CSV export; owner dashboard snapshot and live stream; push token registration. No tender, hour or staff report yet. | Fixed 10 Dec (owner app read-only, reports and export); Q12; team 15, 21, 24 | More reports are added, which is additive. |
 | O1.BIL | Billing first slice | Status read for every client, subscription and plan reads, interval change, invoice list and detail. No add-ons. Payment by bank transfer marked paid by Lumio staff (C7) and pro rata billing of an outlet added mid-period (C23). | Q4a, Q4b, Q5, Q6, Q7 (10 Dec); owner decision of 18 Dec (C7, C23); `client-needs.md` "Subscription state" | The named read is reshaped. |
 | O1.ROL | Permission list and template grants | LUM-A-32's list, corrected (see PRD corrections), with `<area>.<action>` names. Owner template: all. Manager: all but outlets, roles and billing. Cashier: sell, open and close a shift, pay-in and pay-out, no manual discount. Proposed names: `sales.sell`, `sales.manual-discount` and `costs.view` (cost fields). | Fixed 11 Dec (templates a tenant clones and edits), 17 Dec (no approvals, manual discount is a permission the Cashier template lacks); LUM-A-32 default grants | Template defaults change. Tenants can edit them anyway. |
 | O1.OUT | Are per-outlet item availability and per-outlet tenders in the first version? | Yes, both. | `client-needs.md` "Tenancy and configuration"; `indonesia-payments-and-tax.md` "QRIS and other tenders" (assessment) | `unavailableOutletIds` and the two outlet tender operations are dropped. |
 | C1 | Which writes may a read-only tenant still do? | Reads, reports and export; the device ops that close what selling left open (O7); security actions (revoke a device, deactivate or lock a staff member); billing operations (`getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`), so the tenant can return to active. Every other back-office write is refused, refunds included, whether made in the back office or in the cashier app. Owner dashboard and push alerts stay, as reads. | Fixed 10 Dec ("read-only: selling is blocked, reports and export stay available"); O7 recommendation | Writes named by the owner join the allow-list. One rule, cheap to change. |
-| Q21 | Cash rounding and bill order | No cash rounding in release 1. Order: discounts, then PBJT on the amount after discounts, each rounded per bill and stored as its own amount. When prices include PBJT it is taken out of that amount (C97). | `docs/open-questions.md` Q21 (recommends confirm); `indonesia-payments-and-tax.md` "PBJT" (base after discounts) | A rounding mode and step are added to bill settings and the sale. |
+| Q21 | Cash rounding and bill order | No cash rounding in release 1. Order: discounts, then PBJT on the amount after discounts, each rounded per bill and stored as its own amount (the split is C97). | `docs/open-questions.md` Q21 (recommends confirm); `indonesia-payments-and-tax.md` "PBJT" (base after discounts) | A rounding mode and step are added to bill settings and the sale. |
 | Q4b | Grace and retention lengths | Grace 7 days, data kept 12 months after read-only starts. | `docs/open-questions.md` Q4b (recommends confirm) | Two values in the state machine and the purge job. |
 | C2 | Which business date does a refund count on, and is it netted? | The refund's own business date. Reports show gross sales, refunds and net. | Fixed 11 Dec: day close per business date with totals per tender, which must match the cash in the drawer that day; team 21 (dates stored at ingest) | Past days' reports change when a refund is made. |
 | O4 | Drink size: modifier or separate item? | A modifier (a size group with one choice and price deltas). A tenant may still make one item per size. | Smallest slice: the catalogue draft needs nothing new for it (CAT O4 note); no variants in release 1 (Fixed 11 Dec) | A link field between items, grouping in reports, and size recipes per item. |
@@ -91,22 +91,21 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | 28 | Google sign-in | Not in release 1. Email and password only. PRD Auth questions 5 to 7 fall away with it. | Team 28 (email and password always work, Google undecided); smallest slice | Flow C routes, Google client ids and account linking. |
 | `lumio-web` O5 | Does the web app send browser errors to this API? | Yes, browser errors only, no CSP reports. | `client-needs.md` "Browser error endpoint" (nothing else on the VM can take them) | `createBrowserError` is dropped. |
 | Client repos | Android crash ingest and APK hosting | No endpoint in release 1 until `lumio-android` asks for one. | `client-needs.md` "Crash reports", "APK hosting" | An endpoint is drafted. |
-
 | C96 | Initial value of the tax-inclusive switch for a new tenant | `isTaxInclusive` is `false`: PBJT is added on top. | The initial PBJT rate is 0, so the switch changes nothing until the tenant sets both. No source says which style Lumio's tenants use (assessment). | The initial value is `true`. |
-| C97 | How PBJT is split out of an inclusive price | The amount after discounts times rate over 100 plus rate is PBJT, and the base is the amount less PBJT, rounded half up per bill. A line's `totalAmount` takes its share of the tax when prices exclude PBJT and equals `netAmount` when they include it. Each sale stores the mode as `isTaxInclusive`, also when it has no tax line. PBJT applies only to lines whose item has `isTaxed` true (C107); a line of an untaxed item has a null `taxRatePercent` and no tax. An order discount is split across all lines, and the tax across the taxed lines, in proportion to each line's `netAmount`, rounded half up, and the last line takes the remainder. | `indonesia-payments-and-tax.md` "PBJT" (base after discounts); team item 18; Q21 order | `SaleTax.baseAmount` and `SaleLine.totalAmount` change meaning. |
+| C97 | How PBJT is split out of an inclusive price | The tax split of an inclusive or exclusive price, and how an order discount and the tax spread over the lines, is stated once in `sync.md` (rounded half up per bill). Each sale stores `isTaxInclusive`, also when it has no tax line. | `indonesia-payments-and-tax.md` "PBJT" (base after discounts); team item 18; Q21 order | `SaleTax.baseAmount` and `SaleLine.totalAmount` change meaning. |
 | C98 | A tenant flips the switch: what happens to the item prices | Prices stay as typed, and the web back office warns. Old sales keep the mode they were billed with. | The API cannot know the intended shelf price, and a conversion would rewrite every price (assessment). | A conversion with a rounding rule runs at the switch. |
 | C17 | Which shift the cash of a refund leaves from. | Proposal (C17): a cash refund on a device leaves that device's open shift. For a back-office refund the manager names an open shift of the sale's outlet. With none open, a cash refund from the back office is refused and the manager pays back with another tender. | Fixed 11 Dec (day close totals per tender must match the cash in the drawer); smallest slice | The cash is recorded outside any shift. |
 | C105 | Which outlets count for the price, and an outlet removed mid-period | Active outlets count. An archived outlet is billed to the end of its period, with no refund and no credit. | Earlier recommendation for C23 (assessment); BIL-N6 | A credit on the next invoice. |
-| C102 | When an invoice is issued, the interval of the first one, where a paid period starts, and what voids an invoice | Issued 14 days before the trial or period ends. Monthly when the tenant chose none. An invoice paid while the subscription is `active` or in `grace` starts its period at the end of the previous period. An invoice paid in `read_only` is voided at payment and a new one runs from the payment date. An outlet added, an outlet archived or an interval change before `periodStart` voids the open invoice and reissues it. | Bank transfers and manual marking take days (assessment). One state machine (C37). It sets what a tenant pays. | The dates of the periods and the voiding rules change. |
-| C104 | Day count of a pro rata line | Whole days in the outlet's time zone. `coveredFrom` is the later of the day the outlet was added and the start of the first paid period. `coveredTo` is the earlier of the day the outlet was archived and `periodStart`. An outlet added during the trial has no pro rata line. The amount is the per-outlet price of the interval times the days over the days of the period it was added in, rounded half up. | Team item 18 rounding. No source gives a day-count rule (assessment). It sets what a tenant pays. | The day count and the pro rata amount change. |
+| C102 | When an invoice is issued, the interval of the first one, where a paid period starts, and what voids an invoice | The invoice period rule is stated once in `billing.md`: an invoice is issued 14 days before the period ends, a paid period starts where the previous one ends, and an invoice that no longer fits is voided and reissued. | Bank transfers and manual marking take days (assessment). One state machine (C37). It sets what a tenant pays. | The dates of the periods and the voiding rules change. |
+| C104 | Day count of a pro rata line | A pro rata line counts whole days in the outlet's time zone, as `billing.md` states once. | Rounding half up per bill (row 18). No source gives a day-count rule (assessment). It sets what a tenant pays. | The day count and the pro rata amount change. |
 
 ## Team working defaults
 
 | Id | Question | Working default | Reason |
 |---|---|---|---|
-| 19 | Status, code and path for a field validation failure | 400 with a block 10 or area code, 409 for state conflicts, nested path as a dot path (`items.0.price`). | LUM-A-29 and the review use 400; core sends dot paths. |
-| 20 | Paging names, sort syntax, page sizes | Offset: `page` (from 1), `pageSize` (default 50, max 200), `meta.page`, `meta.pageSize`, `meta.total`. Cursor: `cursor`, `limit` (same sizes), `meta.nextCursor`, `meta.hasMore`. Sort: `sort=<field>`, `-<field>` for descending. The sync pull is not a list and keeps its cursor in `result`. | Review cross-area decision; one style per kind. |
-| 18 | Rounding of percent amounts and fractions | Round half up to whole rupiah, per bill. Quantities 3 decimals. Unit costs 4 decimals, half up. | Matches the bill order of Q21; stock and sync already use 3 and 4 decimals. |
+| 19 | Status, code and path for a field validation failure | 400 with a block 10 or area code, 409 for state conflicts, nested path as a dot path (`items.0.price`). | LUM-A-29 uses 400; core sends dot paths. |
+| 20 | Paging names, sort syntax, page sizes | Offset: `page` (from 1), `pageSize` (default 50, max 200), `meta.page`, `meta.pageSize`, `meta.total`. Cursor: `cursor`, `limit` (same sizes), `meta.nextCursor`, `meta.hasMore`. Sort: `sort=<field>`, `-<field>` for descending. The sync pull is not a list and keeps its cursor in `result`. | One style per kind. |
+| 18 | Rounding of percent amounts and fractions | Round half up to whole rupiah, per bill. Quantities 3 decimals. Unit costs 4 decimals, half up. | Item 18 leaves the rounding rule open, so rounding half up per bill is a proposal of the drafts. It matches the bill order of Q21. Stock and sync already use 3 and 4 decimals. |
 | 5 | Push budget numbers | 50 ops or 1 MiB per push, one push in flight per device, ingest concurrency 2. Load-test a 7-day backlog before release. | Item 5 working default with the draft's values. |
 | 11 | Where error data goes | Own JSON logs. No hosted service until a residency check. | Item 11; `data-protection.md`. |
 | 12 | Device re-push window N | N = 14 days. RPO, RTO and retention go in the backup runbook. | `stack.md`: N at least backup interval plus detection plus 7 days. |
@@ -116,8 +115,8 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | 25 | Photo limits | JPEG, PNG or WebP up to 5 MiB; thumbnails at 160 and 320 px; upload body limit 6 MiB. | Item 25 working default; starting values. |
 | 3, 16, 26 | Session store, wrong-PIN lock, tender matching | Already working defaults: own token table; 5 then timed lock, 10 then hard lock released online; list only. | `docs/open-questions.md` items 3, 16, 26. |
 | C49 | UUID version | Server accepts any valid UUID. Clients send v4, a platform call on Android and in Rust. | Simplest; no client needs v7. |
-| C50 | Permission names | `<area>.<action>`, area plural kebab-case, `view` and `manage` plus named exceptions (`sales.refund`). | Review cross-area decision. |
-| C51 | Error blocks and the read-only code | The review's block table. One shared block 10 code for "tenant read-only". | Review "Error block allocation". |
+| C50 | Permission names | `<area>.<action>`, area plural kebab-case, `view` and `manage` plus named exceptions (`sales.refund`). | One rule for every area. |
+| C51 | Error blocks and the read-only code | The block table of `conventions.md`, "Error blocks". One shared failure name for "tenant read-only", `tenant_read_only`. | One table for every area. |
 | C52 | What an ingredient is (CAT-N6, STK-N2) | An `Item` with a flag that hides it from the cashier grid; price and barcode nullable for it. Stock uses one `itemId`. | One stock key for goods, ingredients and the phase 2 prep items; no second resource. |
 | C53 | Archive or delete catalogue rows | Archive only (`isActive`), never delete. | CAT draft; sync sends archived rows as upserts. |
 | C54 | Free-text limits | Sale line note 200, cash movement note 200, FCM token 4096, browser error message 1000, stack 8000 characters. | Starting values. |
@@ -153,16 +152,22 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | C85 | Action paths (`/sync/push`, `/shifts/{id}/close`, `/items/{id}/photo`, `/export`, the better-auth paths of LUM-A-29) | Allowed as `POST /{id}/<action>` and the listed auth paths. | Every draft needs some. |
 | C86 | Client-made id on every create | Yes. A repeat with the same body returns the record; another body is 409. | STK and CAT drafts; retries never double. |
 | C87 | Refund line with `stockAction` waste | A `refund_return` row and a `waste` row of equal quantity. | The ledger shows both facts. |
-| C88 | Audit log read (REV gap, PRD gap 8) | One filtered list route, owned by the roles area. | LUM-A-32 story 8 and LUM-A-33 story 16 need it. |
+| C88 | Audit log read (PRD gap 8) | One filtered list route, owned by the roles area. | LUM-A-32 story 8 and LUM-A-33 story 16 need it. |
 | C89 | Time zone list (PRD gap 14) | No route. Clients hold the three IANA zones. | LUM-A-34 allows only three. |
 | C90 | Outlet archive check (PRD gap 10) | Archive answers 409 while the outlet has devices not revoked. The device list shows last sync. | LUM-A-34 asks for "outlet has active devices". |
 | C91 | Current-user context (PRD gap 1) | The session result also returns role, permissions and outlets. | The switcher and owner app need it; no new route. |
 | C92 | Who generates a random staff PIN (PRD gap 12) | The back office generates it in the browser. The API checks the PIN rules. | No PIN in a response body. |
 | C93 | Invitation management (PRD gap 3) | List and cancel. Resend is cancel and invite again. | Smallest slice. |
-
 | C99 | Who is refunding on a cashier device | The body carries `staffId`. The server checks that the staff member is active in the sale's outlet and that the role holds the refund permission, as for a pushed op (C10). No PIN travels. | The device credential names only the device, and the PIN is checked on the device (Fixed 11 Dec). |
 | C106 | How the cashier finds a sale to refund and sees a refund's cash | `listSales` and `getSale` also take a device credential, limited to the device's outlet. The device pushes its outbox before it refunds. The cash movement of a refund reaches the device as a `cash_refund` pull entity. | Sales are not pulled to devices, so the device cannot otherwise see sales of other devices. |
 | C101 | Bank details on an open invoice | Server configuration: one Lumio account for every tenant. The transfer reference is the invoice number. The account goes on the launch checklist. | Same handling as the plan amounts (C22). |
+| C108 | Names of the shared failures | `invalid_body` 400, `invalid_query` 400, `invalid_cursor` 400, `id_conflict` 409, `tenant_read_only` 403, `payload_too_large` 413 and `rate_limited` 429. Each becomes a block 10 code when the code is built. | The drafts need one name per failure before any code exists. |
+| C109 | Device credential states | `active`, `locked` and `revoked`, with the operations each may call, in the table of `conventions.md`, "Credentials and permissions". | The sync and sales drafts already limit a revoked device to `pushOperations`. One table keeps the other areas in line. |
+| C110 | Status for an outlet outside the caller's scope | 403 when the outlet is named in the path or the query. 404 when a record is looked up by its id, the same as an unknown id. | A 404 does not tell a caller that a record exists in another outlet. |
+| C111 | Cost fields | Every field ending in `CostAmount` is null without the cost permission (C3). A device credential never holds it. | One rule for every area that shows cost. |
+| C112 | Caching | Every response carries `Cache-Control: no-store`. | Responses hold sales and money data of one tenant. |
+| C113 | Field and sort names | Money fields end in `Amount`. Booleans start with `is` or `has`. Enum values are snake_case. Tags are lowercase kebab-case. Date filters are `businessDateFrom` and `businessDateTo`. Sort values are camelCase field names. | One style for the generated clients. |
+| C114 | Who acted, and the audit entry | A device call names the staff member in `staffId`. A back-office call takes the user from the session. Every write records its audit entry in the same transaction. | The device credential names only the device (Fixed 11 Dec). An audit entry outside the transaction can be lost. |
 
 ## PRD corrections
 
@@ -183,13 +188,3 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 - Q24, customer service switching add-ons on: phase 2. Its launch date, team and support parts belong to the launch checklist, and no endpoint waits on them.
 - Platform add-on operations (`getAddOns` and the two platform routes): phase 2, removed from the billing draft.
 - `lumio-desktop` O14 (crash ingest) and O11 (installer and update manifest): the desktop cashier ships after release 1.
-
-## Counts
-
-- Decided by the owner on 18 December 2026: 6.
-- Needs the owner: 0.
-- Answered for the owner to confirm: 71 (10 of them the O1 area slices).
-- Team working defaults: 58 rows (the row for items 3, 16 and 26 restates existing defaults).
-- Not release 1: 4.
-- Total: 139 rows. PRD corrections, listed apart: 8.
-- Merged into another row: C14 into O1.REP, C24 into C7, R16 into C74, STK-N14 into C62, SYN-N1 into C10 and C67, and every per-area copy of a shared question.

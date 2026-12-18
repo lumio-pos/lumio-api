@@ -1,0 +1,115 @@
+# Contract conventions
+
+The eight area drafts of this folder share these rules, and each draft cites a section by name instead of restating it.
+A rule marked proposal is confirmed by the team or the owner through `questions.md`, under the id given.
+
+## Path prefix
+
+Every path in this folder is written with the prefix `/api`. It is the working default of `../open-questions.md` item 22. The owner still decides the prefix and the origin with `lumio-web` O3 (row 22 of `questions.md`).
+
+## Envelope, errors and request id
+
+The envelope, the `x-request-id` header and parameter, `ErrorBody` and the rule that every operation lists its 4xx and 5xx are in `.claude/rules/openapi.md`, "Operations". The field-error shape (`field`, `code`, `message`, `_root`) is `../open-questions.md` item 19. Proposal (row 19): a validation failure answers 400, a state conflict answers 409, and a nested field is a dot path such as `items.0.price`.
+
+## Shared failures
+
+The first four codes exist in `src/api/error.rs`. The others are failures that every area can raise and that have no code yet. The drafts name them as in the first column and never write a number for them. Proposal (C108).
+
+| Name | Status | Meaning |
+|---|---|---|
+| `E-100001` | 500 | An unexpected error in the service. |
+| `E-100002` | 404 | No route matches the path. |
+| `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
+| `E-100004` | 503 | The database cannot serve the request now. Retry later. |
+| `invalid_body` | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
+| `invalid_query` | 400 | A query or path parameter is missing, malformed or out of range. |
+| `invalid_cursor` | 400 | The cursor is malformed or expired. |
+| `id_conflict` | 409 | A create repeats an `id` with another body (see "Creating a record"). |
+| `tenant_read_only` | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
+| `payload_too_large` | 413 | The body is over the limit of the operation. |
+| `rate_limited` | 429 | A budget is used up. `Retry-After` and `meta.retryAfterSeconds` say when to retry. |
+
+A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. No draft writes `E-100005`: that code does not exist.
+
+## Paging and sorting
+
+Item 20 of `../open-questions.md` fixes offset paging for bounded lists and a cursor for long lists, and leaves the names open. Proposal (row 20):
+
+- Offset lists take `page` (from 1) and `pageSize` (1 to 200, default 50) and return `meta.page`, `meta.pageSize` and `meta.total`.
+- Cursor lists take `cursor` and `limit` (1 to 200, default 50) and return `meta.nextCursor` and `meta.hasMore`. They return no total.
+- `result` is the array of rows. `sort` takes a camelCase field name, with `-` in front for descending order (C113).
+- The sync pull is not a list. It keeps its own cursor in `result` (`sync.md`).
+
+## Money, quantities, dates and names
+
+Money, quantities and dates follow `../open-questions.md` items 18 and 21, and field text follows `.claude/rules/openapi.md`, "Schemas and fields". Item 18 leaves the rounding rule open. Proposal (row 18): a percent amount is rounded half up to whole rupiah, per bill. The names below are proposals (C113):
+
+- A money field ends in `Amount`. A cost field is a decimal string with up to 4 places.
+- A quantity is a decimal string with up to 3 places. A rate is a percent written as a decimal string, such as `"11"` or `"11.5"`.
+- A boolean starts with `is` or `has`. An enum value is snake_case. A tag is lowercase kebab-case.
+- A date filter is `businessDateFrom` and `businessDateTo`, both inclusive.
+
+## Creating a record
+
+The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49).
+
+## Credentials and permissions
+
+A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. Every write records its audit entry in the same transaction (C114). Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list waits on the roles PRD (LUM-A-32). Proposal (C50).
+
+The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` only and gets 403 on every other route.
+
+| Operation | `active` | `locked` | `revoked` | Tenant `read_only` |
+|---|---|---|---|---|
+| `pushOperations` | yes | yes | yes | yes |
+| `pullChanges` | yes | yes | 403 | yes |
+| `getSubscriptionStatus` | yes | yes | 403 | yes |
+| `listSales`, `getSale` | yes | yes | 403 | yes |
+| `createRefund` | yes | yes | 403 | `tenant_read_only` |
+| `listDevicePrinters` | yes | yes | 403 | yes |
+| `createDevicePrinter`, `updateDevicePrinter`, `deleteDevicePrinter` | yes | yes | 403 | `tenant_read_only` |
+
+`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. Enrolment and the staff PIN operations are defined by blocks 16 and 17.
+
+## Outlet scope
+
+An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110).
+
+## Read-only tenant
+
+In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back office is refused with `tenant_read_only`, except these operations. The list is a proposal (C1) and lives only here.
+
+- `getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`.
+- The operations that revoke a device and that deactivate or lock a staff member. The devices and staff areas set their ids.
+- `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
+
+The device operations follow the table above. Ingest never refuses a sale with `tenant_read_only`.
+
+## Cost fields
+
+Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111).
+
+## Caching
+
+Every response carries `Cache-Control: no-store`. Proposal (C112).
+
+## Error blocks
+
+Error codes are `E-<block><serial>`, as in `src/api/error.rs`. Proposal (C51).
+
+| Block | Area |
+|---|---|
+| 10 | Shared |
+| 11 | Auth |
+| 12 | Billing |
+| 13 | Roles and permissions |
+| 14 | Selling settings |
+| 15 | Shifts and till close |
+| 16 | Staff and PINs |
+| 17 | Devices and enrolment |
+| 18 | Outlets, legal entities and tenant |
+| 20 | Sync |
+| 21 | Catalogue |
+| 22 | Stock |
+| 40 | Sales and refunds |
+| 60 | Reports, owner dashboard, push tokens and browser errors |
