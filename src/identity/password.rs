@@ -1,0 +1,71 @@
+use std::sync::Arc;
+
+use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version};
+use rand::{TryRng, rngs::SysRng};
+use thiserror::Error;
+use tokio::{sync::Semaphore, task::JoinError};
+
+use super::input::Password;
+
+// OWASP's Argon2id row of 19 MiB with 2 iterations and 1 lane. A working default until the
+// benchmark on the VM of team item 9.
+const MEMORY_KIB: u32 = 19 * 1024;
+const ITERATIONS: u32 = 2;
+const LANES: u32 = 1;
+const SALT_LEN: usize = 16;
+
+// Each hash holds MEMORY_KIB and a core of the one vCPU for its whole run, so two at a time is the
+// most the 1 GB VM serves without starving the rest of the API.
+const CONCURRENT_HASHES: usize = 2;
+
+#[derive(Debug, Error)]
+pub enum HashError {
+    #[error("the password hashes in flight are at the cap")]
+    Busy,
+    #[error("the operating system gave no random bytes: {0}")]
+    Random(#[from] rand::rngs::SysError),
+    #[error("the Argon2 parameters or the hash were refused: {0}")]
+    Argon2(String),
+    #[error("the hashing task did not finish: {0}")]
+    Task(#[from] JoinError),
+}
+
+/// Hashes passwords with Argon2id on blocking threads, a few at a time.
+#[derive(Clone)]
+pub struct PasswordHasher {
+    permits: Arc<Semaphore>,
+}
+
+impl PasswordHasher {
+    pub fn new() -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(CONCURRENT_HASHES)),
+        }
+    }
+
+    /// The PHC string of the password. Fails with `Busy` at once when the cap is reached, rather
+    /// than queueing, so a burst cannot pile up memory or requests.
+    pub async fn hash(&self, password: Password) -> Result<String, HashError> {
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| HashError::Busy)?;
+        // The permit moves into the task: it is freed when the hash is done, even if the request
+        // that asked for it has gone.
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            argon2id_hash(&password)
+        })
+        .await?
+    }
+}
+
+fn argon2id_hash(password: &Password) -> Result<String, HashError> {
+    let params = Params::new(MEMORY_KIB, ITERATIONS, LANES, None)
+        .map_err(|error| HashError::Argon2(error.to_string()))?;
+    let mut salt = [0; SALT_LEN];
+    SysRng.try_fill_bytes(&mut salt)?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_with_salt(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|error| HashError::Argon2(error.to_string()))
+}

@@ -63,7 +63,7 @@ The owner app's credentials. Both tokens are opaque strings.
 
 ### Request bodies
 
-Every body is JSON. A body that is not a JSON object with every required field, or not `application/json`, is `invalid_body`. Email: 3 to 254 characters, trimmed and lowercased by the server. Password: 8 to 128 characters.
+Every body is JSON. A body that is not a JSON object with every required field, or not `application/json`, is `invalid_body`. Email: 3 to 254 characters, trimmed and lowercased by the server. ASCII only: an internationalised address is refused with `E-110001` (settled by the session on 19 December 2026). Password: 8 to 128 characters.
 
 | Body | Fields |
 |---|---|
@@ -130,7 +130,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `RegistrationConfirm`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-110001` `email`. 400 `E-110002` `password`. 400 `E-110003` `businessName`. 400 `E-110004` `code`. 403 `E-110007`. 429 `E-110009`.
-- Rules: the server hashes the password here and stores nothing before the right code. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles from the templates of `roles.md`, a staff profile for the owner named after the business and holding the Owner role, the account linked to that profile, the trial subscription (`billing.md`). It does not sign the user in. The client then calls `createSession`. The count of wrong codes is kept per email and survives a restarted sign-up: a new code does not reset it. After the fifth wrong code, or after the code expires, the pending sign-up is deleted and the user starts again. An unknown email gives the same `E-110004`.
+- Rules: the server hashes the password here and stores nothing before the right code. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles from the templates of `roles.md`, a staff profile for the owner named after the business and holding the Owner role, the account linked to that profile, the trial subscription (`billing.md`). It does not sign the user in. The client then calls `createSession`. The count of wrong codes is kept per email and survives a restarted sign-up: a new code does not reset it. After the fifth wrong code, or after the code expires, the pending sign-up is deleted and the user starts again. An unknown email gives the same `E-110004`. A code that is not 6 digits gives `E-110004` and is not counted (settled by the session on 19 December 2026).
 - Status: Decided for the flow (PRD LUM-A-29 story 1). Proposal for the owner profile name.
 
 ### createSession
@@ -272,7 +272,7 @@ Proposal (C88, C114).
 
 ### Error codes for block 11
 
-- `E-110001`: status 400, field `email`. Not one address of 3 to 254 characters.
+- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
 - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.

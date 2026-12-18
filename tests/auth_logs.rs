@@ -1,0 +1,93 @@
+// Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
+// another thread that logs first, with no subscriber, can hide these logs from the one set here.
+
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde_json::json;
+
+mod common;
+use common::{
+    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, TestDb, app, assert_ok, confirm_body,
+    know_the_code, post_json,
+};
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn mails(&self, kind: &str) -> usize {
+        self.text().matches(&format!(r#""kind":"{kind}""#)).count()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// The mail runs in a task spawned after the answer.
+async fn let_the_mail_task_run() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+// Which mail goes out is the only thing the log transport shows, and it never shows a secret.
+#[tokio::test]
+async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let db = TestDb::start().await;
+    let app = app(db.database());
+    let mut superuser = db.connect("postgres").await;
+
+    post_json(&app, START, json!({"email": EMAIL})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("registration_code"), 1);
+    assert_eq!(logs.mails("account_exists"), 0);
+
+    know_the_code(&mut superuser, EMAIL, CODE).await;
+    assert_ok(&post_json(&app, CONFIRM, confirm_body(EMAIL, CODE)).await);
+
+    post_json(&app, START, json!({"email": EMAIL})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("registration_code"), 1);
+    assert_eq!(logs.mails("account_exists"), 1);
+
+    sqlx::query(
+        "insert into registration_failure (email, wrong_code_count, window_started_at)
+         values ('dropped@example.test', 100, now())",
+    )
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    post_json(&app, START, json!({"email": "dropped@example.test"})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("registration_code"), 1);
+    assert_eq!(logs.mails("account_exists"), 1);
+
+    let text = logs.text();
+    assert!(text.contains("email not sent"), "{text}");
+    for secret in [CODE, PASSWORD, EMAIL, BUSINESS] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}

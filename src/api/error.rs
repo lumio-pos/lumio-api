@@ -6,10 +6,10 @@ use axum::{
 use serde::Serialize;
 use std::borrow::Cow;
 use utoipa::{
-    ToSchema,
+    ToResponse, ToSchema,
     openapi::{
-        ComponentsBuilder, ContentBuilder, ObjectBuilder, Ref, Schema, Type, header::HeaderBuilder,
-        response::ResponseBuilder, schema::ArrayBuilder,
+        ComponentsBuilder, ContentBuilder, ObjectBuilder, Ref, RefOr, Response as OpenApiResponse,
+        Schema, Type, header::HeaderBuilder, response::ResponseBuilder, schema::ArrayBuilder,
     },
 };
 
@@ -20,6 +20,8 @@ const NOT_FOUND_COMPONENT: &str = "NotFound";
 const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
 const INTERNAL_COMPONENT: &str = "Internal";
 const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
+const PAYLOAD_TOO_LARGE_COMPONENT: &str = "PayloadTooLarge";
+const DATABASE_UNAVAILABLE_COMPONENT: &str = "DatabaseUnavailable";
 // core's ROOT_FIELD: the reason is not about one request field.
 const ROOT_FIELD: &str = "_root";
 
@@ -33,7 +35,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
+/// - `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
+/// - `E-110002`: status 400, field `password`. Not 8 to 128 characters.
+/// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
+/// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 /// - `E-110007`: status 403. A browser request that comes from another site.
+/// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -49,8 +56,18 @@ pub enum ApiError {
     InvalidBody,
     #[serde(rename = "E-100006")]
     PayloadTooLarge,
+    #[serde(rename = "E-110001")]
+    InvalidEmail,
+    #[serde(rename = "E-110002")]
+    InvalidPassword,
+    #[serde(rename = "E-110003")]
+    InvalidBusinessName,
+    #[serde(rename = "E-110004")]
+    InvalidCode,
     #[serde(rename = "E-110007")]
     CrossSiteRequest,
+    #[serde(rename = "E-110009")]
+    TooManyPasswordChecks,
 }
 
 /// One reason the request failed.
@@ -106,12 +123,43 @@ impl ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "The request body is over the size limit of this operation.",
             ),
+            Self::InvalidEmail => (
+                StatusCode::BAD_REQUEST,
+                "The email is not one ASCII address of 3 to 254 characters.",
+            ),
+            Self::InvalidPassword => (
+                StatusCode::BAD_REQUEST,
+                "The password is not 8 to 128 characters.",
+            ),
+            Self::InvalidBusinessName => (
+                StatusCode::BAD_REQUEST,
+                "The business name is empty, over 100 characters, blank at either end, or holds a control character.",
+            ),
+            Self::InvalidCode => (
+                StatusCode::BAD_REQUEST,
+                "The code is wrong, expired or tried too often. Ask for a new code.",
+            ),
             Self::CrossSiteRequest => (
                 StatusCode::FORBIDDEN,
                 "This request comes from another site and is refused.",
             ),
+            Self::TooManyPasswordChecks => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many passwords are being checked at once. Retry in a few seconds.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
+    }
+
+    // The request field a code is about. Every other code is about the request as a whole.
+    fn field(&self) -> &'static str {
+        match self {
+            Self::InvalidEmail => "email",
+            Self::InvalidPassword => "password",
+            Self::InvalidBusinessName => "businessName",
+            Self::InvalidCode => "code",
+            _ => ROOT_FIELD,
+        }
     }
 
     fn body(self, message: Cow<'static, str>) -> ErrorBody {
@@ -120,8 +168,8 @@ impl ApiError {
             message: message.clone(),
             meta: Meta {},
             errors: vec![ErrorDetail {
+                field: Cow::Borrowed(self.field()),
                 code: self,
-                field: Cow::Borrowed(ROOT_FIELD),
                 message,
             }],
             result: (),
@@ -170,6 +218,61 @@ pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuil
     )
 }
 
+fn cross_site_response() -> ResponseBuilder {
+    error_response(
+        ApiError::CrossSiteRequest,
+        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
+    )
+}
+
+fn payload_too_large_response() -> ResponseBuilder {
+    error_response(
+        ApiError::PayloadTooLarge,
+        "The request body is over the size limit of the operation.",
+    )
+}
+
+// A layer sends the 403 before any route runs, and every unsafe operation can return it. Routes
+// name it with `response = CrossSiteRequest`, which references the component of `document`.
+pub(super) struct CrossSiteRequest;
+
+impl<'r> ToResponse<'r> for CrossSiteRequest {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (CROSS_SITE_COMPONENT, cross_site_response().build().into())
+    }
+}
+
+fn database_unavailable_response() -> ResponseBuilder {
+    error_response(
+        ApiError::DatabaseUnavailable,
+        "PostgreSQL could not be reached or no pooled connection was free in time.",
+    )
+}
+
+// Every operation that touches the database can return the 503.
+pub(super) struct DatabaseUnavailable;
+
+impl<'r> ToResponse<'r> for DatabaseUnavailable {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            DATABASE_UNAVAILABLE_COMPONENT,
+            database_unavailable_response().build().into(),
+        )
+    }
+}
+
+// The body extractor sends the 413 for every operation that takes a body.
+pub(super) struct PayloadTooLarge;
+
+impl<'r> ToResponse<'r> for PayloadTooLarge {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            PAYLOAD_TOO_LARGE_COMPONENT,
+            payload_too_large_response().build().into(),
+        )
+    }
+}
+
 // The 404 and 405 come from the router's fallbacks and the 500 from the panic handler, not from
 // any one route, so no operation can declare them. They are reusable responses that clients and
 // tools can reference by name.
@@ -199,12 +302,11 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
                 "An unexpected error stopped the request. The cause is logged, never returned.",
             ),
         )
+        .response(CROSS_SITE_COMPONENT, cross_site_response())
+        .response(PAYLOAD_TOO_LARGE_COMPONENT, payload_too_large_response())
         .response(
-            CROSS_SITE_COMPONENT,
-            error_response(
-                ApiError::CrossSiteRequest,
-                "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
-            ),
+            DATABASE_UNAVAILABLE_COMPONENT,
+            database_unavailable_response(),
         )
         .header(
             ALLOW,

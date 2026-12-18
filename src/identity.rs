@@ -1,0 +1,125 @@
+mod input;
+mod password;
+
+use sea_orm::{DbBackend, DbErr, Statement, TryGetable, Value};
+use thiserror::Error;
+
+use crate::{db::Database, permission::RoleTemplates};
+pub use input::{BusinessName, Email, Password, RegistrationCode};
+pub use password::HashError;
+use password::PasswordHasher;
+
+#[derive(Debug, Error)]
+pub enum IdentityError {
+    #[error("the code is wrong, expired or tried too often")]
+    WrongCode,
+    #[error(transparent)]
+    Hash(#[from] HashError),
+    #[error("the operating system gave no random bytes: {0}")]
+    Random(#[from] rand::rngs::SysError),
+    #[error(transparent)]
+    Database(#[from] DbErr),
+    #[error("an identity function answered with the unknown status {0:?}")]
+    UnknownStatus(String),
+}
+
+/// What `start_registration` decided, so the caller can mail after it has answered.
+pub enum StartOutcome {
+    CodeStored,
+    AccountExists,
+    Dropped,
+}
+
+/// Everything an unauthenticated caller can do before a tenant exists. It reaches the database only
+/// through the narrow `identity_*` functions.
+#[derive(Clone)]
+pub struct Identity {
+    database: Database,
+    hasher: PasswordHasher,
+}
+
+impl Identity {
+    pub fn new(database: Database) -> Self {
+        Self {
+            database,
+            hasher: PasswordHasher::new(),
+        }
+    }
+
+    pub async fn start_registration(&self, email: &Email) -> Result<StartOutcome, IdentityError> {
+        // Made on every path, so an existing account and a new email cost the same.
+        let code = RegistrationCode::generate()?;
+        let status: String = self
+            .call(
+                "select identity_start_registration($1, $2)",
+                [email.as_str().into(), code.as_str().into()],
+            )
+            .await?;
+        // The statuses the SQL functions return, which `identity_*` in the identity migration documents.
+        match status.as_str() {
+            "code_stored" => Ok(StartOutcome::CodeStored),
+            "account_exists" => Ok(StartOutcome::AccountExists),
+            "dropped" => Ok(StartOutcome::Dropped),
+            _ => Err(IdentityError::UnknownStatus(status)),
+        }
+    }
+
+    /// Checks the code first and hashes the password only when it is right, so a wrong code costs
+    /// no Argon2 work. The creating function checks the code again under a row lock, so of two
+    /// concurrent confirms with the right code only one creates the account.
+    pub async fn confirm_registration(
+        &self,
+        email: &Email,
+        code: &RegistrationCode,
+        password: Password,
+        business_name: &BusinessName,
+    ) -> Result<(), IdentityError> {
+        let code_is_right: bool = self
+            .call(
+                "select identity_check_registration_code($1, $2)",
+                [email.as_str().into(), code.as_str().into()],
+            )
+            .await?;
+        if !code_is_right {
+            return Err(IdentityError::WrongCode);
+        }
+
+        let password_hash = self.hasher.hash(password).await?;
+        let templates = RoleTemplates::release_1();
+        let status: String = self
+            .call(
+                "select identity_confirm_registration($1, $2, $3, $4, $5, $6, $7)",
+                [
+                    email.as_str().into(),
+                    code.as_str().into(),
+                    password_hash.into(),
+                    business_name.as_str().into(),
+                    templates.owner.into(),
+                    templates.manager.into(),
+                    templates.cashier.into(),
+                ],
+            )
+            .await?;
+        match status.as_str() {
+            "created" => Ok(()),
+            "wrong_code" => Err(IdentityError::WrongCode),
+            _ => Err(IdentityError::UnknownStatus(status)),
+        }
+    }
+
+    async fn call<T: TryGetable>(
+        &self,
+        sql: &str,
+        values: impl IntoIterator<Item = Value>,
+    ) -> Result<T, IdentityError> {
+        let row = self
+            .database
+            .identity_call(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                sql,
+                values,
+            ))
+            .await?;
+        Ok(row.try_get_by_index(0)?)
+    }
+}

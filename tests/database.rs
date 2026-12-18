@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use lumio_api::db::{
-    self, Database, DatabaseUrl, TenantTx,
+    self, Database, TenantTx,
     entity::{device, legal_entity, outlet, tenant},
 };
 use sea_orm::{
@@ -13,85 +13,49 @@ use sea_orm::{
     QueryResult, RuntimeErr, Set, Statement,
     prelude::{Expr, Uuid},
 };
-use sqlx::{Connection, PgConnection, PgPool, Row, error::DatabaseError};
-use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt,
-    core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
-    runners::AsyncRunner,
-};
+use sqlx::{PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
-const POSTGRES_TAG: &str = "18.7";
-const TABLES: [&str; 4] = ["tenant", "legal_entity", "outlet", "device"];
+mod common;
+use common::TestDb;
 
-// One container per test: each test gets a fresh schema, and the container is removed when its
-// TestDb drops, which a static container shared by all tests never is.
-struct TestDb {
-    _container: ContainerAsync<GenericImage>,
-    host: String,
-    port: u16,
-}
+const NAMED_TABLES: [&str; 6] = [
+    "tenant",
+    "legal_entity",
+    "outlet",
+    "device",
+    "role",
+    "staff",
+];
+const TABLES: [&str; 7] = [
+    "tenant",
+    "legal_entity",
+    "outlet",
+    "device",
+    "role",
+    "staff",
+    "audit_event",
+];
+// Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
+// no grant on them and reaches them only through the identity_* functions.
+const IDENTITY_TABLES: [&str; 3] = ["account", "pending_registration", "registration_failure"];
+const IDENTITY_FUNCTIONS: [&str; 3] = [
+    "identity_check_registration_code",
+    "identity_confirm_registration",
+    "identity_start_registration",
+];
 
 struct Hierarchy {
     tenant: Uuid,
     legal_entity: Uuid,
     outlet: Uuid,
     device: Uuid,
+    role: Uuid,
+    staff: Uuid,
+    audit_event: Uuid,
 }
 
 impl TestDb {
-    async fn start() -> Self {
-        let container = GenericImage::new("postgres", POSTGRES_TAG)
-            .with_exposed_port(5432.tcp())
-            // Once and on stderr: the image's temporary init server logs the same line on stdout.
-            .with_wait_for(WaitFor::log(LogWaitStrategy::stderr(
-                "database system is ready to accept connections",
-            )))
-            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
-            .with_env_var("POSTGRES_DB", "lumio")
-            .start()
-            .await
-            .unwrap();
-        let test_db = Self {
-            host: container.get_host().await.unwrap().to_string(),
-            port: container.get_host_port_ipv4(5432.tcp()).await.unwrap(),
-            _container: container,
-        };
-        let mut superuser = test_db.connect("postgres").await;
-        sqlx::raw_sql(include_str!("../db/bootstrap.sql"))
-            .execute(&mut superuser)
-            .await
-            .unwrap();
-        db::migrate(&test_db.url("lumio_owner")).await.unwrap();
-        test_db
-    }
-
-    fn connection_string(&self, role: &str) -> String {
-        format!("postgres://{role}@{}:{}/lumio", self.host, self.port)
-    }
-
-    fn url(&self, role: &str) -> DatabaseUrl {
-        self.connection_string(role).parse().unwrap()
-    }
-
-    async fn connect(&self, role: &str) -> PgConnection {
-        PgConnection::connect(&self.connection_string(role))
-            .await
-            .unwrap()
-    }
-
-    fn app_pool(&self, max_connections: u32) -> PgPool {
-        db::pool(
-            &self.url("lumio_app"),
-            NonZeroU32::new(max_connections).unwrap(),
-        )
-    }
-
-    // Roomy enough that a test may hold several transactions at once.
-    fn database(&self) -> Database {
-        Database::new(self.app_pool(6))
-    }
-
     // As the superuser, which bypasses row-level security: seeding is not the code under test.
     async fn seed(&self, name: &str) -> Hierarchy {
         let row = sqlx::query(
@@ -101,9 +65,19 @@ impl TestDb {
                   o as (insert into outlet (tenant_id, legal_entity_id, name)
                         select tenant_id, id, $1 || ' Pusat' from l returning tenant_id, id),
                   d as (insert into device (tenant_id, outlet_id, name)
-                        select tenant_id, id, 'Kasir 1' from o returning id)
-             select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device
-             from t, l, o, d",
+                        select tenant_id, id, 'Kasir 1' from o returning id),
+                  r as (insert into role (tenant_id, name, is_owner, permissions)
+                        select id, 'Owner', true, '{sales.sell}' from t returning tenant_id, id),
+                  s as (insert into staff (tenant_id, name, role_id, has_all_outlets)
+                        select tenant_id, 'Pemilik ' || $1, id, true from r
+                        returning tenant_id, id),
+                  a as (insert into audit_event
+                            (tenant_id, actor_staff_id, action, entity_type, entity_id)
+                        select tenant_id, id, 'tenant.create', 'tenant', tenant_id from s
+                        returning id)
+             select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
+                    r.id as role, s.id as staff, a.id as audit_event
+             from t, l, o, d, r, s, a",
         )
         .bind(name)
         .fetch_one(&mut self.connect("postgres").await)
@@ -114,6 +88,9 @@ impl TestDb {
             legal_entity: row.get("legal_entity"),
             outlet: row.get("outlet"),
             device: row.get("device"),
+            role: row.get("role"),
+            staff: row.get("staff"),
+            audit_event: row.get("audit_event"),
         }
     }
 }
@@ -246,19 +223,29 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                       )
                 ) as unique_keys_lead_with_tenant_id,
                 has_table_privilege('lumio_app', c.oid, 'TRUNCATE, REFERENCES, TRIGGER')
-                    as app_has_dangerous_privilege
+                    as app_has_dangerous_privilege,
+                c.relname::text = any($1) as is_identity,
+                has_table_privilege('lumio_app', c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+                    or has_any_column_privilege('lumio_app', c.oid, 'SELECT, INSERT, UPDATE')
+                    as app_has_any_privilege
          from pg_class c
          where c.relnamespace = 'public'::regnamespace
            and c.relkind in ('r', 'p', 'v', 'm', 'f')
            and c.relname <> '_sqlx_migrations'
          order by 1",
     )
+    .bind(IDENTITY_TABLES.as_slice())
     .fetch_all(&mut superuser)
     .await
     .unwrap();
 
     let names: Vec<String> = tables.iter().map(|table| table.get("name")).collect();
     assert!(names.iter().any(|name| name == "tenant"), "{names:?}");
+    let identity_tables = tables
+        .iter()
+        .filter(|table| table.get::<bool, _>("is_identity"))
+        .count();
+    assert_eq!(identity_tables, IDENTITY_TABLES.len(), "{names:?}");
     let mut problems = Vec::new();
     for table in &tables {
         let name: String = table.get("name");
@@ -271,6 +258,15 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             !table.get::<bool, _>("is_table"),
             "not a plain or partitioned table",
         );
+        // Closed to the app role altogether, which row-level security would not add.
+        if table.get::<bool, _>("is_identity") {
+            fail(
+                table.get::<bool, _>("app_has_any_privilege")
+                    || table.get::<bool, _>("app_has_dangerous_privilege"),
+                "lumio_app has a privilege on it",
+            );
+            continue;
+        }
         fail(
             !table.get::<bool, _>("enabled"),
             "row-level security not enabled",
@@ -350,10 +346,12 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
     assert!(other_schemas.is_empty(), "{other_schemas:?}");
 
     // A SECURITY DEFINER or app-callable function owned by lumio_owner could lift FORCE or read
-    // across tenants.
+    // across tenants. Only the identity_* functions may be either, and they pin their search_path.
     let functions = sqlx::query(
         "select p.proname::text as name, p.prosecdef as security_definer,
-                has_function_privilege('lumio_app', p.oid, 'execute') as app_can_execute
+                has_function_privilege('lumio_app', p.oid, 'execute') as app_can_execute,
+                coalesce(p.proconfig, '{}') as config,
+                p.proowner::regrole::text as owner
          from pg_proc p
          where p.pronamespace = 'public'::regnamespace
          order by 1",
@@ -369,10 +367,34 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
         names.iter().any(|name| name == "set_updated_at"),
         "{names:?}"
     );
+    let definers: Vec<&str> = functions
+        .iter()
+        .filter(|function| function.get::<bool, _>("security_definer"))
+        .map(|function| function.get("name"))
+        .collect();
+    assert_eq!(definers, IDENTITY_FUNCTIONS);
     for function in &functions {
         let name: String = function.get("name");
-        assert!(!function.get::<bool, _>("security_definer"), "{name}");
-        assert!(!function.get::<bool, _>("app_can_execute"), "{name}");
+        let is_identity = IDENTITY_FUNCTIONS.contains(&name.as_str());
+        assert_eq!(
+            function.get::<bool, _>("security_definer"),
+            is_identity,
+            "{name}"
+        );
+        assert_eq!(
+            function.get::<bool, _>("app_can_execute"),
+            is_identity,
+            "{name}"
+        );
+        if is_identity {
+            let config: Vec<String> = function.get("config");
+            assert_eq!(
+                config,
+                ["search_path=pg_catalog, public, pg_temp"],
+                "{name}"
+            );
+            assert_eq!(function.get::<String, _>("owner"), "lumio_owner", "{name}");
+        }
     }
 }
 
@@ -532,11 +554,11 @@ async fn every_name_column_is_a_display_name_the_app_role_may_use() {
                    and not a.attisdropped) as columns,
                 has_type_privilege('lumio_app', 'display_name', 'usage') as app_can_use",
     )
-    .bind(TABLES.as_slice())
+    .bind(NAMED_TABLES.as_slice())
     .fetch_one(&mut test_db.connect("lumio_app").await)
     .await
     .unwrap();
-    assert_eq!(row.get::<i64, _>("columns"), TABLES.len() as i64);
+    assert_eq!(row.get::<i64, _>("columns"), NAMED_TABLES.len() as i64);
     assert!(row.get::<bool, _>("app_can_use"));
 }
 
@@ -695,6 +717,26 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         .await
         .unwrap();
     assert!(b_legal_entities.is_empty());
+
+    for (table, own) in [
+        ("role", a.role),
+        ("staff", a.staff),
+        ("audit_event", a.audit_event),
+    ] {
+        let rows = tx
+            .query_all_raw(raw(&format!("select id from {table}"), []))
+            .await
+            .unwrap();
+        assert_eq!(uuids(&rows), [own], "{table}");
+        let others = tx
+            .query_all_raw(raw(
+                &format!("select id from {table} where tenant_id = $1"),
+                [b.tenant.into()],
+            ))
+            .await
+            .unwrap();
+        assert!(others.is_empty(), "{table}");
+    }
 }
 
 #[tokio::test]
@@ -733,6 +775,17 @@ async fn inserts_for_another_tenant_are_rejected() {
     assert_denied(device.insert(&tx).await.unwrap_err());
     drop(tx);
 
+    let audit_event = "insert into audit_event
+            (tenant_id, actor_staff_id, action, entity_type, entity_id)
+         values ($1, $2, 'tenant.update', 'tenant', $1)";
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_raw(raw(audit_event, [b.tenant.into(), b.staff.into()]))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    drop(tx);
+
     // execute_unprepared takes no parameters, so the id is part of the SQL.
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
     let error = tx
@@ -754,9 +807,70 @@ async fn inserts_for_another_tenant_are_rejected() {
     .insert(&tx)
     .await
     .unwrap();
+    tx.execute_raw(raw(audit_event, [a.tenant.into(), a.staff.into()]))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(inserted.id.get_version_num(), 7);
     assert_eq!(inserted.created_at, inserted.updated_at);
+}
+
+// Roles and staff are written only by the sign-up function so far, and the audit log is append
+// only, so the app role has no more than a read and an insert.
+#[tokio::test]
+async fn the_app_role_cannot_write_roles_or_staff_or_edit_the_audit_log() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    for sql in [
+        "insert into role (tenant_id, name, is_owner, permissions) values ($1, 'X', false, '{}')",
+        "insert into staff (tenant_id, name, role_id, has_all_outlets) values ($1, 'X', $2, true)",
+        "update role set name = 'X'",
+        "update staff set name = 'X'",
+        "delete from role",
+        "delete from staff",
+        "update audit_event set action = 'x'",
+        "delete from audit_event",
+        // The server sets the id and the time.
+        "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
+         values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
+        "insert into audit_event (tenant_id, at, actor_staff_id, action, entity_type, entity_id)
+         values ($1, now(), $3, 'x', 'tenant', $1)",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx
+            .execute_raw(raw(sql, [a.tenant.into(), a.role.into(), a.staff.into()]))
+            .await
+            .unwrap_err();
+        assert_denied(error);
+    }
+}
+
+#[tokio::test]
+async fn the_identity_tables_are_closed_to_the_app_role() {
+    let test_db = TestDb::start().await;
+    let mut app = test_db.connect("lumio_app").await;
+    for table in IDENTITY_TABLES {
+        for sql in [
+            format!("select * from {table}"),
+            format!("select count(*) from {table}"),
+            format!("delete from {table}"),
+        ] {
+            let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut app)
+                .await
+                .unwrap_err();
+            assert_sqlstate(&error, "42501");
+        }
+    }
+    // Only a call of an identity function gets through.
+    let status: String =
+        sqlx::query_scalar("select identity_start_registration('siti@example.test', '123456')")
+            .fetch_one(&mut app)
+            .await
+            .unwrap();
+    assert_eq!(status, "code_stored");
 }
 
 #[tokio::test]

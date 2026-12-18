@@ -107,8 +107,7 @@ async fn readiness_answers_the_documented_503_without_detail_when_the_database_i
     }
     let document = get("/api/openapi.json").await.json();
     assert_eq!(
-        document["paths"]["/api/health/ready"]["get"]["responses"]["503"]["content"]["application/json"]
-            ["example"],
+        document["components"]["responses"]["DatabaseUnavailable"]["content"]["application/json"]["example"],
         reply.json()
     );
 }
