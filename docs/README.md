@@ -3,8 +3,8 @@
 Background for the Lumio API: the chosen stack, the questions still open, and the research
 behind both. Each file stands alone.
 
-- `stack.md`: the backend stack the owner fixed on 10 December 2026 and the sync approach decided on 11 December 2026, layer by layer, with versions, risks, sources and the memory budget for the 1 vCPU, 1 GB VM.
-- `open-questions.md`: every point not decided yet, each with a permanent id (Q, O or a team number), grouped by who decides it (owner or team), with options, a recommendation and what waits on it.
+- `stack.md`: the backend stack the owner fixed on 10 December 2026 and the sync approach decided on 11 December 2026, layer by layer, with versions, risks, sources and the memory budget for the 1 vCPU, 1 GB VM. Layers 3, 4 and 11 hold the in-house choices of 19 December 2026.
+- `open-questions.md`: every point still open after 19 December 2026, each with a permanent id (Q, O or a team number), grouped by who decides it (owner or team), with options, a recommendation and what waits on it.
 - `research/backend-architecture.md`: tenancy in PostgreSQL, the tenant hierarchy, what POS vendors keep online-only, money and time, reports and live dashboards.
 - `research/sync.md`: the evidence for the sync decision (Q15, a custom op log, decided on 11 December 2026), the op log and its traps, PowerSync, other engines, and the nine-rule safe-build checklist.
 - `research/identity-and-auth.md`: owner and back-office accounts: registration codes, passwords and Argon2id, Google sign-in, sessions and refresh tokens, roles.
@@ -23,4 +23,4 @@ behind both. Each file stands alone.
 - `contract/sales-refunds.md`: listing and reading synced sales, and refunds.
 - `contract/reports-owner-app.md`: sales reports and export, the owner dashboard, push tokens and the browser error endpoint.
 - `contract/billing.md`: the subscription, its states, invoices and bank transfer payment.
-- `contract/questions.md`: every question the drafts raised: the six the owner answered on 18 December 2026, and a proposed answer for each of the others, which the owner or the team still confirms.
+- `contract/questions.md`: every question the drafts raised: the six the owner answered on 18 December 2026, and a proposed answer for each of the others, accepted on 19 December 2026 as the basis to build on.

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`) and later the desktop cashier (`lumio-desktop`).
+The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one, except where "Decided on 19 December 2026" below says otherwise. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`) and later the desktop cashier (`lumio-desktop`).
 
 @CONTRIBUTING.md
 
@@ -10,7 +10,7 @@ Decided by the owner. Do not reopen these without the owner.
 
 Decided on 10 December 2026:
 
-- Stack: Rust with axum on tokio, PostgreSQL, SeaORM on SQLx, utoipa. Versions live in `Cargo.toml`. The PostgreSQL major version, the tokio line, the migration tool and the job library are team working defaults in `docs/open-questions.md`, not owner decisions.
+- Stack: Rust with axum on tokio, PostgreSQL, SeaORM on SQLx, utoipa. Versions live in `Cargo.toml`. The PostgreSQL major version, the tokio line and the migration tool are team working defaults in `docs/open-questions.md`, not owner decisions.
 - Lumio serves retail and counter-service F&B only. Tables, kitchen routing and courses wait for phase 2.
 - Hosting: one Azure VM with 1 vCPU and 1 GB RAM.
 - Identity is built in-house in Rust, not bought from a hosted provider.
@@ -51,9 +51,18 @@ Decided on 18 December 2026:
 - Tenants pay the subscription by bank transfer, and Lumio staff mark the invoice paid.
 - An outlet added in the middle of a paid period is billed pro rata on the next invoice.
 
+Decided on 19 December 2026:
+
+- Every proposed answer in `docs/contract/questions.md` is the basis to build on.
+- `lumio-api` is built by the owner's Claude Code sessions, auth included.
+- Until release 1 of the API is finished, the session squash merges each work pull request into `develop` itself once the gates and CI pass, and builds the milestones strictly one after another. Release and back-merge pull requests stay with the owner. For this repository this bullet takes precedence over `CONTRIBUTING.md`, "Roles" and "Pull requests", where they say the owner merges.
+- Until then the session also settles open product and team points itself and records each one where the repository keeps decisions, marked as settled by the session so the owner can overturn it.
+- These crates may be added, each in the pull request that first needs it and with the fewest features: argon2, rand, sha2, pbkdf2, base64, rust_decimal, tokio-stream, reqwest, jsonwebtoken, image, and proptest for tests. Any other new crate is asked for first.
+- The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
+
 ## Not decided
 
-Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
+Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
 
 ## API contract
 

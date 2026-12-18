@@ -23,9 +23,10 @@ GoBiz partner agreement, which takes time to obtain, so the application should s
 
 What each release 1 feature does in its first version is decided only where an owner decision
 covers it. A need marked "First slice is a proposal" names details that rest on the proposal
-alone and may change when the owner or the team reviews them (O1). `../open-questions.md` holds
-every open question of the API named below. Each has an id there (Q, O or a team number), and this
-file cites that id. Questions of other repositories are named by their own id, for example
+alone and may change when the owner or the team reviews them (O1). Every question of the API
+named below has an id (Q, O or a team number). `../open-questions.md` holds it while it is open,
+and `../contract/questions.md` holds its answer once it is settled. This file cites that id.
+Questions of other repositories are named by their own id, for example
 `lumio-web` O5.
 
 How to read this file. Each need has a "Why" and a "Basis". A basis is an owner decision (a Q
@@ -145,13 +146,13 @@ such as offline editing of shared open bills.
 
 - **Need.** An SSE stream capped by a semaphore, which accepts a bearer token, closes cleanly when the token expires and resumes by event id. Push alerts are a separate need, below.
 - **Why.** The owner app is read-only (Q12) and needs live totals across outlets. Access tokens are short-lived. Assessment: the client library reconnects but does not resume on its own.
-- **Basis.** Q12. The rest is assessment. Assessment: the Android SSE client (Ktor) reconnects but does not resume, which is a reading of its docs. The web back office has reports as well, and no decision says whether it uses the same stream (team choice 27). Who sends the push notifications is team choice 24.
+- **Basis.** Q12. The rest is assessment. Assessment: the Android SSE client (Ktor) reconnects but does not resume, which is a reading of its docs. The web back office has reports as well, and no decision says whether it uses the same stream (team choice 27). Who sends the push notifications is in `../contract/reports-owner-app.md` and `../stack.md`, layer 11.
 
 ### Push alerts to the owner app
 
 - **Need.** An endpoint where an owner phone registers its Firebase Cloud Messaging (FCM) token after sign-in and updates it when the token changes. A sender on the server, which needs FCM credentials and a background job, for three alerts: a shift closed, low stock, and a device that has gone too long without syncing.
 - **Why.** The owner phone app is opened rarely and can fall into the restricted background bucket, so a push is the only way an alert reaches a closed app. The cashier app does not use FCM.
-- **Basis.** The Android notes plan FCM for the owner app only, and call the design assessment. The sender, its credentials and its job are team choice 24. `stack.md` has no push layer yet. FCM is an outside service, so the residency check in `data-protection.md` applies (assessment).
+- **Basis.** The Android notes plan FCM for the owner app only, and call the design assessment. The sender, its credentials and its job are in `../contract/reports-owner-app.md` and `../stack.md`, layer 11. FCM is an outside service, so the residency check in `data-protection.md` applies (assessment).
 
 ## People and devices
 
@@ -159,7 +160,7 @@ such as offline editing of shared open bills.
 
 - **Need.** Sign-in for owners and managers with an email account (password, and Google if team choice 28 adds it, see `identity-and-auth.md`), and web sessions for the back office: an own opaque-token session table, Secure, HttpOnly and SameSite cookie flags, a new session ID at sign-in and at any role change, no Domain attribute and `Path=/`, and CSRF protection. The contract states the session in `openapi.json`: a security scheme, the cookie name, the sign-in, sign-out and current-session routes and the CSRF header name. The server enforces an idle and an absolute timeout and ends the session at sign-out.
 - **Why.** The web back office is the full back office in release 1, and it is online-only. Its generated client and request layer follow the spec, and the session code is built in-house, so each cookie flag needs a test.
-- **Basis.** Decided by the owner on 11 December 2026: the web back office, and an email only for people who sign in to the back office. The session table is team choice 3 (`../open-questions.md`), and the cookie and CSRF points come from layer 4 of `../stack.md`. The timeouts, cookie and CSRF contract are team choice 23, raised by `lumio-web` O4 and T5. Assessment: if the web app is served from another origin than the API, CORS and the SameSite setting depend on that (team choice 22, raised by `lumio-web` O3), and its hosting is still being researched.
+- **Basis.** Decided by the owner on 11 December 2026: the web back office, and an email only for people who sign in to the back office. The session table and the cookie and CSRF points are in layer 4 of `../stack.md`. The timeouts, cookie and CSRF contract are team choice 23, raised by `lumio-web` O4 and T5. Assessment: if the web app is served from another origin than the API, CORS and the SameSite setting depend on that (team choice 22, raised by `lumio-web` O3), and its hosting is still being researched.
 
 ### Owner app sign-in
 
