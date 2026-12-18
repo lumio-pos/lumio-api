@@ -55,7 +55,7 @@ The client sends the `id` (UUID) of every new record. A repeat with the same bod
 
 ## Credentials and permissions
 
-A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
+A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
 
 The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` only and gets 403 on every other route.
 
@@ -63,6 +63,7 @@ The device credential has three states. Proposal (C109). A locked device is past
 |---|---|---|---|---|
 | `pushOperations` | yes | yes | yes | yes |
 | `pullChanges` | yes | yes | 403 | yes |
+| `refreshDeviceToken` | yes | yes | yes, until the drain ends or 7 days after `revokedAt`, push-only tokens | yes |
 | `getSubscriptionStatus` | yes | yes | 403 | yes |
 | `listSales`, `getSale` | yes | yes | 403 | yes |
 | `createRefund` | yes | yes | 403 | `tenant_read_only` |
@@ -80,11 +81,11 @@ An outlet named in the path or the query that is outside the caller's scope answ
 In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back office is refused with `tenant_read_only`, except these operations. The list is a proposal (C1) and lives only here.
 
 - `getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`.
-- The operations that revoke a device and that deactivate or lock a staff member. The devices and staff areas set their ids.
+- `revokeDevice`, `deactivateStaff`, and `createEnrolmentCode` with a `deviceId` (re-enrolment of an existing device).
 - `createSession`, `deleteSession`, `createAppSession`, `refreshAppSession`, `confirmPasswordReset`, `changePassword` and `acceptInvitation`, which change no business data or finish a write that a manager made before the lapse.
 - `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
 
-The device operations follow the table above. Ingest never refuses a sale with `tenant_read_only`.
+The device operations follow the table above. `enrolDevice` and `refreshDeviceToken` take no tenant state check. Ingest never refuses a sale with `tenant_read_only`.
 
 ## Cost fields
 

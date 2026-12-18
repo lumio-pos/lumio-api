@@ -202,14 +202,14 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - 400 `E-400006`: the tender is cash and `shiftId` is missing.
   - 400 `E-400008`: `reason` is `other` and `note` is empty.
   - 400 `invalid_body`: a device caller sent no `staffId` or no `staffPin`, or a back-office caller sent either.
-  - Wrong `staffPin`: the staff area code (block 16), not defined in this folder. The PIN is checked first, before any other rule. Each wrong PIN counts toward the lock of team item 16.
+  - 403 `E-160005` wrong PIN, 403 `E-160006` profile locked, 403 `E-160007` profile not active in the sale's outlet, 403 `E-110011` role without `sales.refund` (`staff.md`, "Wrong PINs and locks").
   - 409 `E-400004`: a quantity is above what remains refundable on its line. `field` is `lines.<n>.quantity`.
   - 409 `E-400007`: `shiftId` is not an open shift at the sale's outlet, or, for a device caller, not an open shift on that device.
   - 409 `id_conflict`: `id` was used before with a different body.
   - 403 `tenant_read_only`: Proposal (C1): a refund is a write, so a read-only tenant is refused, in the back office and in the cashier app.
   - 403: the staff member is not active in the sale's outlet.
 - Rules:
-  - A device caller proves the staff member first: the server checks `staffPin` against the PIN verifier of `staffId` before anything else. The role of the verified staff member must hold `sales.refund`. The PIN is never logged or stored. A refund pays cash out, and a stated `staffId` alone could be forged by anyone holding the device token (C99).
+  - A device caller proves the staff member first: the server checks `staffPin` against the PIN verifier of `staffId` after the body shape, the device state and the read-only check, and before every other rule. The role of the verified staff member must hold `sales.refund`. The PIN is never logged or stored. A refund pays cash out, and a stated `staffId` alone could be forged by anyone holding the device token (C99).
   - One transaction: lock the sale row, check refundable quantities, compute amounts, write the refund and its lines, update the sale `status`, write the audit entry, write the stock ledger rows, write the cash movement. Any failure writes nothing.
   - Online-only (Q13): there is no op for it in the sync push, so a device cannot queue a refund offline. A device pushes its outbox before it calls, so the sale and its shift are on the server.
   - A refund made on a device takes its cash from the open shift of that device. The device writes no refund of its own: the server writes the cash movement, and the device learns it at its next pull as a `cash_refund` entity (C106).

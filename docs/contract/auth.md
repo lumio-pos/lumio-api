@@ -220,7 +220,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `staff.manage`.
 - Request: body `InvitationCreate`.
 - Response: 201, `result` is `Invitation`. 200 on a repeat of the same `id` and body, and then no second email is sent.
-- Errors: 400 `E-110001` `email`. 403 `E-130005`. 404 the staff-not-found code of the staff area. 409 `E-110016`. 409 `id_conflict`. 403 `tenant_read_only`.
+- Errors: 400 `E-110001` `email`. 403 `E-130005`. 404 `E-160001`. 409 `E-110016`. 409 `id_conflict`. 403 `tenant_read_only`.
 - Rules: the staff profile must be in the caller's outlet scope, else it answers 404 (`conventions.md`, "Outlet scope"). It must be active, have no account and have no pending invitation, else `E-110016`. The rule "never above your own rights" applies (`roles.md`, "Scope"): a manager cannot invite an owner (`E-130005`). The token is 64 lowercase hex characters, stored as a hash, valid 7 days, single use. The link is built from the web origin, never from `Host`. The email is sent after the commit. When the send fails the answer is still 201, and the manager cancels and invites again. An email that already has an account in another tenant is not refused here, so a manager cannot learn which emails have accounts. It is refused at accept.
 - Status: Proposal (C93, C86). Decided that an email is needed only for back-office access (11 December 2026).
 
