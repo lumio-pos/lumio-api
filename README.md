@@ -41,7 +41,7 @@ as applied.
 ## Run
 
 ```
-LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio cargo run
+LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=https://app.example.com cargo run
 ```
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
@@ -49,15 +49,18 @@ It sets no timeout for reading a request, so it relies on the reverse proxy in f
 to cut slow clients. Do not expose it directly.
 
 ```
-curl -i http://127.0.0.1:8080/health/live
-curl -i http://127.0.0.1:8080/health/ready
+curl -i http://127.0.0.1:8080/api/health/live
+curl -i http://127.0.0.1:8080/api/health/ready
 ```
+
+Every route is under the prefix `/api`, so Caddy can send `/api/*` here and the rest to the web app. A path without it, such as `/health/live`, answers the JSON `404`. Every response, errors included, carries `Cache-Control: no-store`.
 
 Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"result":null}`. The second one answers `503` with the error code `E-100004` while the database cannot be reached.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LUMIO_DATABASE_URL` | none, required | PostgreSQL URL of the `lumio_app` role. |
+| `LUMIO_WEB_ORIGIN` | none, required | Origin of the web back office, such as `https://app.example.com`: scheme, host and optional port, no path. A browser request that changes data (any method but GET, HEAD, OPTIONS and TRACE) from another origin or site answers `403` with `E-110007`. A request with no `Origin` and no `Sec-Fetch-Site` header, as the apps send, is not checked. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |
@@ -76,8 +79,8 @@ CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml`
 
 ## OpenAPI
 
-`openapi.json` is the route reference. The service also serves it at `GET /openapi.json`.
-Every body except `GET /openapi.json` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
+`openapi.json` is the route reference. The service also serves it at `GET /api/openapi.json`.
+Every body except `GET /api/openapi.json` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
 `openapi.json` is generated. After changing a route or a schema, regenerate and commit it:
 
 ```

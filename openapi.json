@@ -2,11 +2,11 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
-    "/health/live": {
+    "/api/health/live": {
       "get": {
         "tags": [
           "health"
@@ -23,6 +23,9 @@
           "200": {
             "description": "The process is up.",
             "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -45,7 +48,7 @@
         }
       }
     },
-    "/health/ready": {
+    "/api/health/ready": {
       "get": {
         "tags": [
           "health"
@@ -62,6 +65,9 @@
           "200": {
             "description": "PostgreSQL answered within 1 second.",
             "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -84,6 +90,9 @@
           "503": {
             "description": "PostgreSQL could not be reached, within 1 second no pooled connection was free or PostgreSQL did not answer, or the configured database role can bypass row-level security.",
             "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -112,7 +121,7 @@
         }
       }
     },
-    "/openapi.json": {
+    "/api/openapi.json": {
       "get": {
         "tags": [
           "meta"
@@ -129,6 +138,9 @@
           "200": {
             "description": "The OpenAPI 3.1 document of this API, as JSON.",
             "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -276,12 +288,15 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110007`: status 403. A browser request that comes from another site.",
             "enum": [
               "E-100001",
               "E-100002",
               "E-100003",
-              "E-100004"
+              "E-100004",
+              "E-100005",
+              "E-100006",
+              "E-110007"
             ],
             "examples": [
               "E-100002"
@@ -307,9 +322,43 @@
       }
     },
     "responses": {
+      "CrossSiteRequest": {
+        "description": "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
+        "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "success": false,
+              "message": "This request comes from another site and is refused.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-110007",
+                  "field": "_root",
+                  "message": "This request comes from another site and is refused."
+                }
+              ],
+              "result": null
+            }
+          }
+        }
+      },
       "Internal": {
         "description": "An unexpected error stopped the request. The cause is logged, never returned.",
         "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"
           }
@@ -341,6 +390,9 @@
           "Allow": {
             "$ref": "#/components/headers/Allow"
           },
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"
           }
@@ -369,6 +421,9 @@
       "NotFound": {
         "description": "No route matches the request path.",
         "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"
           }
@@ -421,6 +476,18 @@
           ]
         },
         "description": "Comma-separated methods this path accepts."
+      },
+      "CacheControl": {
+        "schema": {
+          "type": "string",
+          "enum": [
+            "no-store"
+          ],
+          "examples": [
+            "no-store"
+          ]
+        },
+        "description": "Always `no-store`: no client or proxy may keep a copy of the response."
       },
       "RequestId": {
         "schema": {

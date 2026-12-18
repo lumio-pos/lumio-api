@@ -40,7 +40,7 @@ async fn request_logs_name_the_route_not_the_path() {
         .finish();
     let _default = tracing::subscriber::set_default(subscriber);
 
-    let app = lumio_api::app(common::unreachable_database());
+    let app = common::app(common::unreachable_database());
     let response = app
         .oneshot(
             Request::get("/no/such/route?token=secret")

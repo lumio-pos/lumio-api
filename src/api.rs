@@ -1,6 +1,8 @@
 mod envelope;
 mod error;
 mod health;
+mod json;
+mod origin;
 
 use std::any::Any;
 
@@ -8,7 +10,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{FromRef, MatchedPath, Request, State},
-    http::{HeaderName, header},
+    http::{HeaderName, HeaderValue, header},
     middleware,
     response::{self, IntoResponse},
 };
@@ -16,6 +18,7 @@ use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
+    set_header::SetResponseHeaderLayer,
     trace::{DefaultOnResponse, TraceLayer},
 };
 use tracing::{Level, Span};
@@ -28,15 +31,19 @@ use utoipa::openapi::{
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::db::Database;
+use crate::{WebOrigin, db::Database};
 use error::ApiError;
+pub use json::ApiJson;
 
+// Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
+const API_PREFIX: &str = "/api";
 const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
 const REQUEST_ID_COMPONENT: &str = "RequestId";
+const CACHE_CONTROL_COMPONENT: &str = "CacheControl";
 
 #[derive(Clone)]
 struct OpenApiDocument(Bytes);
@@ -59,7 +66,7 @@ impl FromRef<AppState> for Database {
     }
 }
 
-pub fn app(database: Database) -> Router {
+pub fn app(database: Database, web_origin: WebOrigin) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     with_middleware(
         router
@@ -68,13 +75,23 @@ pub fn app(database: Database) -> Router {
             .with_state(AppState {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
                 database,
-            }),
+            })
+            .layer(middleware::from_fn_with_state(
+                web_origin,
+                origin::refuse_cross_site,
+            )),
     )
 }
 
 fn with_middleware(router: Router) -> Router {
     router.layer(
         ServiceBuilder::new()
+            // Outermost, so every response carries it: the 404, 405 and 503 and the panic 500 too.
+            // Responses hold one tenant's sales and money data, so no cache may keep them.
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            ))
             .layer(middleware::map_request(drop_unusable_request_id))
             .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
             .layer(
@@ -104,11 +121,12 @@ pub fn openapi_json() -> String {
 }
 
 fn api_router() -> OpenApiRouter<AppState> {
-    let mut router = OpenApiRouter::with_openapi(base_document())
+    let routes = OpenApiRouter::new()
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
-    document_request_id(router.get_openapi_mut());
+    let mut router = OpenApiRouter::with_openapi(base_document()).nest(API_PREFIX, routes);
+    document_common_headers(router.get_openapi_mut());
     router
 }
 
@@ -119,7 +137,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body and no `x-request-id`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -137,7 +155,7 @@ fn base_document() -> OpenApi {
 }
 
 // Runs on the finished document in api_router, so every registered operation gets it.
-fn document_request_id(openapi: &mut OpenApi) {
+fn document_common_headers(openapi: &mut OpenApi) {
     let id = |examples: &[&str]| {
         ObjectBuilder::new()
             .schema_type(Type::String)
@@ -171,8 +189,24 @@ fn document_request_id(openapi: &mut OpenApi) {
             .into(),
     );
 
+    components.headers.insert(
+        CACHE_CONTROL_COMPONENT.into(),
+        HeaderBuilder::new()
+            .description(Some(
+                "Always `no-store`: no client or proxy may keep a copy of the response.",
+            ))
+            .schema(Some(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(["no-store"]))
+                    .examples(["no-store"]),
+            ))
+            .build()
+            .into(),
+    );
+
     for response in components.responses.values_mut() {
-        reference_request_id_header(response);
+        reference_common_headers(response);
     }
 
     for item in openapi.paths.paths.values_mut() {
@@ -198,19 +232,26 @@ fn document_request_id(openapi: &mut OpenApi) {
                     "#/components/parameters/{REQUEST_ID_COMPONENT}"
                 ))));
             for response in operation.responses.responses.values_mut() {
-                reference_request_id_header(response);
+                reference_common_headers(response);
             }
         }
     }
 }
 
-fn reference_request_id_header(response: &mut RefOr<Response>) {
+fn reference_common_headers(response: &mut RefOr<Response>) {
+    reference_header(response, X_REQUEST_ID.as_str(), REQUEST_ID_COMPONENT);
+    reference_header(
+        response,
+        header::CACHE_CONTROL.as_str(),
+        CACHE_CONTROL_COMPONENT,
+    );
+}
+
+fn reference_header(response: &mut RefOr<Response>, name: &str, component: &str) {
     if let RefOr::T(response) = response {
         response.headers.insert(
-            X_REQUEST_ID.to_string(),
-            RefOr::Ref(Ref::new(format!(
-                "#/components/headers/{REQUEST_ID_COMPONENT}"
-            ))),
+            name.to_owned(),
+            RefOr::Ref(Ref::new(format!("#/components/headers/{component}"))),
         );
     }
 }
@@ -331,6 +372,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(response.headers()[&X_REQUEST_ID], "till-7-0042");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let document: serde_json::Value = serde_json::from_str(&openapi_json()).unwrap();

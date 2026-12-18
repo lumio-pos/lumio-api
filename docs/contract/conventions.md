@@ -13,7 +13,7 @@ The envelope, the `x-request-id` header and parameter, `ErrorBody` and the rule 
 
 ## Shared failures
 
-The first four codes exist in `src/api/error.rs`. The others are failures that every area can raise and that have no code yet. The drafts name them as in the first column and never write a number for them. Proposal (C108).
+The codes in the first column exist in `src/api/error.rs`. The others have no code yet, and the drafts name them as in the first column and never write a number for them. Proposal (C108).
 
 | Name | Status | Meaning |
 |---|---|---|
@@ -21,15 +21,15 @@ The first four codes exist in `src/api/error.rs`. The others are failures that e
 | `E-100002` | 404 | No route matches the path. |
 | `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
 | `E-100004` | 503 | The database cannot serve the request now. Retry later. |
-| `invalid_body` | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
+| `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
 | `invalid_query` | 400 | A query or path parameter is missing, malformed or out of range. |
 | `invalid_cursor` | 400 | The cursor is malformed or expired. |
 | `id_conflict` | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `tenant_read_only` | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
-| `payload_too_large` | 413 | The body is over the limit of the operation. |
+| `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |
 | `rate_limited` | 429 | A budget is used up. `Retry-After` and `meta.retryAfterSeconds` say when to retry. |
 
-A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. No draft writes `E-100005`: that code does not exist.
+A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`.
 
 ## Paging and sorting
 

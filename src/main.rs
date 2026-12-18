@@ -67,5 +67,11 @@ async fn serve(config: Config) -> io::Result<()> {
             _ = interrupt.recv() => {}
         }
     };
-    lumio_api::serve(listener, lumio_api::app(database), shutdown, SHUTDOWN_DRAIN).await
+    lumio_api::serve(
+        listener,
+        lumio_api::app(database, config.web_origin),
+        shutdown,
+        SHUTDOWN_DRAIN,
+    )
+    .await
 }

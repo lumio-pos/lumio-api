@@ -66,7 +66,7 @@ Open points are in `docs/open-questions.md`. Until that file exists, treat every
 
 ## API contract
 
-The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
+The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /api/openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
 
 ## Checks
 
