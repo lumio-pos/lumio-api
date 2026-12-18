@@ -116,6 +116,19 @@ impl Database {
     }
 }
 
+// Not part of the public interface: only `crate::identity` uses it.
+impl Database {
+    // One statement on a pooled connection, outside any TenantTx, for the narrow SECURITY DEFINER
+    // identity functions that run before a tenant exists. The app role has no grant on the tables
+    // behind them, so a statement that is not such a call reads nothing.
+    pub(crate) async fn identity_call(&self, statement: Statement) -> Result<QueryResult, DbErr> {
+        self.connection
+            .query_one_raw(statement)
+            .await?
+            .ok_or_else(|| DbErr::RecordNotFound("an identity function returned no row".to_owned()))
+    }
+}
+
 // The tenant setting lives only inside this transaction, so every statement for the tenant must
 // run on the TenantTx itself. Dropping it without commit rolls back.
 pub struct TenantTx(DatabaseTransaction);

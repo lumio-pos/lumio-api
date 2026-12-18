@@ -6,6 +6,288 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/auth/sign-up/email": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Ask for a sign-up code by email",
+        "description": "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead. The answer is the same in both cases, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
+        "operationId": "startRegistration",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The address to register.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationStart"
+              },
+              "example": {
+                "email": "siti@warungsiti.example"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The request is accepted. An email goes out if the address needs one.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one address of 3 to 254 characters (`E-110001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The email is not one address of 3 to 254 characters.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110001",
+                      "field": "email",
+                      "message": "The email is not one address of 3 to 254 characters."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The database cannot serve the request now. Retry later.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100004",
+                      "field": "_root",
+                      "message": "The database cannot serve the request now. Retry later."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/verify-email": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Confirm a sign-up code and create the business",
+        "description": "Checks the code first and hashes the password only when the code is right. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles Owner, Manager and Cashier, an owner profile named after the business and holding the Owner role, and the account linked to that profile. It does not sign the user in. A wrong code is counted for the address, and the count survives a new code: after the fifth wrong code, or when the code has expired, the sign-up is deleted and the user starts again. An address with no pending sign-up gets the same `E-110004` as a wrong code. When too many passwords are being hashed, it answers 429 and the code stays valid.",
+        "operationId": "confirmRegistration",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The code, the new password and the business name.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationConfirm"
+              },
+              "example": {
+                "email": "siti@warungsiti.example",
+                "code": "482913",
+                "password": "kopi-tubruk-pagi",
+                "businessName": "Warung Bu Siti"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The business and its owner account are created.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The code is wrong, expired or tried too often. Ask for a new code.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110004",
+                      "field": "code",
+                      "message": "The code is wrong, expired or tried too often. Ask for a new code."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "description": "Two passwords are already being hashed. The code was not used. Retry in a few seconds.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "Too many passwords are being checked at once. Retry in a few seconds.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110009",
+                      "field": "_root",
+                      "message": "Too many passwords are being checked at once. Retry in a few seconds."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The database cannot serve the request now. Retry later.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100004",
+                      "field": "_root",
+                      "message": "The database cannot serve the request now. Retry later."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health/live": {
       "get": {
         "tags": [
@@ -288,7 +570,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110007`: status 403. A browser request that comes from another site.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110007`: status 403. A browser request that comes from another site.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -296,7 +578,12 @@
               "E-100004",
               "E-100005",
               "E-100006",
-              "E-110007"
+              "E-110001",
+              "E-110002",
+              "E-110003",
+              "E-110004",
+              "E-110007",
+              "E-110009"
             ],
             "examples": [
               "E-100002"
@@ -317,6 +604,72 @@
               "No route matches this path."
             ],
             "minLength": 1
+          }
+        }
+      },
+      "RegistrationConfirm": {
+        "type": "object",
+        "description": "Request body of `confirmRegistration`.",
+        "required": [
+          "email",
+          "code",
+          "password",
+          "businessName"
+        ],
+        "properties": {
+          "businessName": {
+            "type": "string",
+            "description": "The name of the new business, which also names its owner profile. No blank at either end and no control character.",
+            "examples": [
+              "Warung Bu Siti"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "code": {
+            "type": "string",
+            "description": "The 6 digits that were sent to the address.",
+            "examples": [
+              "482913"
+            ],
+            "pattern": "^[0-9]{6}$"
+          },
+          "email": {
+            "type": "string",
+            "description": "The address the code was sent to. The server trims it and makes it lowercase.",
+            "examples": [
+              "siti@warungsiti.example"
+            ],
+            "maxLength": 254,
+            "minLength": 3
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The password of the new account. It is hashed only when the code is right.",
+            "examples": [
+              "kopi-tubruk-pagi"
+            ],
+            "maxLength": 128,
+            "minLength": 8
+          }
+        }
+      },
+      "RegistrationStart": {
+        "type": "object",
+        "description": "Request body of `startRegistration`.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address to register and to send the code to. The server trims it and makes it lowercase.",
+            "examples": [
+              "siti@warungsiti.example"
+            ],
+            "maxLength": 254,
+            "minLength": 3
           }
         }
       }
@@ -448,6 +801,37 @@
             }
           }
         }
+      },
+      "PayloadTooLarge": {
+        "description": "The request body is over the size limit of the operation.",
+        "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "success": false,
+              "message": "The request body is over the size limit of this operation.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-100006",
+                  "field": "_root",
+                  "message": "The request body is over the size limit of this operation."
+                }
+              ],
+              "result": null
+            }
+          }
+        }
       }
     },
     "parameters": {
@@ -505,6 +889,10 @@
     }
   },
   "tags": [
+    {
+      "name": "auth",
+      "description": "Sign-up of a business owner with an emailed code."
+    },
     {
       "name": "health",
       "description": "Health checks of the process and its database, for the reverse proxy and uptime monitors."

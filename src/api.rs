@@ -1,3 +1,4 @@
+mod auth;
 mod envelope;
 mod error;
 mod health;
@@ -31,12 +32,13 @@ use utoipa::openapi::{
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{WebOrigin, db::Database};
+use crate::{WebOrigin, db::Database, identity::Identity, mail::Mailer};
 use error::ApiError;
 pub use json::ApiJson;
 
 // Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
 const API_PREFIX: &str = "/api";
+const AUTH_TAG: &str = "auth";
 const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
 
@@ -52,6 +54,8 @@ struct OpenApiDocument(Bytes);
 struct AppState {
     openapi: OpenApiDocument,
     database: Database,
+    identity: Identity,
+    mailer: Mailer,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -66,6 +70,18 @@ impl FromRef<AppState> for Database {
     }
 }
 
+impl FromRef<AppState> for Identity {
+    fn from_ref(state: &AppState) -> Self {
+        state.identity.clone()
+    }
+}
+
+impl FromRef<AppState> for Mailer {
+    fn from_ref(state: &AppState) -> Self {
+        state.mailer.clone()
+    }
+}
+
 pub fn app(database: Database, web_origin: WebOrigin) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     with_middleware(
@@ -74,7 +90,9 @@ pub fn app(database: Database, web_origin: WebOrigin) -> Router {
             .fallback(|| async { ApiError::NotFound })
             .with_state(AppState {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
+                identity: Identity::new(database.clone()),
                 database,
+                mailer: Mailer::Log,
             })
             .layer(middleware::from_fn_with_state(
                 web_origin,
@@ -122,6 +140,8 @@ pub fn openapi_json() -> String {
 
 fn api_router() -> OpenApiRouter<AppState> {
     let routes = OpenApiRouter::new()
+        .routes(routes!(auth::start_registration))
+        .routes(routes!(auth::confirm_registration))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -141,6 +161,10 @@ fn base_document() -> OpenApi {
                 )),
         )
         .tags(Some([
+            TagBuilder::new()
+                .name(AUTH_TAG)
+                .description(Some("Sign-up of a business owner with an emailed code."))
+                .build(),
             TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
