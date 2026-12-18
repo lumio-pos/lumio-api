@@ -86,12 +86,12 @@ pub(super) async fn start_registration(
         .await
         .map_err(identity_error)?;
     let message = match outcome {
-        StartOutcome::CodeStored => Message::RegistrationCode,
-        StartOutcome::AccountExists => Message::AccountExists,
+        StartOutcome::CodeStored(code) => Message::RegistrationCode { to: email, code },
+        StartOutcome::AccountExists => Message::AccountExists { to: email },
         StartOutcome::Dropped => return Ok(Json(EmptySuccessBody::ok())),
     };
-    // After the answer, so the mail does not slow it down or show which case it was.
-    tokio::spawn(async move { mailer.send(message).await });
+    // Sent in its own task, so the mail does not slow the answer or show which case it was.
+    mailer.send(message);
     Ok(Json(EmptySuccessBody::ok()))
 }
 

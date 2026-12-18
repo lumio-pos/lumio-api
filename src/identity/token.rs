@@ -85,6 +85,13 @@ secret_token!(
     hashed ResetToken
 );
 
+impl ResetToken {
+    /// For the link in the email, the only place the raw token leaves the identity layer.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 secret_token!(
     /// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
     CsrfToken

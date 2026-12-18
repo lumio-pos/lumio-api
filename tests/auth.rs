@@ -8,9 +8,14 @@ use sqlx::{PgConnection, Row};
 
 mod common;
 use common::{
-    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, Reply, START, TestDb, app, assert_error, assert_ok,
-    confirm_all, confirm_body, know_the_code, post_json,
+    BUSINESS, CODE, CONFIRM, EMAIL, Inbox, PASSWORD, Reply, START, TestDb, app_with_inbox,
+    assert_error, assert_ok, confirm_all, confirm_body, know_the_code, post_json,
 };
+
+// A code that differs from `code`, for a confirm that must be refused.
+fn wrong_code(code: &str) -> &'static str {
+    if code == "000000" { "000001" } else { "000000" }
+}
 
 // The names of `docs/contract/roles.md`, "Permission list", in the order of its table.
 const ALL_PERMISSIONS: [&str; 35] = [
@@ -55,17 +60,19 @@ struct Fixture {
     // Held so the container lives as long as the test.
     _db: TestDb,
     app: Router,
+    inbox: Inbox,
     superuser: PgConnection,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let db = TestDb::start().await;
-        let app = app(db.database());
+        let (app, inbox) = app_with_inbox(db.database());
         let superuser = db.connect("postgres").await;
         Self {
             _db: db,
             app,
+            inbox,
             superuser,
         }
     }
@@ -82,9 +89,10 @@ impl Fixture {
         know_the_code(&mut self.superuser, email, code).await;
     }
 
-    async fn start_and_know_the_code(&mut self, email: &str) {
+    // Starts a sign-up and returns the code from the email.
+    async fn start_and_read_code(&mut self, email: &str) -> String {
         assert_eq!(self.start(email).await.status, StatusCode::OK);
-        self.know_the_code(email, CODE).await;
+        self.inbox.code().await
     }
 
     async fn count(&mut self, table: &str, filter: &str) -> i64 {
@@ -116,10 +124,10 @@ impl Fixture {
 #[tokio::test]
 async fn signing_up_creates_the_tenant_its_roles_the_owner_and_one_audit_event() {
     let mut f = Fixture::new().await;
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
     assert_eq!(f.count("account", "true").await, 0);
 
-    assert_ok(&f.confirm(EMAIL, CODE).await);
+    assert_ok(&f.confirm(EMAIL, &code).await);
 
     let tenant = sqlx::query("select id, name::text as name from tenant")
         .fetch_one(&mut f.superuser)
@@ -220,32 +228,32 @@ async fn signing_up_creates_the_tenant_its_roles_the_owner_and_one_audit_event()
 #[tokio::test]
 async fn five_wrong_codes_in_all_end_the_sign_up_and_a_new_start_keeps_the_count() {
     let mut f = Fixture::new().await;
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
 
     for tried in 1..=3 {
-        let reply = f.confirm(EMAIL, "000000").await;
+        let reply = f.confirm(EMAIL, wrong_code(&code)).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
         assert_eq!(f.wrong_codes(EMAIL).await, Some(tried));
     }
 
     // A restarted sign-up has a new code and the old count.
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
     assert_eq!(f.wrong_codes(EMAIL).await, Some(3));
     assert_eq!(f.count("pending_registration", "true").await, 1);
 
     for _ in 0..2 {
-        let reply = f.confirm(EMAIL, "000000").await;
+        let reply = f.confirm(EMAIL, wrong_code(&code)).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     }
     assert_eq!(f.wrong_codes(EMAIL).await, Some(5));
     assert_eq!(f.count("pending_registration", "true").await, 0);
 
     // The right code no longer works: the user has to start again, and then it does.
-    let reply = f.confirm(EMAIL, CODE).await;
+    let reply = f.confirm(EMAIL, &code).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     assert_eq!(f.count("account", "true").await, 0);
-    f.start_and_know_the_code(EMAIL).await;
-    assert_ok(&f.confirm(EMAIL, CODE).await);
+    let code = f.start_and_read_code(EMAIL).await;
+    assert_ok(&f.confirm(EMAIL, &code).await);
     assert_eq!(f.count("account", "true").await, 1);
 }
 
@@ -256,12 +264,12 @@ async fn an_unknown_email_and_an_expired_code_get_e_110004() {
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     assert_eq!(f.wrong_codes("nobody@example.test").await, None);
 
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
     sqlx::query("update pending_registration set expires_at = now() - interval '1 second'")
         .execute(&mut f.superuser)
         .await
         .unwrap();
-    let reply = f.confirm(EMAIL, CODE).await;
+    let reply = f.confirm(EMAIL, &code).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     assert_eq!(f.count("pending_registration", "true").await, 0);
     assert_eq!(f.count("account", "true").await, 0);
@@ -271,15 +279,21 @@ async fn an_unknown_email_and_an_expired_code_get_e_110004() {
 async fn a_known_email_gets_the_same_answer_and_cannot_register_again() {
     let mut f = Fixture::new().await;
     let fresh = f.start(EMAIL).await;
-    f.know_the_code(EMAIL, CODE).await;
-    assert_ok(&f.confirm(EMAIL, CODE).await);
+    let code = f.inbox.code().await;
+    assert_ok(&f.confirm(EMAIL, &code).await);
 
     let known = f.start(EMAIL).await;
     assert_ok(&known);
     assert_eq!(known.status, fresh.status);
     assert_eq!(known.body, fresh.body);
+    // The notice goes out instead of a code.
+    assert_eq!(
+        f.inbox.mail().await.subject,
+        "You already have a Lumio account"
+    );
 
-    // Even the right code of that pending row cannot make a second tenant for the address.
+    // The row of that start has a code that no email carries, so the test plants one. Even the
+    // right code of that pending row cannot make a second tenant for the address.
     f.know_the_code(EMAIL, CODE).await;
     let reply = f.confirm(EMAIL, CODE).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
@@ -292,7 +306,7 @@ async fn a_known_email_gets_the_same_answer_and_cannot_register_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_waits_for_a_confirm_sees_the_account_it_created() {
     let mut f = Fixture::new().await;
-    f.start_and_know_the_code(EMAIL).await;
+    f.start_and_read_code(EMAIL).await;
     let mut app = f._db.connect("lumio_app").await;
 
     // The open transaction stands for a confirm that holds the pending row and is about to commit.
@@ -331,6 +345,7 @@ async fn a_start_that_waits_for_a_confirm_sees_the_account_it_created() {
 async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_the_same() {
     let mut f = Fixture::new().await;
     let normal = f.start("other@example.test").await;
+    f.inbox.code().await;
     sqlx::query(
         "insert into registration_failure (email, wrong_code_count, window_started_at)
          values ($1, 100, now() - interval '1 hour')",
@@ -344,6 +359,7 @@ async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_th
     assert_ok(&dropped);
     assert_eq!(dropped.body, normal.body);
     assert_eq!(f.pending(EMAIL).await, 0);
+    f.inbox.assert_empty().await;
 
     // The window is 24 hours long.
     sqlx::query("update registration_failure set window_started_at = now() - interval '25 hours'")
@@ -352,6 +368,7 @@ async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_th
         .unwrap();
     assert_ok(&f.start(EMAIL).await);
     assert_eq!(f.pending(EMAIL).await, 1);
+    f.inbox.code().await;
 }
 
 #[tokio::test]
@@ -429,9 +446,9 @@ async fn bad_fields_are_refused_with_their_codes_and_store_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wrong_codes_cost_no_hash_and_every_one_is_counted() {
     let mut f = Fixture::new().await;
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
 
-    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, "000000"); 4]).await;
+    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, wrong_code(&code)); 4]).await;
     for reply in &replies {
         // More than the 2 hashes that may run at once, and none is refused with 429.
         assert_error(reply, StatusCode::BAD_REQUEST, "E-110004", "code");
@@ -442,9 +459,9 @@ async fn wrong_codes_cost_no_hash_and_every_one_is_counted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_two_concurrent_confirms_with_the_right_code_one_creates_the_account() {
     let mut f = Fixture::new().await;
-    f.start_and_know_the_code(EMAIL).await;
+    let code = f.start_and_read_code(EMAIL).await;
 
-    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, CODE); 2]).await;
+    let replies = confirm_all(&f.app, vec![confirm_body(EMAIL, &code); 2]).await;
     let created = replies
         .iter()
         .filter(|reply| reply.status == StatusCode::OK)
@@ -464,13 +481,15 @@ async fn of_two_concurrent_confirms_with_the_right_code_one_creates_the_account(
 async fn a_confirm_over_the_hash_cap_gets_e_110009_and_keeps_its_code() {
     let mut f = Fixture::new().await;
     let emails: Vec<String> = (0..4).map(|n| format!("owner{n}@example.test")).collect();
+    let mut codes = Vec::new();
     for email in &emails {
-        f.start_and_know_the_code(email).await;
+        codes.push(f.start_and_read_code(email).await);
     }
 
     let bodies = emails
         .iter()
-        .map(|email| confirm_body(email, CODE))
+        .zip(&codes)
+        .map(|(email, code)| confirm_body(email, code))
         .collect();
     let replies = confirm_all(&f.app, bodies).await;
     let mut busy = Vec::new();
@@ -489,8 +508,9 @@ async fn a_confirm_over_the_hash_cap_gets_e_110009_and_keeps_its_code() {
 
     // The refused code was not used up and was not counted as wrong, so a retry succeeds.
     for email in &busy {
+        let code = &codes[emails.iter().position(|other| other == *email).unwrap()];
         assert_eq!(f.wrong_codes(email).await, None);
-        assert_ok(&f.confirm(email, CODE).await);
+        assert_ok(&f.confirm(email, code).await);
     }
     assert_eq!(f.count("account", "true").await, emails.len() as i64);
     assert_eq!(f.count("tenant", "true").await, emails.len() as i64);

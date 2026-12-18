@@ -6,11 +6,17 @@ use std::{
 
 use axum::http::Uri;
 
-use crate::db::DatabaseUrl;
+use crate::{
+    db::DatabaseUrl,
+    mail::{MailFrom, ResendApiKey},
+};
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
 const DATABASE_URL: &str = "LUMIO_DATABASE_URL";
 const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
+const ENVIRONMENT: &str = "LUMIO_ENV";
+const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
+const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -20,6 +26,17 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
+    pub mail: MailConfig,
+}
+
+/// How the API sends email. The log transport sends nothing, so only a development setup may use it.
+#[derive(Debug)]
+pub enum MailConfig {
+    Log,
+    Resend {
+        api_key: ResendApiKey,
+        from: MailFrom,
+    },
 }
 
 /// The one origin the web back office is served from, as a browser writes it in the `Origin`
@@ -68,6 +85,15 @@ pub enum ConfigError {
         "LUMIO_WEB_ORIGIN must be an origin such as https://app.example.com, with no path, query or credentials"
     )]
     InvalidWebOrigin,
+    #[error("LUMIO_ENV must be development or production")]
+    InvalidEnvironment,
+    #[error("LUMIO_RESEND_API_KEY is not set, and production has no other way to send email")]
+    MissingResendApiKey,
+    #[error("LUMIO_MAIL_FROM is not set, and sending email needs a sender")]
+    MissingMailFrom,
+    // The value is left out: for the key it is the secret.
+    #[error("{name} is not valid UTF-8")]
+    MailSettingNotUtf8 { name: &'static str },
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
     #[error("{name} is not valid UTF-8")]
@@ -92,6 +118,44 @@ pub fn database_url(
         .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
 }
 
+// A variable that is set but empty counts as unset, as a blank line in an env file is meant.
+fn mail_setting(
+    name: &'static str,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, ConfigError> {
+    lookup(name)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| ConfigError::MailSettingNotUtf8 { name })
+        })
+        .transpose()
+        .map(|value| value.filter(|value| !value.is_empty()))
+}
+
+// Production is the default, so a deployment that forgets the variable fails to start instead of
+// running with a transport that sends nothing.
+fn mail_config(lookup: &impl Fn(&str) -> Option<OsString>) -> Result<MailConfig, ConfigError> {
+    let development = match lookup(ENVIRONMENT)
+        .as_deref()
+        .and_then(|value| value.to_str())
+    {
+        None | Some("production") => false,
+        Some("development") => true,
+        Some(_) => return Err(ConfigError::InvalidEnvironment),
+    };
+    match (mail_setting(RESEND_API_KEY, lookup)?, development) {
+        (Some(api_key), _) => Ok(MailConfig::Resend {
+            api_key: ResendApiKey::new(api_key),
+            from: MailFrom::new(
+                mail_setting(MAIL_FROM, lookup)?.ok_or(ConfigError::MissingMailFrom)?,
+            ),
+        }),
+        (None, true) => Ok(MailConfig::Log),
+        (None, false) => Err(ConfigError::MissingResendApiKey),
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|name| std::env::var_os(name))
@@ -110,10 +174,12 @@ impl Config {
         let value = lookup(WEB_ORIGIN).ok_or(ConfigError::MissingWebOrigin)?;
         let web_origin =
             WebOrigin::parse(&value.to_string_lossy()).ok_or(ConfigError::InvalidWebOrigin)?;
+        let mail = mail_config(&lookup)?;
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
+            mail,
         })
     }
 }

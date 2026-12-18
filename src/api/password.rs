@@ -81,13 +81,13 @@ pub(super) async fn request_password_reset(
     ApiJson(body): ApiJson<PasswordResetRequest>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
-    let has_account = identity
+    let token = identity
         .request_password_reset(&email)
         .await
         .map_err(identity_error)?;
-    if has_account {
-        // After the answer, so the mail does not slow it down or show which case it was.
-        tokio::spawn(async move { mailer.send(Message::PasswordReset).await });
+    if let Some(token) = token {
+        // Sent in its own task, so the mail does not slow the answer or show which case it was.
+        mailer.send(Message::PasswordReset { to: email, token });
     }
     Ok(Json(EmptySuccessBody::ok()))
 }

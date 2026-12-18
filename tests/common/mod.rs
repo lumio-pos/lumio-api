@@ -1,7 +1,7 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Duration};
 
 use axum::{
     Router,
@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use lumio_api::{
-    WebOrigin,
+    Mail, MailTransport, Outbox, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
 pub const WRONG_PASSWORD: &str = "not-the-password";
 pub const NEW_PASSWORD: &str = "teh-manis-sore";
-// A token the test knows, put in place of the random one, whose hash is all the database keeps.
+// A token the test plants in a row that no email carries a token for, to show the row is unusable.
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
@@ -46,8 +46,78 @@ pub fn unreachable_database() -> Database {
     Database::new(db::pool(&url, NonZeroU32::MIN))
 }
 
+pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
+    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
+}
+
+// The log transport: for tests that do not read the emails.
 pub fn app(database: Database) -> Router {
-    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap())
+    app_with_transport(database, MailTransport::log())
+}
+
+// For tests that read the emails: every email the app sends arrives in the inbox, as the text
+// Resend would get.
+pub fn app_with_inbox(database: Database) -> (Router, Inbox) {
+    let (transport, outbox) = MailTransport::outbox();
+    (app_with_transport(database, transport), Inbox(outbox))
+}
+
+// Mail is sent in a task after the answer, so a mail may arrive a moment later and a missing one
+// can only be seen by waiting.
+const MAIL_WAIT: Duration = Duration::from_secs(10);
+const NO_MAIL_WAIT: Duration = Duration::from_millis(300);
+
+// The 6 digits of a sign-up code email.
+pub fn code_in(text: &str) -> String {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|run| run.len() == 6)
+        .expect("no code in the email")
+        .to_owned()
+}
+
+// The reset link of a reset email.
+pub fn link_in(text: &str) -> String {
+    text.lines()
+        .find(|line| line.contains("token="))
+        .expect("no link in the email")
+        .to_owned()
+}
+
+pub struct Inbox(Outbox);
+
+impl Inbox {
+    pub async fn mail(&mut self) -> Mail {
+        self.0.next(MAIL_WAIT).await.expect("no email arrived")
+    }
+
+    // The code of the next email, which must be a sign-up code.
+    pub async fn code(&mut self) -> String {
+        let mail = self.mail().await;
+        assert_eq!(mail.subject, "Your Lumio sign-up code");
+        code_in(&mail.text)
+    }
+
+    // The link and the token of the next email, which must be a reset link.
+    pub async fn reset_link(&mut self) -> (String, String) {
+        let mail = self.mail().await;
+        assert_eq!(mail.subject, "Reset your Lumio password");
+        let link = link_in(&mail.text);
+        let token = link.split_once("token=").unwrap().1.to_owned();
+        (link, token)
+    }
+
+    pub async fn token(&mut self) -> String {
+        self.reset_link().await.1
+    }
+
+    pub async fn assert_empty(&mut self) {
+        let mail = self.0.next(NO_MAIL_WAIT).await;
+        assert!(
+            mail.is_none(),
+            "an email arrived: {}",
+            mail.unwrap().subject
+        );
+    }
 }
 
 pub struct Reply {
@@ -94,13 +164,13 @@ pub fn post_json_with(
 }
 
 // Signs a business up through the API, as the owner of `email` with `PASSWORD`.
-pub async fn sign_up(app: &Router, superuser: &mut PgConnection, email: &str) {
+pub async fn sign_up(app: &Router, inbox: &mut Inbox, email: &str) {
     assert_eq!(
         post_json(app, START, json!({"email": email})).await.status,
         StatusCode::OK
     );
-    know_the_code(superuser, email, CODE).await;
-    assert_ok(&post_json(app, CONFIRM, confirm_body(email, CODE)).await);
+    let code = inbox.code().await;
+    assert_ok(&post_json(app, CONFIRM, confirm_body(email, &code)).await);
 }
 
 pub fn confirm_body(email: &str, code: &str) -> Value {
@@ -136,8 +206,8 @@ pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.body["result"], Value::Null);
 }
 
-// The code is random and only its hash is stored, so a test replaces the hash with the hash of a
-// code it knows.
+// The start of a sign-up stores a row for an address that has an account too, and mails no code for
+// it. A test that tries to use that row plants a code it knows.
 pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str) {
     let changed = sqlx::query(
         "update pending_registration
@@ -152,8 +222,9 @@ pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str
     assert_eq!(changed, 1, "no pending sign-up for {email}");
 }
 
-// Like `know_the_code`: only the hash of a reset token is stored, so a test replaces the hash of
-// the tokens that match `filter`, a literal of the test, with the hash of a token it knows.
+// Like `know_the_code`, for the unusable token that a reset request for an address without an
+// account stores and mails nothing for. A test plants a token it knows in the rows that match
+// `filter`, a literal of the test.
 pub async fn know_the_token(superuser: &mut PgConnection, token: &str, filter: &str) -> u64 {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "update reset_token set token_hash = sha256(convert_to($1, 'UTF8')) where {filter}"

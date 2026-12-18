@@ -35,7 +35,7 @@ pub enum IdentityError {
 
 /// What `start_registration` decided, so the caller can mail after it has answered.
 pub enum StartOutcome {
-    CodeStored,
+    CodeStored(RegistrationCode),
     AccountExists,
     Dropped,
 }
@@ -67,7 +67,7 @@ impl Identity {
             .await?;
         // The statuses the SQL functions return, which `identity_*` in the identity migration documents.
         match status.as_str() {
-            "code_stored" => Ok(StartOutcome::CodeStored),
+            "code_stored" => Ok(StartOutcome::CodeStored(code)),
             "account_exists" => Ok(StartOutcome::AccountExists),
             "dropped" => Ok(StartOutcome::Dropped),
             _ => Err(IdentityError::UnknownStatus(status)),

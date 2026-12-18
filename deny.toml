@@ -7,7 +7,9 @@ ignore = [
 ]
 
 [licenses]
-allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Zlib"]
+# ISC is the licence of ring, rustls-webpki and untrusted, which reqwest's TLS stack needs. It is as
+# permissive as MIT.
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
 
 [bans]
