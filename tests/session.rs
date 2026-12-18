@@ -7,12 +7,10 @@ use sqlx::PgConnection;
 
 mod common;
 use common::{
-    COOKIE_NAME, EMAIL, PASSWORD, Reply, SignedIn, TestDb, WRONG_PASSWORD, app, assert_error,
-    assert_ok, post_json, request, send, sign_up,
+    COOKIE_NAME, EMAIL, GET_SESSION, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, WRONG_PASSWORD,
+    app, assert_error, assert_ok, post_json, request, run, scalar, send, sign_up,
 };
 
-const SIGN_IN: &str = "/api/auth/sign-in/email";
-const GET_SESSION: &str = "/api/auth/get-session";
 const SIGN_OUT: &str = "/api/auth/sign-out";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
@@ -85,17 +83,11 @@ impl Fixture {
     where
         T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
     {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
-            .fetch_one(&mut self.superuser)
-            .await
-            .unwrap()
+        scalar(&mut self.superuser, sql).await
     }
 
     async fn run(&mut self, sql: &str) {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(&mut self.superuser)
-            .await
-            .unwrap();
+        run(&mut self.superuser, sql).await;
     }
 }
 

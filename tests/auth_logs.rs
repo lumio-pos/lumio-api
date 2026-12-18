@@ -12,8 +12,9 @@ use serde_json::json;
 
 mod common;
 use common::{
-    BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, SignedIn, TestDb, WRONG_PASSWORD, app,
-    assert_ok, confirm_body, know_the_code, post_json, request, send, sign_up,
+    BUSINESS, CHANGE, CODE, CONFIRM, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REQUEST_RESET,
+    RESET, SIGN_IN, START, SignedIn, TOKEN, TestDb, WRONG_PASSWORD, app, assert_ok, confirm_body,
+    know_the_code, know_the_token, post_json, post_json_with, request, run, send, sign_up,
 };
 
 #[derive(Clone, Default)]
@@ -111,15 +112,10 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
     let mut superuser = db.connect("postgres").await;
     sign_up(&app, &mut superuser, EMAIL).await;
 
-    let reply = post_json(
-        &app,
-        "/api/auth/sign-in/email",
-        json!({"email": EMAIL, "password": PASSWORD}),
-    )
-    .await;
+    let reply = post_json(&app, SIGN_IN, json!({"email": EMAIL, "password": PASSWORD})).await;
     let signed_in = SignedIn::of(&reply);
     for (method, path) in [
-        (Method::GET, "/api/auth/get-session"),
+        (Method::GET, GET_SESSION),
         (Method::POST, "/api/auth/sign-out"),
     ] {
         let request = request(method, path, Some(&signed_in.cookie), Some(&signed_in.csrf));
@@ -127,7 +123,7 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
     }
     post_json(
         &app,
-        "/api/auth/sign-in/email",
+        SIGN_IN,
         json!({"email": EMAIL, "password": WRONG_PASSWORD}),
     )
     .await;
@@ -139,6 +135,92 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
         signed_in.csrf.as_str(),
         PASSWORD,
         WRONG_PASSWORD,
+    ] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+// A link is mailed only for an address with an account, and neither the link, the token, the
+// address nor a password reaches a log line, whether the reset works or the token is refused.
+#[tokio::test]
+async fn a_reset_link_a_token_and_the_passwords_are_never_logged() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let db = TestDb::start().await;
+    let app = app(db.database());
+    let mut superuser = db.connect("postgres").await;
+    sign_up(&app, &mut superuser, EMAIL).await;
+
+    post_json(&app, REQUEST_RESET, json!({"email": "nobody@example.test"})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("password_reset"), 0);
+
+    post_json(&app, REQUEST_RESET, json!({"email": EMAIL})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("password_reset"), 1);
+
+    // Asking again within 2 minutes sends nothing, and a request after that sends a new link.
+    post_json(&app, REQUEST_RESET, json!({"email": EMAIL})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("password_reset"), 1);
+    run(
+        &mut superuser,
+        "update reset_token set created_at = now() - interval '3 minutes'",
+    )
+    .await;
+    post_json(&app, REQUEST_RESET, json!({"email": EMAIL})).await;
+    let_the_mail_task_run().await;
+    assert_eq!(logs.mails("password_reset"), 2);
+
+    know_the_token(
+        &mut superuser,
+        TOKEN,
+        "account_id is not null and used_at is null",
+    )
+    .await;
+    let reset = |token: &'static str| {
+        post_json(
+            &app,
+            RESET,
+            json!({"token": token, "password": NEW_PASSWORD}),
+        )
+    };
+    assert_ok(&reset(TOKEN).await);
+    assert_eq!(reset(TOKEN).await.status, 400);
+
+    let signed_in = SignedIn::of(
+        &post_json(
+            &app,
+            SIGN_IN,
+            json!({"email": EMAIL, "password": NEW_PASSWORD}),
+        )
+        .await,
+    );
+    let change = post_json_with(
+        CHANGE,
+        Some(&signed_in.cookie),
+        Some(&signed_in.csrf),
+        &json!({"currentPassword": WRONG_PASSWORD, "newPassword": PASSWORD}),
+    );
+    assert_eq!(send(&app, change).await.status, 400);
+
+    let text = logs.text();
+    assert!(text.contains("email not sent"), "{text}");
+    for secret in [
+        TOKEN,
+        EMAIL,
+        PASSWORD,
+        NEW_PASSWORD,
+        WRONG_PASSWORD,
+        signed_in.token.as_str(),
+        signed_in.csrf.as_str(),
     ] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }

@@ -2,6 +2,7 @@
 pub enum Message {
     RegistrationCode,
     AccountExists,
+    PasswordReset,
 }
 
 impl Message {
@@ -9,12 +10,13 @@ impl Message {
         match self {
             Self::RegistrationCode => "registration_code",
             Self::AccountExists => "account_exists",
+            Self::PasswordReset => "password_reset",
         }
     }
 }
 
 /// Where emails go. Until a sender exists, the one transport only logs that a mail would go out. It
-/// never logs the recipient or the code, which are secrets in a log.
+/// never logs the recipient, the code or the link, which are secrets in a log.
 #[derive(Clone)]
 pub enum Mailer {
     Log,

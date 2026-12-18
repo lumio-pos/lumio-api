@@ -182,5 +182,5 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** The values of LUM-A-29 section 8.5 and of `contract/questions.md`, row C81, plus a per-IP limit for each route.
 - **Working default.** The values of LUM-A-29 section 8.5 and row C81 (access tokens 15 minutes, refresh tokens 30 days), settled by the session on 19 December 2026. The per-IP limits are still open and are set in LUM-39.
 - **Reason.** Assessment. One shop router can serve several back-office users, so a per-IP limit must leave room for them (`stack.md`, layer 3).
-- **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset is not built yet.
+- **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset: a link lives 30 minutes, an account has one live link, and a password change drops it (LUM-38).
 - **What waits on it.** The rate limiter on the sign-up, sign-in and password routes (LUM-39).

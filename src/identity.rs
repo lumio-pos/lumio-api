@@ -1,5 +1,7 @@
+mod change;
 mod input;
 mod password;
+mod reset;
 mod session;
 mod token;
 
@@ -11,12 +13,16 @@ pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 pub use session::Session;
-pub use token::{CsrfToken, SessionToken};
+pub use token::{CsrfToken, ResetToken, SessionToken};
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
     #[error("the code is wrong, expired or tried too often")]
     WrongCode,
+    #[error("the reset link is unknown, used or expired")]
+    ResetTokenRefused,
+    #[error("the current password is wrong or the account is locked")]
+    CurrentPasswordRefused,
     #[error(transparent)]
     Hash(#[from] HashError),
     #[error("the operating system gave no random bytes: {0}")]

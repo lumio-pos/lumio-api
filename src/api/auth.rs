@@ -1,16 +1,13 @@
 use axum::{Json, extract::State, http::header::SET_COOKIE, response::IntoResponse};
 use serde::Deserialize;
-use utoipa::{
-    ToResponse, ToSchema,
-    openapi::{RefOr, Response},
-};
+use utoipa::ToSchema;
 
 use super::{
     cookie,
     envelope::EmptySuccessBody,
     error::{
         ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge,
-        error_response, identity_error,
+        identity_error, response_type,
     },
     json::ApiJson,
     principal::Principal,
@@ -247,74 +244,34 @@ pub(super) async fn delete_session(
     ))
 }
 
-struct InvalidStartRequest;
+response_type!(pub(super) InvalidStartRequest, ApiError::InvalidEmail, "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).");
 
-impl<'r> ToResponse<'r> for InvalidStartRequest {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidEmail,
-            "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
-        );
-        ("InvalidStartRequest", RefOr::T(response.build()))
-    }
-}
+response_type!(
+    InvalidConfirmRequest,
+    ApiError::InvalidCode,
+    "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported."
+);
 
-struct InvalidConfirmRequest;
+response_type!(
+    InvalidSignInRequest,
+    ApiError::InvalidBody,
+    "The body is not valid JSON or does not match the schema (`E-100005`)."
+);
 
-impl<'r> ToResponse<'r> for InvalidConfirmRequest {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidCode,
-            "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
-        );
-        ("InvalidConfirmRequest", RefOr::T(response.build()))
-    }
-}
+response_type!(
+    SignInRefused,
+    ApiError::WrongCredentials,
+    "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart."
+);
 
-struct InvalidSignInRequest;
+response_type!(
+    SignInBusy,
+    ApiError::TooManyPasswordChecks,
+    "Two passwords are already being checked. Nothing was counted. Retry in a few seconds."
+);
 
-impl<'r> ToResponse<'r> for InvalidSignInRequest {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidBody,
-            "The body is not valid JSON or does not match the schema (`E-100005`).",
-        );
-        ("InvalidSignInRequest", RefOr::T(response.build()))
-    }
-}
-
-struct SignInRefused;
-
-impl<'r> ToResponse<'r> for SignInRefused {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::WrongCredentials,
-            "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart.",
-        );
-        ("SignInRefused", RefOr::T(response.build()))
-    }
-}
-
-struct SignInBusy;
-
-impl<'r> ToResponse<'r> for SignInBusy {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::TooManyPasswordChecks,
-            "Two passwords are already being checked. Nothing was counted. Retry in a few seconds.",
-        );
-        ("SignInBusy", RefOr::T(response.build()))
-    }
-}
-
-struct TooManyPasswordChecks;
-
-impl<'r> ToResponse<'r> for TooManyPasswordChecks {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::TooManyPasswordChecks,
-            "Two passwords are already being hashed. The code was not used. Retry in a few seconds.",
-        );
-        ("TooManyPasswordChecks", RefOr::T(response.build()))
-    }
-}
+response_type!(
+    TooManyPasswordChecks,
+    ApiError::TooManyPasswordChecks,
+    "Two passwords are already being hashed. The code was not used. Retry in a few seconds."
+);
