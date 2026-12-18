@@ -1,0 +1,313 @@
+# Auth contract draft
+
+Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It replaces section 8.5 of the PRD LUM-A-29 and settles what the PRD left open. Error codes use block `11`.
+
+## Scope
+
+- A business owner registers on the web with email, password and business name, and confirms a 6-digit code. That creates the tenant, its three roles and the owner. Basis: PRD LUM-A-29 story 1. One account holds one tenant in release 1 (assessment).
+- A back-office user signs in on the web with email and password and gets a cookie session. Basis: `CLAUDE.md` "Fixed" (identity is built in-house, an email is required only to sign in to the back office). The session timeouts, the cookie and the CSRF header are a working default (team item 23, row 23 of `questions.md`).
+- The owner app signs in with the same credentials and gets an opaque access token and a rotating refresh token. There is no signing key and no JWT (`docs/stack.md`). The lifetimes are a proposal (C81). Any back-office account may sign in to the owner app, and each screen needs its own permission (C9).
+- Password reset by email link, and change of the password while signed in. Basis: PRD LUM-A-29 story 3. Change of password is a proposal (C44).
+- A manager invites a staff profile to the back office by email, and the invited person sets a password. Basis: PRD LUM-A-29 story 4. List and cancel are a proposal (C93).
+- Not in this draft: sign in with Google (not in release 1, row 28), the list and revoke of sessions, change of email and account deletion (row C44), staff PINs and device credentials (`staff.md` block 16, `devices.md` block 17), and every supervisor approval (decided 17 December 2026, `questions.md`, "PRD corrections").
+- The current user's role, permissions and outlets come in the session result. No other route returns them (C91).
+
+## Resources
+
+Types, formats and naming follow `conventions.md`, "Money, quantities, dates and names". `SubscriptionStatus` is defined in `billing.md`. `Permission` and the role templates are defined in `roles.md`.
+
+### Credentials
+
+Three security schemes are declared in the document (row 23, C81). A route names the schemes it accepts.
+
+| Scheme | Carrier | Used by |
+|---|---|---|
+| `session` | Cookie `__Host-lumio_session`, set by `createSession` with `Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict`. It holds an opaque token of 64 lowercase hex characters. | The web back office. |
+| `csrf` | Header `x-csrf-token`, holding `csrfToken` of the `Session`. Required with `session` on every unsafe method (POST, PUT, PATCH, DELETE). | The web back office. |
+| `bearer` | Header `Authorization: Bearer <accessToken>`. | The owner app. The device credential is a separate scheme (`devices.md`). |
+
+A cookie sent to a route that takes only `bearer`, and a bearer token sent to a route that takes only `session`, answer 401 `E-110006`. Each is stored only as a hash.
+
+### Session
+
+The signed-in user. `createSession` and `getSession` return it as `result`. `getSession` with a bearer token returns the same fields.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `accountId` | string, uuid | required | read-only | The back-office account. |
+| `tenantId` | string, uuid | required | read-only | The tenant of the account. |
+| `staffId` | string, uuid | required | read-only | The staff profile linked to the account. Every audit entry of the user names it. |
+| `email` | string | required | read-only | Email of the account, lowercase. |
+| `csrfToken` | string | nullable | read-only | The value to send in `x-csrf-token`. Null for a bearer token, which needs none. |
+| `idleExpiresAt` | string, date-time | required | read-only | When the session ends if no request comes. Moves to 30 minutes after the latest request, written at most once a minute, never past `expiresAt`. For a bearer token it equals `expiresAt`. |
+| `expiresAt` | string, date-time | required | read-only | When the session ends whatever happens: 12 hours after sign-in. For a bearer token it is the end of the access token. |
+| `role` | `SessionRole` | required | read-only | The role of the staff profile. |
+| `permissions` | array of string, enum `Permission` | required | read-only | Every permission of the role. The Owner role lists all of them. |
+| `outletIds` | array of string, uuid | required | read-only | The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. |
+| `subscriptionStatus` | `SubscriptionStatus` | required | read-only | The tenant's subscription state (`billing.md`), so a client needs no second call. |
+
+`SessionRole` has `id` (uuid) and `name` (string). The role, permissions and outlets are read again on every request, so a change applies at the next request (`roles.md`), and a deactivated staff profile ends its sessions at once (`staff.md`).
+
+Basis: C91 for the role, permissions, outlets and subscription status. The `staffId` field and the bearer values of the two expiry fields are proposals.
+
+### AppTokens
+
+The owner app's credentials. Both tokens are opaque strings.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `accessToken` | string | required | read-only | Sent as the bearer token. |
+| `accessExpiresAt` | string, date-time | required | read-only | 15 minutes after issue. |
+| `refreshToken` | string | required | read-only | Sent to `refreshAppSession`. Single use. |
+| `refreshExpiresAt` | string, date-time | required | read-only | 30 days after issue. |
+
+### Request bodies
+
+Every body is JSON. A body that is not a JSON object with every required field, or not `application/json`, is `invalid_body`. Email: 3 to 254 characters, trimmed and lowercased by the server. Password: 8 to 128 characters.
+
+| Body | Fields |
+|---|---|
+| `RegistrationStart` | `email`. |
+| `RegistrationConfirm` | `email`, `code` (6 digits), `password`, `businessName` (1 to 100 characters, no blank at either end, no control character). |
+| `SessionCreate`, `AppSessionCreate` | `email`, `password`. |
+| `AppSessionRefresh` | `refreshToken`. |
+| `PasswordResetRequest` | `email`. |
+| `PasswordResetConfirm` | `token` (64 lowercase hex), `password`. |
+| `PasswordChange` | `currentPassword`, `newPassword`. |
+| `InvitationCreate` | `id` (uuid, client-made), `staffId` (uuid), `email`. |
+| `InvitationAccept` | `token` (64 lowercase hex), `password`. |
+
+### Invitation
+
+An invitation of a staff profile to the back office. The token is never in a response. It exists only in the email link.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Invitation id. |
+| `staffId` | string, uuid | required | read-only | The staff profile the account will be linked to. |
+| `email` | string | required | read-only | Where the link was sent. |
+| `status` | string, enum `InvitationStatus` | required | read-only | Where the invitation is. |
+| `expiresAt` | string, date-time | required | read-only | 7 days after creation. |
+| `createdAt` | string, date-time | required | read-only | |
+| `createdByStaffId` | string, uuid | required | read-only | The staff member who invited. |
+
+Enum `InvitationStatus`:
+
+- `pending`: the link can still be used.
+- `accepted`: the person set a password and the account exists.
+- `cancelled`: a manager cancelled it.
+- `expired`: 7 days passed. This value is worked out when read, not stored.
+
+Changing the role of a profile or deactivating it cancels its pending invitation (`staff.md`). An invitation links the account to an existing staff profile. That is how a back-office account and a PIN profile become one person (`CLAUDE.md` "Fixed", 11 December 2026). The role and the outlets of the person come from the profile (`staff.md`, `roles.md`), not from the invitation. Proposal (C93).
+
+## Operations
+
+Rules for every operation below, unless the operation says otherwise:
+
+- Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record". Read-only tenant: "Read-only tenant", which lists the operations of this area that still work. The 401 and 403 below are the ones that "Shared failures" leaves to this area.
+- Origin check: on every unsafe method, before any other check, a request whose `Origin` differs from the configured web origin, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, answers 403 `E-110007`. A request with neither header passes, which is how the apps call. Basis: team item 23 (row 23), LUM-A-29 section 8.5.
+- CSRF: an unsafe request with `session` must carry `x-csrf-token` equal to the `csrfToken` of the session, or it answers 403 `E-110007`. A bearer call needs no token. Basis: row 23.
+- An operation that needs a session answers 401 `E-110006` when none is live: no cookie or token, unknown, signed out, expired, or the staff profile is deactivated. It answers 403 `E-110011` when the permission it names is missing. Both can come from any operation of this API that needs authentication, and the other drafts do not list them.
+- Rate limit: the public operations (`startRegistration`, `confirmRegistration`, `createSession`, `requestPasswordReset`, `confirmPasswordReset`, `createAppSession`, `refreshAppSession`, `acceptInvitation`) and `changePassword` answer 429 `rate_limited` when a budget is used up. The budgets are an implementation matter of the build issue LUM-39.
+- Password hashing runs under a small concurrency cap. An operation that hashes a password answers 429 `E-110009` when the cap is full. It never changes what the answer says about an email.
+- Tags: `auth` for the first group, `invitations` for the invitation operations.
+- Audit: every write records its entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". Sign-in and sign-out are not audited.
+
+### startRegistration
+
+- Method and path: `POST /api/auth/sign-up/email`
+- Security: none.
+- Request: body `RegistrationStart`.
+- Response: 200, `result` is `null` (`EmptySuccessBody`).
+- Errors: 400 `E-110001` `email`. 403 `E-110007`.
+- Rules: the answer is the same whether or not the email has an account, so the route does not tell which emails exist. When an account exists, that address is emailed a notice to sign in or reset the password, and no code is sent. Otherwise the server stores the email and a hash of a 6-digit code and emails the code. Both emails go out after the answer. The code lives 10 minutes. A repeat before the confirm replaces the code. After 100 failed codes for one email in 24 hours, further starts for it are silently dropped with the same answer. It hashes nothing and stores no password. No tenant exists yet.
+- Status: Decided for the fields and the email (owner decision of 10 December 2026, PRD LUM-A-29 story 1). Working default for the code lifetime (item 23).
+
+### confirmRegistration
+
+- Method and path: `POST /api/auth/verify-email`
+- Security: none.
+- Request: body `RegistrationConfirm`.
+- Response: 200, `result` is `null`.
+- Errors: 400 `E-110001` `email`. 400 `E-110002` `password`. 400 `E-110003` `businessName`. 400 `E-110004` `code`. 403 `E-110007`. 429 `E-110009`.
+- Rules: the server hashes the password here and stores nothing before the right code. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles from the templates of `roles.md`, a staff profile for the owner named after the business and holding the Owner role, the account linked to that profile, the trial subscription (`billing.md`). It does not sign the user in. The client then calls `createSession`. The count of wrong codes is kept per email and survives a restarted sign-up: a new code does not reset it. After the fifth wrong code, or after the code expires, the pending sign-up is deleted and the user starts again. An unknown email gives the same `E-110004`.
+- Status: Decided for the flow (PRD LUM-A-29 story 1). Proposal for the owner profile name.
+
+### createSession
+
+- Method and path: `POST /api/auth/sign-in/email`
+- Security: none.
+- Request: body `SessionCreate`.
+- Response: 200, `result` is `Session`, with the `session` cookie in `Set-Cookie`.
+- Errors: 401 `E-110005`. 403 `E-110007`. 429 `E-110009`.
+- Rules: a wrong email, a wrong password, a locked account and a deactivated staff profile all give the same `E-110005`, so a client cannot tell them apart. Five wrong passwords lock the account for 15 minutes. While it is locked, even the right password fails and the lock is not extended. A reset (`confirmPasswordReset`) lifts it. Every sign-in makes a new token. A tenant in `read_only` can sign in (`conventions.md`, "Read-only tenant").
+- Status: Decided for the credentials. Working default for 30 minutes idle, 12 hours absolute, the lock and the cookie (item 23).
+
+### getSession
+
+- Method and path: `GET /api/auth/get-session`
+- Security: `session`, or `bearer`.
+- Request: no parameters.
+- Response: 200, `result` is `Session`.
+- Errors: none besides the shared 401.
+- Rules: it moves `idleExpiresAt` like any request (`Session`). For a bearer token `csrfToken` is null.
+- Status: Proposal (row 23, C91).
+
+### deleteSession
+
+- Method and path: `POST /api/auth/sign-out`
+- Security: `session` with `csrf`, or `bearer`.
+- Request: no body.
+- Response: 200, `result` is `null`, with the cookie cleared (`Max-Age=0`) for a cookie.
+- Errors: none besides the shared 401 and 403.
+- Rules: ends this session. With a bearer token it revokes the whole token family: the access token, the refresh token and every token issued from them. Other sessions of the account stay.
+- Status: Decided in LUM-A-29 8.5. The bearer rule is a proposal (C81).
+
+### requestPasswordReset
+
+- Method and path: `POST /api/auth/request-password-reset`
+- Security: none.
+- Request: body `PasswordResetRequest`.
+- Response: 200, `result` is `null`.
+- Errors: 400 `E-110001` `email`. 403 `E-110007`.
+- Rules: the answer is the same for an unknown email. For a known one the server stores a single-use token, deleting any earlier unused token of that account, and sends a link built from the configured web origin and never from the `Host` header. The link lives 30 minutes.
+- Status: Decided in LUM-A-29 8.5 (story 3).
+
+### confirmPasswordReset
+
+- Method and path: `POST /api/auth/reset-password`
+- Security: none.
+- Request: body `PasswordResetConfirm`.
+- Response: 200, `result` is `null`.
+- Errors: 400 `E-110002` `password`. 400 `E-110008` `token`. 403 `E-110007`. 429 `E-110009`.
+- Rules: sets the password, lifts a lock, marks the token used and ends every session and every app token of the account. A malformed token is `E-110008`.
+- Status: Decided in LUM-A-29 8.5 (story 3).
+
+### changePassword
+
+- Method and path: `POST /api/auth/change-password`
+- Security: `session` with `csrf`. A bearer token is refused with 401 `E-110006`.
+- Request: body `PasswordChange`.
+- Response: 200, `result` is `null`.
+- Errors: 400 `E-110002` `newPassword`. 400 `E-110010` `currentPassword`. 403 `E-110007`. 429 `E-110009`.
+- Rules: a wrong current password is 400, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account gets `E-110010` too. On success every other session and app token of the account ends, and the calling session stays.
+- Status: Proposal (C44). The code is an assessment.
+
+### createAppSession
+
+- Method and path: `POST /api/auth/app/sign-in`
+- Security: none.
+- Request: body `AppSessionCreate`.
+- Response: 200, `result` is `AppTokens`.
+- Errors: 401 `E-110005`. 403 `E-110007`. 429 `E-110009`.
+- Rules: the same checks, lock and answers as `createSession`, and the failed tries count toward the same lock. It needs no permission beyond an active staff profile. One sign-in starts one token family.
+- Status: Proposal (C9, C81). Path and id are an assessment: LUM-A-29 names no route for it.
+
+### refreshAppSession
+
+- Method and path: `POST /api/auth/refresh-token`
+- Security: none. The refresh token in the body is the credential.
+- Request: body `AppSessionRefresh`.
+- Response: 200, `result` is `AppTokens`.
+- Errors: 401 `E-110012`. 403 `E-110007`.
+- Rules: a refresh token works once. Using it returns a new pair of the same family and ends the old access token. A second use of the same refresh token within 60 seconds returns one more pair, once only, so a lost response does not end the session. A use after that is a reuse: it revokes every token of the family, the access tokens included, and answers `E-110012`. The revocation is kept. An unknown or expired refresh token is `E-110012` too.
+- Status: Proposal (C81).
+
+### createInvitation
+
+- Method and path: `POST /api/invitations`
+- Security: `session` with `csrf`.
+- Permission: `staff.manage`.
+- Request: body `InvitationCreate`.
+- Response: 201, `result` is `Invitation`. 200 on a repeat of the same `id` and body, and then no second email is sent.
+- Errors: 400 `E-110001` `email`. 403 `E-130005`. 404 the staff-not-found code of the staff area. 409 `E-110016`. 409 `id_conflict`. 403 `tenant_read_only`.
+- Rules: the staff profile must be in the caller's outlet scope, else it answers 404 (`conventions.md`, "Outlet scope"). It must be active, have no account and have no pending invitation, else `E-110016`. The rule "never above your own rights" applies (`roles.md`, "Scope"): a manager cannot invite an owner (`E-130005`). The token is 64 lowercase hex characters, stored as a hash, valid 7 days, single use. The link is built from the web origin, never from `Host`. The email is sent after the commit. When the send fails the answer is still 201, and the manager cancels and invites again. An email that already has an account in another tenant is not refused here, so a manager cannot learn which emails have accounts. It is refused at accept.
+- Status: Proposal (C93, C86). Decided that an email is needed only for back-office access (11 December 2026).
+
+### listInvitations
+
+- Method and path: `GET /api/invitations`
+- Security: `session`.
+- Permission: `staff.manage`.
+- Request: query `page`, `pageSize`, `sort` (`createdAt`, default `-createdAt`), `status` (`InvitationStatus` filter), `staffId`.
+- Response: 200, `result` is an array of `Invitation`, offset paging.
+- Rules: shows only profiles in the caller's outlet scope.
+- Status: Proposal (C93).
+
+### cancelInvitation
+
+- Method and path: `POST /api/invitations/{invitationId}/cancel`
+- Security: `session` with `csrf`.
+- Permission: `staff.manage`.
+- Request: path `invitationId` (uuid). No body.
+- Response: 200, `result` is `Invitation`.
+- Errors: 404 `E-110015`. 403 `tenant_read_only`.
+- Rules: a pending invitation becomes `cancelled` and its link stops working at once. On an invitation that is not pending it changes nothing and returns the record, so a repeat is safe. An invitation of a profile outside the caller's scope answers 404. Only the first cancel is audited. A resend is a cancel and a new `createInvitation`.
+- Status: Proposal (C93).
+
+### acceptInvitation
+
+- Method and path: `POST /api/invitations/accept`
+- Security: none. The token in the body is the credential.
+- Request: body `InvitationAccept`.
+- Response: 200, `result` is `null`.
+- Errors: 400 `E-110002` `password`. 400 `E-110013` `token`. 403 `E-110007`. 409 `E-110014`. 429 `E-110009`.
+- Rules: in one transaction it checks that the invitation is pending and not expired, that the staff profile is still active, that the email has no account, creates the account with the password, links it to the staff profile, and marks the invitation accepted. A token that is unknown, used, expired or cancelled, or whose profile is inactive, gives the same `E-110013`. It signs nobody in: the person calls `createSession`.
+- Status: Decided in LUM-A-29 8.5 (story 4) for the flow. Proposal for the rest (C93).
+
+### Audit actions
+
+The actions this area writes. The entry shape is `AuditEvent` in `roles.md`.
+
+| Action | Entity type | Written by |
+|---|---|---|
+| `tenant.create` | `tenant` | `confirmRegistration` |
+| `account.password_reset` | `account` | `confirmPasswordReset` |
+| `account.password_change` | `account` | `changePassword` |
+| `invitation.create` | `invitation` | `createInvitation` |
+| `invitation.cancel` | `invitation` | `cancelInvitation` |
+| `invitation.accept` | `invitation` | `acceptInvitation` |
+
+Proposal (C88, C114).
+
+### Error codes for block 11
+
+- `E-110001`: status 400, field `email`. Not one address of 3 to 254 characters.
+- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
+- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
+- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
+- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
+- `E-110006`: status 401. No live session or token.
+- `E-110007`: status 403. A request from another site, or a CSRF token that does not match.
+- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
+- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
+- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
+- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
+- `E-110012`: status 401. The refresh token is unknown, expired or reused.
+- `E-110013`: status 400, field `token`. The invitation is unknown, used, expired or cancelled, or its staff profile is inactive.
+- `E-110014`: status 409. The email of the invitation already has an account.
+- `E-110015`: status 404. Invitation not found.
+- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.
+
+`E-110001` to `E-110009` come from LUM-A-29 8.5, which writes `E-100005` where this folder writes `invalid_body`. `E-110010` to `E-110016` are proposals.
+
+## Open questions
+
+The questions and their proposed answers are in `questions.md`. This table maps the ids used above to its rows.
+
+| Id here | Row in `questions.md` |
+|---|---|
+| Session timeouts, cookie, CSRF, lock (item 23) | 23 |
+| Google sign-in | 28 |
+| Mail service and sign-in limits | C79 |
+| Token lifetimes and refresh | C81 |
+| Owner app sign-in | C9 |
+| Extra account actions | C44 |
+| Session context | C91 |
+| Invitations | C93 |
+| Permission names | C50 |
+| Audit | C88, C114 |
+| Client-made id | C86 |
+| Shared failure names | C108 |
+| Outlet scope | C110 |
+| Read-only tenant | C1 |

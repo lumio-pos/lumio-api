@@ -23,4 +23,6 @@ behind both. Each file stands alone.
 - `contract/sales-refunds.md`: listing and reading synced sales, and refunds.
 - `contract/reports-owner-app.md`: sales reports and export, the owner dashboard, push tokens and the browser error endpoint.
 - `contract/billing.md`: the subscription, its states, invoices and bank transfer payment.
+- `contract/auth.md`: registration, sign-in with a cookie session or owner app tokens, password reset and change, and invitations.
+- `contract/roles.md`: the permission list, roles and their templates, and the audit log.
 - `contract/questions.md`: every question the drafts raised: the six the owner answered on 18 December 2026, and a proposed answer for each of the others, accepted on 19 December 2026 as the basis to build on.
