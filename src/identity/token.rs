@@ -18,6 +18,19 @@ fn random_hex() -> Result<String, rand::rngs::SysError> {
         .collect())
 }
 
+// The one way a token is hashed for storage and lookup.
+fn sha256(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+// Whether the text has the shape of a token we make: 64 lowercase hex characters.
+fn is_token_shaped(raw: &str) -> bool {
+    raw.len() == TOKEN_CHARS
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// The secret in the session cookie. Only its hash is stored. `Debug` hides it, so no log line can
 /// print it.
 pub struct SessionToken(String);
@@ -29,11 +42,7 @@ impl SessionToken {
 
     /// The token of a cookie, or none when the value cannot be one of ours.
     pub fn parse(raw: &str) -> Option<Self> {
-        let shaped = raw.len() == TOKEN_CHARS
-            && raw
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-        shaped.then(|| Self(raw.to_owned()))
+        is_token_shaped(raw).then(|| Self(raw.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -42,13 +51,39 @@ impl SessionToken {
 
     /// What the database stores and looks the session up by.
     pub fn hash(&self) -> Vec<u8> {
-        Sha256::digest(self.0.as_bytes()).to_vec()
+        sha256(&self.0)
     }
 }
 
 impl fmt::Debug for SessionToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionToken(<hidden>)")
+    }
+}
+
+/// The secret in a password reset link. Only its hash is stored, and it works once. `Debug` hides
+/// it, so no log line can print it.
+pub struct ResetToken(String);
+
+impl ResetToken {
+    pub fn generate() -> Result<Self, rand::rngs::SysError> {
+        random_hex().map(Self)
+    }
+
+    /// The token of a link, or none when the value cannot be one of ours.
+    pub fn parse(raw: &str) -> Option<Self> {
+        is_token_shaped(raw).then(|| Self(raw.to_owned()))
+    }
+
+    /// What the database stores and looks the reset link up by.
+    pub fn hash(&self) -> Vec<u8> {
+        sha256(&self.0)
+    }
+}
+
+impl fmt::Debug for ResetToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ResetToken(<hidden>)")
     }
 }
 

@@ -39,13 +39,15 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
-/// - `E-110002`: status 400, field `password`. Not 8 to 128 characters.
+/// - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 /// - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
 /// - `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
+/// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 /// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
+/// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -75,8 +77,12 @@ pub enum ApiError {
     NotSignedIn,
     #[serde(rename = "E-110007")]
     CrossSiteRequest,
+    #[serde(rename = "E-110008")]
+    InvalidResetToken,
     #[serde(rename = "E-110009")]
     TooManyPasswordChecks,
+    #[serde(rename = "E-110010")]
+    InvalidCurrentPassword,
 }
 
 /// One reason the request failed.
@@ -160,9 +166,17 @@ impl ApiError {
                 StatusCode::FORBIDDEN,
                 "This request comes from another site or lacks the CSRF token of its session and is refused.",
             ),
+            Self::InvalidResetToken => (
+                StatusCode::BAD_REQUEST,
+                "The reset link is unknown, used or expired. Ask for a new link.",
+            ),
             Self::TooManyPasswordChecks => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many passwords are being checked at once. Retry in a few seconds.",
+            ),
+            Self::InvalidCurrentPassword => (
+                StatusCode::BAD_REQUEST,
+                "The current password is wrong, or the account is locked.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))
@@ -175,6 +189,8 @@ impl ApiError {
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
             Self::InvalidCode => "code",
+            Self::InvalidResetToken => "token",
+            Self::InvalidCurrentPassword => "currentPassword",
             _ => ROOT_FIELD,
         }
     }
@@ -197,6 +213,36 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, body) = self.parts();
+        (status, Json(body)).into_response()
+    }
+}
+
+/// An error that names another request field than its code usually does, such as `newPassword` for
+/// `E-110002`, which is about `password` elsewhere.
+pub(super) struct FieldError {
+    error: ApiError,
+    field: &'static str,
+}
+
+impl ApiError {
+    pub(super) fn in_field(self, field: &'static str) -> FieldError {
+        FieldError { error: self, field }
+    }
+}
+
+impl From<ApiError> for FieldError {
+    fn from(error: ApiError) -> Self {
+        let field = error.field();
+        Self { error, field }
+    }
+}
+
+impl IntoResponse for FieldError {
+    fn into_response(self) -> Response {
+        let (status, mut body) = self.error.parts();
+        for detail in &mut body.errors {
+            detail.field = Cow::Borrowed(self.field);
+        }
         (status, Json(body)).into_response()
     }
 }
@@ -357,6 +403,8 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
 pub(super) fn identity_error(error: IdentityError) -> ApiError {
     match error {
         IdentityError::WrongCode => ApiError::InvalidCode,
+        IdentityError::ResetTokenRefused => ApiError::InvalidResetToken,
+        IdentityError::CurrentPasswordRefused => ApiError::InvalidCurrentPassword,
         IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
         IdentityError::Database(DbErr::ConnectionAcquire(_) | DbErr::Conn(_)) => {
             tracing::warn!(%error, "database unavailable for an identity operation");

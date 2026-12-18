@@ -5,6 +5,7 @@ mod error;
 mod health;
 mod json;
 mod origin;
+mod password;
 mod principal;
 mod session;
 
@@ -149,6 +150,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::create_session))
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
+        .routes(routes!(password::request_password_reset))
+        .routes(routes!(password::confirm_password_reset))
+        .routes(routes!(password::change_password))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -170,7 +174,7 @@ fn base_document() -> OpenApi {
         .tags(Some([
             TagBuilder::new()
                 .name(AUTH_TAG)
-                .description(Some("Sign-up of a business owner with an emailed code, and sign-in to the back office with a session cookie."))
+                .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie, and password reset and change."))
                 .build(),
             TagBuilder::new()
                 .name(HEALTH_TAG)

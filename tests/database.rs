@@ -38,19 +38,24 @@ const TABLES: [&str; 7] = [
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
-const IDENTITY_TABLES: [&str; 4] = [
+const IDENTITY_TABLES: [&str; 5] = [
     "account",
     "credential",
     "pending_registration",
     "registration_failure",
+    "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 7] = [
+const IDENTITY_FUNCTIONS: [&str; 11] = [
+    "identity_change_password",
     "identity_check_registration_code",
+    "identity_check_reset_token",
     "identity_complete_sign_in",
     "identity_confirm_registration",
     "identity_delete_session",
     "identity_find_account",
     "identity_find_session",
+    "identity_request_reset",
+    "identity_reset_password",
     "identity_start_registration",
 ];
 
@@ -924,6 +929,94 @@ async fn a_password_checked_against_a_replaced_hash_starts_no_session() {
     assert_eq!(credentials, 0);
 
     assert!(complete(Some("current-hash"), "third").await);
+}
+
+// A change checks the current password against the hash it read, then writes. A reset or another
+// change that replaces the hash in between must make the write fail and count as a wrong password.
+#[tokio::test]
+async fn a_change_checked_against_a_replaced_hash_changes_nothing() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let account: Uuid = sqlx::query_scalar(
+        "insert into account (tenant_id, email, password_hash)
+         values ($1, 'siti@example.test', 'current-hash') returning id",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+
+    let mut app = test_db.connect("lumio_app").await;
+    let mut change = async |checked_hash: &str| -> bool {
+        sqlx::query_scalar(
+            "select identity_change_password($1, $2, true, 'new-hash', sha256('keep'))",
+        )
+        .bind(account)
+        .bind(checked_hash)
+        .fetch_one(&mut app)
+        .await
+        .unwrap()
+    };
+    assert!(!change("replaced-hash").await);
+    let (hash, failures): (String, i32) =
+        sqlx::query_as("select password_hash, failed_sign_ins from account")
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap();
+    assert_eq!((hash.as_str(), failures), ("current-hash", 1));
+
+    assert!(change("current-hash").await);
+    let hash: String = sqlx::query_scalar("select password_hash from account")
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(hash, "new-hash");
+}
+
+// A token that is used, expired or made for no account resets nothing, whoever calls it.
+#[tokio::test]
+async fn a_reset_token_works_once_and_only_for_an_account() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let account: Uuid = sqlx::query_scalar(
+        "insert into account (tenant_id, email, password_hash)
+         values ($1, 'siti@example.test', 'current-hash') returning id",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    for (name, account_id, expires) in [
+        ("live", Some(account), "now() + interval '1 minute'"),
+        ("expired", Some(account), "now() - interval '1 second'"),
+        ("decoy", None, "now() + interval '1 minute'"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "insert into reset_token (account_id, token_hash, expires_at)
+             values ($1, sha256($2), {expires})"
+        )))
+        .bind(account_id)
+        .bind(name.as_bytes())
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    }
+
+    let mut app = test_db.connect("lumio_app").await;
+    let mut reset = async |name: &str| -> bool {
+        sqlx::query_scalar("select identity_reset_password(sha256($1), 'new-hash')")
+            .bind(name.as_bytes())
+            .fetch_one(&mut app)
+            .await
+            .unwrap()
+    };
+    assert!(!reset("expired").await);
+    assert!(!reset("decoy").await);
+    assert!(!reset("unknown").await);
+    assert!(reset("live").await);
+    assert!(!reset("live").await);
 }
 
 #[tokio::test]
