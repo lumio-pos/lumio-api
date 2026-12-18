@@ -29,6 +29,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
+/// - `E-100005`: status 400. The request body is not valid JSON or does not match the schema of the operation. `field` names the cause.
+/// - `E-110007`: status 403. A browser request that comes from another site.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -40,6 +42,10 @@ pub enum ApiError {
     MethodNotAllowed,
     #[serde(rename = "E-100004")]
     DatabaseUnavailable,
+    #[serde(rename = "E-100005")]
+    InvalidBody,
+    #[serde(rename = "E-110007")]
+    CrossSiteRequest,
 }
 
 /// One reason the request failed.
@@ -49,10 +55,10 @@ pub(super) struct ErrorDetail {
     code: ApiError,
     /// Name of the request field this reason is about, or `_root` when it is not about one field.
     #[schema(min_length = 1, examples("_root"))]
-    field: &'static str,
+    field: String,
     /// Explanation in English for developers. Not meant to be shown to end users.
     #[schema(min_length = 1, examples("No route matches this path."))]
-    message: &'static str,
+    message: String,
 }
 
 /// Body of every error response.
@@ -62,11 +68,11 @@ pub(super) struct ErrorBody {
     success: bool,
     /// Explanation in English for developers. Not meant to be shown to end users.
     #[schema(min_length = 1, examples("No route matches this path."))]
-    message: &'static str,
+    message: String,
     #[schema(schema_with = meta)]
     meta: Meta,
     #[schema(schema_with = error_details)]
-    errors: [ErrorDetail; 1],
+    errors: Vec<ErrorDetail>,
     #[schema(schema_with = no_result)]
     result: (),
 }
@@ -87,21 +93,30 @@ impl ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "An unexpected error stopped this request. Quote the x-request-id when reporting it.",
             ),
+            Self::InvalidBody => (
+                StatusCode::BAD_REQUEST,
+                "The request body is not valid JSON or does not match the schema of this operation.",
+            ),
+            Self::CrossSiteRequest => (
+                StatusCode::FORBIDDEN,
+                "This request comes from another site and is refused.",
+            ),
         };
-        (
-            status,
-            ErrorBody {
-                success: false,
+        (status, self.body(message.to_owned()))
+    }
+
+    fn body(self, message: String) -> ErrorBody {
+        ErrorBody {
+            success: false,
+            message: message.clone(),
+            meta: Meta {},
+            errors: vec![ErrorDetail {
+                code: self,
+                field: ROOT_FIELD.to_owned(),
                 message,
-                meta: Meta {},
-                errors: [ErrorDetail {
-                    code: self,
-                    field: ROOT_FIELD,
-                    message,
-                }],
-                result: (),
-            },
-        )
+            }],
+            result: (),
+        }
     }
 }
 
@@ -110,6 +125,15 @@ impl IntoResponse for ApiError {
         let (status, body) = self.parts();
         (status, Json(body)).into_response()
     }
+}
+
+// The caller's own text says what is wrong with this body, so it replaces the generic message.
+pub(super) fn invalid_body(message: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError::InvalidBody.body(message)),
+    )
+        .into_response()
 }
 
 fn error_details() -> Schema {
