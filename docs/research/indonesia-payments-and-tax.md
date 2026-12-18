@@ -9,6 +9,8 @@ The decisions already taken (owner answers of 10 December 2026): manual tenders 
 gateway at launch, dynamic QRIS and ECR-linked EDC in phase 2 (Q8). The vendor is not PKP (Q7).
 Billing for the subscription is web-only (Q6). The tenant enters its own PBJT rate and there is no
 default cash rounding (Q21), a point the owner marked as not yet confirmed. Decided by the owner
+on 17 December 2026: the PBJT rate is set per tenant and an outlet can override it, so only the
+cash rounding answer is still to confirm. Decided by the owner
 on 11 December 2026: the payment gateway stays in phase 2, Lumio customer service switches it on
 for a tenant that asks, and GoFood is built before it as the first integration after release 1.
 Nothing here is tax or legal advice.
@@ -71,7 +73,7 @@ judgement, not a sourced fact.
 ### Assessment
 
 - Assessment: the bill calculation order is discount, then service charge, then PBJT on the total, with each shown as its own line and rounded per bill. The order should be a setting per tenant or outlet until a Perda text settles it.
-- Assessment: the PBJT rate is a setting the tenant enters, and whether it lives on the tenant or the outlet is an open question in `../open-questions.md`. Outlets in different regions can have different rates.
+- The PBJT rate is a setting the tenant enters, and an outlet can override it (decided by the owner on 17 December 2026). Outlets in different regions can have different rates.
 
 ## Cash rounding
 
