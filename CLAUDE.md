@@ -42,6 +42,15 @@ Decided on 17 December 2026:
 - The PBJT rate is set per tenant, and an outlet can override it.
 - Discounts have no ceiling. A manager creates the discounts and a cashier picks from them. A manual discount is a permission in the role, and the Cashier template does not have it.
 
+Decided on 18 December 2026:
+
+- Each tenant picks, with one switch, whether its item prices include PBJT or PBJT is added on top.
+- PBJT is set per item. Each item has a flag, on by default, and a shop that also sells goods PBJT does not cover turns it off for them.
+- Promotions in release 1 are the discounts a manager creates and a cashier picks. Automatic promotions wait for a later phase.
+- A refund is made in the web back office and in the cashier app while it is online, by a staff member whose role has the refund permission.
+- Tenants pay the subscription by bank transfer, and Lumio staff mark the invoice paid.
+- An outlet added in the middle of a paid period is billed pro rata on the next invoice.
+
 ## Not decided
 
 Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
