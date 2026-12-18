@@ -56,7 +56,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 | Value | Meaning |
 |---|---|
 | `return_to_stock` | The goods go back on the shelf or the ingredients are reusable. The stock ledger reverses the deduction of the refunded quantity at the cost stored on the line (C61). |
-| `waste` | The goods or the made drink are lost. Stock stays deducted and the line cost is booked as waste with the reason code `refund` (C87). |
+| `waste` | The goods or the made drink are lost. Stock stays deducted. One `waste` movement with the reason `refund` and a quantity delta of 0 records the quantity in `wastedQuantity` and its cost at the line cost (C87, C116). |
 
 ### Sale and SaleSummary
 
@@ -66,7 +66,7 @@ Server fields on `Sale`:
 
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
-| `outletId` | string, uuid | required | Outlet of the sale. Comes from the device credential of the push. |
+| `outletId` | string, uuid | required | Outlet of the sale. Comes from the enrolment of the `createdEpoch` of the op that carried the sale (`sync.md`, C115). |
 | `deviceId` | string, uuid | required | Device that sold it. Comes from the device credential of the push. |
 | `businessDate` | string, date | required | Business date computed at ingest from the outlet time zone and cut-off. |
 | `receivedAt` | string, date-time | required | Time the sale was ingested. |
@@ -79,7 +79,7 @@ Server fields on each line of `Sale`:
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
 | `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written. Null when the item has no cost. Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
-| `refundedQuantity` | string, decimal | required | Quantity refunded so far. |
+| `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far. |
 
 `SaleSummary` is one row of the sale list. It carries the sync fields `id`, `shiftId`, `staffId`, `soldAt`, `orderNumber`, `receiptNumber`, `discountAmount`, `taxAmount`, `totalAmount` and `tenders` (as `SaleTenderSummary`), and the server fields `outletId`, `deviceId`, `businessDate`, `status` and `flags`.
@@ -122,7 +122,7 @@ Everything in `RefundSummary`, plus:
 |---|---|---|---|---|
 | `saleLineId` | string, uuid | required | | Line of the sale. |
 | `itemName` | string | required | | Item name copied from the sale line. |
-| `quantity` | string, decimal | required | > 0 | Quantity refunded. |
+| `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. |
 | `amount` | integer, int64 | required | > 0 | Amount refunded for this quantity. |
 | `stockAction` | `StockAction` | required | | Stock effect. |
 | `costAmount` | string, decimal | nullable | | Cost of the refunded quantity, taken from the sale line. Null when the line cost is null. Cost field rule as on the sale line. |
@@ -133,6 +133,7 @@ Everything in `RefundSummary`, plus:
 |---|---|---|---|---|
 | `id` | string, uuid | required | | Refund id made by the client. Creating a record: `conventions.md`. |
 | `staffId` | string, uuid | nullable | | Staff member signed in on the device who refunds. Required from a device caller. From the back office it must be null, and the signed-in account is the staff member. Proposal (C99). |
+| `staffPin` | string | nullable | 6 digits | PIN of `staffId`. Required from a device caller, refused from the back office. The server never logs it and never stores it. Proposal (C99). |
 | `reason` | `RefundReason` | required | | Reason. |
 | `note` | string | nullable | max 500 chars | Required when `reason` is `other`. |
 | `lines` | array of `RefundLineCreate` | required | min 1, no sale line twice | Lines to refund. |
@@ -145,14 +146,14 @@ Everything in `RefundSummary`, plus:
 | Field | Type, format | Required, nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `saleLineId` | string, uuid | required | | Line to refund. |
-| `quantity` | string, decimal | required | > 0, at most what remains | Quantity to refund. |
+| `quantity` | integer, int32 | required | minimum 1, at most what remains | Quantity to refund, a whole number. |
 | `stockAction` | `StockAction` | required | | Stock effect of this line. |
 
 The client sends quantities, never amounts. Proposal (C27): the server computes each line amount as the line `totalAmount` times the refunded quantity over the sold quantity, rounded half up to whole rupiah, and the last remaining quantity takes the rest, so the lines of all refunds never add up to more than the line `totalAmount`. The line `totalAmount` is stored on the sale with the price mode it was billed with (`isTaxInclusive`), so a refund never reads the current tenant switch. The refund `taxAmount` is the tax inside the refunded line amounts, in the same proportion.
 
 ## Operations
 
-Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Paging and sorting", "Outlet scope", "Read-only tenant", "Cost fields" and "Credentials and permissions" once for every operation below. Tags: `listSales` and `getSale` use `sales`, the others use `refunds`. Every read needs `sales.view` (Proposal, O1.ROL), is limited to the outlets in the caller's scope, and is allowed in every subscription state, because a read-only tenant keeps reports and export (`CLAUDE.md`, "Fixed"). `createRefund` needs `sales.refund`. A device credential reads only `listSales` and `getSale`, and only the sales of its own outlet (C106). The other three operations are for the back office and owner app.
+Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Paging and sorting", "Outlet scope", "Read-only tenant", "Cost fields" and "Credentials and permissions" once for every operation below. Tags: `listSales` and `getSale` use `sales`, the others use `refunds`. Every read needs `sales.view` (Proposal, O1.ROL), is limited to the outlets in the caller's scope, and is allowed in every subscription state, because a read-only tenant keeps reports and export (`CLAUDE.md`, "Fixed"). `createRefund` needs `sales.refund`. `createRefund` is called by the back office and by the cashier device while it is online (owner decision of 18 December 2026, C25). A device credential also reads `listSales` and `getSale`, and only the sales of its own outlet (C106). `listRefunds` and `getRefund` are for the back office and the owner app. The owner app is read-only (`CLAUDE.md`, "Fixed"), so it never calls `createRefund`.
 
 ### listSales
 
@@ -191,7 +192,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 - Method and path: `POST /api/sales/{saleId}/refunds`
 - Caller: web back office, and the cashier device while online (owner decision of 18 December 2026, C25).
-- Permission: `sales.refund` (Proposal, O1.ROL: a named exception to `view` and `manage`) held by the role of the staff member who refunds: the signed-in account for the back office, `staffId` for a device (C99). The Cashier template does not have to include it. No supervisor approval step exists (17 December 2026).
+- Permission: `sales.refund` (Proposal, O1.ROL: a named exception to `view` and `manage`) held by the role of the staff member who refunds: the signed-in account for the back office, the staff member proved by `staffId` and `staffPin` for a device (C99). The Cashier template does not have to include it. No supervisor approval step exists (17 December 2026).
 - Request: path parameter `saleId`. Body `RefundCreate`.
 - Response: 201, `result` is `Refund`. A replay of the same `id` with the same body returns 200 and the same `Refund`.
 - Errors:
@@ -200,13 +201,15 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - 400 `E-400005`: `tenderId` is unknown or not enabled at the sale's outlet.
   - 400 `E-400006`: the tender is cash and `shiftId` is missing.
   - 400 `E-400008`: `reason` is `other` and `note` is empty.
-  - 400 `invalid_body`: a device caller sent no `staffId`, or a back-office caller sent one.
+  - 400 `invalid_body`: a device caller sent no `staffId` or no `staffPin`, or a back-office caller sent either.
+  - Wrong `staffPin`: the staff area code (block 16), not defined in this folder. The PIN is checked first, before any other rule. Each wrong PIN counts toward the lock of team item 16.
   - 409 `E-400004`: a quantity is above what remains refundable on its line. `field` is `lines.<n>.quantity`.
   - 409 `E-400007`: `shiftId` is not an open shift at the sale's outlet, or, for a device caller, not an open shift on that device.
   - 409 `id_conflict`: `id` was used before with a different body.
   - 403 `tenant_read_only`: Proposal (C1): a refund is a write, so a read-only tenant is refused, in the back office and in the cashier app.
   - 403: the staff member is not active in the sale's outlet.
 - Rules:
+  - A device caller proves the staff member first: the server checks `staffPin` against the PIN verifier of `staffId` before anything else. The role of the verified staff member must hold `sales.refund`. The PIN is never logged or stored. A refund pays cash out, and a stated `staffId` alone could be forged by anyone holding the device token (C99).
   - One transaction: lock the sale row, check refundable quantities, compute amounts, write the refund and its lines, update the sale `status`, write the audit entry, write the stock ledger rows, write the cash movement. Any failure writes nothing.
   - Online-only (Q13): there is no op for it in the sync push, so a device cannot queue a refund offline. A device pushes its outbox before it calls, so the sale and its shift are on the server.
   - A refund made on a device takes its cash from the open shift of that device. The device writes no refund of its own: the server writes the cash movement, and the device learns it at its next pull as a `cash_refund` entity (C106).
@@ -214,7 +217,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - Amount: computed by the server as described under `RefundLineCreate`.
   - Refund tender: one tender per refund. Proposal (C26): it need not be the tender of the sale.
   - Cash: a cash refund writes a cash-out movement of `totalAmount` in the shift, so expected cash falls. Proposal (C17): from a device the shift is that device's open shift. From the back office the shift is an open shift at the sale's outlet named by the manager, and with none open a cash refund from the back office is refused and the manager pays back with another tender. A non-cash refund writes no cash movement. If `shiftId` is given for a non-cash refund, the refund counts in that shift's tender totals.
-  - Business date: Proposal (C2): the refund gets its own business date from the outlet time zone and cut-off at the time of the refund. Sales reports count it on that date, and the sale's own day is not changed. A refund that carries a `shiftId` counts in the day-close totals of the business date of that shift (C16).
+  - Business date: Proposal (C2): the refund gets its own business date from the outlet time zone and cut-off at the time of the refund. Sales reports count it on that date, and the sale's own day is not changed. A refund that carries a `shiftId` counts in the day-close totals of the business date of that shift. A refund with no `shiftId` counts in the day close of the refund's own business date (C16).
   - Stock: per line, `return_to_stock` reverses the deduction for the refunded quantity at the cost stored on the line, and `waste` keeps the deduction and books the cost as waste. Modifier ingredients follow the line.
   - Tenders with a reference number appear in the day-close list so the owner can match them by hand (team item 26).
   - The refund slip carries the original receipt number and no refund number of its own (C72).
@@ -257,7 +260,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 | `E-400012` | flag | Proposal. Flag reason `receipt_number_reused`: the receipt number is already used on this device by another sale. |
 | `E-400013` | flag | Proposal. Flag reason `totals_mismatch`: the totals do not add up. |
 
-The last five codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. `pushOperations` reports it as the `code` of a `SyncOperationError` in an `applied` result (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
+The last five codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag value in `flags` of the result (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
 
 ## Open questions
 

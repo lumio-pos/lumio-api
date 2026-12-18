@@ -75,7 +75,7 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
 1. Line amount: item price as the tenant entered it, plus modifiers, times quantity (items area).
-2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines in proportion to each line's `netAmount`, so lines of items that are not taxed take their share too.
+2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine".
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
    - `true`, PBJT inside the price: the amount after discounts already contains PBJT. PBJT is that amount times `pbjtRate` divided by 100 plus `pbjtRate`, and the base is the amount less PBJT. Nothing is added, so PBJT does not change the bill total.
@@ -197,7 +197,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
 - Response: 200, `result` is `Tender`.
 - Errors: 404 `E-140003` tender not found. 409 `E-140001` name taken. 409 `E-140004` the `cash` tender cannot be made inactive.
-- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. Outlet selections keep the id and ignore it while inactive.
+- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120).
 - Status: Proposal (O1.SEL, C12).
 
 ### listOutletTenders
@@ -205,7 +205,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Method and path: `GET /api/outlets/{outletId}/tenders`
 - Permission: `selling-settings.view`.
 - Request: path `outletId` (uuid). Query `page`, `pageSize`.
-- Response: 200, `result` is an array of `Tender`, in cashier order, including inactive tenders still selected. Offset paging.
+- Response: 200, `result` is an array of `Tender`, in cashier order. It never returns an inactive tender (`updateTender`). Offset paging.
 - Rules: a new outlet starts with the `cash` tender only.
 - Status: Proposal (O1.SEL). Per-outlet tenders are marked "First slice is a proposal" in `client-needs.md`.
 
@@ -381,6 +381,7 @@ The questions and their proposed answers are in `questions.md`. This table maps 
 | N10 | C96 |
 | N11 | C97 |
 | N12 | C98 |
+| Inactive tender and outlet selections | C120 |
 | O6 | O6 |
 | N2 | C5 |
 | N4 | C11 |

@@ -69,13 +69,13 @@ Proposal (C22): the plan stores both prices as data, and the amounts go on the l
 
 ### Invoice
 
-An invoice for one paid period. Created by a background job, never by a request. The job also voids and reissues an open invoice (see "Invoice status transitions"). Paid by bank transfer, then marked paid by Lumio staff (owner decision of 18 December 2026).
+An invoice for one paid period. Created by a background job, never by a request. The job also amends an open invoice in place (see "Invoice status transitions"). Paid by bank transfer, then marked paid by Lumio staff (owner decision of 18 December 2026).
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `id` | uuid | required | | Invoice id. |
 | `number` | string | required | max length 32 | Human invoice number. Proposal (C65): one platform-wide sequence, gaps allowed, because Lumio is not PKP. |
-| `status` | string, enum `InvoiceStatus` | required | `open`, `paid`, `void` | `open`: issued, not paid. `paid`: paid in full. `void`: cancelled and replaced by a new invoice, kept for the record, never paid. |
+| `status` | string, enum `InvoiceStatus` | required | `open`, `paid` | `open`: issued, not paid. `paid`: paid in full. |
 | `billingInterval` | `BillingInterval` | required | | Interval the invoice covers. |
 | `periodStart` | date-time | required | | First instant the invoice covers. |
 | `periodEnd` | date-time | required | | End of the covered period. |
@@ -94,7 +94,7 @@ An invoice for one paid period. Created by a background job, never by a request.
 | `buyerName` | string | required | | Tenant name frozen at issue. Proposal (C76): from the tenant. |
 | `buyerTaxId` | string | nullable | | Buyer tax number frozen at issue. `null` when none is on file. Proposal (C76): from the tenant. |
 
-Tax fields exist from the first invoice with `taxMode` `none`, so switching PPN on later adds no field and changes no client. A past invoice never changes after issue, except that marking it paid sets `status`, `paidAt` and `paymentReference` and clears `transfer`, and voiding it sets `status` to `void` and clears `transfer`.
+Tax fields exist from the first invoice with `taxMode` `none`, so switching PPN on later adds no field and changes no client. An invoice never changes after issue, except that an open invoice is amended in place (see below) and marking it paid sets `status`, `paidAt` and `paymentReference` and clears `transfer`.
 
 ### Invoice status transitions
 
@@ -103,13 +103,14 @@ Proposal (C102). `open` is the only state that changes.
 | From | To | When |
 |---|---|---|
 | `open` | `paid` | Lumio staff mark it paid after the transfer arrives. |
-| `open` | `void` | `updateSubscriptionInterval` is called while the invoice is open. A new invoice is issued for the new interval. |
-| `open` | `void` | An outlet is added or archived, or the interval changes, before the invoice's `periodStart`. A new invoice is issued with the new lines. |
-| `open` | `void` | The invoice is paid while the subscription is `read_only`. It is voided at payment, and a new invoice runs from the payment date. |
 
-`paid` and `void` are final. A `void` invoice is kept in `listInvoices` and `getInvoice`.
+`paid` is final. An invoice is `open` or `paid`, and none is cancelled.
 
-Invoice period rule (Proposal, C102): an invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval. An invoice paid while the subscription is `trial`, `active` or in `grace` starts its period at the end of the previous period, which is the end of the trial for a trial. An invoice paid in `read_only` starts at the payment date, through the voiding row above.
+Invoice period rule (Proposal, C102):
+
+- An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
+- An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived or the interval changes before it is paid. Its lines and amount change. A transfer the tenant already made against the `number` still matches it.
+- Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the payment date and `periodEnd` follows.
 
 ### InvoiceTransfer
 
@@ -193,7 +194,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 - Request: body `SubscriptionIntervalUpdate`.
 - Response: 200, `result` is `Subscription`.
 - Errors: `invalid_body` with `field` `billingInterval`. `E-120001`.
-- Rules: sets the interval for the next invoice and changes no state. While an invoice is open, it is voided and reissued for the new interval. Paid and void invoices never change. Moving a tenant to `active` happens only when Lumio staff mark an invoice paid, never here. Idempotent: the same body twice gives the same result. It stays open in `read_only` because billing is how a lapsed tenant leaves that state. Proposal (C38): no cancel operation, and a tenant that stops paying lapses to grace, then read-only.
+- Rules: sets the interval for the next invoice and changes no state. While an invoice is open, it is amended in place for the new interval. A paid invoice never changes. Moving a tenant to `active` happens only when Lumio staff mark an invoice paid, never here. Idempotent: the same body twice gives the same result. It stays open in `read_only` because billing is how a lapsed tenant leaves that state. Proposal (C38): no cancel operation, and a tenant that stops paying lapses to grace, then read-only.
 - Status: Proposal.
 
 ### listInvoices
@@ -233,7 +234,8 @@ Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the 
 - Input: the invoice number, the date the transfer was received (`paidAt`) and an optional bank reference (`paymentReference`).
 - It checks that the invoice is `open` and writes an audit row naming the staff member, in one transaction.
 - It sets `status` to `paid`, `paidAt` and `paymentReference`, and clears `transfer`.
-- It starts the paid period under the invoice period rule and moves the subscription to `active`: it sets `currentPeriodStart` and `currentPeriodEnd`, clears `graceEndsAt` and `deletionScheduledAt`, and stamps `changedAt`.
+- It starts the paid period under the invoice period rule, and in `read_only` it moves `periodStart` to the payment date and `periodEnd` with it. It moves the subscription to `active`: it sets `currentPeriodStart` and `currentPeriodEnd`, clears `graceEndsAt` and `deletionScheduledAt`, and stamps `changedAt`.
+- An amount received that differs from the invoice `total` is for Lumio staff to settle with the tenant before they mark the invoice paid. The contract holds no partial payment.
 - Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then.
 
 ### Errors of this area

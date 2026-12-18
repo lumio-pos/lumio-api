@@ -8,7 +8,7 @@ Design draft for the owner to review. Paths, the envelope, paging, money, dates 
 - Shift open, pay-in, pay-out and close are made on the device, also offline, and reach the server through the sync operation log, not through HTTP routes. The server never drops a pushed fact: an op that conflicts with the shift state is accepted and flags the shift (`ShiftFlag`). Basis: owner decision on the custom op log (11 December 2026) and `client-needs.md`, "Shifts and cash". The server keeps expected cash from the synced ops (assessment in `fnb-and-retail-logic.md`).
 - The back office and the owner app read shifts, their cash movements and the data of the printed shift report over HTTP. Basis: Proposal (O1.SHF).
 - Proposal (C17): a cash refund made on the cashier device leaves that device's open shift, so the refund lowers its expected cash. For a refund made in the back office the manager names an open shift of the sale's outlet. With none open, a cash refund from the back office is refused and the manager pays back with another tender.
-- Till close is a day-close report per outlet and business date with totals per tender and the non-cash tenders with their reference numbers. There is no day lock in release 1. Basis: owner decision, 11 December 2026. The totals, the cash summary and the non-cash list all cover the shifts whose business date is the day. Proposal (C16).
+- Till close is a day-close report per outlet and business date with totals per tender and the non-cash tenders with their reference numbers. There is no day lock in release 1. Basis: owner decision, 11 December 2026. The totals, the cash summary and the non-cash list all cover the shifts whose business date is the day. A refund with a `shiftId` counts in the day of that shift. A refund with no `shiftId`, which is a non-cash refund made without a shift, counts in the day close of the refund's own business date. Proposal (C16).
 - Matching of non-cash tenders is manual and outside the app. The report lists each non-cash tender with its reference number, and nothing records a tender as matched. Basis: team item 26, working default (list only).
 - Each device's last sync is listed in the report, and a device that has not synced since the business day ended may hold sales the server cannot see, so the report flags it. Proposal (24). `client-needs.md`, "Rollups, day close and stale devices", calls it assessment.
 - Proposal (O7): a device that cannot sell (read-only tenant or locked device) may still close its shift, add pay-ins and pay-outs and print reports. The server takes every op type from such a device.
@@ -43,6 +43,8 @@ A flag marks a fact the server accepted but that the owner should look at.
 
 - `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
 - `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement counts in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
+- `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when it was made (C10). Spelled as in `SaleFlag`.
+- `clock_out_of_range`: the device time of the op is in the future or older than the 7-day lock (C68). Spelled as in `SaleFlag`.
 
 ### Shift
 
@@ -142,11 +144,11 @@ The four sales fields are owned by the sales and tax areas and follow their name
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| deviceId | string, uuid | required | | Enrolled, not revoked, device of the outlet. |
+| deviceId | string, uuid | required | | Device of the outlet, enrolled before `businessDayEndsAt`. A revoked device stays in the list until it reports an empty outbox after its revocation, or 7 days pass since it was revoked. Proposal (C118). |
 | deviceName | string | required | | Name. |
 | lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`). A pull, or a push that left ops in the outbox, does not move it. Null if it never did. Proposal (24). |
 | hasOpenShift | boolean | required | | An open shift of this business date or earlier is on this device. |
-| mayHavePendingSales | boolean | required | | True when `lastSyncAt` is null or earlier than `businessDayEndsAt`. Sales of the day may still be on the device. A backlog that is still uploading keeps this true. Proposal (24). |
+| mayHavePendingSales | boolean | required | | True when `lastSyncAt` is null or earlier than `businessDayEndsAt`. Sales of the day may still be on the device. A backlog that is still uploading keeps this true. It looks only at devices enrolled before the business day ended, so a device enrolled later never makes a past day incomplete. Proposal (24, C118). |
 
 ### DayCloseCashSummary
 
@@ -170,13 +172,13 @@ Sum over every shift of the business date.
 | businessDayStartsAt | string, date-time | required | | Start of the business day by the cut-off. |
 | businessDayEndsAt | string, date-time | required | | End of the business day. |
 | generatedAt | string, date-time | required | server clock | When the body was built. |
-| isComplete | boolean | required | | True when no shift of the date is open, no device has `mayHavePendingSales` and `quarantinedOperationCount` is 0. |
-| tenderTotals | array of TenderTotal | required | | Totals per tender for the shifts whose `businessDate` is the day, refunds that carry a `shiftId` included. |
+| isComplete | boolean | required | | True when no shift of the date is open and no device has `mayHavePendingSales`. `quarantinedOperationCount` does not change it. |
+| tenderTotals | array of TenderTotal | required | | Totals per tender for the shifts whose `businessDate` is the day, refunds that carry a `shiftId` included, and the refunds with no `shiftId` whose own business date is the day. |
 | cash | DayCloseCashSummary | required | | Cash summary over the shifts. |
 | shifts | array of Shift | required | oldest first | Shifts opened on this business date. |
 | devices | array of DayCloseDevice | required | | Devices of the outlet. |
 | nonCashPaymentCount | integer | required | min 0 | Rows behind `listDayCloseTenderPayments`. |
-| quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices that nobody has resolved and whose op `createdAt` falls in the business day. A sale in a quarantined op is not in the totals. Above 0 makes `isComplete` false. |
+| quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices whose op `createdAt` falls in the business day. Shown as a warning and never changes `isComplete`. A quarantined op is one the server could not read, so no sale can be made from it without a fix on the device, and a sale in it is not in the totals. Lumio staff review quarantined ops (C20). |
 
 ### DayCloseTenderPayment
 
@@ -188,7 +190,7 @@ One non-cash payment or refund, for checking against a bank statement or EDC sli
 | paymentId | string, uuid | required | | Payment, or the refund when `kind` is `refund`. |
 | saleId | string, uuid | required | | Sale. |
 | receiptNumber | string | required | | Receipt number of the sale. |
-| shiftId | string, uuid | required | | Shift of the sale. |
+| shiftId | string, uuid | nullable | | Shift of the sale payment, or the shift of the refund. Null for a refund made without a shift. |
 | deviceId | string, uuid | required | | Device that took it. |
 | tenderId | string, uuid | required | | Tender. |
 | tenderName | string | required | | Name when paid. |
@@ -281,7 +283,7 @@ Area error codes:
 - `E-150001`: shift not found.
 - `E-150003`: the shift is already closed.
 
-Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. `pushOperations` reports it as the `code` of a `SyncOperationError` in an `applied` result (`sync.md`):
+Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
 
 - `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`.
 - `E-150011`: an amount is out of range. Reported for `openingFloat` below 0, `countedCash` below 0 and a movement `amount` below 1.
@@ -352,7 +354,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Request: path `outletId` (uuid), `businessDate` (date).
 - Response: 200, `result` is `DayCloseReport`.
 - Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a malformed date or a date after the outlet's current business date.
-- Rules: the server applies the outlet cut-off and time zone (team item 21). A closed and complete day is read from the daily rollup. The current day is computed from the synced data. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. Sales reports keep the sale's own date. Proposal (C16).
+- Rules: the server applies the outlet cut-off and time zone (team item 21). A closed and complete day is read from the daily rollup. The current day is computed from the synced data. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. A refund with no `shiftId` counts in `tenderTotals` and in the non-cash list of its own business date, and in no shift. Sales reports keep the sale's own date. Proposal (C16).
 - Status: Decided for the report content, meaning totals per tender per outlet and business date (owner, 11 December 2026). Working default for the date handling (team item 21) and the matching (team item 26). Proposal (O1.SHF, 24, C16) for the device list with `lastSyncAt`, `isComplete`, `mayHavePendingSales`, `quarantinedOperationCount` and the embedded shifts.
 
 ### listDayCloseTenderPayments
@@ -364,7 +366,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`).
 - Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
 - Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a bad filter or date.
-- Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does. Read only: no way to mark a payment matched in release 1 (team item 26).
+- Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. Read only: no way to mark a payment matched in release 1 (team item 26).
 - Status: Working default (team item 26, list only).
 
 ### listDayCloseReports
@@ -403,3 +405,4 @@ Questions and their proposed answers are in `questions.md`. This file uses these
 | N8 | 24 |
 | N10 | C82 |
 | N11 | C85 |
+| Day-close device list | C118 |

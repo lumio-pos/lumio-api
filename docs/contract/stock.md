@@ -19,7 +19,7 @@ Draft for owner review. No code. Paths, envelope, errors, paging, money and quan
 
 sync.md owns the sale operation and its request. This is what the server does to stock when it applies a paid sale.
 
-1. For each sale line the server writes movements in the same transaction as the sale. A line with a recipe version deducts its ingredients, whether or not the item itself is stocked. A line with no recipe version deducts the item itself when the item's `isStocked` is true. A line with neither writes none.
+1. For each sale line the server writes movements in the same transaction as the sale. A line with a recipe version deducts its ingredients, whether or not the item itself is stocked. A line with no recipe version deducts the item itself when the item's `isStocked` is true. A recipe version with no lines means the item has no recipe, so a line that carries it deducts the item itself when `isStocked` is true (C119). A line with neither writes none.
 2. An item without a recipe writes one `sale` movement of `-quantity`. An item with a recipe writes one `sale` movement per ingredient. The quantity is the ingredient quantity of the recipe version stored on the line, times the line quantity, plus or minus the ingredient effect of its modifiers. The movement stores the sale id, the sale line id and the recipe version id. The modifier ingredient deltas are read from the `ingredientDeltas` of the sale line modifiers, which copy the deltas the sale used, so a sale that syncs late never uses changed deltas. Proposal (C62).
 3. The movement uses the stock level's average cost at the moment it is applied, and stores it as `unitCostAmount`. The line cost on the sale snapshot is the sum of these costs, filled by the server at ingest. Proposal (C70).
 4. If on-hand ends below zero, the movement is written anyway, `isNegativeAfter` is true and the level reads `isNegative` true. Nothing is refused and the sale is never rejected for stock.
@@ -28,7 +28,7 @@ sync.md owns the sale operation and its request. This is what the server does to
 7. `occurredAt` and `businessDate` of the movement are those of the sale. The average used is the one at apply time, so a sale that syncs late uses the average of the day it syncs.
 8. A refund (online, sales-refunds.md) carries a `stockAction` per refund line, which sales-refunds.md owns.
    - `return_to_stock`: the server writes a `refund_return` movement for the refunded quantity at the cost stored on the sale line, and recomputes the average as `goods_in` does, so on-hand times average still equals the ledger sum. Proposal (C61).
-   - `waste`: the server writes a `refund_return` movement and a `waste` movement of the same quantity and cost, with reason `refund`. On-hand does not change and the waste cost shows in waste totals. The pair nets to zero quantity and zero value, so the average after it is the average before it. Proposal (C87).
+   - `waste`: the server writes one movement of type `waste` with reason `refund` and `quantityDelta` 0. The goods were deducted by the sale and do not come back, so on-hand and the average cost stay as they are. The row records the wasted quantity in `wastedQuantity` and its cost at the cost stored on the sale line, for the waste report. Proposal (C87, C116).
    - For a recipe line both are written per ingredient.
 
 Stock deltas that sync carries come from the sale and refund, never from a stock operation of the device.
@@ -55,10 +55,10 @@ Stock of one item in one outlet. A row exists once the item has had a movement o
 ### StockMovementType (enum)
 
 - `sale`: a paid sale took stock out. Negative delta.
-- `refund_return`: a refund put stock back. Positive delta. Recomputes the average cost as `goods_in` does (C61). Also written before the matching `waste` row when a refund has `stockAction` `waste`.
+- `refund_return`: a refund put stock back. Positive delta. Recomputes the average cost as `goods_in` does (C61). 
 - `goods_in`: goods received. Positive delta. Recomputes the average cost.
 - `adjustment`: a manual correction. Positive or negative delta.
-- `waste`: stock lost. Negative delta. Always has a reason. A refund with `stockAction` `waste` writes it with reason `refund`.
+- `waste`: stock lost. Negative delta. Always has a reason. A refund with `stockAction` `waste` writes it with reason `refund` and a delta of 0, because the sale already deducted the goods (C87).
 - `count`: the difference found by a stock count. Positive or negative delta.
 
 ### StockReason (enum)
@@ -86,9 +86,10 @@ One row of the ledger.
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
 | `type` | StockMovementType | required | | Why stock moved. |
-| `quantityDelta` | string, decimal | required | non-zero, pattern `^-?\d+(\.\d{1,3})?$` | Signed change in the base unit. |
-| `unitCostAmount` | string, decimal | nullable | pattern `^\d+(\.\d{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid. For `refund_return` it is the cost stored on the sale line. For others it is the average at apply time. |
-| `totalCostAmount` | string, decimal | nullable | | `quantityDelta` times `unitCostAmount`, rupiah, signed. A loss reads negative. |
+| `quantityDelta` | string, decimal | required | non-zero except on the `waste` row of a refund, where it is `"0"`. Pattern `^-?\d+(\.\d{1,3})?$` | Signed change in the base unit. |
+| `wastedQuantity` | string, decimal | nullable | greater than 0, up to 3 decimals | Quantity lost by a refund line with `stockAction` `waste`. Set only on that `waste` row, null on every other row. Proposal (C116). |
+| `unitCostAmount` | string, decimal | nullable | pattern `^\d+(\.\d{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid. For `refund_return` and for the `waste` row of a refund it is the cost stored on the sale line. For others it is the average at apply time. |
+| `totalCostAmount` | string, decimal | nullable | | `quantityDelta` times `unitCostAmount`, rupiah, signed. A loss reads negative. On the `waste` row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. |
 | `averageCostAfterAmount` | string, decimal | nullable | | Average cost of the level after this movement. |
 | `isNegativeAfter` | boolean | required | | True when on-hand was below zero after this movement was applied. |
 | `reason` | StockReason | nullable | | Set for `waste` and `adjustment`. Null for other types. `refund` only on a `waste` row written for a refund. |
@@ -204,7 +205,7 @@ A stored count. It is final once created.
 
 ## Operations
 
-All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the unknown outlet (404) follow conventions.md, "Envelope, errors and request id", "Shared failures" and "Outlet scope". Cost fields follow "Cost fields": every field ending in `CostAmount` is null without the cost permission `costs.view`, which a device never holds. Permissions `stock.view`, `stock.manage` and `costs.view` follow "Credentials and permissions". An outlet in the path or the query must be in the caller's scope. The read operations work for a lapsed tenant. Every write is refused for a read-only tenant with `tenant_read_only`. Creates follow "Creating a record": the client sends the `id`, a repeat of the same body returns the stored result, the same `id` with another body is `id_conflict`. Lists follow "Paging and sorting".
+All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the unknown outlet (404) follow conventions.md, "Envelope, errors and request id", "Shared failures" and "Outlet scope". Cost fields follow "Cost fields": every response field whose name contains `Cost` is null without the cost permission `costs.view`, which a device never holds. Permissions `stock.view`, `stock.manage` and `costs.view` follow "Credentials and permissions". An outlet in the path or the query must be in the caller's scope. The read operations work for a lapsed tenant. Every write is refused for a read-only tenant with `tenant_read_only`. Creates follow "Creating a record": the client sends the `id`, a repeat of the same body returns the stored result, the same `id` with another body is `id_conflict`. Lists follow "Paging and sorting".
 
 ### listStockLevels
 
@@ -329,7 +330,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 | Code | Status | When |
 |---|---|---|
 | `E-220001` | 404 | The item, ingredient or count does not exist in this tenant and outlet. |
-| `E-220002` | 409 | The item is not stocked (`isStocked` false and no recipe). |
+| `E-220002` | 409 | The item is not stocked: its `isStocked` is false. A recipe does not change the test. |
 | `E-220003` | 400 | A quantity or threshold is zero where non-zero is needed, negative where not allowed, or has more than 3 decimals. |
 | `E-220004` | 400 | A unit cost is negative or has more than 4 decimals. |
 | `E-220005` | 400 | The reason does not fit the operation, is `refund`, or `other` has no note. |
@@ -365,3 +366,5 @@ Every question and its proposed answer is in [questions.md](questions.md). This 
 | N12 | C61 |
 | N13 | C87 |
 | N14 | C62 |
+| Refund waste quantity | C116 |
+| Recipe removed from an item | C119 |

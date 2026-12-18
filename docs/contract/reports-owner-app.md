@@ -62,7 +62,7 @@ One tenant switch decides whether item prices include PBJT (owner decision of 18
 | outletId | string, uuid | required | | Outlet of the row. |
 | itemId | string, uuid | required | | Catalogue item. |
 | itemName | string | required | min_length 1 | Name as printed on the sale lines (snapshot), so a renamed item keeps its old name on old days. |
-| quantity | string (decimal) | required | | Units sold. A decimal string because weight items have fractions. |
+| quantity | integer, int64 | required | minimum 0 | Units sold, a whole number. Weighed items are not in release 1 (C19). |
 | itemsAmount | integer, int64 | required | | Rupiah, before discounts, at the item prices as entered (as `SalesTotals.itemsAmount`). |
 | discountAmount | integer, int64 | required | minimum 0 | Rupiah, on the same price basis. |
 

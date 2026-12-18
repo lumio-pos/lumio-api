@@ -50,13 +50,13 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `barcode` | `string` | nullable | 1 to 64 chars, no whitespace, unique among active items of the tenant | The one barcode of the item, scanned at the till. `null` means none. The API does not check an EAN checksum. |
 | `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | List price in whole rupiah, as the tenant types it. Whether it includes PBJT is the tenant switch `isTaxInclusive` of the bill settings (owner decision of 18 December 2026, selling settings). The API stores the number and never converts it, also when the tenant flips the switch. Proposal (C98). |
 | `unit` | `string` | required | 1 to 16 chars | The one unit the item is sold in, such as `pcs`. For an ingredient it is the base unit of its quantities. Free text in release 1. |
-| `isStocked` | `boolean` | required | | `true` when the item keeps its own stock level. A sale of a stocked item that has no recipe deducts the item itself. An item with a recipe deducts its ingredients whatever this flag says (stock area). The flag is also kept for the prep items of phase 2. |
+| `isStocked` | `boolean` | required | | `true` when the item keeps its own stock level. A sale of a stocked item that has no recipe deducts the item itself. An item with a recipe, meaning a current recipe version with lines, deducts its ingredients whatever this flag says (stock area). The flag is also kept for the prep items of phase 2. |
 | `isIngredient` | `boolean` | required | default `false` | `true` when the item is an ingredient that recipes and modifier options point to. It is hidden from the cashier grid and is not in the sync pull. Proposal (C52). |
 | `isTaxed` | `boolean` | required | default `true` | `true` when PBJT applies to the item, `false` for goods that PBJT does not cover. Decided: owner, 18 December 2026. The bill applies PBJT only to taxed lines (selling settings). The sale line keeps its own answer, so a later change of the flag does not change a sale that exists (sync area). |
 | `isActive` | `boolean` | required | | `false` means archived: not sold, kept for history and reports. |
 | `modifierGroupIds` | `array` of `uuid` | required | unique values | Modifier groups offered on this item, in display order. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique values | Outlets where this item is not sold. Empty means it is sold in every outlet. |
-| `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null` means the item has no recipe. |
+| `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). |
 | `photo` | `ItemPhoto` | nullable | read-only | The photo, or `null` when the item has none. Set by `uploadItemPhoto`. |
 | `createdAt` | `date-time` | required | | |
 | `updatedAt` | `date-time` | required | | |
@@ -154,7 +154,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 | `itemId` | `uuid` | required | | The item this recipe belongs to. |
 | `versionNumber` | `integer`, `int32` | required | min 1 | 1 for the first recipe of the item, then +1 per version. |
 | `validFrom` | `date-time` | required | | Server time when the version was created. |
-| `lines` | `array` of `IngredientQuantity` | required | each quantity above 0, no repeated `ingredientId` | Ingredients mixed per unit of the item. Empty means the item uses no ingredients. |
+| `lines` | `array` of `IngredientQuantity` | required | each quantity above 0, no repeated `ingredientId` | Ingredients mixed per unit of the item. Empty means the item has no recipe (C119). |
 
 ### RecipeVersionInput
 
@@ -346,7 +346,7 @@ Every operation below:
 - Request: path `itemId`, body `RecipeVersionCreate`. Its `id` is the new version id.
 - Response: `201`, `result` is `RecipeVersion`. A repeat of the same `id` and body makes no new version.
 - Errors: `404` `E-210009`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` a line repeats an `ingredientId`. `400` `E-210017` a quantity is zero or negative.
-- Rules: this is how a recipe is edited. A version is never changed after it is created. The new version gets `versionNumber` one above the last, `validFrom` is the server time, and `Item.currentRecipeVersionId` points to it in the same transaction. A sale line stores the version its device had when the sale happened, so a sale that syncs late still uses the version of its time. The server keeps every version for as long as the item exists. Empty `lines` is allowed and means the item uses no ingredients. A new version is live at once, with no draft state (proposal). Each line points to an ingredient item, and its quantity is in that item's `unit`. Proposal (C52).
+- Rules: this is how a recipe is edited. A version is never changed after it is created. The new version gets `versionNumber` one above the last, `validFrom` is the server time, and `Item.currentRecipeVersionId` points to it in the same transaction. A sale line stores the version its device had when the sale happened, so a sale that syncs late still uses the version of its time. The server keeps every version for as long as the item exists. A version with no lines is allowed and means the item has no recipe: it deducts its own stock when `isStocked` is true (stock area). This is how a recipe is removed from an item. Proposal (C119). A new version is live at once, with no draft state (proposal). Each line points to an ingredient item, and its quantity is in that item's `unit`. Proposal (C52).
 - Status: Proposal (O1.CAT, C52). The versioning rule is decided (Q20).
 
 ## Open questions
@@ -372,3 +372,4 @@ The questions of this area are in [questions.md](questions.md), with the propose
 | N11 | C86 |
 | N12 | C85 |
 | O7 | O7 |
+| Recipe removed from an item | C119 |
