@@ -55,7 +55,7 @@ The client sends the `id` (UUID) of every new record. A repeat with the same bod
 
 ## Credentials and permissions
 
-A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list waits on the roles PRD (LUM-A-32). Proposal (C50).
+A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
 
 The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` only and gets 403 on every other route.
 
