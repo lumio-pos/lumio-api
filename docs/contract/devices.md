@@ -1,0 +1,272 @@
+# Devices and enrolment contract draft
+
+Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and states the device credential and the device proof that `auth.md` and `conventions.md` leave to this area. Error codes use block `17`.
+
+## Scope
+
+- A cashier device (a till) is enrolled to one outlet with a short enrolment code that a manager makes in the back office. A staff PIN works only on a device enrolled to the outlet. Basis: `CLAUDE.md` "Fixed" (11 December 2026), PRD LUM-A-33 story 10.
+- The code is valid 10 minutes, works once, and a wrong secret is counted. Basis: C80. The format of the code is a proposal (C122).
+- The till makes an EC P-256 key pair in its key store, sends the public key with the code, and gets a device credential: an access token of 15 minutes and a rotating refresh token of 30 days. Basis: C81. The key type is a proposal (assessment, `docs/research/staff-pin-and-device-auth.md`).
+- The till keeps its tokens fresh by a refresh signed with the device key. A stolen refresh token alone is useless. The proof format is stated exactly under "The device proof". Basis: LUM-A-33 story 15, `docs/research/staff-pin-and-device-auth.md`. The format is a proposal (C123).
+- A device is listed, renamed and revoked in the back office. Basis: PRD LUM-A-33 stories 9 and 11, C90.
+- A device has three states: `active`, `locked` and `revoked`. Only `revoked` is stored. Basis: C109, C60.
+- A revoked device loses access to every route except `pushOperations` at once, and may push until its outbox is empty or 7 days pass. Basis: C69, C109. A device that is enrolled again loses its old credentials at once, and keeps its unsent operations (C115).
+- Not in this draft: Android key attestation (the device key alone binds the credential, assessment), a sign-out of the till apart from revoke (PRD LUM-A-33 story 11, assessment: smallest slice), a list or cancel of enrolment codes, a platform field, the printer records of a device (`selling-settings.md`) and the device-silent alert (`reports-owner-app.md`).
+
+## Resources
+
+Types, formats and naming follow `conventions.md`, "Money, quantities, dates and names". The states and which routes each may call are in `conventions.md`, "Credentials and permissions".
+
+### Credentials
+
+One security scheme is added to the document (`auth.md`, "Credentials", names the other three). A route names the schemes it accepts.
+
+| Scheme | Carrier | Used by |
+|---|---|---|
+| `device` | Header `Authorization: Bearer <accessToken>`, with the `accessToken` of `DeviceTokens`. | The cashier device. |
+
+A device token is an opaque string of 64 lowercase hex characters, stored only as a hash, and looked up on every request. Nothing about the device state is cached, so a revoke or a new enrolment applies to the next request. A device token sent to a route that does not take `device`, and a `session` or `bearer` credential sent to a route that takes only `device`, answer 401 `E-110006`. An expired, unknown or replaced access token answers 401 `E-110006` too, and the device then refreshes.
+
+### Enum DeviceState
+
+Worked out on every read, from the stored `revokedAt` and the last contact. Basis: C109.
+
+- `active`: the device may sync and sell.
+- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and the next contact makes it `active`. No HTTP code belongs to this state (`sync.md`, `offlineLockAt`).
+- `revoked`: a manager revoked it, or it was enrolled again. A revoked device is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.
+
+### Device
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Device id. |
+| `name` | string | required | 1 to 100 characters, no blank at either end, no control character | Label in the back office. Starts as `Till <deviceLetter>`, such as `Till A`. Not unique. |
+| `outletId` | string, uuid | required | read-only | The outlet the device is enrolled to. |
+| `deviceLetter` | string | required | one letter `A` to `Z`, read-only | Starts the order numbers of the device (`sync.md`, `SaleCreatePayload.orderNumber`). Free letters are taken in order, so the letters of the devices that are not revoked in one outlet differ. |
+| `state` | string, enum `DeviceState` | required | read-only | Where the device is. |
+| `enrolledAt` | string, date-time | required | read-only | When the current enrolment began. |
+| `lastContactAt` | string, date-time | required | read-only | The last authenticated call to a sync route, written at most once a minute (C60). Starts at `enrolledAt`. The device locks 7 days after it. |
+| `lastSyncAt` | string, date-time | nullable | read-only | The last push that left nothing unsent (`sync.md`, `pendingOperationCount`). `null` before the first. |
+| `revokedAt` | string, date-time | nullable | read-only | When it was revoked. `null` unless `state` is `revoked`. |
+| `createdAt` | string, date-time | required | read-only | When the device first enrolled. |
+| `updatedAt` | string, date-time | required | read-only | |
+
+The public key, the epoch and the tokens are never in a back-office response.
+
+### DeviceUpdate (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `name` | string | required | as `Device.name` | New label. |
+
+### EnrolmentCodeCreate (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `deviceId` | string, uuid | optional | a device of the tenant that is not revoked | Absent means a new device. When set, the code enrols that device again: new key, new epoch, in the outlet of the path. |
+
+### EnrolmentCode
+
+Returned once, by `createEnrolmentCode`. No other operation shows it.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `id` | string, uuid | required | read-only | Id of the code record, for the audit log. Not the code. |
+| `code` | string | required | 10 characters of Crockford base32, upper case | The code to type on the till, which it also accepts with a hyphen after the fourth character. The server keeps no copy of it. |
+| `outletId` | string, uuid | required | read-only | The outlet it enrols to. |
+| `deviceId` | string, uuid | nullable | read-only | The device it enrols again. `null` for a new device. |
+| `expiresAt` | string, date-time | required | read-only | 10 minutes after creation. |
+
+### DeviceEnrol (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `code` | string | required | 1 to 32 characters | The enrolment code, as typed. A wrong shape is `E-170002`, not `invalid_body`. |
+| `publicKey` | string | required | standard base64 of 91 bytes | The EC P-256 public key of the till, as an X.509 SubjectPublicKeyInfo in DER, which is what Android `PublicKey.getEncoded()` returns. The 91 bytes are the fixed 26-byte prefix `3059301306072a8648ce3d020106082a8648ce3d030107034200` and the 65-byte uncompressed point `04 \|\| X \|\| Y`. The point must lie on the curve. |
+
+### DeviceEnrolment
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `device` | `Device` | required | | The enrolled device, with its `outletId` and `deviceLetter`. |
+| `outletName` | string | required | | Name of the outlet, for the till screen. The rest of the outlet comes with the first pull (`outlets.md`, `DeviceOutletConfig`). |
+| `deviceEpoch` | string | required | 1 to 64 characters, a UUID in text | The epoch of this enrolment. The till sends it in every sync request and in `createdEpoch` of every op it queues (`sync.md`). It treats the value as opaque. |
+| `tokens` | `DeviceTokens` | required | | The credential. |
+
+### DeviceTokens
+
+The device credential. All tokens are opaque strings.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `accessToken` | string | required | read-only | Sent as the bearer token. |
+| `accessExpiresAt` | string, date-time | required | read-only | 15 minutes after issue (C81). |
+| `refreshToken` | string | required | read-only | Sent to `refreshDeviceToken`. Single use. |
+| `refreshTokenId` | string, uuid | required | read-only | The id of this refresh token. It goes into the device proof. It is not a secret. |
+| `refreshExpiresAt` | string, date-time | required | read-only | 30 days after issue (C81). |
+
+### DeviceRefresh (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `refreshToken` | string | required | | The current refresh token. |
+| `proof` | string | required | compact JWS, at most 1024 characters | The device proof for that token. |
+
+### The enrolment code
+
+Format (Proposal, C122, assessment):
+
+- 10 characters of Crockford base32, alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, taken from a cryptographic random source. Characters 1 to 4 are the handle (20 bits) and characters 5 to 10 are the secret (30 bits).
+- The till and the server read a code case-insensitively, drop hyphens and spaces, and read `I` and `L` as `1` and `O` as `0` (Crockford base32 decoding). The server works with the upper-case form.
+- The handle is unique among the live codes, which are the ones not used and not expired. The server stores the handle, the expiry, the outlet, the optional device and the SHA-256 of the handle and the secret together. It stores no plain secret, and the code is in no log, no audit entry and no error.
+- A code is found by its handle. Each wrong secret for a live handle adds 1 to its count, and the count is stored even though the request fails. The fifth wrong secret ends the code: from then on even the right secret fails.
+- A code is valid 10 minutes and works once. Two enrolments with the same code at the same moment cannot both succeed.
+- An unknown handle, a wrong secret, an expired code, a used code and an ended code all answer the same `E-170002`, with the same text, and take the same time: for an unknown handle the server hashes a dummy secret. So a caller learns nothing about which handles exist.
+- A caller who does not know a live handle must guess one of at most a few live handles among 2^20, and then guess a secret of 2^30 within 5 tries. With the per-address limit (`rate_limited`) this is not feasible. A caller who knows a handle can use up its 5 tries, and the manager then makes a new code.
+
+### The device proof
+
+The proof is a compact JWS (RFC 7515) signed with the device key. It is sent in `DeviceRefresh.proof`.
+
+- Header: `{"alg":"ES256","typ":"JWT"}`. The server accepts only `ES256`. Any other `alg`, including `none`, and any header `jwk`, `jku`, `x5u`, `x5c`, `kid` or `crit`, makes the proof invalid.
+- Payload: a JSON object with exactly these members. `deviceId` is the device id as a lowercase UUID string. `refreshTokenId` is the `refreshTokenId` of the refresh token that the call presents. `iat` is the device time in whole seconds since 1970, an integer.
+- Signature: ECDSA on P-256 with SHA-256 over the ASCII text `base64url(header) + "." + base64url(payload)`, written as the 64 bytes `r || s`, 32 bytes each, big-endian (RFC 7518 section 3.4), in base64url without padding. Android `Signature` returns an ASN.1 DER signature, which the till converts to this form.
+- The server finds the refresh token by its hash, takes the device and its current public key, checks that `deviceId` is that device and `refreshTokenId` is the id of that token, and verifies the signature. Any failure, and an unknown or expired token, answer the same `E-170004`.
+
+What binds the proof. The signature binds it to the device key, which only that till holds. `deviceId` binds it to the device. `refreshTokenId` binds it to one refresh token, which the server issued, which is used once and which changes at every refresh, so it is the fresh challenge: a proof made for an earlier token proves nothing for the current one, and the same proof cannot be used with another token. A refresh token without the key is useless. The server does not check `iat` and stores nothing for the proof, because the till clock can be wrong after days offline (assessment). `iat` is there so a log can tell two proofs apart.
+
+Replay. A proof that is sent again after its token was used is a reuse of that token, whatever the proof says, and follows the rules of `refreshDeviceToken`. Capturing a proof needs the refresh token in the same request, so it needs the TLS session.
+
+## Operations
+
+Rules for every operation below, unless the operation says otherwise:
+
+- Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Read-only tenant: "Read-only tenant". Outlet scope: "Outlet scope". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
+- Caller: `createEnrolmentCode`, `listDevices`, `getDevice`, `updateDevice` and `revokeDevice` take the web back office with `session` (and `csrf` on unsafe methods). `enrolDevice` and `refreshDeviceToken` take no credential. A bearer token and a device credential get 401 `E-110006` on the back-office operations.
+- Permissions: `devices.view` reads, `devices.manage` writes (`roles.md`).
+- Tag: `devices`.
+- Visibility: a device in an outlet that the caller does not hold, or in another tenant, answers 404 `E-170001`, the same as an unknown id. An outlet named in the path or the query that the caller does not hold answers 403 `E-180002` (`conventions.md`, "Outlet scope", C110).
+- Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". An entry never holds a code, a token, a hash or a key.
+- Read-only tenant: `createEnrolmentCode` and `updateDevice` answer `tenant_read_only`. `revokeDevice` works. `enrolDevice` and `refreshDeviceToken` work, so a till of a lapsed tenant can still enrol again and push what it sold. Proposal (C1, O7).
+
+### createEnrolmentCode
+
+- Method and path: `POST /api/outlets/{outletId}/enrolment-codes`
+- Security: `session` with `csrf`.
+- Permission: `devices.manage`.
+- Request: path `outletId` (uuid). Body `EnrolmentCodeCreate`.
+- Response: 201, `result` is `EnrolmentCode`.
+- Errors: 403 `E-170005` the device is revoked. 403 `E-180002`. 403 `tenant_read_only`. 404 `E-170001` the `deviceId`. 404 `E-180001`. 409 `E-170006`. 409 `E-180004`.
+- Rules: there is no client-made `id` and no replay, because the server keeps only a hash of the secret and shows the code once, so each call makes a new code. This is the one create of this folder that does not follow "Creating a record". An older live code of the same outlet stays valid. The call is refused with `E-170006` when the code would need a new letter, which is a new device or a device that moves to another outlet, and all 26 letters of the outlet are taken by devices that are not revoked.
+- Status: Proposal (C80, C122, PRD LUM-A-33 story 10).
+
+### enrolDevice
+
+- Method and path: `POST /api/devices/enrol`
+- Security: none. The enrolment code in the body is the credential.
+- Request: body `DeviceEnrol`.
+- Response: 201, `result` is `DeviceEnrolment`.
+- Errors: 400 `E-170002` `code`. 400 `E-170003` `publicKey`. 409 `E-170006`. 409 `E-180004`. 429 `rate_limited`.
+- Rules: the checks run in this order and the first failure answers: the shape of the body (`invalid_body`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. The code is spent only when the enrolment succeeds, so `E-170003`, `E-170006` and `E-180004` leave it usable, and only a wrong secret is counted. It makes in one transaction:
+  - For a new device: the device row in the outlet of the code, `deviceLetter` the first letter `A` to `Z` that no device that is not revoked holds in that outlet, the name `Till <letter>`, a new `deviceEpoch`, `lastContactAt` equal to `enrolledAt`, and the credential.
+  - For the device named by the code: a new key, a new `deviceEpoch`, the outlet of the code, `enrolledAt` and `lastContactAt` set to now, the credential, and the old credential deleted. The old access token and refresh token stop working at once. Its name stays. It keeps its letter when the outlet is the same, and takes the first free letter of the new outlet otherwise. The history of the old epoch, with its outlet, is kept, so the operations the till queued under it are still booked to that outlet (`sync.md`, C115).
+  - The audit entry.
+- The route is limited per source address, ahead of the code check. A lost response leaves a device that nobody holds: the manager makes a new code and revokes the unused device.
+- Status: Decided that enrolment is by code for one outlet and that a PIN works only on an enrolled device (11 December 2026). Proposal for the rest (C80, C81, C115, C122).
+
+### refreshDeviceToken
+
+- Method and path: `POST /api/devices/refresh`
+- Security: none. The refresh token and the proof in the body are the credential.
+- Request: body `DeviceRefresh`.
+- Response: 200, `result` is `DeviceTokens`.
+- Errors: 401 `E-170004`. 403 `E-170005`. 429 `rate_limited`.
+- Rules: a refresh token works once. A valid call returns a new pair, with a new `refreshTokenId`, and ends the old access token. A second call with the same token within 60 seconds, with a valid proof, returns one more pair, once only, so a lost response does not strand the till. A later use is a reuse: it revokes every token of the family, the access tokens included, keeps the revocation, and answers `E-170004`. The till then enrols again with a new code, and keeps its outbox (C115). An unknown token, an expired one, a bad proof and a token of another device all answer `E-170004`. A refresh is not a contact for the 7-day limit (C60).
+- A revoked device may refresh while it may still push, which is until it sends an empty batch after its outbox is empty, or until 7 days after `revokedAt` (C69). The tokens it gets work for `pushOperations` only. The proof is checked first. When it is valid and the device is revoked and past that window, the answer is `E-170005`, so only a holder of the key learns the state. A device whose credential an enrolment replaced has no token any more and gets `E-170004`.
+- Status: Proposal (C81, C69, C123, PRD LUM-A-33 story 15).
+
+### listDevices
+
+- Method and path: `GET /api/devices`
+- Security: `session`.
+- Permission: `devices.view`.
+- Request: query `page`, `pageSize`, `sort` (`name`, `enrolledAt`, `lastContactAt`, default `name`), `outletId`, `state` (`DeviceState`).
+- Response: 200, `result` is an array of `Device`, offset paging.
+- Errors: 403 `E-180002`.
+- Rules: shows only the devices of the outlets the caller holds, and `meta.total` counts only those. Ties sort by `id`. `state` is worked out for each row at the time of the call. The back office reads `lastSyncAt` to find a silent till.
+- Status: Proposal (PRD LUM-A-33 story 9, C90).
+
+### getDevice
+
+- Method and path: `GET /api/devices/{deviceId}`
+- Security: `session`.
+- Permission: `devices.view`.
+- Request: path `deviceId` (uuid).
+- Response: 200, `result` is `Device`.
+- Errors: 404 `E-170001`.
+- Status: Proposal (PRD LUM-A-33 story 9).
+
+### updateDevice
+
+- Method and path: `PATCH /api/devices/{deviceId}`
+- Security: `session` with `csrf`.
+- Permission: `devices.manage`.
+- Request: path `deviceId`. Body `DeviceUpdate`.
+- Response: 200, `result` is `Device`.
+- Errors: 403 `tenant_read_only`. 404 `E-170001`.
+- Rules: only the name changes. The outlet changes by enrolment only. A name equal to the current one changes nothing.
+- Status: Proposal (PRD LUM-A-33 story 9).
+
+### revokeDevice
+
+- Method and path: `POST /api/devices/{deviceId}/revoke`
+- Security: `session` with `csrf`.
+- Permission: `devices.manage`.
+- Request: path `deviceId`. No body.
+- Response: 200, `result` is `Device` with `state` `revoked`.
+- Errors: 404 `E-170001`.
+- Rules: it sets `revokedAt` in one transaction with its audit entry. From the next request, every route except `pushOperations` answers 403 `E-170005` for this device, and a code made for it cannot enrol it. The credential is kept, so the device can push its unsent operations and then wipe itself (`sync.md`, C69). It ends when the device pushes an empty batch after its outbox is empty, or 7 days after `revokedAt`, whichever comes first, and the credential then stops working. A repeat returns the same record with the first `revokedAt` and writes no second entry. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1). It frees the letter of the device for a later enrolment in the outlet, and the outlet can be archived (`outlets.md`).
+- Status: Decided that a lost till can be revoked and that a revoked till may still push (`CLAUDE.md` "Fixed", offline selling, C69). Proposal for the rest (C90, C109).
+
+### Audit actions
+
+The actions this area writes. The entry shape is `AuditEvent` in `roles.md`. A device call has `actorDeviceId` set and no staff member.
+
+| Action | Entity type | Written by |
+|---|---|---|
+| `enrolment_code.create` | `enrolment_code` | `createEnrolmentCode`, with the outlet, the device and the expiry only |
+| `device.enrol` | `device` | `enrolDevice` for a new device, with the outlet and the letter |
+| `device.reenrol` | `device` | `enrolDevice` for a device that enrols again, with the old and the new outlet |
+| `device.update` | `device` | `updateDevice` |
+| `device.revoke` | `device` | `revokeDevice`, the first call only |
+
+Proposal (C88, C114).
+
+### Error codes for block 17
+
+- `E-170001`: status 404. Device not found. A device of another tenant, or in an outlet outside the caller's scope, is not found either.
+- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended. The causes are not told apart.
+- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format above.
+- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.
+- `E-170005`: status 403. The device is revoked.
+- `E-170006`: status 409. All 26 device letters of the outlet are in use.
+
+All six are proposals (C80, C81, C109, C122, C123). `E-170005` also answers a revoked device on every route that refuses it (`conventions.md`, "Credentials and permissions"). A missing, expired or replaced access token is `E-110006` (`auth.md`).
+
+## Open questions
+
+The questions and their proposed answers are in `questions.md`. This table maps the ids used above to its rows.
+
+| Id here | Row in `questions.md` |
+|---|---|
+| Code validity and attempts | C80 |
+| Code format | C122 |
+| Token lifetimes and refresh | C81 |
+| Device proof and the revoked device window | C123, C69 |
+| Device states | C109 |
+| Contact and the 7-day lock | C60 |
+| Archive check | C90 |
+| Outbox after a new enrolment | C115 |
+| Outlet scope | C110 |
+| Audit | C88, C114 |
+| Read-only tenant | C1, O7 |

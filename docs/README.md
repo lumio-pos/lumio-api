@@ -25,4 +25,7 @@ behind both. Each file stands alone.
 - `contract/billing.md`: the subscription, its states, invoices and bank transfer payment.
 - `contract/auth.md`: registration, sign-in with a cookie session or owner app tokens, password reset and change, and invitations.
 - `contract/roles.md`: the permission list, roles and their templates, and the audit log.
+- `contract/outlets.md`: the tenant, outlets with their time zone and business-day cut-off, and legal entities.
+- `contract/staff.md`: staff profiles, the 6-digit PIN rules, the PIN verifier, wrong-PIN locks and the staff pull body.
+- `contract/devices.md`: enrolment codes, the device credential and its signed refresh, and listing, renaming and revoking devices.
 - `contract/questions.md`: every question the drafts raised: the six the owner answered on 18 December 2026, and a proposed answer for each of the others, accepted on 19 December 2026 as the basis to build on.
