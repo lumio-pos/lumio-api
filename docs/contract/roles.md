@@ -9,7 +9,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - A role is a name and a list of permissions. A permission is a fixed name that Lumio defines, `<area>.<action>`. Basis: proposal (C50). The list below is collected from the permission names of the other drafts, so no operation checks a permission that is missing here.
 - A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks.
 - The Owner role holds every permission, cannot be edited or deleted, and one active person always holds it. Only the Owner role holds `roles.manage`, so a manager cannot edit roles. Basis: proposal (C43).
-- Nobody can give a permission they do not hold themselves. Basis: PRD LUM-A-32 section 7.
+- Never above your own rights. A caller cannot add a permission to a role that the caller lacks. A caller cannot edit, change the role of, deactivate, delete, set the PIN of or invite a staff profile whose current role or new role holds a permission the caller lacks. The refusal is `E-130005`. Basis: PRD LUM-A-32 section 7.
 - Roles are edited online in the web back office. A cashier device gets a role with its version through sync and checks permissions offline (`sync.md`, `SyncEntityType` `role`). Basis: `CLAUDE.md` "Fixed", offline selling.
 - One filtered list route reads the audit log. Basis: proposal (C88).
 - Not in this draft: assigning a role to a person (`staff.md`), the invitation (`auth.md`), a role per outlet (C42), and the supervisor flows listed in `questions.md`, "PRD corrections".
@@ -58,9 +58,9 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `roles.manage` | Create, edit and delete roles. Held by the Owner role only. | yes | no | no |
 | `billing.view` | Read the subscription, the price and invoices. Web only. | yes | no | no |
 | `billing.manage` | Change the billing interval. Web only. | yes | no | no |
-| `audit.view` | Read the audit log. | yes | no | no |
+| `audit.view` | Read the audit log of the tenant, all outlets. | yes | yes | no |
 
-Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
+The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
 
 Staff PIN, enrolment code and device credential operations are called with the device credential or through `staff.manage` and `devices.manage`. They add no permission here.
 
@@ -178,8 +178,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `roles.manage`.
 - Request: path `roleId`. Body `RoleUpdate`.
 - Response: 200, `result` is `Role`.
-- Errors: 403 `E-130001` the Owner role. 403 `E-130005`. 404 `E-130003`. 409 `E-130002` `name`. 400 `E-130006` `permissions.<n>`. 400 `E-130008` `permissions.<n>`.
-- Rules: `version` goes up by one in the same statement, and only when something changed. A body that changes nothing writes nothing and records no audit entry. A permission outside the enum is `E-130006` on its array position. The list may not hold `roles.manage` (`E-130008`). No permission may be added that the caller lacks (`E-130005`). Today only the Owner role can call, so the check protects the same rule in `staff.md` and `auth.md`, which let a manager assign roles.
+- Errors: 403 `E-130001` the Owner role. 403 `E-130005`. 404 `E-130003`. 409 `E-130002` `name`. 400 `E-130008` `permissions.<n>`.
+- Rules: `version` goes up by one in the same statement, and only when something changed. A body that changes nothing writes nothing and records no audit entry. A permission outside the enum is `invalid_body` on its array position. The list may not hold `roles.manage` (`E-130008`). No permission may be added that the caller lacks (`E-130005`, "Scope"). Today only the Owner role can call, so the check protects the same rule in `staff.md` and `auth.md`, which let a manager assign roles.
 - Status: Proposal (O1.ROL, C43).
 
 ### deleteRole
@@ -198,7 +198,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `audit.view`.
 - Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`.
 - Response: 200, `result` is an array of `AuditEvent`, cursor paging.
-- Rules: newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and. A malformed cursor is `invalid_cursor`.
+- Rules: the audit log is tenant-wide: `audit.view` reads the entries of all outlets, whatever the outlet scope of the caller. Newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and. A malformed cursor is `invalid_cursor`.
 - Status: Proposal (C88). Cursor paging because the log is long (`conventions.md`, "Paging and sorting").
 
 ### Error codes for block 13
@@ -207,12 +207,11 @@ Rules for every operation below, unless the operation says otherwise:
 - `E-130002`: status 409, field `name`. A role with this name exists.
 - `E-130003`: status 404. Role not found.
 - `E-130004`: status 409. A staff profile holds the role.
-- `E-130005`: status 403. The caller tries to give a permission they do not hold themselves. The staff and invitation operations raise it too.
-- `E-130006`: status 400, field `permissions.<n>`. The permission name is unknown.
+- `E-130005`: status 403. The caller breaks the rule "never above your own rights" ("Scope"). The staff, PIN and invitation operations raise it too.
 - `E-130007`: status 409. The change would leave the tenant without an active person holding the Owner role. The staff operations raise it when they deactivate, delete or move the last one.
 - `E-130008`: status 400, field `permissions.<n>`. `roles.manage` is held by the Owner role only.
 
-All eight are proposals (O1.ROL, C43).
+All seven are proposals (O1.ROL, C43).
 
 ## Open questions
 

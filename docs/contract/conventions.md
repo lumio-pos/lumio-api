@@ -81,6 +81,7 @@ In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back
 
 - `getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`.
 - The operations that revoke a device and that deactivate or lock a staff member. The devices and staff areas set their ids.
+- `createSession`, `deleteSession`, `createAppSession`, `refreshAppSession`, `confirmPasswordReset`, `changePassword` and `acceptInvitation`, which change no business data or finish a write that a manager made before the lapse.
 - `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
 
 The device operations follow the table above. Ingest never refuses a sale with `tenant_read_only`.
