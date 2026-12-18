@@ -4,6 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use std::borrow::Cow;
 use utoipa::{
     ToSchema,
     openapi::{
@@ -18,6 +19,7 @@ const ALLOW: &str = "Allow";
 const NOT_FOUND_COMPONENT: &str = "NotFound";
 const METHOD_NOT_ALLOWED_COMPONENT: &str = "MethodNotAllowed";
 const INTERNAL_COMPONENT: &str = "Internal";
+const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
 // core's ROOT_FIELD: the reason is not about one request field.
 const ROOT_FIELD: &str = "_root";
 
@@ -29,7 +31,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
-/// - `E-100005`: status 400. The request body is not valid JSON or does not match the schema of the operation. `field` names the cause.
+/// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
+/// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-110007`: status 403. A browser request that comes from another site.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
@@ -44,6 +47,8 @@ pub enum ApiError {
     DatabaseUnavailable,
     #[serde(rename = "E-100005")]
     InvalidBody,
+    #[serde(rename = "E-100006")]
+    PayloadTooLarge,
     #[serde(rename = "E-110007")]
     CrossSiteRequest,
 }
@@ -55,10 +60,10 @@ pub(super) struct ErrorDetail {
     code: ApiError,
     /// Name of the request field this reason is about, or `_root` when it is not about one field.
     #[schema(min_length = 1, examples("_root"))]
-    field: String,
+    field: Cow<'static, str>,
     /// Explanation in English for developers. Not meant to be shown to end users.
     #[schema(min_length = 1, examples("No route matches this path."))]
-    message: String,
+    message: Cow<'static, str>,
 }
 
 /// Body of every error response.
@@ -68,7 +73,7 @@ pub(super) struct ErrorBody {
     success: bool,
     /// Explanation in English for developers. Not meant to be shown to end users.
     #[schema(min_length = 1, examples("No route matches this path."))]
-    message: String,
+    message: Cow<'static, str>,
     #[schema(schema_with = meta)]
     meta: Meta,
     #[schema(schema_with = error_details)]
@@ -97,22 +102,26 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The request body is not valid JSON or does not match the schema of this operation.",
             ),
+            Self::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The request body is over the size limit of this operation.",
+            ),
             Self::CrossSiteRequest => (
                 StatusCode::FORBIDDEN,
                 "This request comes from another site and is refused.",
             ),
         };
-        (status, self.body(message.to_owned()))
+        (status, self.body(Cow::Borrowed(message)))
     }
 
-    fn body(self, message: String) -> ErrorBody {
+    fn body(self, message: Cow<'static, str>) -> ErrorBody {
         ErrorBody {
             success: false,
             message: message.clone(),
             meta: Meta {},
             errors: vec![ErrorDetail {
                 code: self,
-                field: ROOT_FIELD.to_owned(),
+                field: Cow::Borrowed(ROOT_FIELD),
                 message,
             }],
             result: (),
@@ -131,7 +140,7 @@ impl IntoResponse for ApiError {
 pub(super) fn invalid_body(message: String) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(ApiError::InvalidBody.body(message)),
+        Json(ApiError::InvalidBody.body(Cow::Owned(message))),
     )
         .into_response()
 }
@@ -188,6 +197,13 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
             error_response(
                 ApiError::Internal,
                 "An unexpected error stopped the request. The cause is logged, never returned.",
+            ),
+        )
+        .response(
+            CROSS_SITE_COMPONENT,
+            error_response(
+                ApiError::CrossSiteRequest,
+                "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
             ),
         )
         .header(

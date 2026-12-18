@@ -48,6 +48,14 @@ fn post_request(path: &str) -> Request<Body> {
     Request::post(path).body(Body::empty()).unwrap()
 }
 
+async fn post_with(headers: &[(&str, &str)]) -> Reply {
+    let request = headers.iter().fold(
+        Request::post("/api/health/live"),
+        |request, (name, value)| request.header(*name, *value),
+    );
+    send(request.body(Body::empty()).unwrap()).await
+}
+
 async fn get(path: &str) -> Reply {
     send(Request::get(path).body(Body::empty()).unwrap()).await
 }
@@ -377,16 +385,17 @@ async fn reusable_error_responses_show_what_the_service_sends() {
 
     assert_eq!(*example("NotFound"), get("/no/such/route").await.json());
 
-    let wrong_method = send(
-        Request::post("/api/health/live")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+    let wrong_method = send(post_request("/api/health/live")).await;
     assert_eq!(*example("MethodNotAllowed"), wrong_method.json());
     assert_eq!(
         components["headers"]["Allow"]["schema"]["examples"][0],
         wrong_method.headers[header::ALLOW].to_str().unwrap()
+    );
+    assert_eq!(
+        *example("CrossSiteRequest"),
+        post_with(&[("origin", "https://evil.example")])
+            .await
+            .json()
     );
 }
 
@@ -597,51 +606,24 @@ async fn error_codes_follow_the_registry_format() {
     }
 }
 
-// The origin check runs before routing, so a refused request never reaches the 405 of this path.
+// The origin layer wraps every route, its 405 fallback and the 404 fallback, so a refused request gets 403 before any of them.
 #[tokio::test]
 async fn unsafe_requests_from_another_site_get_e_110007() {
-    let post_with = |name: &str, value: &str| {
-        send(
-            Request::post("/api/health/live")
-                .header(name, value)
-                .body(Body::empty())
-                .unwrap(),
-        )
-    };
-    for (name, value) in [
-        ("origin", "https://evil.example"),
-        ("origin", "null"),
-        ("origin", "https://app.lumio.test.evil.example"),
-        ("sec-fetch-site", "cross-site"),
-        ("sec-fetch-site", "same-site"),
+    for headers in [
+        &[("origin", "https://evil.example")][..],
+        &[("origin", "null")],
+        &[("origin", "https://app.lumio.test.evil.example")],
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site")],
+        &[("origin", WEB_ORIGIN), ("sec-fetch-site", "cross-site")],
     ] {
-        let reply = post_with(name, value).await;
+        let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
     }
-    let same_site_origin_cross_site_fetch = send(
-        Request::post("/api/health/live")
-            .header("origin", WEB_ORIGIN)
-            .header("sec-fetch-site", "cross-site")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_json_error(
-        &same_site_origin_cross_site_fetch,
-        StatusCode::FORBIDDEN,
-        "E-110007",
-    );
 }
 
 #[tokio::test]
 async fn requests_from_the_web_origin_or_without_browser_headers_pass_the_origin_check() {
-    let post_with = |headers: &[(&str, &str)]| {
-        let request = headers.iter().fold(
-            Request::post("/api/health/live"),
-            |request, (name, value)| request.header(*name, *value),
-        );
-        send(request.body(Body::empty()).unwrap())
-    };
     for headers in [
         &[][..],
         &[("origin", WEB_ORIGIN)],
@@ -679,17 +661,19 @@ async fn accept(ApiJson(_): ApiJson<Probe>) -> StatusCode {
     reason = "a route only this test needs, kept out of the documented API"
 )]
 async fn a_bad_json_body_gets_e_100005() {
-    let send_body = async |body: &'static str| {
+    let send_raw = async |request: axum::http::request::Builder, body: Body| {
         Router::new()
             .route("/", post(accept))
-            .oneshot(
-                Request::post("/")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
+            .oneshot(request.body(body).unwrap())
             .await
             .unwrap()
+    };
+    let send_body = async |body: &'static str| {
+        send_raw(
+            Request::post("/").header(header::CONTENT_TYPE, "application/json"),
+            Body::from(body),
+        )
+        .await
     };
 
     let ok = send_body(r#"{"name":"Kopi"}"#).await;
@@ -706,4 +690,30 @@ async fn a_bad_json_body_gets_e_100005() {
         assert!(non_empty_str(&body["errors"][0]["message"]), "{body}");
         assert_eq!(body["message"], body["errors"][0]["message"]);
     }
+
+    let wrong_type = send_body(r#"{"name":482913}"#).await;
+    assert_eq!(wrong_type.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(wrong_type.into_body(), usize::MAX).await.unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("482913"));
+
+    for request in [
+        Request::post("/"),
+        Request::post("/").header(header::CONTENT_TYPE, "text/plain"),
+    ] {
+        let response = send_raw(request, Body::from(r#"{"name":"Kopi"}"#)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["errors"][0]["code"], "E-100005");
+    }
+
+    let too_large = send_raw(
+        Request::post("/").header(header::CONTENT_TYPE, "application/json"),
+        Body::from(vec![b' '; 2 * 1024 * 1024 + 1]),
+    )
+    .await;
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = to_bytes(too_large.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["errors"][0]["code"], "E-100006");
 }

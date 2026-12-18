@@ -27,9 +27,9 @@ pub(super) async fn refuse_cross_site(
 fn from_web_origin(web_origin: &WebOrigin, headers: &HeaderMap) -> bool {
     let origin_ok = headers
         .get(header::ORIGIN)
-        .is_none_or(|origin| origin.as_bytes() == web_origin.as_str().as_bytes());
+        .is_none_or(|origin| origin == web_origin.as_str());
     let site_ok = headers
         .get(SEC_FETCH_SITE)
-        .is_none_or(|site| [b"same-origin".as_slice(), b"none"].contains(&site.as_bytes()));
+        .is_none_or(|site| site == "same-origin" || site == "none");
     origin_ok && site_ok
 }

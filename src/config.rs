@@ -1,6 +1,7 @@
 use std::{
     ffi::OsString,
     net::{AddrParseError, SocketAddr},
+    sync::Arc,
 };
 
 use axum::http::Uri;
@@ -24,7 +25,7 @@ pub struct Config {
 /// The one origin the web back office is served from, as a browser writes it in the `Origin`
 /// header: scheme, host and optional port, in lower case.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebOrigin(String);
+pub struct WebOrigin(Arc<str>);
 
 impl WebOrigin {
     // A trailing slash is accepted and dropped, because an `Origin` header never has one and an
@@ -37,8 +38,15 @@ impl WebOrigin {
         let authority = uri
             .authority()
             .filter(|authority| !authority.as_str().contains('@'))?;
+        // A browser never writes the default port, so it is dropped here too.
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let host = authority.host();
+        let origin = match uri.port_u16().filter(|port| *port != default_port) {
+            Some(port) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        };
         (uri.query().is_none() && uri.path() == "/")
-            .then(|| Self(format!("{scheme}://{authority}").to_ascii_lowercase()))
+            .then(|| Self(Arc::from(origin.to_ascii_lowercase())))
     }
 
     pub fn as_str(&self) -> &str {

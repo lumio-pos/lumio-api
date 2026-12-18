@@ -175,8 +175,7 @@ fn web_origin_is_required() {
 #[test]
 fn web_origin_is_read_in_its_browser_form() {
     let origin = |value: &'static str| {
-        let vars = [DATABASE_URL, ("LUMIO_WEB_ORIGIN", value)];
-        Config::from_lookup(lookup(&vars))
+        with_web_origin(value)
             .unwrap()
             .web_origin
             .as_str()
@@ -185,6 +184,20 @@ fn web_origin_is_read_in_its_browser_form() {
     assert_eq!(origin("https://app.lumio.test"), "https://app.lumio.test");
     assert_eq!(origin("https://App.Lumio.test/"), "https://app.lumio.test");
     assert_eq!(origin("http://localhost:3000"), "http://localhost:3000");
+    assert_eq!(
+        origin("https://app.lumio.test:443"),
+        "https://app.lumio.test"
+    );
+    assert_eq!(origin("http://app.lumio.test:80"), "http://app.lumio.test");
+    assert_eq!(origin("https://app.lumio.test:"), "https://app.lumio.test");
+    assert_eq!(
+        origin("https://app.lumio.test:8443"),
+        "https://app.lumio.test:8443"
+    );
+}
+
+fn with_web_origin(value: &'static str) -> Result<Config, ConfigError> {
+    Config::from_lookup(lookup(&[DATABASE_URL, ("LUMIO_WEB_ORIGIN", value)]))
 }
 
 #[test]
@@ -197,8 +210,7 @@ fn a_web_origin_that_is_not_an_origin_is_rejected() {
         "https://app.lumio.test?x=1",
         "https://user:pass@app.lumio.test",
     ] {
-        let vars = [DATABASE_URL, ("LUMIO_WEB_ORIGIN", value)];
-        let error = Config::from_lookup(lookup(&vars)).unwrap_err();
+        let error = with_web_origin(value).unwrap_err();
         assert!(
             matches!(error, ConfigError::InvalidWebOrigin),
             "{value:?}: {error:?}"
