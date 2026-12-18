@@ -22,6 +22,7 @@ const INTERNAL_COMPONENT: &str = "Internal";
 const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
 const PAYLOAD_TOO_LARGE_COMPONENT: &str = "PayloadTooLarge";
 const DATABASE_UNAVAILABLE_COMPONENT: &str = "DatabaseUnavailable";
+const NOT_SIGNED_IN_COMPONENT: &str = "NotSignedIn";
 // core's ROOT_FIELD: the reason is not about one request field.
 const ROOT_FIELD: &str = "_root";
 
@@ -39,7 +40,9 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110002`: status 400, field `password`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
-/// - `E-110007`: status 403. A browser request that comes from another site.
+/// - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
+/// - `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.
+/// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
@@ -64,6 +67,10 @@ pub enum ApiError {
     InvalidBusinessName,
     #[serde(rename = "E-110004")]
     InvalidCode,
+    #[serde(rename = "E-110005")]
+    WrongCredentials,
+    #[serde(rename = "E-110006")]
+    NotSignedIn,
     #[serde(rename = "E-110007")]
     CrossSiteRequest,
     #[serde(rename = "E-110009")]
@@ -139,9 +146,17 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The code is wrong, expired or tried too often. Ask for a new code.",
             ),
+            Self::WrongCredentials => (
+                StatusCode::UNAUTHORIZED,
+                "The email or the password is wrong, or the account cannot sign in.",
+            ),
+            Self::NotSignedIn => (
+                StatusCode::UNAUTHORIZED,
+                "There is no live session. Sign in again.",
+            ),
             Self::CrossSiteRequest => (
                 StatusCode::FORBIDDEN,
-                "This request comes from another site and is refused.",
+                "This request comes from another site or lacks the CSRF token of its session and is refused.",
             ),
             Self::TooManyPasswordChecks => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -221,7 +236,7 @@ pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuil
 fn cross_site_response() -> ResponseBuilder {
     error_response(
         ApiError::CrossSiteRequest,
-        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
+        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or such a request came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
     )
 }
 
@@ -257,6 +272,25 @@ impl<'r> ToResponse<'r> for DatabaseUnavailable {
         (
             DATABASE_UNAVAILABLE_COMPONENT,
             database_unavailable_response().build().into(),
+        )
+    }
+}
+
+fn not_signed_in_response() -> ResponseBuilder {
+    error_response(
+        ApiError::NotSignedIn,
+        "The request has no session cookie, or the session is unknown, signed out or expired.",
+    )
+}
+
+// The session extractor sends the 401 for every operation that needs a session.
+pub(super) struct NotSignedIn;
+
+impl<'r> ToResponse<'r> for NotSignedIn {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            NOT_SIGNED_IN_COMPONENT,
+            not_signed_in_response().build().into(),
         )
     }
 }
@@ -303,6 +337,7 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
             ),
         )
         .response(CROSS_SITE_COMPONENT, cross_site_response())
+        .response(NOT_SIGNED_IN_COMPONENT, not_signed_in_response())
         .response(PAYLOAD_TOO_LARGE_COMPONENT, payload_too_large_response())
         .response(
             DATABASE_UNAVAILABLE_COMPONENT,

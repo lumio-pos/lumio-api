@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version};
+use argon2::{
+    Algorithm, Argon2, Params, PasswordHasher as _, PasswordVerifier as _, Version,
+    password_hash::Error as PhcError,
+};
 use rand::{TryRng, rngs::SysRng};
 use thiserror::Error;
 use tokio::{sync::Semaphore, task::JoinError};
@@ -30,16 +33,23 @@ pub enum HashError {
     Task(#[from] JoinError),
 }
 
-/// Hashes passwords with Argon2id on blocking threads, a few at a time.
+/// Hashes and verifies passwords with Argon2id on blocking threads, a few at a time.
 #[derive(Clone)]
 pub struct PasswordHasher {
     permits: Arc<Semaphore>,
+    // Verified in place of a hash that does not exist, so an unknown email costs the same Argon2
+    // work as a wrong password. Made with the parameters above, so they cannot drift apart.
+    dummy_hash: Arc<str>,
 }
 
 impl PasswordHasher {
     pub fn new() -> Self {
+        // Only startup runs this, with parameters that are constants.
+        let dummy_hash = argon2id_hash(&Password::dummy(), &[0; SALT_LEN])
+            .expect("the fixed Argon2 parameters are valid");
         Self {
             permits: Arc::new(Semaphore::new(CONCURRENT_HASHES)),
+            dummy_hash: dummy_hash.into(),
         }
     }
 
@@ -53,19 +63,44 @@ impl PasswordHasher {
         // that asked for it has gone.
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            argon2id_hash(&password)
+            let mut salt = [0; SALT_LEN];
+            SysRng.try_fill_bytes(&mut salt)?;
+            argon2id_hash(&password, &salt)
+        })
+        .await?
+    }
+
+    /// Whether the password matches the stored hash. With no stored hash it verifies against the
+    /// dummy hash and answers false, so the work and the answer do not depend on the email.
+    /// Fails with `Busy` like `hash`.
+    pub async fn verify(
+        &self,
+        password: Password,
+        stored_hash: Option<String>,
+    ) -> Result<bool, HashError> {
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| HashError::Busy)?;
+        let dummy_hash = Arc::clone(&self.dummy_hash);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let hash = stored_hash.as_deref().unwrap_or(&dummy_hash);
+            let matches = match Argon2::default().verify_password(password.as_bytes(), hash) {
+                Ok(()) => true,
+                Err(PhcError::PasswordInvalid) => false,
+                Err(error) => return Err(HashError::Argon2(error.to_string())),
+            };
+            Ok(matches && stored_hash.is_some())
         })
         .await?
     }
 }
 
-fn argon2id_hash(password: &Password) -> Result<String, HashError> {
+fn argon2id_hash(password: &Password, salt: &[u8; SALT_LEN]) -> Result<String, HashError> {
     let params = Params::new(MEMORY_KIB, ITERATIONS, LANES, None)
         .map_err(|error| HashError::Argon2(error.to_string()))?;
-    let mut salt = [0; SALT_LEN];
-    SysRng.try_fill_bytes(&mut salt)?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_with_salt(password.as_bytes(), &salt)
+        .hash_password_with_salt(password.as_bytes(), salt)
         .map(|hash| hash.to_string())
         .map_err(|error| HashError::Argon2(error.to_string()))
 }

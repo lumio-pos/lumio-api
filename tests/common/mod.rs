@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
 };
 use lumio_api::{
     WebOrigin,
@@ -42,7 +42,20 @@ pub fn app(database: Database) -> Router {
 
 pub struct Reply {
     pub status: StatusCode,
+    pub headers: HeaderMap,
     pub body: Value,
+}
+
+pub async fn send(app: &Router, request: Request<Body>) -> Reply {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Reply {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap(),
+    }
 }
 
 pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
@@ -50,13 +63,17 @@ pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    Reply {
-        status,
-        body: serde_json::from_slice(&bytes).unwrap(),
-    }
+    send(app, request).await
+}
+
+// Signs a business up through the API, as the owner of `email` with `PASSWORD`.
+pub async fn sign_up(app: &Router, superuser: &mut PgConnection, email: &str) {
+    assert_eq!(
+        post_json(app, START, json!({"email": email})).await.status,
+        StatusCode::OK
+    );
+    know_the_code(superuser, email, CODE).await;
+    assert_ok(&post_json(app, CONFIRM, confirm_body(email, CODE)).await);
 }
 
 pub fn confirm_body(email: &str, code: &str) -> Value {

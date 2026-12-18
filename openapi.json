@@ -6,6 +6,273 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/auth/get-session": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Get the signed-in user",
+        "description": "Returns the user of the session cookie with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute.",
+        "operationId": "getSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signed-in user.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/auth/sign-in/email": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in to the back office",
+        "description": "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account, and each costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+        "operationId": "createSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The email and the password.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCreate"
+              },
+              "example": {
+                "email": "siti@warungsiti.example",
+                "password": "kopi-tubruk-pagi"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The session is started.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "set-cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session cookie: `__Host-lumio_session=<token>; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=Strict`. The token is 64 lowercase hex characters."
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The email or the password is wrong, or the account cannot sign in.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110005",
+                      "field": "_root",
+                      "message": "The email or the password is wrong, or the account cannot sign in."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "description": "Two passwords are already being checked. Nothing was counted. Retry in a few seconds.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "Too many passwords are being checked at once. Retry in a few seconds.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110009",
+                      "field": "_root",
+                      "message": "Too many passwords are being checked at once. Retry in a few seconds."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        }
+      }
+    },
+    "/api/auth/sign-out": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign out of the back office",
+        "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+        "operationId": "deleteSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session is ended.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "set-cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The cookie, cleared: `__Host-lumio_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`."
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/auth/sign-up/email": {
       "post": {
         "tags": [
@@ -486,7 +753,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110007`: status 403. A browser request that comes from another site.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -498,6 +765,8 @@
               "E-110002",
               "E-110003",
               "E-110004",
+              "E-110005",
+              "E-110006",
               "E-110007",
               "E-110009"
             ],
@@ -588,11 +857,293 @@
             "minLength": 3
           }
         }
+      },
+      "Session": {
+        "type": "object",
+        "description": "The signed-in back-office user.",
+        "required": [
+          "accountId",
+          "tenantId",
+          "staffId",
+          "email",
+          "csrfToken",
+          "idleExpiresAt",
+          "expiresAt",
+          "role",
+          "permissions",
+          "outletIds"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The back-office account.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "csrfToken": {
+            "type": "string",
+            "description": "The value to send in the `x-csrf-token` header of every POST, PUT, PATCH and DELETE request. It belongs to this session only.",
+            "examples": [
+              "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48"
+            ],
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "email": {
+            "type": "string",
+            "description": "The email of the account, lowercase.",
+            "examples": [
+              "siti@warungsiti.example"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session ends whatever happens: 12 hours after sign-in.",
+            "examples": [
+              "2026-12-19T21:00:00.000Z"
+            ]
+          },
+          "idleExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`.",
+            "examples": [
+              "2026-12-19T09:30:00.000Z"
+            ]
+          },
+          "outletIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "An outlet of the tenant.",
+              "examples": [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+              ],
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "description": "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant.",
+            "examples": [
+              [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+              ]
+            ]
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "The name of one permission, `<area>.<action>`.",
+              "enum": [
+                "sales.sell",
+                "sales.manual-discount",
+                "sales.view",
+                "sales.refund",
+                "shifts.open",
+                "shifts.close",
+                "shifts.cash-movement",
+                "shifts.view",
+                "shifts.force-close",
+                "day-close-reports.view",
+                "catalogue.view",
+                "catalogue.manage",
+                "recipes.manage",
+                "stock.view",
+                "stock.manage",
+                "costs.view",
+                "selling-settings.view",
+                "tenders.manage",
+                "bill-settings.manage",
+                "discounts.manage",
+                "receipt-settings.manage",
+                "printers.manage",
+                "reports.view",
+                "reports.export",
+                "staff.view",
+                "staff.manage",
+                "devices.view",
+                "devices.manage",
+                "outlets.view",
+                "outlets.manage",
+                "roles.view",
+                "roles.manage",
+                "billing.view",
+                "billing.manage",
+                "audit.view"
+              ],
+              "examples": [
+                "sales.sell"
+              ]
+            },
+            "description": "Every permission of the role. The Owner role lists all of them.",
+            "examples": [
+              [
+                "sales.sell",
+                "shifts.open"
+              ]
+            ]
+          },
+          "role": {
+            "type": "object",
+            "description": "The role of the staff profile.",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The role.",
+                "examples": [
+                  "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1"
+                ],
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "name": {
+                "type": "string",
+                "description": "The name of the role.",
+                "examples": [
+                  "Owner"
+                ]
+              }
+            },
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1",
+                "name": "Owner"
+              }
+            ]
+          },
+          "staffId": {
+            "type": "string",
+            "description": "The staff profile linked to the account. Every audit entry of the user names it.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenantId": {
+            "type": "string",
+            "description": "The tenant of the account.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "SessionBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the signed-in user.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. No route sends any yet, so it is always an empty object.",
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Session"
+              }
+            ],
+            "type": "object",
+            "description": "The signed-in user.",
+            "examples": [
+              {
+                "accountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d",
+                "tenantId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f",
+                "email": "siti@warungsiti.example",
+                "csrfToken": "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48",
+                "idleExpiresAt": "2026-12-19T09:30:00.000Z",
+                "expiresAt": "2026-12-19T21:00:00.000Z",
+                "role": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1",
+                  "name": "Owner"
+                },
+                "permissions": [
+                  "sales.sell",
+                  "shifts.open"
+                ],
+                "outletIds": [
+                  "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+                ]
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "SessionCreate": {
+        "type": "object",
+        "description": "Request body of `createSession`.",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address of the account. The server trims it and makes it lowercase.",
+            "examples": [
+              "siti@warungsiti.example"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The password of the account.",
+            "examples": [
+              "kopi-tubruk-pagi"
+            ]
+          }
+        }
       }
     },
     "responses": {
       "CrossSiteRequest": {
-        "description": "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE.",
+        "description": "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or such a request came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
         "headers": {
           "cache-control": {
             "$ref": "#/components/headers/CacheControl"
@@ -608,13 +1159,13 @@
             },
             "example": {
               "success": false,
-              "message": "This request comes from another site and is refused.",
+              "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
               "meta": {},
               "errors": [
                 {
                   "code": "E-110007",
                   "field": "_root",
-                  "message": "This request comes from another site and is refused."
+                  "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
                 }
               ],
               "result": null
@@ -749,6 +1300,37 @@
           }
         }
       },
+      "NotSignedIn": {
+        "description": "The request has no session cookie, or the session is unknown, signed out or expired.",
+        "headers": {
+          "cache-control": {
+            "$ref": "#/components/headers/CacheControl"
+          },
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            },
+            "example": {
+              "success": false,
+              "message": "There is no live session. Sign in again.",
+              "meta": {},
+              "errors": [
+                {
+                  "code": "E-110006",
+                  "field": "_root",
+                  "message": "There is no live session. Sign in again."
+                }
+              ],
+              "result": null
+            }
+          }
+        }
+      },
       "PayloadTooLarge": {
         "description": "The request body is over the size limit of the operation.",
         "headers": {
@@ -833,12 +1415,26 @@
         },
         "description": "Always present. Correlation id of this request: the id the client sent when it was usable, otherwise a generated UUID v4. Quote it when reporting a problem."
       }
+    },
+    "securitySchemes": {
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-csrf-token",
+        "description": "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-lumio_session",
+        "description": "The session cookie that `createSession` sets. It holds an opaque token of 64 lowercase hex characters."
+      }
     }
   },
   "tags": [
     {
       "name": "auth",
-      "description": "Sign-up of a business owner with an emailed code."
+      "description": "Sign-up of a business owner with an emailed code, and sign-in to the back office with a session cookie."
     },
     {
       "name": "health",

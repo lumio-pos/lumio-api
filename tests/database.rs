@@ -38,10 +38,19 @@ const TABLES: [&str; 7] = [
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
-const IDENTITY_TABLES: [&str; 3] = ["account", "pending_registration", "registration_failure"];
-const IDENTITY_FUNCTIONS: [&str; 3] = [
+const IDENTITY_TABLES: [&str; 4] = [
+    "account",
+    "credential",
+    "pending_registration",
+    "registration_failure",
+];
+const IDENTITY_FUNCTIONS: [&str; 7] = [
     "identity_check_registration_code",
+    "identity_complete_sign_in",
     "identity_confirm_registration",
+    "identity_delete_session",
+    "identity_find_account",
+    "identity_find_session",
     "identity_start_registration",
 ];
 
@@ -871,6 +880,79 @@ async fn the_identity_tables_are_closed_to_the_app_role() {
             .await
             .unwrap();
     assert_eq!(status, "code_stored");
+}
+
+// The functions take the time as an argument, so the limits are checked here with a moved clock.
+#[tokio::test]
+async fn a_session_ends_at_its_idle_and_absolute_limits_by_the_clock_it_is_given() {
+    let test_db = TestDb::start().await;
+    let tenant = test_db.seed("A").await.tenant;
+    let mut superuser = test_db.connect("postgres").await;
+    let account: Uuid = sqlx::query_scalar(
+        "insert into account (tenant_id, email, password_hash)
+         values ($1, 'siti@example.test', 'not-a-hash') returning id",
+    )
+    .bind(tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into credential (tenant_id, account_id, kind, token_hash, csrf_token,
+                                 last_used_at, idle_expires_at, expires_at)
+         values ($1, $2, 'web_session', sha256('token'), repeat('a', 64),
+                 now(), now() + interval '30 minutes', now() + interval '12 hours')",
+    )
+    .bind(tenant)
+    .bind(account)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+
+    let mut app = test_db.connect("lumio_app").await;
+    let mut live_at = async |after: &str| -> bool {
+        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) from identity_find_session(sha256('token'), now() + interval '{after}')"
+        )))
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+        rows == 1
+    };
+    assert!(!live_at("31 minutes").await, "idle limit");
+    assert!(!live_at("13 hours").await, "absolute limit");
+    assert!(live_at("29 minutes").await);
+
+    // The read at 29 minutes moved the idle limit, but never past the absolute one.
+    let idle_moved: bool = sqlx::query_scalar(
+        "select idle_expires_at > now() + interval '58 minutes' from credential",
+    )
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    assert!(idle_moved);
+    // Idle limit at its widest: only the absolute limit is left to end the session.
+    sqlx::query("update credential set idle_expires_at = expires_at")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    assert!(live_at("11 hours 45 minutes").await);
+    let capped: bool = sqlx::query_scalar("select idle_expires_at = expires_at from credential")
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+    assert!(capped);
+    assert!(
+        !live_at("12 hours 1 minute").await,
+        "absolute limit with the idle limit alive"
+    );
+
+    let mut other_connection = test_db.connect("lumio_app").await;
+    let deleted: bool = sqlx::query_scalar("select identity_delete_session(sha256('token'))")
+        .fetch_one(&mut other_connection)
+        .await
+        .unwrap();
+    assert!(deleted);
+    assert!(!live_at("1 minute").await);
 }
 
 #[tokio::test]

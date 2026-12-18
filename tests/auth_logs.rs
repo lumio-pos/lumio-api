@@ -12,7 +12,7 @@ use serde_json::json;
 mod common;
 use common::{
     BUSINESS, CODE, CONFIRM, EMAIL, PASSWORD, START, TestDb, app, assert_ok, confirm_body,
-    know_the_code, post_json,
+    know_the_code, post_json, send, sign_up,
 };
 
 #[derive(Clone, Default)]
@@ -88,6 +88,69 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
     let text = logs.text();
     assert!(text.contains("email not sent"), "{text}");
     for secret in [CODE, PASSWORD, EMAIL, BUSINESS] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+// The cookie and the CSRF token are bearer secrets, so no log line of a request that carries or
+// makes one may print either, a failed sign-in included.
+#[tokio::test]
+async fn a_session_token_and_a_csrf_token_are_never_logged() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+
+    let db = TestDb::start().await;
+    let app = app(db.database());
+    let mut superuser = db.connect("postgres").await;
+    sign_up(&app, &mut superuser, EMAIL).await;
+
+    let reply = post_json(
+        &app,
+        "/api/auth/sign-in/email",
+        json!({"email": EMAIL, "password": PASSWORD}),
+    )
+    .await;
+    let cookie = reply.headers[axum::http::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split_once(';')
+        .unwrap()
+        .0
+        .to_owned();
+    let token = cookie.split_once('=').unwrap().1.to_owned();
+    let csrf = reply.body["result"]["csrfToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (method, path) in [
+        ("GET", "/api/auth/get-session"),
+        ("POST", "/api/auth/sign-out"),
+    ] {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(axum::http::header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(send(&app, request).await.status, 200);
+    }
+    post_json(
+        &app,
+        "/api/auth/sign-in/email",
+        json!({"email": EMAIL, "password": "not-the-password"}),
+    )
+    .await;
+
+    let text = logs.text();
+    assert!(text.contains("sign-in"), "{text}");
+    for secret in [token.as_str(), csrf.as_str(), PASSWORD, "not-the-password"] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }
