@@ -317,7 +317,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /api/devices/{deviceId}/printers`
 - Caller: web back office, or the cashier device itself.
-- Permission: `selling-settings.view`, or the device token of that device. A device may only read its own records. An unknown device answers with the device-not-found code of the devices area.
+- Permission: `selling-settings.view`, or the device token of that device. A device may only read its own records. An unknown device answers 404 `E-170001`.
 - Request: path `deviceId` (uuid). Query `page`, `pageSize`.
 - Response: 200, `result` is an array of `DevicePrinter`, offset paging.
 - Rules: the device states that may call it are in `conventions.md`, "Credentials and permissions".

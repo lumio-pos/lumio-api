@@ -297,7 +297,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Permission: `shifts.view`.
 - Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
 - Response: 200, `result` is an array of `Shift`. Cursor paging with no total, because shifts keep growing.
-- Errors: `invalid_query` for an unknown `status`, a bad date or `businessDateFrom` after `businessDateTo`. `invalid_cursor`. An unknown `outletId` is answered by the outlets area (block 18).
+- Errors: `invalid_query` for an unknown `status`, a bad date or `businessDateFrom` after `businessDateTo`. `invalid_cursor`. An `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`.
 - Rules: only outlets the caller's role covers. Reads the shifts as synced, so a shift on an offline device is missing or shows as open until it syncs.
 - Status: Proposal (O1.SHF, O1.ROL).
 
@@ -353,7 +353,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Permission: `day-close-reports.view`.
 - Request: path `outletId` (uuid), `businessDate` (date).
 - Response: 200, `result` is `DayCloseReport`.
-- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a malformed date or a date after the outlet's current business date.
+- Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` for a malformed date or a date after the outlet's current business date.
 - Rules: the server applies the outlet cut-off and time zone (team item 21). A closed and complete day is read from the daily rollup. The current day is computed from the synced data. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. A refund with no `shiftId` counts in `tenderTotals` and in the non-cash list of its own business date, and in no shift. Sales reports keep the sale's own date. Proposal (C16).
 - Status: Decided for the report content, meaning totals per tender per outlet and business date (owner, 11 December 2026). Working default for the date handling (team item 21) and the matching (team item 26). Proposal (O1.SHF, 24, C16) for the device list with `lastSyncAt`, `isComplete`, `mayHavePendingSales`, `quarantinedOperationCount` and the embedded shifts.
 
@@ -365,7 +365,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Permission: `day-close-reports.view`.
 - Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`).
 - Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
-- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` for a bad filter or date.
+- Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` for a bad filter or date.
 - Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. Read only: no way to mark a payment matched in release 1 (team item 26).
 - Status: Working default (team item 26, list only).
 
@@ -377,7 +377,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Permission: `day-close-reports.view`.
 - Request: path `outletId`. Query `businessDateFrom` and `businessDateTo` (inclusive, both required), `page` (default 1), `pageSize` (default 31), `sort` (`businessDate` or `-businessDate`, default `-businessDate`).
 - Response: 200, `result` is an array of `DayCloseSummary`, one per business date in the range, newest first by default. Offset paging with a total.
-- Errors: an unknown outlet is answered by the outlets area (block 18). `invalid_query` when a date is bad or `businessDateFrom` is after `businessDateTo`.
+- Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` when a date is bad or `businessDateFrom` is after `businessDateTo`.
 - Rules: lets the owner see which days are incomplete without opening each one. Closed and complete days come from the daily rollup, as in `getDayCloseReport`.
 - Status: Proposal (O1.SHF).
 

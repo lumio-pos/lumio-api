@@ -9,11 +9,10 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - A cashier picks their own profile on the till and enters a PIN of 6 digits, with no email. A PIN works only on a device enrolled to one of the outlets of the profile. An email is needed only to sign in to the back office. Easy PINs are rejected and repeated wrong PINs lock the profile. Basis: `CLAUDE.md` "Fixed" (11 December 2026).
 - A profile is deactivated, and deleted only when no record names it. Basis: C46. Two profiles may share a display name, and the web client warns. Basis: C47.
 - The PIN is set by a manager, always online. The browser makes a random PIN and shows it once, and the API checks the rules and never makes or returns a PIN. Basis: C92.
-- Tills check the PIN offline against a verifier that they pull. The verifier format is stated here exactly, so both cashiers and the API produce and check the same string. Basis: working default of team item 17 (PBKDF2-HMAC-SHA256, 16-byte random salt, base64). The iteration count is open (item 17).
-- Five wrong PINs on a till give a timed lock on that till, ten in a row give a hard lock on every till of the profile's outlets, and only a manager releases it online, by setting a new PIN. Basis: working default of team item 16. The length of the timed lock is a proposal (C121).
+- Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working defaults of team items 16 and 17. The iteration count is open (item 17): until it sets one the build uses 100000. The length of the timed lock is a proposal (C121).
 - The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
 - A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
-- Never above your own rights: a caller cannot create, edit, change the role of, deactivate, reactivate, delete or set the PIN of a profile whose current role or new role holds a permission the caller lacks (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`).
+- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`).
 - No supervisor PIN approval exists. Basis: owner decision of 17 December 2026.
 - Not in this draft: the invitation and the account link (`auth.md`), roles and permissions (`roles.md`), enrolment and devices (`devices.md`), the sync pull mechanics (`sync.md`), a till-side sign-out, a staff photo, a staff report and any retention job for the name of a former staff member (C46).
 
@@ -90,7 +89,7 @@ Rules for the pull entity:
 - A profile is in the pull of an outlet when it is active and works in that outlet. A profile with `hasAllOutlets` is in the pull of every outlet of the tenant, also one created later.
 - A profile that is deactivated, deleted, or taken out of an outlet arrives as a `delete` for that outlet (`sync.md`, `SyncChangeAction`). The till then removes it. Ops the till already queued under that profile are still pushed and accepted (`sync.md`).
 - A change of the name, the role, the verifier or the lock arrives as an `upsert` at the next pull.
-- The verifier reaches every till of the profile's outlets. A copied till database lets someone guess a 6-digit PIN offline, which the hash only slows down (`docs/research/staff-pin-and-device-auth.md`, `docs/open-questions.md` item 17).
+- The verifier reaches every till of the profile's outlets. It does not protect the PIN against a reader: all 10^6 PINs can be tried against it in minutes on one GPU (assessment). What protects it: (1) only an authenticated device that is not revoked, in an outlet the profile works in, receives it; (2) the till keeps pulled data only in a database encrypted with a key held in the platform key store (Android Keystore), and excludes that database from backups (`android:allowBackup=false` or a backup rule that excludes it); (3) the server never accepts a PIN alone, only together with a device credential of the sale's outlet (`createRefund`). The remaining risk: anyone who reads a till's decrypted database learns every PIN of that outlet, the Owner's included. Proposal (C126).
 
 ### The PIN
 
@@ -98,10 +97,10 @@ A PIN is exactly 6 ASCII digits, `0` to `9`. Anything else, such as 5 or 7 digit
 
 A PIN is easy, and `E-160003`, when it matches any of these (Proposal, C121):
 
-- Constant step: each digit is the previous digit plus the same step, modulo 10, for one step from 0 to 9. This covers `000000`, `123456`, `654321`, `135790` and `024680`, 100 values in all.
+- Constant step: each digit is the previous digit plus the same step, modulo 10, for one step from 0 to 9, which also covers every digit the same. This covers `000000`, `123456`, `654321` and `024680`, 100 values in all.
 - Repeated pair: a pair of digits written three times, such as `121212`.
 - Repeated triple: a group of three digits written twice, such as `123123`.
-- A fixed list: `112233`, `123321`, `147258`, `159357`, `258369`.
+- A fixed list: `112233`, `123321`, `135790`, `147258`, `159357`, `258369`.
 
 A PIN need not be unique among profiles, because the cashier picks their own profile first (decision of 11 December 2026), so a rejected PIN tells nothing about any other person. The PIN is never written to a log, an audit entry, a response or an error message, and an error never says which easy rule matched. The request log of `setStaffPin` holds no body.
 
@@ -118,7 +117,7 @@ pbkdf2-sha256$<iterations>$<salt>$<key>
 - `key`: 32 bytes in standard base64 with padding, 44 characters.
 - The key is PBKDF2 (RFC 8018) with HMAC-SHA-256, the 6 digit characters of the PIN as ASCII (UTF-8) bytes, the decoded salt, the count `iterations`, and an output of 32 bytes.
 
-The count is inside the string, so a till reads it from each verifier and never hard-codes one. The count is not decided: team item 17 sets it by timing on the weakest supported till, and until then the build uses 100000. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
+The count is inside the string, so a till reads it from each verifier and never hard-codes one. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
 
 Test vector, for the clients and the API tests: the PIN `482916`, the 16 bytes `00 01 02 ... 0f` as salt and 100000 iterations give
 
@@ -133,34 +132,34 @@ Counts and lengths follow team item 16. The timed lock length is C121.
 On a till, per profile and per till (Proposal, item 16):
 
 - Each wrong PIN adds 1 to the count of that profile on that till. A right PIN sets the count to 0.
-- At 5 the profile is locked on that till for 15 minutes, measured on the monotonic clock of the till, so it survives a restart and a wrong wall clock. The till queues a `staff_lock.report` with the event `timed_lock` and `failedAttempts` 5 (`sync.md`). While it is locked, even the right PIN fails and the count does not move. After the lock the count stays at 5.
-- At 10 in a row the profile is hard locked on that till. The till queues a `staff_lock.report` with `hard_lock` and `failedAttempts` 10. On pushing it the server sets `lockState` `hard` and every till of the profile's outlets gets it at its next pull (`sync.md`).
+- At 5 the profile is locked on that till for 15 minutes, measured on the monotonic clock of the till, so a wrong wall clock does not shorten it. The till stores the remaining time. After a reboot of the device the lock starts again for a full 15 minutes. The till queues a `staff_lock.report` with the event `timed_lock` and `failedAttempts` 5 (`sync.md`). While it is locked, even the right PIN fails and the count does not move. After the lock the count stays at 5.
+- At 10 in a row the profile is hard locked on that till. The till queues a `staff_lock.report` with `hard_lock` and `failedAttempts` 10. On pushing it the server may set `lockState` `hard`, and then every till of the profile's outlets gets it at its next pull (`sync.md`).
+- The server applies a `hard_lock` report only when all of these hold: the pushing device is not revoked; the profile is in the `staff_profile` pull of the outlet of the op's `createdEpoch`; and `occurredAt` is not earlier than the last `setStaffPin` of the profile. Otherwise the op is `applied`, the audit entry `staff.lock` is written with `after` `{"applied": false}`, and `lockState` does not change. A `timed_lock` report never changes `lockState`. Proposal (C127).
 - A till keeps its own hard lock until a pulled `DeviceStaffProfile` of the profile has a `pinVerifier` that differs from the one it held when the lock began. Then it clears the count and the lock. A new PIN always gives a new verifier, because the salt is new.
 
 Each till counts for itself while it is offline, so a person who can reach several tills can try up to 9 PINs on each before any lock reaches the others. The lock reports and the pull close that gap as soon as the tills sync. Assessment.
 
 On the server, for the PIN check of `createRefund` only (Proposal, C99, C121):
 
-1. The check happens before any other rule of the refund and counts toward the lock whatever the result of the refund is.
+1. The check runs after the body shape, the device state and the read-only check, and before every other rule of the refund. A `staffPin` that is not 6 ASCII digits is `invalid_body` on `staffPin` and is not counted. A check that runs counts toward the lock whatever the result of the refund is.
 2. A `staffId` that does not exist in the tenant, or a profile with no PIN, answers `E-160005` after a check against a dummy verifier, so it takes the same time and gives the same answer as a wrong PIN. An id of another tenant does not exist in this tenant.
 3. A profile in a timed or a hard lock answers `E-160006`, even for the right PIN, and the count does not move.
-4. A wrong PIN adds 1 to the server count and answers `E-160005`. The count is stored even though the request fails. At 5 the profile is locked on the server for 15 minutes, and the count stays at 5 after it. At 10 the server sets `lockState` `hard` and stamps the profile for the next pull.
-5. A right PIN sets the count to 0. Then the profile must be active and work in the sale's outlet, else `E-160007`.
+4. A wrong PIN adds 1 to the server count and answers `E-160005`, stored even though the request fails. The timed lock at 5 and the hard lock at 10 are as on a till, except that the hard lock also stamps the profile for the next pull.
+5. A right PIN sets the count to 0. Then the profile must be active and work in the sale's outlet, else `E-160007`. A role without `sales.refund` answers 403 `E-110011`.
 
-The server count and the till counts are separate. `setStaffPin` sets the server count to 0 and ends every lock.
+The server count and the till counts are separate.
 
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record". Read-only tenant: "Read-only tenant". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
-- Caller: the web back office with `session`, and `csrf` on unsafe methods. A bearer token and a device credential get 401 `E-110006`.
+- Caller: the web back office with `session`, and `csrf` on unsafe methods. A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
 - Permissions: `staff.view` reads, `staff.manage` writes (`roles.md`).
 - Tag: `staff`.
-- Visibility: a caller who works in all outlets sees every profile. A caller who works in some outlets sees a profile only when the profile does not have `hasAllOutlets` and shares an outlet with the caller. A profile outside that answers 404 `E-160001`, the same as an unknown id or an id of another tenant (`conventions.md`, "Outlet scope", C110). An outlet named in `outletId` or in `outletIds` that the caller does not hold answers 403 `E-180002`, and an archived outlet in `outletIds` answers 409 `E-180004`. A caller who works in some outlets cannot set `hasAllOutlets` to `true` (`E-180002`) and, on `updateStaff`, replaces only the part of `outletIds` inside its scope: outlets of the profile outside the caller's scope stay.
+- Visibility: a profile that the caller cannot see answers 404 `E-160001` (`conventions.md`, "Outlet scope", C110). A caller who works in all outlets sees every profile. A caller who works in some outlets sees a profile only when it does not have `hasAllOutlets` and shares an outlet with the caller. An `outletId` in a query that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`, and so does an outlet in `outletIds` that the caller does not hold, and an archived outlet that the request adds to the profile answers 409 `E-180004`. An archived outlet the profile already holds may stay or be removed. A caller who works in some outlets cannot set `hasAllOutlets` to `true` (`E-180002`) and, on `updateStaff`, replaces only the part of `outletIds` inside its scope: outlets of the profile outside the caller's scope stay.
 - Order of checks on a write: shape of the body, visibility (404), outlet scope (403), "never above your own rights" (`E-130005`), the last Owner (`E-130007`), then the other conflicts.
-- Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". A write that changes nothing records nothing. `before` and `after` never hold a PIN or a verifier.
-- Every write that changes a profile stamps its `staff_profile` pull entity for each outlet the profile works in, and a `delete` for an outlet it left (`sync.md`).
+- Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". `before` and `after` never hold a PIN or a verifier.
 
 ### listStaff
 
@@ -208,7 +207,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` false.
 - Errors: 403 `E-130005`. 404 `E-160001`. 409 `E-130007`.
-- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation. The profile arrives on its tills as a `delete`. The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1).
+- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation. The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1).
 - Status: Proposal (PRD LUM-A-33 story 7, C46).
 
 ### reactivateStaff
@@ -218,7 +217,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` true.
 - Errors: 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`.
-- Rules: the profile returns to its tills as an `upsert`. Its PIN, role, outlets and account link are as they were, and no earlier session comes back. A manager who wants a fresh PIN calls `setStaffPin`. On a profile that is active already it changes nothing and returns the record.
+- Rules: its PIN, role, outlets and account link are as they were, and no earlier session comes back. A manager who wants a fresh PIN calls `setStaffPin`. On a profile that is active already it changes nothing and returns the record.
 - Status: Proposal (PRD LUM-A-33 story 8).
 
 ### deleteStaff
@@ -228,7 +227,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
 - Errors: 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`. 409 `E-130007`. 409 `E-160004`.
-- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its pending invitation. The profile arrives on its tills as a `delete`.
+- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its pending invitation.
 - Status: Proposal (PRD LUM-A-33, C46).
 
 ### setStaffPin
@@ -238,7 +237,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. Body `StaffPinSet`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-160002` `pin`. 400 `E-160003` `pin`. 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`. A `pin` that is not a JSON string is `invalid_body`.
-- Rules: it checks the rules of "The PIN", makes a new salt and stores the verifier ("The PIN verifier"). It sets `lockState` to `none` and the server count to 0, which releases a hard lock and a timed lock of the server, so it is also the release operation (item 16). It works on a deactivated profile, so a PIN can be set before a reactivation. A PIN equal to the old one is accepted and gets a new salt. The PIN is in no response, log, audit entry or error. The profile arrives on its tills with the new verifier, which clears their counts and locks ("Wrong PINs and locks"). It is not on the read-only allow-list, so a lapsed tenant gets `tenant_read_only` (assessment: C1 names locking, not releasing).
+- Rules: it checks the rules of "The PIN", makes a new salt and stores the verifier ("The PIN verifier"). It sets `lockState` to `none` and the server count to 0, which releases a hard lock and a timed lock of the server, so it is also the release operation (item 16). It works on a deactivated profile, so a PIN can be set before a reactivation. A PIN equal to the old one is accepted and gets a new salt. The profile arrives on its tills with the new verifier, which clears their counts and locks ("Wrong PINs and locks"). It is not on the read-only allow-list, so a lapsed tenant gets `tenant_read_only` (assessment: C1 names locking, not releasing).
 - Status: Decided for 6 digits, the blocklist and the lock after repeated wrong PINs (11 December 2026). Working default for the verifier and the lock counts (items 16 and 17). Proposal for the rest (C92, C121).
 
 ### Audit actions
@@ -285,6 +284,9 @@ The questions and their proposed answers are in `questions.md`. This table maps 
 | Role per person | C42 |
 | Outlet scope | C110 |
 | Staff visible to a caller with some outlets | C125 |
+| What protects PIN verifiers on a till | C126 |
+| When a server accepts a hard-lock report | C127 |
+| Where the refund PIN check runs | C130 |
 | Permission names | C50 |
 | Audit | C88, C114 |
 | Client-made id | C86 |

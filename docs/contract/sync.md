@@ -168,7 +168,7 @@ The fee per payment exists on the server row, is zero in release 1 and is not in
 | `failedAttempts` | integer int32 | required | 1 to 10 | Wrong PINs counted on this device. |
 | `occurredAt` | date-time | required | | Device instant. |
 
-On a `hard_lock` the server locks the profile for every device of the staff member's outlets and sends the lock in the next pull of `staff_profile` (item 16).
+On a `hard_lock` the server locks the profile under the conditions of `staff.md`, "Wrong PINs and locks".
 
 ### SyncPushResult
 
@@ -240,14 +240,14 @@ One flat schema, with no `oneOf` (C84).
 | `action` | `SyncChangeAction` | required | | Upsert or delete. |
 | `id` | uuid | required | | Record id. |
 | `version` | integer int64 | required | | Per-tenant change counter value that stamped this record. Increases with every write. |
-| `outlet` | `DeviceOutletConfig` | nullable | filled when `entity` is `outlet` and `action` is `upsert` | Outlet pull entity. |
+| `outlet` | `DeviceOutletConfig` | nullable | filled when `entity` is `outlet` and `action` is `upsert` | Outlet pull entity, with the fields of `outlets.md`, "DeviceOutletConfig, fields of this area". |
 | `category` | object of the catalogue area | nullable | filled when `entity` is `category` and `action` is `upsert` | Category. |
 | `item` | object of the catalogue area | nullable | filled when `entity` is `item` and `action` is `upsert` | Item, with `isStocked` and `currentRecipeVersionId`. |
 | `modifierGroup` | object of the catalogue area | nullable | filled when `entity` is `modifier_group` and `action` is `upsert` | Modifier group. |
 | `modifier` | object of the catalogue area | nullable | filled when `entity` is `modifier` and `action` is `upsert` | Modifier. |
 | `discount` | object of the selling settings area | nullable | filled when `entity` is `discount` and `action` is `upsert` | Preset discount. |
 | `role` | object of the roles area | nullable | filled when `entity` is `role` and `action` is `upsert` | Permission snapshot and role version. |
-| `staffProfile` | object of the staff area | nullable | filled when `entity` is `staff_profile` and `action` is `upsert` | Name, role, PIN verifier and lock state (items 16 and 17). |
+| `staffProfile` | `DeviceStaffProfile` of the staff area | nullable | filled when `entity` is `staff_profile` and `action` is `upsert` | Name, role, PIN verifier and lock state (items 16 and 17; `staff.md`). |
 | `cashRefund` | `CashMovement` of the shifts area | nullable | filled when `entity` is `cash_refund` and `action` is `upsert` | A `cash_refund` movement written for a shift of this device. Proposal (C106). |
 
 Every body field is null when `action` is `delete`. Sales are never pulled.
@@ -301,7 +301,7 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
   - What ingest does not reject: a sale is never refused because the shift is closed, the subscription lapsed, the device is past 7 days, the clock looks wrong, the catalogue changed since or an item was archived. The server accepts the device's prices as facts and never recomputes them. `soldAt` gives the business date in the outlet zone and cut-off. The server stores the device time and the receive time, and flags a time in the future or older than the lock. Proposal (C68).
   - `sale.create` effects: writes sale, lines, modifiers, discounts, taxes and tenders. Stock effects are owned by the stock area: an item with a recipe deducts its ingredients by `recipeVersionId`, a stocked item with no recipe deducts itself. The server stamps moving-average cost on the lines, flags negative stock and never rejects for it (Q20). Uniqueness uses the device and its sequence, never the business date.
   - `shift.open`, `shift.close` and `cash_movement.create` effects are defined by the shifts area. They need an earlier `shift.open` of the same device, which the sequence order guarantees. A second `shift.open` on a device, and a close or movement that arrives after a back-office force close, are accepted and flagged, never quarantined, so no cash fact and no sale that names the shift is lost. A payload problem in these ops is flagged by the shifts area and is not a reason to quarantine. The shifts area codes `E-150010` and `E-150011` have no HTTP status and refuse nothing. Each is the reason behind a flag of an op that ingest accepted, kept on the server record. The result lists the `ShiftFlag` value in `flags`.
-  - `staff_lock.report`: a `hard_lock` locks the profile on every device of the staff member (item 16).
+  - `staff_lock.report`: a `hard_lock` locks the profile under the conditions of `staff.md`, "Wrong PINs and locks".
   - Contact: every authenticated call counts as contact, a throttled one included. The server writes the device's `lastContactAt` at most once a minute per device, and `offlineLockAt` is that time plus 7 days. The rate limiter runs after authentication and the contact check (item 5).
   - Budget (item 5 working default, numbers are a proposal settled by the 7-day load test): at most 50 ops and 1 MiB per request, one request in flight per device, ingest concurrency 2. A 7-day backlog of about 3,500 sales then drains in about 70 requests. Proposal (5).
   - Blocked devices (revoked, past the 7-day lock, tenant `read_only`): the server accepts every op type, so the open shift can be closed. Proposal (O7). A revoked device gets `deviceState.status = revoked`. It may push until it sends an empty batch after its outbox is empty, or for 7 days after revocation, whichever is first. Then its credential stops working. Proposal (C69). Reports and export stay available through the web.
