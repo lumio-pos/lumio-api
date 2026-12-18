@@ -55,14 +55,14 @@ Decided on 19 December 2026:
 
 - Every proposed answer in `docs/contract/questions.md` is the basis to build on.
 - `lumio-api` is built by the owner's Claude Code sessions, auth included.
-- Until release 1 of the API is finished, the session squash merges each work pull request into `develop` itself once the gates and CI pass, and builds the milestones strictly one after another. Release and back-merge pull requests stay with the owner.
+- Until release 1 of the API is finished, the session squash merges each work pull request into `develop` itself once the gates and CI pass, and builds the milestones strictly one after another. Release and back-merge pull requests stay with the owner. For this repository this bullet takes precedence over `CONTRIBUTING.md`, "Roles" and "Pull requests", where they say the owner merges.
 - Until then the session also settles open product and team points itself and records each one where the repository keeps decisions, marked as settled by the session so the owner can overturn it.
 - These crates may be added, each in the pull request that first needs it and with the fewest features: argon2, rand, sha2, pbkdf2, base64, rust_decimal, tokio-stream, reqwest, jsonwebtoken, image, and proptest for tests. Any other new crate is asked for first.
 - The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
 
 ## Not decided
 
-Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
+Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
 
 ## API contract
 

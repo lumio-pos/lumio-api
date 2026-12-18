@@ -146,13 +146,13 @@ such as offline editing of shared open bills.
 
 - **Need.** An SSE stream capped by a semaphore, which accepts a bearer token, closes cleanly when the token expires and resumes by event id. Push alerts are a separate need, below.
 - **Why.** The owner app is read-only (Q12) and needs live totals across outlets. Access tokens are short-lived. Assessment: the client library reconnects but does not resume on its own.
-- **Basis.** Q12. The rest is assessment. Assessment: the Android SSE client (Ktor) reconnects but does not resume, which is a reading of its docs. The web back office has reports as well, and no decision says whether it uses the same stream (team choice 27). Who sends the push notifications is team choice 24.
+- **Basis.** Q12. The rest is assessment. Assessment: the Android SSE client (Ktor) reconnects but does not resume, which is a reading of its docs. The web back office has reports as well, and no decision says whether it uses the same stream (team choice 27). Who sends the push notifications is in `../contract/reports-owner-app.md` and `../stack.md`, layer 11.
 
 ### Push alerts to the owner app
 
 - **Need.** An endpoint where an owner phone registers its Firebase Cloud Messaging (FCM) token after sign-in and updates it when the token changes. A sender on the server, which needs FCM credentials and a background job, for three alerts: a shift closed, low stock, and a device that has gone too long without syncing.
 - **Why.** The owner phone app is opened rarely and can fall into the restricted background bucket, so a push is the only way an alert reaches a closed app. The cashier app does not use FCM.
-- **Basis.** The Android notes plan FCM for the owner app only, and call the design assessment. The sender, its credentials and its job are team choice 24. `stack.md` has no push layer yet. FCM is an outside service, so the residency check in `data-protection.md` applies (assessment).
+- **Basis.** The Android notes plan FCM for the owner app only, and call the design assessment. The sender, its credentials and its job are in `../contract/reports-owner-app.md` and `../stack.md`, layer 11. FCM is an outside service, so the residency check in `data-protection.md` applies (assessment).
 
 ## People and devices
 

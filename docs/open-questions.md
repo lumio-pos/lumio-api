@@ -2,19 +2,24 @@
 
 Every point that is not decided yet, grouped by who decides it. Each item has its options, a
 recommendation and what waits on it. A recommendation marked "assessment" is a judgement, not a
-sourced fact. Nobody builds on an owner question until it is answered. When a question is
-decided, the same pull request removes it here and records the decision where it belongs.
+sourced fact.
+
+Nobody builds on an owner question until it is answered, except where `CLAUDE.md`, "Decided on 19
+December 2026" says the session settles it. When a question is decided, the same pull request
+removes it here and records the decision where it belongs.
 
 Q numbers refer to the owner's numbered list of 24 product questions, answered on 10 December
 2026, with further answers on 11, 17 and 18 December 2026. The proposed answers in
 `contract/questions.md` are the basis to build on since 19 December 2026 (`CLAUDE.md`, "Fixed"),
-and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q23, Q24, O2
-and O8. Owner items without a Q number have an id such as O2. Team items have a number. Ids are never reused or renumbered, and a new
+and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11, Q23,
+Q24, O2 and O8. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number
+have an id such as O2. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
 The team items still open are 1, 2, 7, 8, 9, 10, 11, 12, 13, 14, 17, 21, 27, 29 and 30. Each one
 names what is still open inside it. The answers to the other team items are in
-`contract/questions.md` and `stack.md`, under the same ids.
+`contract/questions.md` under their ids, except items 4 and 6, which `stack.md` answers in layers 3
+and 11, and item 19, which `.claude/rules/openapi.md` answers.
 
 ## The owner decides
 
