@@ -1,9 +1,11 @@
 -- Like credential, reset_token sits outside row-level security and has no grant to lumio_app: the app
 -- role reaches it only through the identity_* functions below. Only a hash of the token is kept.
+-- The caller makes the token and passes its hash, so a caller holding lumio_app can reset any
+-- password, as it can already sign in as anyone (create_credential migration).
 create table reset_token (
     id uuid not null default uuidv7(),
     -- Null for a token stored for an email without an account. identity_request_reset stores one, so
-    -- that an email with an account and one without cost the same writes. No function accepts it.
+    -- that an email with an account and one without both store one row. No function accepts it.
     account_id uuid,
     token_hash bytea not null,
     expires_at timestamptz not null,
@@ -21,10 +23,12 @@ create index reset_token_expires_at_idx on reset_token (expires_at);
 
 -- Stores the hash of a new token that lives 30 minutes, and drops the unused tokens of the account
 -- (auth.md, "requestPasswordReset"). An email without an account gets a token no function accepts, so
--- both answers cost the same writes. Expired tokens of every account go too, which also bounds those
--- tokens. True when the email has an account, and the caller then sends the link. The account row is
--- locked first, the order identity_reset_password takes too, so two requests leave one live token
--- and a request and a reset cannot deadlock.
+-- both store one row and commit alike. So does an account that already has an unused token made
+-- less than 2 minutes ago: that token stays, and the new one is the unusable kind, so nobody can
+-- flood an address with mail or keep killing its link. Expired tokens of every account go too,
+-- which also bounds those tokens. True when the email has an account and a link must be sent. The
+-- account row is locked first, the order identity_reset_password takes too, so two requests leave
+-- one live token and a request and a reset cannot deadlock.
 create function identity_request_reset(p_email text, p_token_hash bytea)
 returns boolean
 language plpgsql
@@ -33,13 +37,44 @@ set search_path = pg_catalog, public, pg_temp
 as $$
 declare
     v_account uuid;
+    v_throttled boolean;
 begin
     select id into v_account from account where email = p_email for update;
+    v_throttled := exists (
+        select from reset_token
+        where account_id = v_account and used_at is null and expires_at > now()
+          and created_at > now() - interval '2 minutes'
+    );
+    if not v_throttled then
+        delete from reset_token where account_id = v_account and used_at is null;
+    end if;
+    -- Expired rows of every account go too, which bounds the table. SKIP LOCKED leaves a row another
+    -- call holds to that call, so requests never wait on each other here.
     delete from reset_token
-    where expires_at <= now() or (account_id = v_account and used_at is null);
+    where id in (select id from reset_token where expires_at <= now() for update skip locked);
     insert into reset_token (account_id, token_hash, expires_at)
-    values (v_account, p_token_hash, now() + interval '30 minutes');
-    return v_account is not null;
+    values (
+        case when v_throttled then null else v_account end, p_token_hash,
+        now() + interval '30 minutes'
+    );
+    return v_account is not null and not v_throttled;
+end
+$$;
+
+-- Audits an action on an account, for the staff profile linked to it. Only the functions below call
+-- it. It is no definer function and lumio_app has no grant on it, so it runs with the rights of the
+-- definer function that calls it. FORCE row-level security binds the owner too, so the tenant is set
+-- before staff is read.
+create function identity_audit_account(p_tenant uuid, p_account uuid, p_action text)
+returns void
+language plpgsql
+as $$
+begin
+    perform set_config('app.tenant_id', p_tenant::text, true);
+    insert into audit_event (tenant_id, actor_staff_id, action, entity_type, entity_id)
+    select tenant_id, id, p_action, 'account', p_account
+    from staff where tenant_id = p_tenant and account_id = p_account;
+    perform set_config('app.tenant_id', '', true);
 end
 $$;
 
@@ -93,20 +128,15 @@ begin
     where id = v_account;
     delete from credential where account_id = v_account;
 
-    -- FORCE row-level security binds the owner too, so the tenant is set before staff is read.
-    perform set_config('app.tenant_id', v_tenant::text, true);
-    insert into audit_event (tenant_id, actor_staff_id, action, entity_type, entity_id)
-    select tenant_id, id, 'account.password_reset', 'account', v_account
-    from staff where tenant_id = v_tenant and account_id = v_account;
-    perform set_config('app.tenant_id', '', true);
+    perform identity_audit_account(v_tenant, v_account, 'account.password_reset');
     return true;
 end
 $$;
 
 -- Counts a wrong current password, or sets the new one after a right one and ends every session
--- of the account but the caller's, and drops its unused reset links. The caller has already checked the password and says the result
--- in p_password_ok. A locked account fails and is neither counted nor extended. Wrong passwords
--- count toward the same five-try lock as sign-in.
+-- of the account but the caller's, and drops its unused reset links. The caller has already checked
+-- the password and says the result in p_password_ok. A locked account fails and is neither counted
+-- nor extended. Wrong passwords count toward the same five-try lock as sign-in.
 create function identity_change_password(
     p_account_id uuid,
     p_checked_hash text,
@@ -143,19 +173,16 @@ begin
     update account
     set password_hash = p_new_hash, failed_sign_ins = 0, locked_until = null
     where id = v_account.id;
-    delete from credential where account_id = v_account.id and token_hash <> p_keep_token_hash;
+    delete from credential where account_id = v_account.id and token_hash is distinct from p_keep_token_hash;
     -- A link asked for before the change must not undo it.
     delete from reset_token where account_id = v_account.id and used_at is null;
 
-    perform set_config('app.tenant_id', v_account.tenant_id::text, true);
-    insert into audit_event (tenant_id, actor_staff_id, action, entity_type, entity_id)
-    select tenant_id, id, 'account.password_change', 'account', v_account.id
-    from staff where tenant_id = v_account.tenant_id and account_id = v_account.id;
-    perform set_config('app.tenant_id', '', true);
+    perform identity_audit_account(v_account.tenant_id, v_account.id, 'account.password_change');
     return true;
 end
 $$;
 
+revoke all on function identity_audit_account(uuid, uuid, text) from public;
 revoke all on function identity_request_reset(text, bytea) from public;
 revoke all on function identity_check_reset_token(bytea) from public;
 revoke all on function identity_reset_password(bytea, text) from public;

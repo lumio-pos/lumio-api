@@ -13,7 +13,7 @@ use sea_orm::{
     QueryResult, RuntimeErr, Set, Statement,
     prelude::{Expr, Uuid},
 };
-use sqlx::{PgPool, Row, error::DatabaseError};
+use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
 mod common;
@@ -151,6 +151,19 @@ fn model_ids<M>(rows: &[M], id: impl Fn(&M) -> Uuid) -> Vec<Uuid> {
 }
 
 // On the connection the TenantTx used: its tenant setting is gone and the table reads empty.
+// An account of the tenant with a known password hash, which the tests of the identity functions
+// check against.
+async fn seed_account(superuser: &mut PgConnection, tenant: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "insert into account (tenant_id, email, password_hash)
+         values ($1, 'siti@example.test', 'current-hash') returning id",
+    )
+    .bind(tenant)
+    .fetch_one(superuser)
+    .await
+    .unwrap()
+}
+
 async fn assert_session_after_release(pool: &PgPool, tx_pid: i32, context: &str) {
     let after = sqlx::query(
         "select pg_backend_pid() as pid,
@@ -894,14 +907,7 @@ async fn a_password_checked_against_a_replaced_hash_starts_no_session() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let mut superuser = test_db.connect("postgres").await;
-    let account: Uuid = sqlx::query_scalar(
-        "insert into account (tenant_id, email, password_hash)
-         values ($1, 'siti@example.test', 'current-hash') returning id",
-    )
-    .bind(a.tenant)
-    .fetch_one(&mut superuser)
-    .await
-    .unwrap();
+    let account = seed_account(&mut superuser, a.tenant).await;
     sqlx::query("update staff set account_id = $1 where id = $2")
         .bind(account)
         .bind(a.staff)
@@ -938,14 +944,7 @@ async fn a_change_checked_against_a_replaced_hash_changes_nothing() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let mut superuser = test_db.connect("postgres").await;
-    let account: Uuid = sqlx::query_scalar(
-        "insert into account (tenant_id, email, password_hash)
-         values ($1, 'siti@example.test', 'current-hash') returning id",
-    )
-    .bind(a.tenant)
-    .fetch_one(&mut superuser)
-    .await
-    .unwrap();
+    let account = seed_account(&mut superuser, a.tenant).await;
 
     let mut app = test_db.connect("lumio_app").await;
     let mut change = async |checked_hash: &str| -> bool {
@@ -980,14 +979,7 @@ async fn a_reset_token_works_once_and_only_for_an_account() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let mut superuser = test_db.connect("postgres").await;
-    let account: Uuid = sqlx::query_scalar(
-        "insert into account (tenant_id, email, password_hash)
-         values ($1, 'siti@example.test', 'current-hash') returning id",
-    )
-    .bind(a.tenant)
-    .fetch_one(&mut superuser)
-    .await
-    .unwrap();
+    let account = seed_account(&mut superuser, a.tenant).await;
     for (name, account_id, expires) in [
         ("live", Some(account), "now() + interval '1 minute'"),
         ("expired", Some(account), "now() - interval '1 second'"),

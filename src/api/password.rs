@@ -1,15 +1,17 @@
-use axum::{Json, extract::State};
-use serde::Deserialize;
-use utoipa::{
-    ToResponse, ToSchema,
-    openapi::{RefOr, Response},
+use axum::{
+    Json,
+    extract::State,
+    response::{IntoResponse, Response},
 };
+use serde::Deserialize;
+use utoipa::ToSchema;
 
 use super::{
+    auth::InvalidStartRequest,
     envelope::EmptySuccessBody,
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, FieldError, NotSignedIn, PayloadTooLarge,
-        error_response, identity_error,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge,
+        identity_error, response_type,
     },
     json::ApiJson,
     principal::Principal,
@@ -59,7 +61,7 @@ pub(super) struct PasswordChange {
     operation_id = "requestPasswordReset",
     tag = super::AUTH_TAG,
     summary = "Ask for a password reset link by email",
-    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account.",
+    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account.",
     request_body(
         content = PasswordResetRequest,
         description = "The address of the account.",
@@ -67,7 +69,7 @@ pub(super) struct PasswordChange {
     ),
     responses(
         (status = OK, description = "The request is accepted. A link goes out if the address has an account.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
-        (status = BAD_REQUEST, response = inline(InvalidResetRequest)),
+        (status = BAD_REQUEST, response = inline(InvalidStartRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -154,75 +156,41 @@ pub(super) async fn change_password(
     principal: Principal,
     State(identity): State<Identity>,
     ApiJson(body): ApiJson<PasswordChange>,
-) -> Result<Json<EmptySuccessBody>, FieldError> {
-    let new = Password::parse(body.new_password)
-        .ok_or_else(|| ApiError::InvalidPassword.in_field("newPassword"))?;
+) -> Result<Json<EmptySuccessBody>, Response> {
+    let Some(new) = Password::parse(body.new_password) else {
+        return Err(ApiError::InvalidPassword.into_response_in_field("newPassword"));
+    };
     // A current password that cannot be valid cannot match, so it is refused like a wrong one,
     // without the cost of a check and without a count.
-    let current = Password::parse(body.current_password).ok_or(ApiError::InvalidCurrentPassword)?;
+    let current = Password::parse(body.current_password)
+        .ok_or_else(|| ApiError::InvalidCurrentPassword.into_response())?;
     identity
         .change_password(&principal.session, &principal.token, current, new)
         .await
-        .map_err(identity_error)?;
+        .map_err(|error| identity_error(error).into_response())?;
     Ok(Json(EmptySuccessBody::ok()))
 }
 
-struct InvalidResetRequest;
+response_type!(
+    InvalidResetConfirm,
+    ApiError::InvalidResetToken,
+    "The body is not valid JSON or does not match the schema (`E-100005`), `token` is malformed, unknown, used or expired (`E-110008`), or `password` is not 8 to 128 characters (`E-110002`). The first field to fail is reported."
+);
 
-impl<'r> ToResponse<'r> for InvalidResetRequest {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidEmail,
-            "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
-        );
-        ("InvalidResetRequest", RefOr::T(response.build()))
-    }
-}
+response_type!(
+    ResetBusy,
+    ApiError::TooManyPasswordChecks,
+    "Two passwords are already being hashed. The token was not used. Retry in a few seconds."
+);
 
-struct InvalidResetConfirm;
+response_type!(
+    InvalidPasswordChange,
+    ApiError::InvalidCurrentPassword,
+    "The body is not valid JSON or does not match the schema (`E-100005`), `newPassword` is not 8 to 128 characters (`E-110002`), or the current password is wrong, cannot be valid or the account is locked (`E-110010`). The first field to fail is reported."
+);
 
-impl<'r> ToResponse<'r> for InvalidResetConfirm {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidResetToken,
-            "The body is not valid JSON or does not match the schema (`E-100005`), `token` is malformed, unknown, used or expired (`E-110008`), or `password` is not 8 to 128 characters (`E-110002`). The first field to fail is reported.",
-        );
-        ("InvalidResetConfirm", RefOr::T(response.build()))
-    }
-}
-
-struct ResetBusy;
-
-impl<'r> ToResponse<'r> for ResetBusy {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::TooManyPasswordChecks,
-            "Two passwords are already being hashed. The token was not used. Retry in a few seconds.",
-        );
-        ("ResetBusy", RefOr::T(response.build()))
-    }
-}
-
-struct InvalidPasswordChange;
-
-impl<'r> ToResponse<'r> for InvalidPasswordChange {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::InvalidCurrentPassword,
-            "The body is not valid JSON or does not match the schema (`E-100005`), `newPassword` is not 8 to 128 characters (`E-110002`), or the current password is wrong, cannot be valid or the account is locked (`E-110010`). The first field to fail is reported.",
-        );
-        ("InvalidPasswordChange", RefOr::T(response.build()))
-    }
-}
-
-struct ChangeBusy;
-
-impl<'r> ToResponse<'r> for ChangeBusy {
-    fn response() -> (&'r str, RefOr<Response>) {
-        let response = error_response(
-            ApiError::TooManyPasswordChecks,
-            "Two passwords are already being checked or hashed. Nothing was counted and the password is unchanged. Retry in a few seconds.",
-        );
-        ("ChangeBusy", RefOr::T(response.build()))
-    }
-}
+response_type!(
+    ChangeBusy,
+    ApiError::TooManyPasswordChecks,
+    "Two passwords are already being checked or hashed. Nothing was counted and the password is unchanged. Retry in a few seconds."
+);

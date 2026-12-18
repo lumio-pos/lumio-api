@@ -210,39 +210,21 @@ impl ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, body) = self.parts();
+impl ApiError {
+    /// The response of an error that names another request field than its code usually does, such
+    /// as `newPassword` for `E-110002`, which is about `password` elsewhere.
+    pub(super) fn into_response_in_field(self, field: &'static str) -> Response {
+        let (status, mut body) = self.parts();
+        for detail in &mut body.errors {
+            detail.field = Cow::Borrowed(field);
+        }
         (status, Json(body)).into_response()
     }
 }
 
-/// An error that names another request field than its code usually does, such as `newPassword` for
-/// `E-110002`, which is about `password` elsewhere.
-pub(super) struct FieldError {
-    error: ApiError,
-    field: &'static str,
-}
-
-impl ApiError {
-    pub(super) fn in_field(self, field: &'static str) -> FieldError {
-        FieldError { error: self, field }
-    }
-}
-
-impl From<ApiError> for FieldError {
-    fn from(error: ApiError) -> Self {
-        let field = error.field();
-        Self { error, field }
-    }
-}
-
-impl IntoResponse for FieldError {
+impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, mut body) = self.error.parts();
-        for detail in &mut body.errors {
-            detail.field = Cow::Borrowed(self.field);
-        }
+        let (status, body) = self.parts();
         (status, Json(body)).into_response()
     }
 }
@@ -255,6 +237,21 @@ pub(super) fn invalid_body(message: String) -> Response {
     )
         .into_response()
 }
+
+// A documented error response of one route: a named component whose example is the error.
+macro_rules! response_type {
+    ($vis:vis $name:ident, $error:expr, $text:expr) => {
+        $vis struct $name;
+
+        impl<'r> ::utoipa::ToResponse<'r> for $name {
+            fn response() -> (&'r str, ::utoipa::openapi::RefOr<::utoipa::openapi::Response>) {
+                let response = $crate::api::error::error_response($error, $text);
+                (stringify!($name), ::utoipa::openapi::RefOr::T(response.build()))
+            }
+        }
+    };
+}
+pub(super) use response_type;
 
 fn error_details() -> Schema {
     let (_, body) = ApiError::NotFound.parts();

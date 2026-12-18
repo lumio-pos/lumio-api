@@ -24,10 +24,18 @@ use tower::ServiceExt;
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
 pub const START: &str = "/api/auth/sign-up/email";
 pub const CONFIRM: &str = "/api/auth/verify-email";
+pub const SIGN_IN: &str = "/api/auth/sign-in/email";
+pub const GET_SESSION: &str = "/api/auth/get-session";
+pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
+pub const RESET: &str = "/api/auth/reset-password";
+pub const CHANGE: &str = "/api/auth/change-password";
 pub const EMAIL: &str = "siti@warungsiti.example";
 pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
 pub const WRONG_PASSWORD: &str = "not-the-password";
+pub const NEW_PASSWORD: &str = "teh-manis-sore";
+// A token the test knows, put in place of the random one, whose hash is all the database keeps.
+pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
 const POSTGRES_TAG: &str = "18.7";
@@ -66,6 +74,23 @@ pub async fn post_json(app: &Router, path: &str, body: Value) -> Reply {
         .body(Body::from(body.to_string()))
         .unwrap();
     send(app, request).await
+}
+
+// A signed-in POST: the cookie and the CSRF token are sent when given.
+pub fn post_json_with(
+    path: &str,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+    body: &Value,
+) -> Request<Body> {
+    let mut builder = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
 }
 
 // Signs a business up through the API, as the owner of `email` with `PASSWORD`.
@@ -125,6 +150,36 @@ pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str
     .unwrap()
     .rows_affected();
     assert_eq!(changed, 1, "no pending sign-up for {email}");
+}
+
+// Like `know_the_code`: only the hash of a reset token is stored, so a test replaces the hash of
+// the tokens that match `filter`, a literal of the test, with the hash of a token it knows.
+pub async fn know_the_token(superuser: &mut PgConnection, token: &str, filter: &str) -> u64 {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update reset_token set token_hash = sha256(convert_to($1, 'UTF8')) where {filter}"
+    )))
+    .bind(token)
+    .execute(superuser)
+    .await
+    .unwrap()
+    .rows_affected()
+}
+
+pub async fn scalar<T>(superuser: &mut PgConnection, sql: &str) -> T
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+{
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+        .fetch_one(superuser)
+        .await
+        .unwrap()
+}
+
+pub async fn run(superuser: &mut PgConnection, sql: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(superuser)
+        .await
+        .unwrap();
 }
 
 // One container per test: each test gets a fresh schema, and the container is removed when its

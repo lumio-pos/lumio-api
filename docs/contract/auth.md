@@ -172,7 +172,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `PasswordResetRequest`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-110001` `email`. 403 `E-110007`.
-- Rules: the answer is the same for an unknown email. For a known one the server stores a single-use token, deleting any earlier unused token of that account, and sends a link built from the configured web origin and never from the `Host` header. The link lives 30 minutes. A locked account and an account that cannot sign in are known ones and get a link too. The server also stores an unusable token for an unknown email, so a known and an unknown email cost the same writes (settled by the session on 19 December 2026).
+- Rules: the answer is the same for an unknown email. For a known one the server stores a single-use token, deleting any earlier unused token of that account, and sends a link built from the configured web origin and never from the `Host` header. The link lives 30 minutes. A locked account and an account that cannot sign in are known ones and get a link too. The server also stores an unusable token for an unknown email, so a known and an unknown email both store one row and commit alike. An account with an unused link made less than 2 minutes ago keeps that link, gets no new one and no mail, and the answer is the same 200, so nobody can flood an address with mail or keep killing a link by asking again (settled by the session on 19 December 2026).
 - Status: Decided in LUM-A-29 8.5 (story 3).
 
 ### confirmPasswordReset
@@ -182,7 +182,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `PasswordResetConfirm`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-110002` `password`. 400 `E-110008` `token`. 403 `E-110007`. 429 `E-110009`.
-- Rules: sets the password, lifts a lock, marks the token used and ends every session and every app token of the account. A malformed token is `E-110008`. The token is checked before the password, and a password that is not 8 to 128 characters (`E-110002`) leaves the token unused. The password is hashed only when the token could still work (settled by the session on 19 December 2026).
+- Rules: sets the password, lifts a lock, marks the token used and ends every session and every app token of the account. A malformed token is `E-110008`. A malformed token is checked first, then the length of the password, then whether the token still works, and the first to fail is reported. A password that is not 8 to 128 characters (`E-110002`) leaves the token unused. The password is hashed only when the token could still work (settled by the session on 19 December 2026).
 - Status: Decided in LUM-A-29 8.5 (story 3).
 
 ### changePassword

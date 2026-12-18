@@ -31,70 +31,66 @@ fn is_token_shaped(raw: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// The secret in the session cookie. Only its hash is stored. `Debug` hides it, so no log line can
-/// print it.
-pub struct SessionToken(String);
+// Each token type hides its secret from `Debug` and is made the same way. A `hashed` one is also
+// parsed from what a client sends and hashed for storage.
+macro_rules! secret_token {
+    ($(#[$doc:meta])* hashed $name:ident) => {
+        secret_token!($(#[$doc])* $name);
+
+        impl $name {
+            /// The token a client sent, or none when the value cannot be one of ours.
+            pub fn parse(raw: &str) -> Option<Self> {
+                is_token_shaped(raw).then(|| Self(raw.to_owned()))
+            }
+
+            /// What the database stores and looks the token up by.
+            pub fn hash(&self) -> Vec<u8> {
+                sha256(&self.0)
+            }
+        }
+    };
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        pub struct $name(String);
+
+        impl $name {
+            pub fn generate() -> Result<Self, rand::rngs::SysError> {
+                random_hex().map(Self)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(<hidden>)"))
+            }
+        }
+    };
+}
+
+secret_token!(
+    /// The secret in the session cookie. Only its hash is stored. `Debug` hides it, so no log line
+    /// can print it.
+    hashed SessionToken
+);
 
 impl SessionToken {
-    pub fn generate() -> Result<Self, rand::rngs::SysError> {
-        random_hex().map(Self)
-    }
-
-    /// The token of a cookie, or none when the value cannot be one of ours.
-    pub fn parse(raw: &str) -> Option<Self> {
-        is_token_shaped(raw).then(|| Self(raw.to_owned()))
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// What the database stores and looks the session up by.
-    pub fn hash(&self) -> Vec<u8> {
-        sha256(&self.0)
-    }
 }
 
-impl fmt::Debug for SessionToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SessionToken(<hidden>)")
-    }
-}
+secret_token!(
+    /// The secret in a password reset link. Only its hash is stored, and it works once. `Debug`
+    /// hides it, so no log line can print it.
+    hashed ResetToken
+);
 
-/// The secret in a password reset link. Only its hash is stored, and it works once. `Debug` hides
-/// it, so no log line can print it.
-pub struct ResetToken(String);
-
-impl ResetToken {
-    pub fn generate() -> Result<Self, rand::rngs::SysError> {
-        random_hex().map(Self)
-    }
-
-    /// The token of a link, or none when the value cannot be one of ours.
-    pub fn parse(raw: &str) -> Option<Self> {
-        is_token_shaped(raw).then(|| Self(raw.to_owned()))
-    }
-
-    /// What the database stores and looks the reset link up by.
-    pub fn hash(&self) -> Vec<u8> {
-        sha256(&self.0)
-    }
-}
-
-impl fmt::Debug for ResetToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ResetToken(<hidden>)")
-    }
-}
-
-/// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
-pub struct CsrfToken(String);
+secret_token!(
+    /// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
+    CsrfToken
+);
 
 impl CsrfToken {
-    pub fn generate() -> Result<Self, rand::rngs::SysError> {
-        random_hex().map(Self)
-    }
-
     pub fn from_stored(stored: String) -> Self {
         Self(stored)
     }
@@ -113,11 +109,5 @@ impl CsrfToken {
                 .zip(presented)
                 .fold(0, |difference, (a, b)| difference | (a ^ b))
                 == 0
-    }
-}
-
-impl fmt::Debug for CsrfToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CsrfToken(<hidden>)")
     }
 }

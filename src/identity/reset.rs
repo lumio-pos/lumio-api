@@ -1,9 +1,9 @@
 use super::{Email, Identity, IdentityError, Password, ResetToken};
 
 impl Identity {
-    /// Stores a reset token for the email and says whether the email has an account, which is when a
-    /// link must be sent. A token is made and stored on every path, so an email with an account and
-    /// one without cost the same work and the same writes.
+    /// Stores a reset token for the email and says whether a link must be sent: the email has an
+    /// account and no link of it was made in the last 2 minutes. A token is made and stored on every
+    /// path, so an email with an account and one without cost the same work and both store one row.
     pub async fn request_password_reset(&self, email: &Email) -> Result<bool, IdentityError> {
         let token = ResetToken::generate()?;
         self.call(
