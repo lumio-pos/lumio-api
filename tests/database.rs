@@ -48,7 +48,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 15] = [
+const IDENTITY_FUNCTIONS: [&str; 16] = [
     "identity_change_password",
     "identity_check_registration_code",
     "identity_check_reset_token",
@@ -63,6 +63,7 @@ const IDENTITY_FUNCTIONS: [&str; 15] = [
     "identity_request_reset",
     "identity_reset_password",
     "identity_revoke_family",
+    "identity_revoke_staff_credentials",
     "identity_start_registration",
 ];
 
@@ -367,7 +368,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash'))
                 or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
          order by 1",
@@ -921,8 +922,8 @@ async fn inserts_for_another_tenant_are_rejected() {
     assert_eq!(inserted.created_at, inserted.updated_at);
 }
 
-// A role is written by its routes within the columns they own, a staff profile by nothing yet, and
-// the audit log is append only, so the app role has no more than a read and an insert there.
+// A role and a staff profile are written by their routes within the columns they own, and the
+// audit log is append only, so the app role has no more than a read and an insert there.
 #[tokio::test]
 async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
     let test_db = TestDb::start().await;
@@ -937,9 +938,14 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update role set tenant_id = tenant_id",
         "update role set create_hash = null",
         "update role set created_at = now()",
-        "insert into staff (tenant_id, name, role_id, has_all_outlets) values ($1, 'X', $2, true)",
-        "update staff set name = 'X'",
-        "delete from staff",
+        // A profile is linked to an account by a function, never by a route.
+        "insert into staff (tenant_id, name, role_id, has_all_outlets, account_id)
+         values ($1, 'X', $2, true, null)",
+        "update staff set account_id = null",
+        "update staff set id = gen_random_uuid()",
+        "update staff set tenant_id = tenant_id",
+        "update staff set create_hash = null",
+        "update staff set created_at = now()",
         "truncate role",
         "update audit_event set action = 'x'",
         "delete from audit_event",
@@ -1196,6 +1202,77 @@ async fn a_password_checked_against_a_replaced_hash_starts_no_session() {
     assert_eq!(credentials, 0);
 
     assert!(complete(Some("current-hash"), "third").await);
+}
+
+// The function that a deactivation calls takes the profile id from the caller, so it must read the
+// account under the tenant of the caller's transaction and reach no other tenant's.
+#[tokio::test]
+async fn revoking_a_staff_profile_reaches_only_the_tenant_of_the_transaction() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+    for (tenant, staff, email) in [
+        (a.tenant, a.staff, "siti@example.test"),
+        (b.tenant, b.staff, "budi@example.test"),
+    ] {
+        sqlx::query(
+            "with a as (insert into account (tenant_id, email, password_hash)
+                        values ($1, $3, 'hash') returning id),
+                  s as (update staff set account_id = (select id from a) where id = $2),
+                  c as (insert into credential (tenant_id, account_id, kind, token_hash, csrf_token,
+                                                last_used_at, idle_expires_at, expires_at)
+                        select $1, id, 'web_session', sha256(convert_to($3, 'UTF8')), repeat('a', 64), now(),
+                               now() + interval '1 hour', now() + interval '2 hours'
+                        from a)
+             select 1",
+        )
+        .bind(tenant)
+        .bind(staff)
+        .bind(email)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    }
+    let database = test_db.database();
+    let revoke = async |tenant: Uuid, staff: Uuid| -> bool {
+        let tx = TenantTx::begin(&database, tenant).await.unwrap();
+        let row = tx
+            .query_one_raw(raw(
+                "select identity_revoke_staff_credentials($1) as revoked",
+                [staff.into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        row.try_get("", "revoked").unwrap()
+    };
+    let credentials = async |superuser: &mut PgConnection, tenant: Uuid| -> i64 {
+        sqlx::query_scalar("select count(*) from credential where tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(superuser)
+            .await
+            .unwrap()
+    };
+
+    assert!(!revoke(a.tenant, b.staff).await);
+    assert_eq!(credentials(&mut superuser, b.tenant).await, 1);
+    assert!(!revoke(b.tenant, Uuid::nil()).await);
+
+    // Outside any transaction there is no tenant, so there is no account to reach.
+    let mut app = test_db.connect("lumio_app").await;
+    let outside: bool = sqlx::query_scalar("select identity_revoke_staff_credentials($1)")
+        .bind(a.staff)
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+    assert!(!outside);
+    assert_eq!(credentials(&mut superuser, a.tenant).await, 1);
+
+    assert!(revoke(a.tenant, a.staff).await);
+    assert_eq!(credentials(&mut superuser, a.tenant).await, 0);
+    assert_eq!(credentials(&mut superuser, b.tenant).await, 1);
 }
 
 // A change checks the current password against the hash it read, then writes. A reset or another
