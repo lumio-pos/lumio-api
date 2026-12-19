@@ -62,7 +62,7 @@ Decided on 19 December 2026:
 - Q23: nothing is ported from the earlier desktop point of sale into this repository in release 1. Settled by the session.
 - O2: the payment gateway and digital receipts are included in the one plan. The API has no entitlement model, only the per-tenant switch. Settled by the session.
 - O8: client developers get read access to this repository and commit a copy of `openapi.json` in their own repository. The GitHub Release carries the file too ("Releases"). Granting the access is the owner's action. Settled by the session.
-- O11: the HTTP client moves to reqwest 0.13 with `rustls-no-provider`, in its own issue (LUM-77). Settled by the session.
+- O11: the HTTP client is reqwest 0.13 with `rustls-no-provider` and a direct rustls on ring (LUM-77). Settled by the session.
 - The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
 
 ## Not decided

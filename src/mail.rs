@@ -165,6 +165,12 @@ impl MailError {
     }
 }
 
+/// Why the Resend transport could not be built, such as an empty root store. reqwest's own text
+/// is only "builder error", so this keeps the reason. The builder never holds the key.
+#[derive(Debug, thiserror::Error)]
+#[error("the mail client could not be built: {0}")]
+pub struct MailClientError(String);
+
 /// How emails leave the API. The log transport only says that a mail would go out and never logs
 /// the recipient, the code or the link, which are secrets in a log.
 #[derive(Clone)]
@@ -221,26 +227,50 @@ impl MailTransport {
         Self(Kind::Log)
     }
 
-    // The endpoint is a parameter so a test can point it at a local server. The error of a failed
-    // build is kept: it names no URL or request, and it says why, such as an empty root store.
+    // The endpoint is a parameter so a test can point it at a local server.
     pub fn resend(
         endpoint: &str,
         key: ResendApiKey,
         from: MailFrom,
-    ) -> Result<Self, reqwest::Error> {
+    ) -> Result<Self, MailClientError> {
+        install_crypto_provider();
         let client = Client::builder()
             .timeout(SEND_TIMEOUT)
             // A redirect would send the key to wherever the answer points.
             .redirect(Policy::none())
             // The VM reaches Resend directly, so a proxy variable must not reroute the key.
             .no_proxy()
-            .build()?;
+            .build()
+            .map_err(|error| {
+                MailClientError(
+                    std::error::Error::source(&error)
+                        .map_or_else(|| error.to_string(), ToString::to_string),
+                )
+            })?;
         Ok(Self(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
             key,
             from,
         }))))
+    }
+}
+
+/// Installs ring as the process-wide rustls provider. reqwest, built with `rustls-no-provider`,
+/// panics when it builds a client and finds none. `MailTransport::resend` calls this, and so must
+/// a test that builds its own client. An error only means a provider is installed already, and
+/// ring is the only one this crate enables.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange, \
+              and ring is the only provider this crate builds without aws-lc-rs"
+)]
+pub fn install_crypto_provider() {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::debug!("a rustls crypto provider is installed already");
     }
 }
 

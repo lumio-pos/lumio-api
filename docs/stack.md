@@ -46,7 +46,7 @@ except where a line names 19 December 2026.
 | 15 | Build, deployment and process supervision | CI builds, systemd on the VM, in Azure Indonesia Central (fallback rule in layer 15) | not verified (the distro's systemd version, current docs show systemd 262) |
 | 16 | TLS and reverse proxy | Caddy | Caddy v2.11.9 (05 Nov, year inferred as 2026 from asset timestamps) |
 | 17 | Backups and restore | pgBackRest to Azure Blob | pgBackRest v2.60.1 (2026-11-16) |
-| 18 | Outbound HTTP and email | reqwest 0.13 with rustls on ring, Resend API | Approved: reqwest 0.13 (0.13.5, 2026-09-08). In the code until LUM-77: reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14. |
+| 18 | Outbound HTTP and email | reqwest 0.13 with rustls on ring, Resend API | reqwest 0.13.5 (2026-09-08), rustls 0.23.48, ring 0.17.14 |
 
 ## Layer notes
 
@@ -227,13 +227,13 @@ except where a line names 19 December 2026.
 
 ### 18. Outbound HTTP and email
 
-- **Pick.** reqwest 0.13 with `rustls-no-provider` and the fewest other features, plus a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose provider is installed at startup. Both crates are approved and the move is settled by the session on 19 December 2026 (`CLAUDE.md`, "Decided on 19 December 2026"). The move is its own issue, LUM-77. Until it lands the code keeps reqwest 0.12 with default features off, `json` and `rustls-tls-native-roots`: HTTP/1.1 only, rustls on ring, roots from the OS store. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
-- **Version.** Approved: reqwest 0.13 (0.13.5, 2026-09-08). In the code until LUM-77: reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14 (`Cargo.toml`, `Cargo.lock`).
+- **Pick.** reqwest 0.13 with default features off, `json` and `rustls-no-provider`, plus a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose ring provider `MailTransport::resend` installs for the process before it builds the client. Both crates are approved (`CLAUDE.md`, "Decided on 19 December 2026"). `rustls-no-provider` pulls `rustls-platform-verifier`, which reads the roots from the OS store. HTTP/1.1 only. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
+- **Version.** reqwest 0.13.5 (2026-09-08), rustls 0.23.48, ring 0.17.14, rustls-platform-verifier 0.7.1 (`Cargo.toml`, `Cargo.lock`).
 - **Maturity.** Stable. The 0.12 line has had no release since 2025-12-22, and 0.13.5 is current.
 - **Why.** In 0.13 the `rustls` feature builds aws-lc-rs (C and assembly), and the ring path needs a direct `rustls` dependency, which `CLAUDE.md` approves.
-- **Risk.** Until LUM-77 lands, fixes land on 0.13 only. The VM must keep `ca-certificates` installed with the 0.12 setup: with an empty root store the API starts and every send fails as a connection error. How 0.13 loads roots with `rustls-no-provider` is for LUM-77 to check (assessment). Duplicate tower-http (0.6 from reqwest, 0.7 direct).
-- **Alternative.** Stay on 0.12 until a fix needs 0.13, or take 0.13's default `rustls` with aws-lc-rs (a C build and more licences in `deny.toml`).
-- **Sources.** <https://crates.io/crates/reqwest/versions>, <https://docs.rs/crate/reqwest/0.13.5/features>, <https://resend.com/docs/api-reference/rate-limit> (checked 19 December 2026).
+- **Risk.** The VM must keep `ca-certificates` installed. With an empty root store the client build fails, so the API refuses to start instead of failing every send. rustls 0.23.48 deprecates its ring provider because ring has no post-quantum key exchange, so one `#[expect(deprecated)]` is needed until a provider without a C build replaces it (assessment). A client built without an installed provider panics. Duplicate tower-http (0.6 from reqwest, 0.7 direct), base64 and windows-link. `cargo deny` needs a licence exception for webpki-root-certs, which only wasm32 builds.
+- **Alternative.** Take 0.13's default `rustls` with aws-lc-rs (a C build and more licences in `deny.toml`).
+- **Sources.** <https://crates.io/crates/reqwest/versions>, <https://docs.rs/crate/reqwest/0.13.5/features>, <https://docs.rs/rustls/0.23.48/rustls/crypto/struct.CryptoProvider.html>, <https://resend.com/docs/api-reference/rate-limit> (checked 19 December 2026).
 
 ## Memory budget on the 1 GB VM
 
