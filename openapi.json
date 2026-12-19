@@ -6,13 +6,137 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/auth/app/sign-in": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in to the owner app",
+        "description": "Checks the email and password as `createSession` does and starts a token family: an access token that lives 15 minutes and a refresh token that lives 30 days. Both are 64 lowercase hex characters, and the server keeps only their hashes. The answer is the same `E-110005` for a wrong email, a wrong password, a locked account and a deactivated staff profile, and a wrong password counts toward the same lock of five tries as `createSession`. It needs no permission beyond an active staff profile. It shares the budget of 60 requests in 10 minutes per client address with `createSession`, and over it answers 429 `E-100007`. A tenant in `read_only` can sign in.",
+        "operationId": "createAppSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The email and the password.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSessionCreate"
+              },
+              "example": {
+                "email": "siti@warungsiti.example",
+                "password": "kopi-tubruk-pagi"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The family is started.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppTokensBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The email or the password is wrong, or the account cannot sign in.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110005",
+                      "field": "_root",
+                      "message": "The email or the password is wrong, or the account cannot sign in."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        }
+      }
+    },
     "/api/auth/change-password": {
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Change the password of the signed-in user",
-        "description": "Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session of the account ends and the calling session stays. A tenant in `read_only` can change the password. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
+        "description": "Takes the session cookie only: a bearer token answers 401 `E-110006`. Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session and every app token of the account ends and the calling session stays. A tenant in `read_only` can change the password. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
         "operationId": "changePassword",
         "parameters": [
           {
@@ -36,7 +160,7 @@
         },
         "responses": {
           "200": {
-            "description": "The password is set and the other sessions of the account are ended.",
+            "description": "The password is set and the other sessions and app tokens of the account are ended.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -121,7 +245,7 @@
           "auth"
         ],
         "summary": "Get the signed-in user",
-        "description": "Returns the user of the session cookie with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute.",
+        "description": "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
         "operationId": "getSession",
         "parameters": [
           {
@@ -157,8 +281,134 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "bearer": []
           }
         ]
+      }
+    },
+    "/api/auth/refresh-token": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Swap a refresh token for a new pair of tokens",
+        "description": "The refresh token in the body is the credential. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use of the same refresh token within 60 seconds of the first returns one more pair, once only, so a response lost on the way does not end the session. The pair issued then does not start a new grace for the old token. A third use, or a use after the 60 seconds, is a reuse: it revokes every token of the family, access tokens included, answers `E-110012` and the revocation is kept. An unknown, malformed or expired refresh token, and one whose staff profile is gone, answers `E-110012` too. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`.",
+        "operationId": "refreshAppSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The refresh token.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSessionRefresh"
+              },
+              "example": {
+                "refreshToken": "9d1f3a5c7e2b4086a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a79"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new pair of tokens.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppTokensBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The refresh token is malformed, unknown, expired or reused, or its staff profile is gone. A reuse has revoked the whole family. The causes are not told apart.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The refresh token is unknown, expired or reused. Sign in again.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110012",
+                      "field": "_root",
+                      "message": "The refresh token is unknown, expired or reused. Sign in again."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        }
       }
     },
     "/api/auth/request-password-reset": {
@@ -266,7 +516,7 @@
           "auth"
         ],
         "summary": "Set a new password with a reset link",
-        "description": "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
+        "description": "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session and every app token of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
         "operationId": "confirmPasswordReset",
         "parameters": [
           {
@@ -290,7 +540,7 @@
         },
         "responses": {
           "200": {
-            "description": "The password is set and every session of the account is ended.",
+            "description": "The password is set and every session and app token of the account is ended.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -496,7 +746,7 @@
           "auth"
         ],
         "summary": "Sign out of the back office",
-        "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+        "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
         "operationId": "deleteSession",
         "parameters": [
           {
@@ -514,7 +764,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "description": "The cookie, cleared: `__Host-lumio_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`."
+                "description": "Only for a cookie session. The cookie, cleared: `__Host-lumio_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`."
               },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -549,6 +799,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "bearer": []
           }
         ]
       }
@@ -879,6 +1132,172 @@
   },
   "components": {
     "schemas": {
+      "AppSessionCreate": {
+        "type": "object",
+        "description": "Request body of `createAppSession`.",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address of the account. The server trims it and makes it lowercase.",
+            "examples": [
+              "siti@warungsiti.example"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The password of the account.",
+            "examples": [
+              "kopi-tubruk-pagi"
+            ]
+          }
+        }
+      },
+      "AppSessionRefresh": {
+        "type": "object",
+        "description": "Request body of `refreshAppSession`.",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "type": "string",
+            "description": "The refresh token the last sign-in or refresh gave.",
+            "examples": [
+              "9d1f3a5c7e2b4086a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a79"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "AppTokens": {
+        "type": "object",
+        "description": "The tokens of the owner app.",
+        "required": [
+          "accessToken",
+          "accessExpiresAt",
+          "refreshToken",
+          "refreshExpiresAt"
+        ],
+        "properties": {
+          "accessExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the access token ends: 15 minutes after it was issued.",
+            "examples": [
+              "2026-12-19T09:15:00.000Z"
+            ]
+          },
+          "accessToken": {
+            "type": "string",
+            "description": "Sent as the bearer token in the `Authorization` header.",
+            "examples": [
+              "4b7e1a9c3d5f2086e1a3c5d7f9b2e4a60c8d1f3a5b7e9c2d4f6a8b0c1e3d5f72"
+            ],
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "refreshExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the refresh token ends: 30 days after it was issued.",
+            "examples": [
+              "2027-01-18T09:00:00.000Z"
+            ]
+          },
+          "refreshToken": {
+            "type": "string",
+            "description": "Sent to `refreshAppSession`. It works once, and a pair issued from it comes with a new one.",
+            "examples": [
+              "9d1f3a5c7e2b4086a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a79"
+            ],
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "AppTokensBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the tokens of the owner app.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppTokens"
+              }
+            ],
+            "type": "object",
+            "description": "The new tokens.",
+            "examples": [
+              {
+                "accessToken": "4b7e1a9c3d5f2086e1a3c5d7f9b2e4a60c8d1f3a5b7e9c2d4f6a8b0c1e3d5f72",
+                "accessExpiresAt": "2026-12-19T09:15:00.000Z",
+                "refreshToken": "9d1f3a5c7e2b4086a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a79",
+                "refreshExpiresAt": "2027-01-18T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "EmptySuccessBody": {
         "type": "object",
         "description": "Body of a successful response that returns no data.",
@@ -1028,7 +1447,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -1046,7 +1465,8 @@
               "E-110007",
               "E-110008",
               "E-110009",
-              "E-110010"
+              "E-110010",
+              "E-110012"
             ],
             "examples": [
               "E-100002"
@@ -1238,8 +1658,11 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
           "csrfToken": {
-            "type": "string",
-            "description": "The value to send in the `x-csrf-token` header of every POST, PUT, PATCH and DELETE request. It belongs to this session only.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value to send in the `x-csrf-token` header of every POST, PUT, PATCH and DELETE request. It belongs to this session only. Null for a bearer token, which needs none.",
             "examples": [
               "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48"
             ],
@@ -1257,7 +1680,7 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the session ends whatever happens: 12 hours after sign-in.",
+            "description": "When the session ends whatever happens: 12 hours after sign-in. For a bearer token it is the end of the access token.",
             "examples": [
               "2026-12-19T21:00:00.000Z"
             ]
@@ -1265,7 +1688,7 @@
           "idleExpiresAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`.",
+            "description": "When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`. For a bearer token it equals `expiresAt`.",
             "examples": [
               "2026-12-19T09:30:00.000Z"
             ]
@@ -1670,7 +2093,7 @@
         }
       },
       "NotSignedIn": {
-        "description": "The request has no session cookie, or the session is unknown, signed out or expired.",
+        "description": "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token.",
         "headers": {
           "cache-control": {
             "$ref": "#/components/headers/CacheControl"
@@ -1893,6 +2316,12 @@
       }
     },
     "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "description": "The `accessToken` of `createAppSession` or `refreshAppSession`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. It needs no CSRF token."
+      },
       "csrf": {
         "type": "apiKey",
         "in": "header",
@@ -1910,7 +2339,7 @@
   "tags": [
     {
       "name": "auth",
-      "description": "Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie, and password reset and change."
+      "description": "Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."
     },
     {
       "name": "health",

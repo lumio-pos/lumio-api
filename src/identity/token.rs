@@ -80,6 +80,30 @@ impl SessionToken {
 }
 
 secret_token!(
+    /// The bearer token of the owner app. Only its hash is stored, and it lives 15 minutes. `Debug`
+    /// hides it, so no log line can print it.
+    hashed AppAccessToken
+);
+
+impl AppAccessToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+secret_token!(
+    /// The token the owner app swaps for a new pair, which works once. Only its hash is stored.
+    /// `Debug` hides it, so no log line can print it.
+    hashed AppRefreshToken
+);
+
+impl AppRefreshToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+secret_token!(
     /// The secret in a password reset link. Only its hash is stored, and it works once. `Debug`
     /// hides it, so no log line can print it.
     hashed ResetToken

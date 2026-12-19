@@ -45,17 +45,21 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 11] = [
+const IDENTITY_FUNCTIONS: [&str; 15] = [
     "identity_change_password",
     "identity_check_registration_code",
     "identity_check_reset_token",
+    "identity_complete_app_sign_in",
     "identity_complete_sign_in",
     "identity_confirm_registration",
     "identity_delete_session",
     "identity_find_account",
+    "identity_find_app_session",
     "identity_find_session",
+    "identity_refresh_credential",
     "identity_request_reset",
     "identity_reset_password",
+    "identity_revoke_family",
     "identity_start_registration",
 ];
 

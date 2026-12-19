@@ -7,12 +7,11 @@ use sqlx::PgConnection;
 
 mod common;
 use common::{
-    COOKIE_NAME, EMAIL, GET_SESSION, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb,
+    COOKIE_NAME, EMAIL, GET_SESSION, Inbox, PASSWORD, Reply, SIGN_IN, SIGN_OUT, SignedIn, TestDb,
     WRONG_PASSWORD, app_with_inbox, assert_error, assert_ok, post_json, request, run, scalar, send,
     sign_up,
 };
 
-const SIGN_OUT: &str = "/api/auth/sign-out";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
 struct Fixture {

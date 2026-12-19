@@ -49,11 +49,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 /// - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
-/// - `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.
+/// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 /// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
+/// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -91,6 +92,8 @@ pub enum ApiError {
     TooManyPasswordChecks,
     #[serde(rename = "E-110010")]
     InvalidCurrentPassword,
+    #[serde(rename = "E-110012")]
+    InvalidRefreshToken,
 }
 
 /// One reason the request failed.
@@ -189,6 +192,10 @@ impl ApiError {
             Self::InvalidCurrentPassword => (
                 StatusCode::BAD_REQUEST,
                 "The current password is wrong, or the account is locked.",
+            ),
+            Self::InvalidRefreshToken => (
+                StatusCode::UNAUTHORIZED,
+                "The refresh token is unknown, expired or reused. Sign in again.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))
@@ -442,7 +449,7 @@ impl<'r> ToResponse<'r> for DatabaseUnavailable {
 fn not_signed_in_response() -> ResponseBuilder {
     error_response(
         ApiError::NotSignedIn,
-        "The request has no session cookie, or the session is unknown, signed out or expired.",
+        "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token.",
     )
 }
 
@@ -525,6 +532,7 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::WrongCode => ApiError::InvalidCode,
         IdentityError::ResetTokenRefused => ApiError::InvalidResetToken,
         IdentityError::CurrentPasswordRefused => ApiError::InvalidCurrentPassword,
+        IdentityError::RefreshTokenRefused => ApiError::InvalidRefreshToken,
         IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
         IdentityError::Database(DbErr::ConnectionAcquire(_) | DbErr::Conn(_)) => {
             tracing::warn!(%error, "database unavailable for an identity operation");

@@ -16,7 +16,7 @@ use super::{
         RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
-    principal::Principal,
+    principal::WebPrincipal,
     rate_limit::{EmailGroup, RateLimiter},
 };
 use crate::{
@@ -108,7 +108,7 @@ pub(super) async fn request_password_reset(
     operation_id = "confirmPasswordReset",
     tag = super::AUTH_TAG,
     summary = "Set a new password with a reset link",
-    description = "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
+    description = "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session and every app token of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
     request_body(
         content = PasswordResetConfirm,
         description = "The token of the link and the new password.",
@@ -118,7 +118,7 @@ pub(super) async fn request_password_reset(
         }),
     ),
     responses(
-        (status = OK, description = "The password is set and every session of the account is ended.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
+        (status = OK, description = "The password is set and every session and app token of the account is ended.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
         (status = BAD_REQUEST, response = inline(InvalidResetConfirm)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -145,7 +145,7 @@ pub(super) async fn confirm_password_reset(
     operation_id = "changePassword",
     tag = super::AUTH_TAG,
     summary = "Change the password of the signed-in user",
-    description = "Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session of the account ends and the calling session stays. A tenant in `read_only` can change the password. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
+    description = "Takes the session cookie only: a bearer token answers 401 `E-110006`. Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session and every app token of the account ends and the calling session stays. A tenant in `read_only` can change the password. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
     security(("session" = [], "csrf" = [])),
     request_body(
         content = PasswordChange,
@@ -153,7 +153,7 @@ pub(super) async fn confirm_password_reset(
         example = json!({"currentPassword": "kopi-tubruk-pagi", "newPassword": "teh-manis-sore"}),
     ),
     responses(
-        (status = OK, description = "The password is set and the other sessions of the account are ended.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
+        (status = OK, description = "The password is set and the other sessions and app tokens of the account are ended.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
         (status = BAD_REQUEST, response = inline(InvalidPasswordChange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = CrossSiteRequest),
@@ -163,7 +163,7 @@ pub(super) async fn confirm_password_reset(
     ),
 )]
 pub(super) async fn change_password(
-    principal: Principal,
+    principal: WebPrincipal,
     State(identity): State<Identity>,
     ApiJson(body): ApiJson<PasswordChange>,
 ) -> Result<Json<EmptySuccessBody>, Response> {

@@ -8,7 +8,7 @@ use rand::{TryRng, rngs::SysRng};
 use thiserror::Error;
 use tokio::{sync::Semaphore, task::JoinError};
 
-use super::input::Password;
+use super::{Identity, IdentityError, input::Password};
 
 // OWASP's Argon2id row of 19 MiB with 2 iterations and 1 lane. A working default until the
 // benchmark on the VM of team item 9.
@@ -31,6 +31,33 @@ pub enum HashError {
     Argon2(String),
     #[error("the hashing task did not finish: {0}")]
     Task(#[from] JoinError),
+}
+
+/// What a password check found, for the identity function that then counts it or acts on it.
+pub(super) struct CheckedPassword {
+    /// The hash the password was checked against, or none for an email without an account. The
+    /// function compares it with the stored one under its row lock.
+    pub(super) stored_hash: Option<String>,
+    pub(super) password_ok: bool,
+}
+
+impl Identity {
+    /// The one password check of sign-in and of a password change. Every email costs one Argon2
+    /// check, whether it has an account or not.
+    pub(super) async fn check_password(
+        &self,
+        email: &str,
+        password: Password,
+    ) -> Result<CheckedPassword, IdentityError> {
+        let stored_hash: Option<String> = self
+            .call("select identity_find_account($1)", [email.into()])
+            .await?;
+        let password_ok = self.hasher.verify(password, stored_hash.clone()).await?;
+        Ok(CheckedPassword {
+            stored_hash,
+            password_ok,
+        })
+    }
 }
 
 /// Hashes and verifies passwords with Argon2id on blocking threads, a few at a time.
