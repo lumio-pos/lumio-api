@@ -10,11 +10,12 @@ use super::{
     auth::InvalidStartRequest,
     envelope::EmptySuccessBody,
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge,
-        identity_error, response_type,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge, RateLimited,
+        RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
     principal::Principal,
+    rate_limit::{EmailGroup, RateLimiter},
 };
 use crate::{
     identity::{Email, Identity, Password, ResetToken},
@@ -61,7 +62,7 @@ pub(super) struct PasswordChange {
     operation_id = "requestPasswordReset",
     tag = super::AUTH_TAG,
     summary = "Ask for a password reset link by email",
-    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account.",
+    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account. An address gets at most 3 requests in 15 minutes: the next ones answer the same 200 and change nothing, so the link already sent stays valid. A client address gets at most 20 requests an hour on this route, `confirmPasswordReset` and `changePassword` together, and the next ones answer 429 `E-100007`.",
     request_body(
         content = PasswordResetRequest,
         description = "The address of the account.",
@@ -72,15 +73,22 @@ pub(super) struct PasswordChange {
         (status = BAD_REQUEST, response = inline(InvalidStartRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn request_password_reset(
     State(identity): State<Identity>,
     State(mailer): State<Mailer>,
+    State(limiter): State<RateLimiter>,
     ApiJson(body): ApiJson<PasswordResetRequest>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
+    // Over its budget an address gets the answer of an accepted request, with no database call and
+    // no mail, so the budget does not show which addresses have an account.
+    if !limiter.email_within_budget(EmailGroup::Reset, &email) {
+        return Ok(Json(EmptySuccessBody::ok()));
+    }
     let token = identity
         .request_password_reset(&email)
         .await
@@ -98,7 +106,7 @@ pub(super) async fn request_password_reset(
     operation_id = "confirmPasswordReset",
     tag = super::AUTH_TAG,
     summary = "Set a new password with a reset link",
-    description = "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 and the token stays valid.",
+    description = "Checks the token of the link first and hashes the password only when the token could still work. It then sets the password, lifts a lock and the count of wrong passwords, marks the token used and ends every session of the account. It signs nobody in: the person calls `createSession`. A token that is malformed, unknown, used or expired answers `E-110008`. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
     request_body(
         content = PasswordResetConfirm,
         description = "The token of the link and the new password.",
@@ -112,7 +120,7 @@ pub(super) async fn request_password_reset(
         (status = BAD_REQUEST, response = inline(InvalidResetConfirm)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
-        (status = TOO_MANY_REQUESTS, response = inline(ResetBusy)),
+        (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -135,7 +143,7 @@ pub(super) async fn confirm_password_reset(
     operation_id = "changePassword",
     tag = super::AUTH_TAG,
     summary = "Change the password of the signed-in user",
-    description = "Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session of the account ends and the calling session stays. A tenant in `read_only` can change the password.",
+    description = "Checks the current password and sets the new one, hashing the new one only when the current one is right. A wrong current password answers 400 `E-110010`, not 401, because a 401 would send the client back to sign in. It counts toward the same lock of five tries as sign-in, and a locked account answers `E-110010` too. On success every other session of the account ends and the calling session stays. A tenant in `read_only` can change the password. It shares the budget of 20 requests an hour per client address with `requestPasswordReset`, and over it answers 429 `E-100007`.",
     security(("session" = [], "csrf" = [])),
     request_body(
         content = PasswordChange,
@@ -148,7 +156,7 @@ pub(super) async fn confirm_password_reset(
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
-        (status = TOO_MANY_REQUESTS, response = inline(ChangeBusy)),
+        (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -178,19 +186,7 @@ response_type!(
 );
 
 response_type!(
-    ResetBusy,
-    ApiError::TooManyPasswordChecks,
-    "Two passwords are already being hashed. The token was not used. Retry in a few seconds."
-);
-
-response_type!(
     InvalidPasswordChange,
     ApiError::InvalidCurrentPassword,
     "The body is not valid JSON or does not match the schema (`E-100005`), `newPassword` is not 8 to 128 characters (`E-110002`), or the current password is wrong, cannot be valid or the account is locked (`E-110010`). The first field to fail is reported."
-);
-
-response_type!(
-    ChangeBusy,
-    ApiError::TooManyPasswordChecks,
-    "Two passwords are already being checked or hashed. Nothing was counted and the password is unchanged. Retry in a few seconds."
 );

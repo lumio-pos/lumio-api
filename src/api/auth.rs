@@ -6,11 +6,12 @@ use super::{
     cookie,
     envelope::EmptySuccessBody,
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge,
-        identity_error, response_type,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge, RateLimited,
+        RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
     principal::Principal,
+    rate_limit::{EmailGroup, RateLimiter},
     session::SessionBody,
 };
 use crate::{
@@ -61,7 +62,7 @@ pub(super) struct SessionCreate {
     operation_id = "startRegistration",
     tag = super::AUTH_TAG,
     summary = "Ask for a sign-up code by email",
-    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
+    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. An address gets at most 3 starts an hour: the next ones answer the same 200 and send nothing. A client address gets at most 20 requests an hour on this route and `confirmRegistration` together, and the next ones answer 429 `E-100007`. The emails go out after the answer. It stores no password.",
     request_body(
         content = RegistrationStart,
         description = "The address to register.",
@@ -72,15 +73,22 @@ pub(super) struct SessionCreate {
         (status = BAD_REQUEST, response = inline(InvalidStartRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn start_registration(
     State(identity): State<Identity>,
     State(mailer): State<Mailer>,
+    State(limiter): State<RateLimiter>,
     ApiJson(body): ApiJson<RegistrationStart>,
 ) -> Result<Json<EmptySuccessBody>, ApiError> {
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
+    // Over its budget an address gets the answer of an accepted start, with no database call and no
+    // mail, so the budget does not show which addresses have an account.
+    if !limiter.email_within_budget(EmailGroup::Start, &email) {
+        return Ok(Json(EmptySuccessBody::ok()));
+    }
     let outcome = identity
         .start_registration(&email)
         .await
@@ -101,7 +109,7 @@ pub(super) async fn start_registration(
     operation_id = "confirmRegistration",
     tag = super::AUTH_TAG,
     summary = "Confirm a sign-up code and create the business",
-    description = "Checks the code first and hashes the password only when the code is right. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles Owner, Manager and Cashier, an owner profile named after the business and holding the Owner role, and the account linked to that profile. It does not sign the user in. A wrong code is counted for the address, and the count survives a new code: after the fifth wrong code, or when the code has expired, the sign-up is deleted and the user starts again. An address with no pending sign-up gets the same `E-110004` as a wrong code. When too many passwords are being hashed, it answers 429 and the code stays valid.",
+    description = "Checks the code first and hashes the password only when the code is right. On the right code it creates, in one transaction, the tenant named after `businessName`, its three roles Owner, Manager and Cashier, an owner profile named after the business and holding the Owner role, and the account linked to that profile. It does not sign the user in. A wrong code is counted for the address, and the count survives a new code: after the fifth wrong code, or when the code has expired, the sign-up is deleted and the user starts again. An address with no pending sign-up gets the same `E-110004` as a wrong code. When too many passwords are being hashed, it answers 429 `E-110009` and the code stays valid. It shares the budget of 20 requests an hour per client address with `startRegistration`, and over it answers 429 `E-100007`.",
     request_body(
         content = RegistrationConfirm,
         description = "The code, the new password and the business name.",
@@ -117,7 +125,7 @@ pub(super) async fn start_registration(
         (status = BAD_REQUEST, response = inline(InvalidConfirmRequest)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
-        (status = TOO_MANY_REQUESTS, response = inline(TooManyPasswordChecks)),
+        (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -144,7 +152,7 @@ pub(super) async fn confirm_registration(
     operation_id = "createSession",
     tag = super::AUTH_TAG,
     summary = "Sign in to the back office",
-    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. A client address gets at most 60 sign-in requests in 10 minutes, and the next ones answer 429 `E-100007`. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
     request_body(
         content = SessionCreate,
         description = "The email and the password.",
@@ -161,7 +169,7 @@ pub(super) async fn confirm_registration(
         (status = UNAUTHORIZED, response = inline(SignInRefused)),
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
-        (status = TOO_MANY_REQUESTS, response = inline(SignInBusy)),
+        (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -262,16 +270,4 @@ response_type!(
     SignInRefused,
     ApiError::WrongCredentials,
     "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart."
-);
-
-response_type!(
-    SignInBusy,
-    ApiError::TooManyPasswordChecks,
-    "Two passwords are already being checked. Nothing was counted. Retry in a few seconds."
-);
-
-response_type!(
-    TooManyPasswordChecks,
-    ApiError::TooManyPasswordChecks,
-    "Two passwords are already being hashed. The code was not used. Retry in a few seconds."
 );

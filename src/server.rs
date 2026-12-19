@@ -1,4 +1,4 @@
-use std::{future::Future, io, sync::Arc, time::Duration};
+use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::Router;
 use tokio::{net::TcpListener, sync::Notify};
@@ -16,13 +16,17 @@ pub async fn serve(
     // notify_one keeps a permit when nobody waits yet, so the drain timer cannot miss it.
     let stopping = Arc::new(Notify::new());
     let notify = Arc::clone(&stopping);
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            tracing::info!("shutting down, waiting for open requests");
-            notify.notify_one();
-        })
-        .into_future();
+    // The rate limiter keys clients by the peer address, so every request must carry it.
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        tracing::info!("shutting down, waiting for open requests");
+        notify.notify_one();
+    })
+    .into_future();
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => result,

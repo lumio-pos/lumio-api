@@ -27,9 +27,9 @@ The codes in the first column exist in `src/api/error.rs`. The others have no co
 | `id_conflict` | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `tenant_read_only` | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
 | `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |
-| `rate_limited` | 429 | A budget is used up. `Retry-After` and `meta.retryAfterSeconds` say when to retry. |
+| `E-100007` (`rate_limited`) | 429 | A budget of the client is used up. `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
 
-A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`.
+A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`. `rate_limited` is `E-100007` (settled by the session on 19 December 2026).
 
 ## Paging and sorting
 

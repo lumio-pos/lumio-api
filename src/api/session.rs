@@ -94,7 +94,7 @@ impl From<identity::Session> for SessionBody {
         Self {
             success: true,
             message: "OK.",
-            meta: Meta {},
+            meta: Meta::default(),
             errors: [],
             result: Session {
                 account_id: session.account_id.to_string(),
