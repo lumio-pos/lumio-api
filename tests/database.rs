@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
 mod common;
-use common::TestDb;
+use common::{DEVICE_KEY_A, TestDb, key_der};
 
 const NAMED_TABLES: [&str; 6] = [
     "tenant",
@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 13] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -39,6 +39,8 @@ const TABLES: [&str; 11] = [
     "outlet_business_day",
     "staff_outlet",
     "invitation",
+    "device_enrolment_code",
+    "device_enrolment",
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -49,19 +51,25 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 17] = [
+const IDENTITY_FUNCTIONS: [&str; 23] = [
     "identity_accept_invitation",
     "identity_change_password",
+    "identity_check_enrolment_code",
     "identity_check_registration_code",
     "identity_check_reset_token",
+    "identity_claim_enrolment_handle",
     "identity_complete_app_sign_in",
     "identity_complete_sign_in",
     "identity_confirm_registration",
     "identity_delete_session",
     "identity_find_account",
     "identity_find_app_session",
+    "identity_find_device_refresh",
+    "identity_find_device_session",
     "identity_find_session",
+    "identity_issue_device_credentials",
     "identity_refresh_credential",
+    "identity_refresh_device_credential",
     "identity_request_reset",
     "identity_reset_password",
     "identity_revoke_family",
@@ -89,8 +97,9 @@ impl TestDb {
                   o as (insert into outlet (tenant_id, legal_entity_id, name, time_zone)
                         select tenant_id, id, $1 || ' Pusat', 'Asia/Jakarta' from l
                         returning tenant_id, id),
-                  d as (insert into device (tenant_id, outlet_id, name)
-                        select tenant_id, id, 'Kasir 1' from o returning id),
+                  d as (insert into device (tenant_id, outlet_id, name, public_key, device_letter)
+                        select tenant_id, id, 'Kasir 1', decode($2, 'base64'), 'A' from o
+                        returning id),
                   r as (insert into role (tenant_id, name, is_owner, permissions)
                         select id, 'Owner', true, '{sales.sell}' from t returning tenant_id, id),
                   s as (insert into staff (tenant_id, name, role_id, has_all_outlets)
@@ -113,6 +122,7 @@ impl TestDb {
              from t, l, o, d, r, s, a, sub, bd, so",
         )
         .bind(name)
+        .bind(DEVICE_KEY_A.trim())
         .fetch_one(&mut self.connect("postgres").await)
         .await
         .unwrap();
@@ -252,7 +262,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                     as permissive_policies,
                 (select count(*) from pg_policy p
                  where p.polrelid = c.oid and p.polroles <> '{0}'
-                   and not (c.relname = 'invitation'
+                   and not (c.relname in ('invitation', 'device_enrolment_code')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -335,14 +345,15 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             "no tenant_id uuid not null column",
         );
         // Permissive policies are OR-ed, so a second one would open the table. The one allowed
-        // exception is the read of the platform role on `invitation`, which the app role never uses.
+        // exceptions are the reads of the platform role on `invitation` and `device_enrolment_code`, which the app
+        // role never uses.
         fail(
             table.get::<i64, _>("permissive_policies") != 1,
             "not exactly one permissive policy",
         );
         fail(
             table.get::<i64, _>("other_policies") != 0,
-            "a policy for a role that is not the platform read of invitation",
+            "a policy for a role that is not a platform read of invitation or device_enrolment_code",
         );
         fail(
             !table.get::<bool, _>("has_tenant_policy"),
@@ -369,7 +380,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
     .unwrap();
     assert!(!app_touches_migrations);
 
-    // Column grants keep the keys, the timestamps, the create hashes and a device's outlet out of
+    // Column grants keep the keys, the timestamps and the create hashes out of
     // the app's hands. A table-wide grant would pass the cross-tenant tests, because WITH CHECK also raises 42501.
     let writable_protected_columns: Vec<String> = sqlx::query_scalar(
         "select c.relname || '.' || a.attname || ' ' || p.privilege
@@ -385,8 +396,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
                              and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation')))
-                or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash'))
-                or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
+                or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
     .fetch_all(&mut superuser)
@@ -664,6 +674,8 @@ async fn parent_link_cannot_cross_tenants() {
         tenant_id: Set(a.tenant),
         outlet_id: Set(b.outlet),
         name: Set("Kasir 2".to_owned()),
+        public_key: Set(key_der(DEVICE_KEY_A)),
+        device_letter: Set("B".to_owned()),
         ..Default::default()
     }
     .insert(&tx)
@@ -685,12 +697,16 @@ async fn parent_link_cannot_cross_tenants() {
     drop(tx);
 
     // As the superuser, which bypasses row-level security: the schema alone holds the link.
-    let error = sqlx::query("insert into device (tenant_id, outlet_id, name) values ($1, $2, 'x')")
-        .bind(a.tenant)
-        .bind(b.outlet)
-        .execute(&mut test_db.connect("postgres").await)
-        .await
-        .unwrap_err();
+    let error = sqlx::query(
+        "insert into device (tenant_id, outlet_id, name, public_key, device_letter)
+         values ($1, $2, 'x', decode($3, 'base64'), 'B')",
+    )
+    .bind(a.tenant)
+    .bind(b.outlet)
+    .bind(DEVICE_KEY_A.trim())
+    .execute(&mut test_db.connect("postgres").await)
+    .await
+    .unwrap_err();
     assert_sqlstate(&error, "23503");
     assert_eq!(
         database_error(&error).constraint(),
@@ -879,6 +895,8 @@ async fn inserts_for_another_tenant_are_rejected() {
         tenant_id: Set(b.tenant),
         outlet_id: Set(b.outlet),
         name: Set("Kasir 2".to_owned()),
+        public_key: Set(key_der(DEVICE_KEY_A)),
+        device_letter: Set("B".to_owned()),
         ..Default::default()
     };
     assert_denied(device.insert(&tx).await.unwrap_err());

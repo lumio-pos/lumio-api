@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
+    APP_SIGN_IN, DEVICE_KEY_A, EMAIL, PASSWORD, Reply, SignedIn, assert_error,
+    assert_not_signed_in, bearer,
     fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, run, send, sign_up,
 };
@@ -312,8 +313,10 @@ async fn archiving_needs_no_device_and_a_repeat_is_safe() {
     f.add_outlet(&owner, 2, "Kedai 2").await;
     let archive = archive_path(1);
     f.run(&format!(
-        "insert into device (tenant_id, outlet_id, name)
-             select tenant_id, id, 'Kasir 1' from outlet where id = '{}'",
+        "insert into device (tenant_id, outlet_id, name, public_key, device_letter)
+             select tenant_id, id, 'Kasir 1', decode('{}', 'base64'), 'A'
+             from outlet where id = '{}'",
+        DEVICE_KEY_A.trim(),
         id(1)
     ))
     .await;

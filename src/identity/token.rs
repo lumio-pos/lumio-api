@@ -90,6 +90,18 @@ secret_token!(
 );
 
 secret_token!(
+    /// The bearer token of a cashier device. Only its hash is stored, and it lives 15 minutes.
+    /// `Debug` hides it, so no log line can print it.
+    hashed DeviceAccessToken
+);
+
+secret_token!(
+    /// The token a cashier device swaps for a new pair, which works once. Only its hash is stored.
+    /// `Debug` hides it, so no log line can print it.
+    hashed DeviceRefreshToken
+);
+
+secret_token!(
     /// The secret in a password reset link. Only its hash is stored, and it works once. `Debug`
     /// hides it, so no log line can print it. `as_str` is for the link in the email, the only place
     /// the raw token leaves the identity layer.

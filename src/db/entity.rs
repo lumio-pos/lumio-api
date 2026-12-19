@@ -79,8 +79,68 @@ pub mod device {
         pub id: Uuid,
         pub outlet_id: Uuid,
         pub name: String,
+        pub public_key: Vec<u8>,
+        pub epoch: Uuid,
+        pub enrolled_at: TimeDateTimeWithTimeZone,
+        pub last_contact_at: TimeDateTimeWithTimeZone,
+        pub revoked_at: Option<TimeDateTimeWithTimeZone>,
+        pub drained_at: Option<TimeDateTimeWithTimeZone>,
+        pub last_sync_at: Option<TimeDateTimeWithTimeZone>,
+        pub device_letter: String,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// Without `secret_hash`: the model derives `Debug`, and the hash of a code is only 50 bits of
+// randomness, so no line may print it. The one write of it is SQL.
+pub mod device_enrolment_code {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "device_enrolment_code")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub device_id: Option<Uuid>,
+        pub handle: String,
+        pub expires_at: TimeDateTimeWithTimeZone,
+        pub attempts: i16,
+        pub used_at: Option<TimeDateTimeWithTimeZone>,
+        pub ended_at: Option<TimeDateTimeWithTimeZone>,
+        pub created_by: Uuid,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod device_enrolment {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "device_enrolment")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub device_id: Uuid,
+        pub epoch: Uuid,
+        pub outlet_id: Uuid,
+        pub public_key: Vec<u8>,
+        pub enrolled_at: TimeDateTimeWithTimeZone,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -1,5 +1,8 @@
 mod app_session;
 mod change;
+mod device;
+mod device_key;
+mod enrolment_code;
 mod input;
 mod invitation;
 mod password;
@@ -14,6 +17,11 @@ use thiserror::Error;
 
 use crate::{db::Database, permission::RoleTemplates};
 pub use app_session::AppTokens;
+pub use device::{
+    DeviceRefresh, DeviceTokens, EnrolmentTarget, claim_enrolment_handle, issue_device_credentials,
+};
+pub use device_key::{DevicePublicKey, verify_enrolment_proof, verify_refresh_proof};
+pub use enrolment_code::EnrolmentCode;
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
@@ -21,7 +29,8 @@ pub use pin::{Pin, PinError, PinIterations};
 pub use session::Session;
 pub use staff_access::revoke_staff_access;
 pub use token::{
-    AppAccessToken, AppRefreshToken, CsrfToken, InvitationToken, ResetToken, SessionToken,
+    AppAccessToken, AppRefreshToken, CsrfToken, DeviceAccessToken, DeviceRefreshToken,
+    InvitationToken, ResetToken, SessionToken,
 };
 
 #[derive(Debug, Error)]

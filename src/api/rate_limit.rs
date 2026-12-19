@@ -54,6 +54,17 @@ const PASSWORD: Budget = Budget::new(20, HOUR);
 // others. 60 in 10 minutes is far above a shop and is about one set every 10 seconds.
 const STAFF_PIN: Budget = Budget::new(60, Duration::from_secs(10 * 60));
 
+// A till enrols once, when a manager sets it up, and a shop sets up its tills in one sitting with a
+// few retries after a typo. The 30-bit secret and the 5 tries of each code are the guard against
+// guessing, and this budget is the guard against guessing handles. 20 an hour is far above any
+// shop, whose tills share one address.
+const ENROLMENT: Budget = Budget::new(20, HOUR);
+
+// A till refreshes its pair every 15 minutes, and a shop's tills share one address. A refresh
+// checks one signature, which is cheaper than a password check, so the budget is the one of the
+// owner app: it is still half a try a second for anyone guessing a 256-bit token.
+const DEVICE_REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
+
 // One mailbox gets at most 3 sign-up emails an hour. 72 starts a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
 // codes in 24 hours that drops sign-ups for someone else's address.
@@ -87,12 +98,14 @@ enum Group {
     Password,
     Refresh,
     StaffPin,
+    Enrolment,
+    DeviceRefresh,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
 // tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 5] = [
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 7] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -127,6 +140,18 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 5] = [
         STAFF_PIN,
         Method::PUT,
         &["/staff/{staffId}/pin"],
+    ),
+    (
+        Group::Enrolment,
+        ENROLMENT,
+        Method::POST,
+        &["/devices/enrol"],
+    ),
+    (
+        Group::DeviceRefresh,
+        DEVICE_REFRESH,
+        Method::POST,
+        &["/devices/refresh"],
     ),
 ];
 
@@ -208,7 +233,7 @@ struct Tables {
     emails: Table<(EmailGroup, [u8; 32])>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password and staff PIN routes, kept in memory
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN and device routes, kept in memory
 /// in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);

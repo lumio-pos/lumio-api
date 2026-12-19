@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    BUSINESS, EMAIL, Reply, assert_error, assert_not_signed_in,
+    BUSINESS, DEVICE_KEY_A, EMAIL, Reply, assert_error, assert_not_signed_in,
     fixture::{Fixture, column, created, id, ok},
     request, send, sign_up,
 };
@@ -163,12 +163,13 @@ async fn each_filter_is_an_exact_match_and_from_is_inclusive_and_to_exclusive() 
     let owner = f.sign_in(EMAIL).await;
     let staff: String = f.scalar("select id::text from staff").await;
     let device: String = f
-        .scalar(
+        .scalar(&format!(
             "with o as (insert into outlet (tenant_id, name, time_zone)
                         select tenant_id, 'Kedai', 'Asia/Jakarta' from staff returning tenant_id, id)
-             insert into device (tenant_id, outlet_id, name)
-             select tenant_id, id, 'Kasir 1' from o returning id::text",
-        )
+             insert into device (tenant_id, outlet_id, name, public_key, device_letter)
+             select tenant_id, id, 'Kasir 1', decode('{}', 'base64'), 'A' from o returning id::text",
+            DEVICE_KEY_A.trim()
+        ))
         .await;
     f.run(&format!(
         "insert into audit_event

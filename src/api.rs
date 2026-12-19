@@ -7,6 +7,7 @@ mod client_key;
 mod cookie;
 mod create;
 mod cursor;
+mod devices;
 mod envelope;
 mod error;
 mod fields;
@@ -62,6 +63,7 @@ use crate::{
     mail::{MailTransport, Mailer},
     permission,
 };
+pub use devices::{DevicePrincipal, DeviceState};
 use error::ApiError;
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
@@ -71,6 +73,7 @@ const API_PREFIX: &str = "/api";
 const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
 const BILLING_TAG: &str = "billing";
+const DEVICES_TAG: &str = "devices";
 const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
@@ -239,6 +242,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(staff::invitations::accept_invitation))
         .routes(routes!(staff::invitations::cancel_invitation))
+        .routes(routes!(devices::enrolment_code::create_enrolment_code))
+        .routes(routes!(devices::enrol::enrol_device))
+        .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -270,6 +276,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(BILLING_TAG)
                 .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
+                .build(),
+            TagBuilder::new()
+                .name(DEVICES_TAG)
+                .description(Some("The cashier devices of a tenant: a manager makes an enrolment code for an outlet, the till exchanges it for its credential with a key of its own, and keeps the credential fresh with a signed proof."))
                 .build(),
             TagBuilder::new()
                 .name(INVITATIONS_TAG)
@@ -314,6 +324,11 @@ fn base_document() -> OpenApi {
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
+                .schema_from::<devices::Device>()
+                .schema_from::<devices::DeviceState>()
+                .schema_from::<devices::DeviceTokens>()
+                .schema_from::<devices::enrol::DeviceEnrolment>()
+                .schema_from::<devices::enrolment_code::EnrolmentCode>()
                 .security_scheme(
                     "session",
                     SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(

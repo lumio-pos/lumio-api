@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    ACCEPT_INVITATION, APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, Inbox, REFRESH, REQUEST_RESET, RESET,
-    Reply, SIGN_IN, START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer,
-    http_client, post_json, send, unreachable_database,
+    ACCEPT_INVITATION, APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, ENROL_DEVICE, Inbox, REFRESH,
+    REFRESH_DEVICE, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app, app_with_inbox,
+    assert_error, assert_ok, from_peer, http_client, post_json, send, unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
@@ -49,7 +49,7 @@ fn assert_rate_limited(reply: &Reply) {
 }
 
 #[tokio::test]
-async fn the_request_after_the_limit_gets_429_on_each_of_the_nine_routes() {
+async fn the_request_after_the_limit_gets_429_on_each_of_the_eleven_routes() {
     let routes = [
         (START, 20),
         (CONFIRM, 20),
@@ -60,6 +60,8 @@ async fn the_request_after_the_limit_gets_429_on_each_of_the_nine_routes() {
         (RESET, 20),
         (CHANGE, 20),
         (ACCEPT_INVITATION, 20),
+        (ENROL_DEVICE, 20),
+        (REFRESH_DEVICE, 300),
     ];
     for (path, limit) in routes {
         let app = app(unreachable_database());
@@ -110,6 +112,20 @@ async fn the_app_sign_in_shares_the_sign_in_budget_and_the_refresh_has_its_own()
         hit(&app, REFRESH, SHOP).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+#[tokio::test]
+async fn the_device_routes_have_budgets_of_their_own() {
+    let app = app(unreachable_database());
+    hit_times(&app, ENROL_DEVICE, SHOP, 20).await;
+    assert_rate_limited(&hit(&app, ENROL_DEVICE, SHOP).await);
+    for path in [REFRESH_DEVICE, REFRESH, SIGN_IN, START] {
+        assert_ne!(
+            hit(&app, path, SHOP).await.status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

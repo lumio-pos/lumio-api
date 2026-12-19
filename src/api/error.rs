@@ -76,6 +76,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
+/// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
+/// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
+/// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of the contract, or the proof does not verify with it.
+/// - `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.
+/// - `E-170005`: status 403. The device is revoked.
+/// - `E-170006`: status 409. All 26 device letters of the outlet are in use.
 /// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
 /// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
 /// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
@@ -160,6 +166,18 @@ pub enum ApiError {
     PinTooEasy,
     #[serde(rename = "E-160004")]
     StaffHasRecords,
+    #[serde(rename = "E-170001")]
+    DeviceNotFound,
+    #[serde(rename = "E-170002")]
+    InvalidEnrolmentCode,
+    #[serde(rename = "E-170003")]
+    InvalidPublicKey,
+    #[serde(rename = "E-170004")]
+    InvalidDeviceProof,
+    #[serde(rename = "E-170005")]
+    DeviceRevoked,
+    #[serde(rename = "E-170006")]
+    DeviceLettersUsed,
     #[serde(rename = "E-180001")]
     OutletNotFound,
     #[serde(rename = "E-180002")]
@@ -341,6 +359,24 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "A record names the staff profile, so it cannot be deleted. Deactivate it instead.",
             ),
+            Self::DeviceNotFound => (StatusCode::NOT_FOUND, "The device is not found."),
+            Self::InvalidEnrolmentCode => (
+                StatusCode::BAD_REQUEST,
+                "The enrolment code is wrong, expired or used. Ask a manager for a new code.",
+            ),
+            Self::InvalidPublicKey => (
+                StatusCode::BAD_REQUEST,
+                "The public key is not an EC P-256 key in the format of the contract, or the proof does not verify with it.",
+            ),
+            Self::InvalidDeviceProof => (
+                StatusCode::UNAUTHORIZED,
+                "The device proof is invalid, or the refresh token is unknown, expired or reused. Enrol the device again.",
+            ),
+            Self::DeviceRevoked => (StatusCode::FORBIDDEN, "The device is revoked."),
+            Self::DeviceLettersUsed => (
+                StatusCode::CONFLICT,
+                "All 26 device letters of the outlet are in use. Revoke a device of the outlet first.",
+            ),
             Self::OutletNotFound => (StatusCode::NOT_FOUND, "The outlet is not found."),
             Self::OutletOutOfScope => (
                 StatusCode::FORBIDDEN,
@@ -365,7 +401,8 @@ impl ApiError {
             Self::InvalidEmail => "email",
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
-            Self::InvalidCode => "code",
+            Self::InvalidCode | Self::InvalidEnrolmentCode => "code",
+            Self::InvalidPublicKey => "publicKey",
             Self::InvalidResetToken | Self::InvalidInvitation => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",

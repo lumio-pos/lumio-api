@@ -3,25 +3,45 @@ use serde_json::{Map, Value};
 
 use crate::db::TenantTx;
 
+/// Who made a write: a staff member in the back office, or a cashier device. An entry names exactly
+/// one of the two.
+#[derive(Clone, Copy)]
+pub enum Actor {
+    Staff(Uuid),
+    Device(Uuid),
+}
+
+impl Actor {
+    fn columns(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Staff(id) => (Some(id), None),
+            Self::Device(id) => (None, Some(id)),
+        }
+    }
+}
+
 /// Writes the audit entry of a write in the transaction of that write, so both stand or neither
 /// does. `before` and `after` hold the changed fields only, and never a secret.
 pub async fn record(
     tx: &TenantTx,
-    staff_id: Uuid,
+    actor: Actor,
     action: &str,
     entity_type: &str,
     entity_id: Uuid,
     before: Option<Value>,
     after: Option<Value>,
 ) -> Result<(), DbErr> {
+    let (staff_id, device_id) = actor.columns();
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "insert into audit_event
-             (tenant_id, actor_staff_id, action, entity_type, entity_id, before, after)
-         values ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb)",
+             (tenant_id, actor_staff_id, actor_device_id, action, entity_type, entity_id, before,
+              after)
+         values ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8::text::jsonb)",
         [
             tx.tenant_id().into(),
             staff_id.into(),
+            device_id.into(),
             action.into(),
             entity_type.into(),
             entity_id.into(),
@@ -55,14 +75,14 @@ impl Changes {
     pub async fn write(
         self,
         tx: &TenantTx,
-        staff_id: Uuid,
+        actor: Actor,
         action: &str,
         entity_type: &str,
         entity_id: Uuid,
     ) -> Result<(), DbErr> {
         record(
             tx,
-            staff_id,
+            actor,
             action,
             entity_type,
             entity_id,
