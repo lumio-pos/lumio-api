@@ -1,24 +1,17 @@
-use std::time::Duration;
-
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, GET_SESSION, PASSWORD, Reply, assert_error, assert_not_signed_in, bearer,
-    fixture::{Fixture, column, created, ok},
-    post_json, request, run, send,
+    fixture::{Fixture, column, commit_later, created, id, ok},
+    post_json, request, send,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const ROLES: &str = "/api/roles";
 const PERMISSIONS: &str = "/api/permissions";
-
-// An id of the tests: the same shape as the ones clients make, and distinct per number.
-fn id(number: u32) -> String {
-    format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
-}
 
 fn role_path(role: &str) -> String {
     format!("{ROLES}/{role}")
@@ -707,22 +700,16 @@ async fn a_staff_profile_assigned_while_the_delete_runs_still_blocks_it() {
             .await,
     );
     // Another transaction gives the role to a profile and has not committed yet.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        "insert into staff (tenant_id, name, role_id, has_all_outlets)
-         select tenant_id, 'Agus', id, true from role where name = 'Temp'",
-    )
-    .await;
+    let mut other = f
+        .hold(
+            "insert into staff (tenant_id, name, role_id, has_all_outlets)
+             select tenant_id, 'Agus', id, true from role where name = 'Temp'",
+        )
+        .await;
 
     let path = role_path(&id(1));
     let delete = f.delete(&path, &owner);
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (reply, ()) = tokio::join!(delete, commit);
+    let (reply, ()) = tokio::join!(delete, commit_later(&mut other));
     assert_error(&reply, StatusCode::CONFLICT, "E-130004", "_root");
     let roles: i64 = f
         .scalar("select count(*) from role where name = 'Temp'")

@@ -90,7 +90,8 @@ impl Identity {
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
         let account_id: Uuid = row.try_get("", "account_id")?;
 
-        // Row-level security scopes the read to the tenant of the session.
+        // Row-level security scopes the read to the tenant of the session. A deactivated profile
+        // has no session, whatever token is presented.
         let tx = TenantTx::begin(&self.database, tenant_id).await?;
         let profile = tx
             .query_one_raw(Statement::from_sql_and_values(
@@ -103,7 +104,7 @@ impl Identity {
                         end as outlet_ids
                  from staff s
                  join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
-                 where s.account_id = $1",
+                 where s.account_id = $1 and s.deactivated_at is null",
                 [account_id.into()],
             ))
             .await?;

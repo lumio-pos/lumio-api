@@ -4,6 +4,7 @@ mod input;
 mod password;
 mod reset;
 mod session;
+mod staff_access;
 mod token;
 
 use sea_orm::{DbBackend, DbErr, QueryResult, Statement, TryGetable, Value};
@@ -15,6 +16,7 @@ pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 pub use session::Session;
+pub use staff_access::revoke_staff_access;
 pub use token::{AppAccessToken, AppRefreshToken, CsrfToken, ResetToken, SessionToken};
 
 #[derive(Debug, Error)]

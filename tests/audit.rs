@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     BUSINESS, EMAIL, Reply, assert_error, assert_not_signed_in,
-    fixture::{Fixture, column, created, ok},
+    fixture::{Fixture, column, created, id, ok},
     request, send, sign_up,
 };
 
@@ -14,11 +14,6 @@ const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const AUDIT: &str = "/api/audit-events";
 const OUTLETS: &str = "/api/outlets";
 const ROLES: &str = "/api/roles";
-
-// An id of the tests: the same shape as the ones clients make, and distinct per number.
-fn id(number: u32) -> String {
-    format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
-}
 
 fn invalid_cursor(reply: &Reply) {
     assert_error(reply, StatusCode::BAD_REQUEST, "E-100011", "cursor");

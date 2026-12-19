@@ -1,5 +1,7 @@
 // A business signed up through the API, with the helpers that the tests of one area share.
 
+use std::time::Duration;
+
 use axum::{
     Router,
     body::Body,
@@ -121,9 +123,19 @@ impl Fixture {
         scalar(&mut self.superuser, sql).await
     }
 
-    // A second superuser connection, for a transaction that another request has to wait for.
-    pub async fn other_superuser(&self) -> PgConnection {
-        self.db.connect("postgres").await
+    // A second connection that has begun a transaction and run `sql`, so a request that needs the
+    // same lock waits until `commit_later` commits it.
+    pub async fn hold(&self, sql: &str) -> PgConnection {
+        let mut held = self.db.connect("postgres").await;
+        run(&mut held, "begin").await;
+        run(&mut held, sql).await;
+        held
+    }
+
+    // Creates an outlet and checks that it answered 201.
+    pub async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
+        let body = json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"});
+        created(&self.post("/api/outlets", who, &body).await);
     }
 
     // The number of rows in a table, over all tenants.
@@ -179,4 +191,15 @@ pub fn created(reply: &Reply) -> &Value {
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     assert_eq!(reply.body["success"], true);
     &reply.body["result"]
+}
+
+// An id of the tests: the same shape as the ones clients make, and distinct per number.
+pub fn id(number: u32) -> String {
+    format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
+}
+
+// Commits the transaction of `held` after a pause, long enough for the waiting request to start.
+pub async fn commit_later(held: &mut PgConnection) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    run(held, "commit").await;
 }

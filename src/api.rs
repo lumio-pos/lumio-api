@@ -23,6 +23,7 @@ mod rate_limit;
 mod read_only;
 mod roles;
 mod session;
+mod staff;
 mod subscription;
 mod tenant;
 
@@ -74,6 +75,7 @@ const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const ROLES_TAG: &str = "roles";
+const STAFF_TAG: &str = "staff";
 const TENANT_TAG: &str = "tenant";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -216,6 +218,14 @@ fn api_router() -> OpenApiRouter<AppState> {
             roles::update_role,
             roles::delete_role
         ))
+        .routes(routes!(staff::list_staff, staff::create_staff))
+        .routes(routes!(
+            staff::get_staff,
+            staff::update_staff,
+            staff::delete_staff
+        ))
+        .routes(routes!(staff::deactivate_staff))
+        .routes(routes!(staff::reactivate_staff))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -257,6 +267,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
             TagBuilder::new()
+                .name(STAFF_TAG)
+                .description(Some("The staff profiles of a tenant: the people who work in it, each with one role and the outlets they work in. A profile is deactivated, never lost, and deleted only when no record names it."))
+                .build(),
+            TagBuilder::new()
                 .name(TENANT_TAG)
                 .description(Some("The business that holds the account: its name."))
                 .build(),
@@ -278,6 +292,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
+                .schema_from::<staff::Staff>()
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()

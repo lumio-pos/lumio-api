@@ -43,7 +43,7 @@ use crate::{
 const NAME_MAX: usize = 60;
 // The key from staff to role. It is `on delete restrict`, so the delete fails at once while a
 // profile holds the role, an assignment that commits during the delete included.
-const STAFF_ROLE_KEY: &str = "staff_tenant_id_role_id_fkey";
+pub(super) const STAFF_ROLE_KEY: &str = "staff_tenant_id_role_id_fkey";
 
 /// A permission of the tenant's roles, as `listPermissions` returns it.
 #[derive(Serialize, ToSchema)]
@@ -396,7 +396,7 @@ impl CreateHash for role::Model {
 }
 
 // The Owner role holds every permission, even one added after its list was stored.
-fn held(row: &role::Model) -> Vec<String> {
+pub(super) fn held(row: &role::Model) -> Vec<String> {
     if row.is_owner {
         permission::all_names()
     } else {

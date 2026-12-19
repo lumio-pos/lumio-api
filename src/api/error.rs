@@ -65,12 +65,15 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.
 /// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
 /// - `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.
-/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role.
+/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
+/// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
+/// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
+/// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
 /// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
 /// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
-/// - `E-180004`: status 409. The outlet is archived, so it cannot be changed.
+/// - `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.
 /// - `E-180005`: status 404. The legal entity is not found.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
@@ -131,8 +134,14 @@ pub enum ApiError {
     RoleInUse,
     #[serde(rename = "E-130005")]
     RoleExceedsOwnPermissions,
+    #[serde(rename = "E-130007")]
+    LastOwner,
     #[serde(rename = "E-130008")]
     RolePermissionForbidden,
+    #[serde(rename = "E-160001")]
+    StaffNotFound,
+    #[serde(rename = "E-160004")]
+    StaffHasRecords,
     #[serde(rename = "E-180001")]
     OutletNotFound,
     #[serde(rename = "E-180002")]
@@ -281,11 +290,20 @@ impl ApiError {
             ),
             Self::RoleExceedsOwnPermissions => (
                 StatusCode::FORBIDDEN,
-                "The change would give a role a permission that the caller lacks.",
+                "The change involves a role that holds a permission the caller lacks.",
+            ),
+            Self::LastOwner => (
+                StatusCode::CONFLICT,
+                "The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.",
             ),
             Self::RolePermissionForbidden => (
                 StatusCode::BAD_REQUEST,
                 "`roles.manage` is held by the Owner role only, so no other role can list it.",
+            ),
+            Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
+            Self::StaffHasRecords => (
+                StatusCode::CONFLICT,
+                "A record names the staff profile, so it cannot be deleted. Deactivate it instead.",
             ),
             Self::OutletNotFound => (StatusCode::NOT_FOUND, "The outlet is not found."),
             Self::OutletOutOfScope => (
@@ -298,7 +316,7 @@ impl ApiError {
             ),
             Self::OutletArchived => (
                 StatusCode::CONFLICT,
-                "The outlet is archived and cannot be changed.",
+                "The outlet is archived and cannot be changed or given to a staff profile.",
             ),
             Self::LegalEntityNotFound => (StatusCode::NOT_FOUND, "The legal entity is not found."),
         };

@@ -12,7 +12,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working default of team item 16 and the count of team item 17, settled by the session on 19 December 2026 ("The PIN verifier"). The length of the timed lock is a proposal (C121).
 - The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
 - A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
-- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`).
+- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
 - No supervisor PIN approval exists. Basis: owner decision of 17 December 2026.
 - Not in this draft: the invitation and the account link (`auth.md`), roles and permissions (`roles.md`), enrolment and devices (`devices.md`), the sync pull mechanics (`sync.md`), a till-side sign-out, a staff photo, a staff report and any retention job for the name of a former staff member (C46).
 
@@ -164,6 +164,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permissions: `staff.view` reads, `staff.manage` writes (`roles.md`).
 - Tag: `staff`.
 - Visibility: a profile that the caller cannot see answers 404 `E-160001` (`conventions.md`, "Outlet scope", C110). A caller who works in all outlets sees every profile. A caller who works in some outlets sees a profile only when it does not have `hasAllOutlets` and shares an outlet with the caller. An `outletId` in a query that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`, and so does an outlet in `outletIds` that the caller does not hold, and an archived outlet that the request adds to the profile answers 409 `E-180004`. An archived outlet the profile already holds may stay or be removed. A caller who works in some outlets cannot set `hasAllOutlets` to `true` (`E-180002`) and, on `updateStaff`, replaces only the part of `outletIds` inside its scope: outlets of the profile outside the caller's scope stay.
+- A caller who works in some outlets gets in `outletIds` only the outlets of the profile that they work in too, so the list they read can be sent back unchanged without `E-180002`. Settled by the session on 19 December 2026.
 - Order of checks on a write: shape of the body, visibility (404), outlet scope (403), "never above your own rights" (`E-130005`), the last Owner (`E-130007`), then the other conflicts.
 - Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions". `before` and `after` never hold a PIN or a verifier.
 
