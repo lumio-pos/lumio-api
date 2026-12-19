@@ -11,9 +11,22 @@ use sqlx::PgConnection;
 mod common;
 use common::{
     CHANGE, EMAIL, GET_SESSION, Inbox, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Reply,
-    SIGN_IN, SignedIn, TOKEN, TestDb, WEB_ORIGIN, WRONG_PASSWORD, app_with_inbox, assert_error,
-    assert_ok, know_the_token, post_json, post_json_with, request, run, scalar, send, sign_up,
+    SIGN_IN, SignedIn, TestDb, WEB_ORIGIN, WRONG_PASSWORD, app_with_inbox, assert_error, assert_ok,
+    post_json, post_json_with, request, run, scalar, send, sign_up,
 };
+
+// A token the test plants in a row that no email carries a token for, to show the row is unusable.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+// The unusable token that a reset request for an address without an account stores and mails
+// nothing for. The test plants one it knows in every row.
+async fn know_the_token(superuser: &mut PgConnection, token: &str) {
+    sqlx::query("update reset_token set token_hash = sha256(convert_to($1, 'UTF8'))")
+        .bind(token)
+        .execute(superuser)
+        .await
+        .unwrap();
+}
 
 struct Fixture {
     db: TestDb,
@@ -25,7 +38,7 @@ struct Fixture {
 impl Fixture {
     async fn signed_up() -> Self {
         let db = TestDb::start().await;
-        let (app, mut inbox) = app_with_inbox(db.database());
+        let (app, mut inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         sign_up(&app, &mut inbox, EMAIL).await;
         Self {
@@ -238,7 +251,7 @@ async fn an_expired_malformed_or_unknown_link_is_refused() {
 async fn a_token_for_an_email_without_an_account_resets_nothing() {
     let mut f = Fixture::signed_up().await;
     assert_ok(&f.request_reset("nobody@example.test").await);
-    know_the_token(&mut f.superuser, TOKEN, "true").await;
+    know_the_token(&mut f.superuser, TOKEN).await;
     assert_bad_link(&f.reset(TOKEN, NEW_PASSWORD).await);
 }
 
@@ -295,7 +308,7 @@ async fn the_link_is_built_from_the_configured_origin_whatever_the_host_header_s
     assert_ok(&send(&f.app, request).await);
 
     let (link, token) = f.inbox.reset_link().await;
-    assert_eq!(link, format!("{WEB_ORIGIN}/reset-password?token={token}"));
+    assert_eq!(link, format!("{WEB_ORIGIN}/reset-password#token={token}"));
     assert_ok(&f.reset(&token, NEW_PASSWORD).await);
     assert_eq!(f.sign_in(NEW_PASSWORD).await.status, StatusCode::OK);
 }

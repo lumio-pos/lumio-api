@@ -21,7 +21,7 @@ use crate::{
 /// Request body of `startRegistration`.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct RegistrationStart {
-    /// The address to register and to send the code to. The server trims it and makes it lowercase. ASCII only.
+    /// The address to register and to send the code to. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
 }
@@ -30,7 +30,7 @@ pub(super) struct RegistrationStart {
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RegistrationConfirm {
-    /// The address the code was sent to. The server trims it and makes it lowercase. ASCII only.
+    /// The address the code was sent to. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
     /// The 6 digits that were sent to the address.
@@ -61,7 +61,7 @@ pub(super) struct SessionCreate {
     operation_id = "startRegistration",
     tag = super::AUTH_TAG,
     summary = "Ask for a sign-up code by email",
-    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead. The answer is the same in both cases, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
+    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
     request_body(
         content = RegistrationStart,
         description = "The address to register.",
@@ -244,12 +244,12 @@ pub(super) async fn delete_session(
     ))
 }
 
-response_type!(pub(super) InvalidStartRequest, ApiError::InvalidEmail, "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).");
+response_type!(pub(super) InvalidStartRequest, ApiError::InvalidEmail, "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`).");
 
 response_type!(
     InvalidConfirmRequest,
     ApiError::InvalidCode,
-    "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported."
+    "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not a plain ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported."
 );
 
 response_type!(

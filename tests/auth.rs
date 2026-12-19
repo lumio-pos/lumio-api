@@ -8,9 +8,27 @@ use sqlx::{PgConnection, Row};
 
 mod common;
 use common::{
-    BUSINESS, CODE, CONFIRM, EMAIL, Inbox, PASSWORD, Reply, START, TestDb, app_with_inbox,
-    assert_error, assert_ok, confirm_all, confirm_body, know_the_code, post_json,
+    BUSINESS, CONFIRM, EMAIL, Inbox, PASSWORD, Reply, START, TestDb, app_with_inbox, assert_error,
+    assert_ok, confirm_all, confirm_body, post_json,
 };
+
+const CODE: &str = "482913";
+
+// The start of a sign-up stores a row for an address that has an account too, and mails no code for
+// it. A test that tries to use that row plants a code it knows.
+async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str) {
+    let changed = sqlx::query(
+        "update pending_registration
+         set code_hash = identity_code_hash($1, $2) where email = $1",
+    )
+    .bind(email)
+    .bind(code)
+    .execute(superuser)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(changed, 1, "no pending sign-up for {email}");
+}
 
 // A code that differs from `code`, for a confirm that must be refused.
 fn wrong_code(code: &str) -> &'static str {
@@ -67,7 +85,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let db = TestDb::start().await;
-        let (app, inbox) = app_with_inbox(db.database());
+        let (app, inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         Self {
             _db: db,
@@ -85,10 +103,6 @@ impl Fixture {
         post_json(&self.app, CONFIRM, confirm_body(email, code)).await
     }
 
-    async fn know_the_code(&mut self, email: &str, code: &str) {
-        know_the_code(&mut self.superuser, email, code).await;
-    }
-
     // Starts a sign-up and returns the code from the email.
     async fn start_and_read_code(&mut self, email: &str) -> String {
         assert_eq!(self.start(email).await.status, StatusCode::OK);
@@ -102,6 +116,16 @@ impl Fixture {
         .fetch_one(&mut self.superuser)
         .await
         .unwrap()
+    }
+
+    // Makes the code of the pending sign-up look as if it was issued 3 minutes ago.
+    async fn age_the_code(&mut self) {
+        sqlx::query(
+            "update pending_registration set created_at = created_at - interval '3 minutes'",
+        )
+        .execute(&mut self.superuser)
+        .await
+        .unwrap();
     }
 
     async fn pending(&mut self, email: &str) -> i64 {
@@ -236,7 +260,9 @@ async fn five_wrong_codes_in_all_end_the_sign_up_and_a_new_start_keeps_the_count
         assert_eq!(f.wrong_codes(EMAIL).await, Some(tried));
     }
 
-    // A restarted sign-up has a new code and the old count.
+    // A restarted sign-up has a new code and the old count. The first code is 3 minutes old, so
+    // the restart is not throttled.
+    f.age_the_code().await;
     let code = f.start_and_read_code(EMAIL).await;
     assert_eq!(f.wrong_codes(EMAIL).await, Some(3));
     assert_eq!(f.count("pending_registration", "true").await, 1);
@@ -294,7 +320,7 @@ async fn a_known_email_gets_the_same_answer_and_cannot_register_again() {
 
     // The row of that start has a code that no email carries, so the test plants one. Even the
     // right code of that pending row cannot make a second tenant for the address.
-    f.know_the_code(EMAIL, CODE).await;
+    know_the_code(&mut f.superuser, EMAIL, CODE).await;
     let reply = f.confirm(EMAIL, CODE).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
     assert_eq!(f.count("tenant", "true").await, 1);
@@ -302,11 +328,64 @@ async fn a_known_email_gets_the_same_answer_and_cannot_register_again() {
     assert_eq!(f.count("pending_registration", "true").await, 0);
 }
 
+#[tokio::test]
+async fn a_second_start_within_2_minutes_sends_nothing_and_the_first_code_still_works() {
+    let mut f = Fixture::new().await;
+    let first = f.start(EMAIL).await;
+    let code = f.inbox.code().await;
+
+    let second = f.start(EMAIL).await;
+    assert_ok(&second);
+    assert_eq!(second.body, first.body);
+    f.inbox.assert_empty().await;
+    assert_eq!(f.pending(EMAIL).await, 1);
+
+    assert_ok(&f.confirm(EMAIL, &code).await);
+    assert_eq!(f.count("account", "true").await, 1);
+}
+
+#[tokio::test]
+async fn a_start_after_2_minutes_sends_a_new_code_and_the_old_one_stops_working() {
+    let mut f = Fixture::new().await;
+    let old = f.start_and_read_code(EMAIL).await;
+    f.age_the_code().await;
+
+    let new = f.start_and_read_code(EMAIL).await;
+    assert_ne!(new, old);
+    let reply = f.confirm(EMAIL, &old).await;
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-110004", "code");
+    assert_ok(&f.confirm(EMAIL, &new).await);
+}
+
+#[tokio::test]
+async fn the_notice_for_an_address_with_an_account_is_throttled_the_same_way() {
+    let mut f = Fixture::new().await;
+    let code = f.start_and_read_code(EMAIL).await;
+    assert_ok(&f.confirm(EMAIL, &code).await);
+
+    assert_ok(&f.start(EMAIL).await);
+    assert_eq!(
+        f.inbox.mail().await.subject,
+        "You already have a Lumio account"
+    );
+    assert_ok(&f.start(EMAIL).await);
+    f.inbox.assert_empty().await;
+
+    f.age_the_code().await;
+    assert_ok(&f.start(EMAIL).await);
+    assert_eq!(
+        f.inbox.mail().await.subject,
+        "You already have a Lumio account"
+    );
+}
+
 // The function answers the status itself, so the test calls it on a connection of the app role.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_waits_for_a_confirm_sees_the_account_it_created() {
     let mut f = Fixture::new().await;
     f.start_and_read_code(EMAIL).await;
+    // A start within 2 minutes of a code would be throttled, whatever the account.
+    f.age_the_code().await;
     let mut app = f._db.connect("lumio_app").await;
 
     // The open transaction stands for a confirm that holds the pending row and is about to commit.
@@ -369,6 +448,56 @@ async fn after_100_wrong_codes_in_24_hours_a_start_stores_nothing_and_answers_th
     assert_ok(&f.start(EMAIL).await);
     assert_eq!(f.pending(EMAIL).await, 1);
     f.inbox.code().await;
+}
+
+// The address reaches a mail service, so only the plain `local@domain` shape gets through.
+#[tokio::test]
+async fn only_a_plain_address_is_accepted() {
+    let mut f = Fixture::new().await;
+    let accepted = [
+        "a@b.co".to_owned(),
+        "first.last+tag@sub.example.co.id".to_owned(),
+        "!#$%&'*+/=?^_`{|}~-@x-y.example".to_owned(),
+        "Z@B.CO".to_owned(),
+        format!("{}@x.co", "a".repeat(64)),
+        format!("a@{}.co", "b".repeat(63)),
+    ];
+    for email in accepted {
+        assert_ok(&f.start(&email).await);
+        assert_eq!(f.pending(&email.to_ascii_lowercase()).await, 1, "{email}");
+    }
+    let refused = [
+        "a@b".to_owned(),
+        "\"a b\"@x.co".to_owned(),
+        "a@x.co,b@y.co".to_owned(),
+        "<a@x.co>".to_owned(),
+        "a@-x.co".to_owned(),
+        "a@x-.co".to_owned(),
+        "a..b@x.co".to_owned(),
+        ".a@x.co".to_owned(),
+        "a.@x.co".to_owned(),
+        "a@x..co".to_owned(),
+        "a@.co".to_owned(),
+        "a@x.co.".to_owned(),
+        "a@x_y.co".to_owned(),
+        "a@[127.0.0.1]".to_owned(),
+        "a;b@x.co".to_owned(),
+        "a(b)@x.co".to_owned(),
+        "a[b]@x.co".to_owned(),
+        "a\\b@x.co".to_owned(),
+        "a:b@x.co".to_owned(),
+        "a\u{0}b@x.co".to_owned(),
+        "a\tb@x.co".to_owned(),
+        "a@b@x.co".to_owned(),
+        format!("{}@x.co", "a".repeat(65)),
+        format!("a@{}.co", "b".repeat(64)),
+    ];
+    for email in refused {
+        let reply = f.start(&email).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-110001", "email");
+    }
+    // Only the accepted ones stored a pending sign-up.
+    assert_eq!(f.count("pending_registration", "true").await, 6);
 }
 
 #[tokio::test]

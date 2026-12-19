@@ -7,11 +7,6 @@ publish = false
 # Two binaries: `cargo run` keeps starting the API.
 default-run = "lumio-api"
 
-[features]
-# A mail transport that hands each message to the test that holds the other end. Only the tests
-# turn it on, through the dev-dependency below, so no release build contains it.
-test-outbox = []
-
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
@@ -32,7 +27,6 @@ utoipa = "6.0.0"
 utoipa-axum = "0.3.0"
 
 [dev-dependencies]
-lumio-api = { path = ".", features = ["test-outbox"] }
 testcontainers = { version = "0.28.0", default-features = false }
 tower = { version = "0.5.3", features = ["util"] }
 

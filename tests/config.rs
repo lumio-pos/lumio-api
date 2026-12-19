@@ -4,7 +4,8 @@ use lumio_api::{Config, ConfigError, MailConfig, database_url};
 
 const OWNER_DATABASE_URL: &str = "LUMIO_OWNER_DATABASE_URL";
 const WEB_ORIGIN: (&str, &str) = ("LUMIO_WEB_ORIGIN", "https://app.lumio.test");
-// Production is the default and needs a mail key, which these tests are not about.
+// Production is the default and needs a mail key, which most tests are not about, so `lookup_dev`
+// adds this.
 const DEVELOPMENT: (&str, &str) = ("LUMIO_ENV", "development");
 const DATABASE_URL: (&str, &str) = (
     "LUMIO_DATABASE_URL",
@@ -19,9 +20,16 @@ fn lookup(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsSt
     }
 }
 
+fn lookup_dev(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+    let all: Vec<_> = std::iter::once(DEVELOPMENT)
+        .chain(vars.iter().copied())
+        .collect();
+    move |name| lookup(&all)(name)
+}
+
 #[test]
 fn bind_addr_defaults_to_loopback_port_8080() {
-    let config = Config::from_lookup(lookup(&[DEVELOPMENT, DATABASE_URL, WEB_ORIGIN])).unwrap();
+    let config = Config::from_lookup(lookup_dev(&[DATABASE_URL, WEB_ORIGIN])).unwrap();
     assert_eq!(
         config.bind_addr,
         "127.0.0.1:8080".parse::<SocketAddr>().unwrap()
@@ -30,8 +38,7 @@ fn bind_addr_defaults_to_loopback_port_8080() {
 
 #[test]
 fn bind_addr_is_read_from_lumio_bind_addr() {
-    let config = Config::from_lookup(lookup(&[
-        DEVELOPMENT,
+    let config = Config::from_lookup(lookup_dev(&[
         ("LUMIO_BIND_ADDR", "10.0.0.4:9000"),
         DATABASE_URL,
         WEB_ORIGIN,
@@ -45,8 +52,7 @@ fn bind_addr_is_read_from_lumio_bind_addr() {
 
 #[test]
 fn invalid_bind_addr_is_rejected_with_the_variable_and_value() {
-    let error = Config::from_lookup(lookup(&[
-        DEVELOPMENT,
+    let error = Config::from_lookup(lookup_dev(&[
         ("LUMIO_BIND_ADDR", "localhost:8080"),
         DATABASE_URL,
         WEB_ORIGIN,
@@ -83,7 +89,7 @@ fn database_url_errors_name_the_variable_and_never_echo_its_value() {
     assert!(
         matches!(
             error,
-            ConfigError::DatabaseUrlNotUtf8 {
+            ConfigError::NotUtf8 {
                 name: OWNER_DATABASE_URL
             }
         ),
@@ -119,7 +125,7 @@ fn database_url_errors_name_the_variable_and_never_echo_its_value() {
 
 #[test]
 fn database_url_is_required() {
-    let message = Config::from_lookup(lookup(&[DEVELOPMENT, WEB_ORIGIN]))
+    let message = Config::from_lookup(lookup_dev(&[WEB_ORIGIN]))
         .unwrap_err()
         .to_string();
     assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
@@ -131,7 +137,7 @@ fn invalid_database_url_is_rejected_without_echoing_it() {
         "LUMIO_DATABASE_URL",
         "postgres://lumio_app:s3cret@db:notaport/lumio",
     );
-    let message = Config::from_lookup(lookup(&[DEVELOPMENT, invalid, WEB_ORIGIN]))
+    let message = Config::from_lookup(lookup_dev(&[invalid, WEB_ORIGIN]))
         .unwrap_err()
         .to_string();
     assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
@@ -152,7 +158,7 @@ fn non_utf8_database_url_is_rejected_without_echoing_it() {
     assert!(
         matches!(
             error,
-            ConfigError::DatabaseUrlNotUtf8 {
+            ConfigError::NotUtf8 {
                 name: "LUMIO_DATABASE_URL"
             }
         ),
@@ -165,14 +171,14 @@ fn non_utf8_database_url_is_rejected_without_echoing_it() {
 
 #[test]
 fn debug_output_hides_the_database_password() {
-    let config = Config::from_lookup(lookup(&[DEVELOPMENT, DATABASE_URL, WEB_ORIGIN])).unwrap();
+    let config = Config::from_lookup(lookup_dev(&[DATABASE_URL, WEB_ORIGIN])).unwrap();
     let debug = format!("{config:?}");
     assert!(!debug.contains("s3cret"), "{debug}");
 }
 
 #[test]
 fn web_origin_is_required() {
-    let error = Config::from_lookup(lookup(&[DEVELOPMENT, DATABASE_URL])).unwrap_err();
+    let error = Config::from_lookup(lookup_dev(&[DATABASE_URL])).unwrap_err();
     assert!(matches!(error, ConfigError::MissingWebOrigin), "{error:?}");
     assert_eq!(error.to_string(), "LUMIO_WEB_ORIGIN is not set");
 }
@@ -202,11 +208,7 @@ fn web_origin_is_read_in_its_browser_form() {
 }
 
 fn with_web_origin(value: &'static str) -> Result<Config, ConfigError> {
-    Config::from_lookup(lookup(&[
-        DEVELOPMENT,
-        DATABASE_URL,
-        ("LUMIO_WEB_ORIGIN", value),
-    ]))
+    Config::from_lookup(lookup_dev(&[DATABASE_URL, ("LUMIO_WEB_ORIGIN", value)]))
 }
 
 #[test]
@@ -302,7 +304,7 @@ fn a_key_that_is_not_utf8_is_refused_without_echoing_it() {
     assert!(
         matches!(
             error,
-            ConfigError::MailSettingNotUtf8 {
+            ConfigError::NotUtf8 {
                 name: "LUMIO_RESEND_API_KEY"
             }
         ),
@@ -313,11 +315,79 @@ fn a_key_that_is_not_utf8_is_refused_without_echoing_it() {
 
 #[test]
 fn debug_output_hides_the_resend_key() {
-    let mail = mail_of(&[API_KEY, MAIL_FROM]).unwrap();
-    let debug = format!("{mail:?}");
-    assert!(debug.contains("hidden"), "{debug}");
-    assert!(!debug.contains("s3cret"), "{debug}");
     let config =
         Config::from_lookup(lookup(&[DATABASE_URL, WEB_ORIGIN, API_KEY, MAIL_FROM])).unwrap();
-    assert!(!format!("{config:?}").contains("s3cret"));
+    let debug = format!("{config:?}");
+    assert!(debug.contains("hidden"), "{debug}");
+    assert!(!debug.contains("s3cret"), "{debug}");
+}
+
+#[test]
+fn a_sender_that_resend_would_refuse_fails_at_startup() {
+    for from in [
+        "Lumio no-reply@lumio.test",
+        "no-reply@lumio",
+        "Lumio <no-reply@lumio>",
+        "\"Lumio\" <no-reply@lumio.test>",
+        "Lumio <no-reply@lumio.test",
+    ] {
+        let error = mail_of(&[API_KEY, ("LUMIO_MAIL_FROM", from)]).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidMailFrom),
+            "{from:?}: {error:?}"
+        );
+    }
+    for from in ["Lumio <no-reply@lumio.test>", "no-reply@lumio.test"] {
+        let mail = mail_of(&[API_KEY, ("LUMIO_MAIL_FROM", from)]).unwrap();
+        assert!(matches!(mail, MailConfig::Resend { .. }), "{mail:?}");
+    }
+}
+
+#[test]
+fn a_key_with_a_space_or_a_newline_fails_at_startup_without_echoing_it() {
+    for key in ["re_abc ", "re_abc\n", "re abc"] {
+        let error = mail_of(&[("LUMIO_RESEND_API_KEY", key), MAIL_FROM]).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidResendApiKey),
+            "{error:?}"
+        );
+        assert!(!error.to_string().contains("re_abc"), "{error}");
+    }
+}
+
+#[test]
+fn production_refuses_a_plain_http_web_origin_and_development_accepts_it() {
+    let production = |origin: &'static str| {
+        Config::from_lookup(lookup(&[
+            DATABASE_URL,
+            ("LUMIO_WEB_ORIGIN", origin),
+            API_KEY,
+            MAIL_FROM,
+        ]))
+    };
+    let error = production("http://app.lumio.test").unwrap_err();
+    assert!(matches!(error, ConfigError::InsecureWebOrigin), "{error:?}");
+    assert!(production("https://app.lumio.test").is_ok());
+    assert!(with_web_origin("http://app.lumio.test").is_ok());
+}
+
+#[test]
+fn an_empty_or_non_utf8_environment_is_read_like_the_mail_settings() {
+    let error = mail_of(&[("LUMIO_ENV", "")]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingResendApiKey),
+        "{error:?}"
+    );
+
+    let error = Config::from_lookup(|name| match name {
+        "LUMIO_DATABASE_URL" => Some(DATABASE_URL.1.into()),
+        "LUMIO_WEB_ORIGIN" => Some(WEB_ORIGIN.1.into()),
+        "LUMIO_ENV" => Some(OsString::from_vec(b"develop\xffment".to_vec())),
+        _ => None,
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, ConfigError::NotUtf8 { name: "LUMIO_ENV" }),
+        "{error:?}"
+    );
 }

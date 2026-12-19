@@ -243,7 +243,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -259,13 +259,13 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "The email is not one ASCII address of 3 to 254 characters.",
+                  "message": "The email is not a plain ASCII address of 3 to 254 characters.",
                   "meta": {},
                   "errors": [
                     {
                       "code": "E-110001",
                       "field": "email",
-                      "message": "The email is not one ASCII address of 3 to 254 characters."
+                      "message": "The email is not a plain ASCII address of 3 to 254 characters."
                     }
                   ],
                   "result": null
@@ -640,7 +640,7 @@
           "auth"
         ],
         "summary": "Ask for a sign-up code by email",
-        "description": "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead. The answer is the same in both cases, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
+        "description": "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. The emails go out after the answer. It stores no password.",
         "operationId": "startRegistration",
         "parameters": [
           {
@@ -688,7 +688,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not one ASCII address of 3 to 254 characters (`E-110001`).",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -704,13 +704,13 @@
                 },
                 "example": {
                   "success": false,
-                  "message": "The email is not one ASCII address of 3 to 254 characters.",
+                  "message": "The email is not a plain ASCII address of 3 to 254 characters.",
                   "meta": {},
                   "errors": [
                     {
                       "code": "E-110001",
                       "field": "email",
-                      "message": "The email is not one ASCII address of 3 to 254 characters."
+                      "message": "The email is not a plain ASCII address of 3 to 254 characters."
                     }
                   ],
                   "result": null
@@ -787,7 +787,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not one ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `email` is not a plain ASCII address (`E-110001`), `password` is not 8 to 128 characters (`E-110002`), `businessName` is not an acceptable name (`E-110003`), or the code is wrong, expired, tried too often or not pending for the address (`E-110004`). The first field to fail is reported.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -1114,7 +1114,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie, or the session is unknown, signed out or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -1222,7 +1222,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "The address of the account. The server trims it and makes it lowercase. ASCII only.",
+            "description": "The address of the account. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.",
             "examples": [
               "siti@warungsiti.example"
             ],
@@ -1260,7 +1260,7 @@
           },
           "email": {
             "type": "string",
-            "description": "The address the code was sent to. The server trims it and makes it lowercase. ASCII only.",
+            "description": "The address the code was sent to. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.",
             "examples": [
               "siti@warungsiti.example"
             ],
@@ -1288,7 +1288,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "The address to register and to send the code to. The server trims it and makes it lowercase. ASCII only.",
+            "description": "The address to register and to send the code to. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.",
             "examples": [
               "siti@warungsiti.example"
             ],

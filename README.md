@@ -61,9 +61,9 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 |---|---|---|
 | `LUMIO_DATABASE_URL` | none, required | PostgreSQL URL of the `lumio_app` role. |
 | `LUMIO_WEB_ORIGIN` | none, required | Origin of the web back office, such as `https://app.example.com`: scheme, host and optional port, no path. A browser request that changes data (any method but GET, HEAD, OPTIONS and TRACE) from another origin or site answers `403` with `E-110007`. A request with no `Origin` and no `Sec-Fetch-Site` header, as the apps send, is not checked. |
-| `LUMIO_ENV` | `production` | `development` or `production`. Without a Resend key, production refuses to start and development logs which email would go out and sends none. A development run needs `LUMIO_ENV=development` unless it has a key. |
-| `LUMIO_RESEND_API_KEY` | none, required in production | Resend API key, used to send the sign-up code and the password reset link. Never logged. |
-| `LUMIO_MAIL_FROM` | none, required with the key | Sender of every email, such as `Lumio <no-reply@example.com>`, on a domain verified in Resend. |
+| `LUMIO_ENV` | `production` | `development` or `production`. Without a Resend key, production refuses to start and development logs which email would go out and sends none. A development run needs `LUMIO_ENV=development` unless it has a key. Production also requires an `https` `LUMIO_WEB_ORIGIN`. |
+| `LUMIO_RESEND_API_KEY` | none, required in production | Resend API key, used to send the sign-up code and the password reset link. Printable ASCII with no spaces. Never logged. |
+| `LUMIO_MAIL_FROM` | none, required with the key | Sender of every email, such as `Lumio <no-reply@example.com>` or `no-reply@example.com`, on a domain verified in Resend. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |

@@ -1,6 +1,10 @@
 use rand::{TryRng, rngs::SysRng};
 
 const EMAIL_LEN: std::ops::RangeInclusive<usize> = 3..=254;
+const LOCAL_LEN: std::ops::RangeInclusive<usize> = 1..=64;
+const LABEL_LEN: std::ops::RangeInclusive<usize> = 1..=63;
+// The punctuation RFC 5322 allows in an unquoted local part, next to letters and digits.
+const LOCAL_SYMBOLS: &str = "!#$%&'*+/=?^_`{|}~-";
 const PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=128;
 const BUSINESS_NAME_LEN: std::ops::RangeInclusive<usize> = 1..=100;
 const CODE_DIGITS: usize = 6;
@@ -14,7 +18,9 @@ const BLANKS: [char; 19] = [
     '\u{205f}', '\u{3000}', '\u{feff}',
 ];
 
-/// An address of one `@` between two non-empty parts, trimmed and lowercased.
+/// A plain address `local@domain`, trimmed and lowercased. The address reaches a mail service, so
+/// only the common shape is accepted: no quoted local part, no comment, no IP literal and no
+/// internationalised name.
 #[derive(Debug)]
 pub struct Email(String);
 
@@ -22,16 +28,37 @@ impl Email {
     pub fn parse(raw: &str) -> Option<Self> {
         // ASCII only, so Rust's lowercase and PostgreSQL's lower() agree on every address.
         let email = raw.trim().to_ascii_lowercase();
-        let shape_ok = email.chars().all(|c| c.is_ascii_graphic())
-            && email.split_once('@').is_some_and(|(local, domain)| {
-                !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-            });
+        let shape_ok = email
+            .split_once('@')
+            .is_some_and(|(local, domain)| is_local_part(local) && is_domain(domain));
         (EMAIL_LEN.contains(&email.len()) && shape_ok).then_some(Self(email))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+// A dot-atom: atoms of letters, digits and symbols, with dots only between them.
+fn is_local_part(local: &str) -> bool {
+    LOCAL_LEN.contains(&local.len())
+        && local.split('.').all(|atom| {
+            !atom.is_empty()
+                && atom
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || LOCAL_SYMBOLS.contains(c))
+        })
+}
+
+// Two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
+fn is_domain(domain: &str) -> bool {
+    domain.contains('.')
+        && domain.split('.').all(|label| {
+            LABEL_LEN.contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
 }
 
 /// A password of 8 to 128 characters. It has no `Debug`, so no log line can print it.

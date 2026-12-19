@@ -1,15 +1,21 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::{num::NonZeroU32, time::Duration};
+use std::{
+    io,
+    num::NonZeroU32,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
-    Router,
+    Json, Router,
     body::{Body, to_bytes},
+    extract::State,
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use lumio_api::{
-    Mail, MailTransport, Outbox, WebOrigin,
+    MailFrom, MailTransport, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -19,7 +25,9 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
     runners::AsyncRunner,
 };
+use tokio::{net::TcpListener, sync::mpsc};
 use tower::ServiceExt;
+use tracing::subscriber::DefaultGuard;
 
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
 pub const START: &str = "/api/auth/sign-up/email";
@@ -30,14 +38,13 @@ pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const CHANGE: &str = "/api/auth/change-password";
 pub const EMAIL: &str = "siti@warungsiti.example";
-pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
 pub const WRONG_PASSWORD: &str = "not-the-password";
 pub const NEW_PASSWORD: &str = "teh-manis-sore";
-// A token the test plants in a row that no email carries a token for, to show the row is unusable.
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
+pub const API_KEY: &str = "re_test_key_0123456789";
+pub const SENDER: &str = "Lumio <no-reply@lumio.test>";
 const POSTGRES_TAG: &str = "18.7";
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
@@ -55,11 +62,71 @@ pub fn app(database: Database) -> Router {
     app_with_transport(database, MailTransport::log())
 }
 
-// For tests that read the emails: every email the app sends arrives in the inbox, as the text
-// Resend would get.
-pub fn app_with_inbox(database: Database) -> (Router, Inbox) {
-    let (transport, outbox) = MailTransport::outbox();
-    (app_with_transport(database, transport), Inbox(outbox))
+// What the stand-in for Resend got: the bearer header and the JSON body.
+pub struct Received {
+    pub authorization: String,
+    pub body: Value,
+}
+
+#[derive(Clone)]
+struct StandIn {
+    status: StatusCode,
+    delay: Duration,
+    received: mpsc::UnboundedSender<Received>,
+}
+
+async fn resend_endpoint(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let authorization = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
+    stand_in
+        .received
+        .send(Received {
+            authorization,
+            body,
+        })
+        .unwrap();
+    tokio::time::sleep(stand_in.delay).await;
+    stand_in.status
+}
+
+// A server on a loopback port that answers like Resend's `POST /emails`, so no test reaches the
+// internet. Returns its URL and the requests it gets.
+pub async fn stand_in(
+    status: StatusCode,
+    delay: Duration,
+) -> (String, mpsc::UnboundedReceiver<Received>) {
+    let (received, requests) = mpsc::unbounded_channel();
+    let router = Router::new().fallback(resend_endpoint).with_state(StandIn {
+        status,
+        delay,
+        received,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, requests)
+}
+
+pub fn resend_to(endpoint: &str) -> MailTransport {
+    MailTransport::resend(
+        endpoint,
+        ResendApiKey::parse(API_KEY.to_owned()).unwrap(),
+        MailFrom::parse(SENDER).unwrap(),
+    )
+    .unwrap()
+}
+
+// For tests that read the emails: the app sends through the real Resend transport to a stand-in on
+// loopback, and every email it sends arrives in the inbox, as the text Resend would get.
+pub async fn app_with_inbox(database: Database) -> (Router, Inbox) {
+    let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
+    (
+        app_with_transport(database, resend_to(&endpoint)),
+        Inbox(requests),
+    )
 }
 
 // Mail is sent in a task after the answer, so a mail may arrive a moment later and a missing one
@@ -83,11 +150,23 @@ pub fn link_in(text: &str) -> String {
         .to_owned()
 }
 
-pub struct Inbox(Outbox);
+pub struct Mail {
+    pub subject: String,
+    pub text: String,
+}
+
+pub struct Inbox(mpsc::UnboundedReceiver<Received>);
 
 impl Inbox {
     pub async fn mail(&mut self) -> Mail {
-        self.0.next(MAIL_WAIT).await.expect("no email arrived")
+        let received = tokio::time::timeout(MAIL_WAIT, self.0.recv())
+            .await
+            .expect("no email arrived")
+            .unwrap();
+        Mail {
+            subject: received.body["subject"].as_str().unwrap().to_owned(),
+            text: received.body["text"].as_str().unwrap().to_owned(),
+        }
     }
 
     // The code of the next email, which must be a sign-up code.
@@ -111,13 +190,49 @@ impl Inbox {
     }
 
     pub async fn assert_empty(&mut self) {
-        let mail = self.0.next(NO_MAIL_WAIT).await;
-        assert!(
-            mail.is_none(),
-            "an email arrived: {}",
-            mail.unwrap().subject
-        );
+        if let Ok(received) = tokio::time::timeout(NO_MAIL_WAIT, self.0.recv()).await {
+            panic!(
+                "an email arrived: {}",
+                received.unwrap().body["subject"].as_str().unwrap()
+            );
+        }
     }
+}
+
+#[derive(Clone, Default)]
+pub struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    pub fn mails(&self, kind: &str) -> usize {
+        self.text().matches(&format!(r#""kind":"{kind}""#)).count()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// Every log line of the test, at every level, until the guard drops.
+pub fn capture_logs() -> (Logs, DefaultGuard) {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
 }
 
 pub struct Reply {
@@ -204,36 +319,6 @@ pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["success"], true);
     assert_eq!(reply.body["result"], Value::Null);
-}
-
-// The start of a sign-up stores a row for an address that has an account too, and mails no code for
-// it. A test that tries to use that row plants a code it knows.
-pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str) {
-    let changed = sqlx::query(
-        "update pending_registration
-         set code_hash = identity_code_hash($1, $2) where email = $1",
-    )
-    .bind(email)
-    .bind(code)
-    .execute(superuser)
-    .await
-    .unwrap()
-    .rows_affected();
-    assert_eq!(changed, 1, "no pending sign-up for {email}");
-}
-
-// Like `know_the_code`, for the unusable token that a reset request for an address without an
-// account stores and mails nothing for. A test plants a token it knows in the rows that match
-// `filter`, a literal of the test.
-pub async fn know_the_token(superuser: &mut PgConnection, token: &str, filter: &str) -> u64 {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "update reset_token set token_hash = sha256(convert_to($1, 'UTF8')) where {filter}"
-    )))
-    .bind(token)
-    .execute(superuser)
-    .await
-    .unwrap()
-    .rows_affected()
 }
 
 pub async fn scalar<T>(superuser: &mut PgConnection, sql: &str) -> T

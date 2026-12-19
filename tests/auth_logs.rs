@@ -1,11 +1,7 @@
 // Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
 // another thread that logs first, with no subscriber, can hide these logs from the one set here.
 
-use std::{
-    io,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 
 use axum::http::Method;
 use serde_json::json;
@@ -13,33 +9,9 @@ use serde_json::json;
 mod common;
 use common::{
     BUSINESS, CHANGE, CONFIRM, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET,
-    SIGN_IN, START, SignedIn, TestDb, WRONG_PASSWORD, app, app_with_inbox, assert_ok, confirm_body,
-    post_json, post_json_with, request, run, send, sign_up,
+    SIGN_IN, START, SignedIn, TestDb, WRONG_PASSWORD, app, app_with_inbox, assert_ok, capture_logs,
+    confirm_body, post_json, post_json_with, request, run, send, sign_up,
 };
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-
-    fn mails(&self, kind: &str) -> usize {
-        self.text().matches(&format!(r#""kind":"{kind}""#)).count()
-    }
-}
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 // The mail runs in a task spawned after the answer.
 async fn let_the_mail_task_run() {
@@ -49,14 +21,7 @@ async fn let_the_mail_task_run() {
 // The log transport shows which mail goes out and nothing else.
 #[tokio::test]
 async fn the_log_transport_names_the_kind_of_mail_and_nothing_else() {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (logs, _default) = capture_logs();
 
     let db = TestDb::start().await;
     let app = app(db.database());
@@ -73,17 +38,10 @@ async fn the_log_transport_names_the_kind_of_mail_and_nothing_else() {
 // Which mail goes out follows the case, and no secret of it or of the sign-up reaches a log line.
 #[tokio::test]
 async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged() {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (logs, _default) = capture_logs();
 
     let db = TestDb::start().await;
-    let (app, mut inbox) = app_with_inbox(db.database());
+    let (app, mut inbox) = app_with_inbox(db.database()).await;
     let mut superuser = db.connect("postgres").await;
 
     post_json(&app, START, json!({"email": EMAIL})).await;
@@ -119,17 +77,10 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
 // makes one may print either, a failed sign-in included.
 #[tokio::test]
 async fn a_session_token_and_a_csrf_token_are_never_logged() {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (logs, _default) = capture_logs();
 
     let db = TestDb::start().await;
-    let (app, mut inbox) = app_with_inbox(db.database());
+    let (app, mut inbox) = app_with_inbox(db.database()).await;
     sign_up(&app, &mut inbox, EMAIL).await;
 
     let reply = post_json(&app, SIGN_IN, json!({"email": EMAIL, "password": PASSWORD})).await;
@@ -164,17 +115,10 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
 // address nor a password reaches a log line, whether the reset works or the token is refused.
 #[tokio::test]
 async fn a_reset_link_a_token_and_the_passwords_are_never_logged() {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (logs, _default) = capture_logs();
 
     let db = TestDb::start().await;
-    let (app, mut inbox) = app_with_inbox(db.database());
+    let (app, mut inbox) = app_with_inbox(db.database()).await;
     let mut superuser = db.connect("postgres").await;
     sign_up(&app, &mut inbox, EMAIL).await;
 

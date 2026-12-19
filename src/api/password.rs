@@ -24,7 +24,7 @@ use crate::{
 /// Request body of `requestPasswordReset`.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct PasswordResetRequest {
-    /// The address of the account. The server trims it and makes it lowercase. ASCII only.
+    /// The address of the account. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.
     #[schema(min_length = 3, max_length = 254, examples("siti@warungsiti.example"))]
     email: String,
 }

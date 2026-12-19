@@ -37,6 +37,8 @@ pub enum IdentityError {
 pub enum StartOutcome {
     CodeStored(RegistrationCode),
     AccountExists,
+    /// Nothing to mail: the address hit the wrong-code limit, or a code was issued for it less than
+    /// 2 minutes ago and stays.
     Dropped,
 }
 
@@ -69,7 +71,7 @@ impl Identity {
         match status.as_str() {
             "code_stored" => Ok(StartOutcome::CodeStored(code)),
             "account_exists" => Ok(StartOutcome::AccountExists),
-            "dropped" => Ok(StartOutcome::Dropped),
+            "dropped" | "throttled" => Ok(StartOutcome::Dropped),
             _ => Err(IdentityError::UnknownStatus(status)),
         }
     }

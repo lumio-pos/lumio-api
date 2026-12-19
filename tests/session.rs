@@ -26,7 +26,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let db = TestDb::start().await;
-        let (app, inbox) = app_with_inbox(db.database());
+        let (app, inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         Self {
             _db: db,

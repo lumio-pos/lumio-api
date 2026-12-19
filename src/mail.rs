@@ -2,8 +2,6 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
-#[cfg(feature = "test-outbox")]
-use tokio::sync::mpsc;
 
 use crate::{
     WebOrigin,
@@ -29,20 +27,13 @@ pub enum Message {
 }
 
 impl Message {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::RegistrationCode { .. } => "registration_code",
-            Self::AccountExists { .. } => "account_exists",
-            Self::PasswordReset { .. } => "password_reset",
-        }
-    }
-
     // The link is built here from the configured origin and nowhere else, so a request header can
     // never point it at another site.
     fn render(&self, web_origin: &WebOrigin) -> Mail {
         let origin = web_origin.as_str();
-        let (to, subject, text) = match self {
+        let (kind, to, subject, text) = match self {
             Self::RegistrationCode { to, code } => (
+                "registration_code",
                 to,
                 "Your Lumio sign-up code",
                 format!(
@@ -52,6 +43,7 @@ impl Message {
                 ),
             ),
             Self::AccountExists { to } => (
+                "account_exists",
                 to,
                 "You already have a Lumio account",
                 format!(
@@ -61,10 +53,11 @@ impl Message {
                 ),
             ),
             Self::PasswordReset { to, token } => (
+                "password_reset",
                 to,
                 "Reset your Lumio password",
                 format!(
-                    "Open this link to choose a new password:\n\n{origin}/reset-password?token={}\n\n\
+                    "Open this link to choose a new password:\n\n{origin}/reset-password#token={}\n\n\
                      The link is valid for {LINK_MINUTES} minutes and works once. If you did not \
                      ask for it, ignore this email.",
                     token.as_str()
@@ -72,26 +65,29 @@ impl Message {
             ),
         };
         Mail {
+            kind,
             to: to.as_str().to_owned(),
-            subject: subject.to_owned(),
+            subject,
             text,
         }
     }
 }
 
 /// The rendered email, as the transport sends it. It has no `Debug`, for the reason `Message` has none.
-pub struct Mail {
-    pub to: String,
-    pub subject: String,
-    pub text: String,
+struct Mail {
+    kind: &'static str,
+    to: String,
+    subject: &'static str,
+    text: String,
 }
 
 /// The Resend API key. It has no `Display`, and `Debug` hides it.
 pub struct ResendApiKey(String);
 
 impl ResendApiKey {
-    pub fn new(key: String) -> Self {
-        Self(key)
+    /// Printable ASCII with no space, so the key always makes a valid header.
+    pub fn parse(raw: String) -> Option<Self> {
+        (!raw.is_empty() && raw.chars().all(|c| c.is_ascii_graphic())).then_some(Self(raw))
     }
 }
 
@@ -101,22 +97,32 @@ impl fmt::Debug for ResendApiKey {
     }
 }
 
-/// The sender of every email, such as `Lumio <no-reply@example.com>`.
+/// The sender of every email: an address, or a name and an address in angle brackets, such as
+/// `Lumio <no-reply@example.com>`.
 #[derive(Debug)]
 pub struct MailFrom(String);
 
 impl MailFrom {
-    pub fn new(from: String) -> Self {
-        Self(from)
+    /// Keeps `raw` as it is. A sender Resend would refuse is turned away here, so it fails at
+    /// startup and not at every send.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (name, address) = match raw.strip_suffix('>').and_then(|rest| rest.rsplit_once('<')) {
+            Some((name, address)) => (name.trim(), address),
+            None => ("", raw),
+        };
+        let name_ok = !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '<' | '>'));
+        let address_ok =
+            Email::parse(address).is_some_and(|email| email.as_str().eq_ignore_ascii_case(address));
+        (name_ok && address_ok).then(|| Self(raw.to_owned()))
     }
 }
 
 /// Why an email was not sent. It holds a status or a kind and never the request, the response or
 /// the `reqwest` error, whose text can name the URL and which carries nothing we would want in a log.
 #[derive(Debug, thiserror::Error)]
-pub enum MailError {
-    #[error("the HTTP client could not be built")]
-    Client,
+enum MailError {
     #[error("Resend answered {0}")]
     Status(StatusCode),
     #[error("the request to Resend timed out")]
@@ -125,9 +131,6 @@ pub enum MailError {
     Connect,
     #[error("the request to Resend failed")]
     Request,
-    #[cfg(feature = "test-outbox")]
-    #[error("the outbox is closed")]
-    OutboxClosed,
 }
 
 impl MailError {
@@ -151,8 +154,6 @@ pub struct MailTransport(Kind);
 enum Kind {
     Log,
     Resend(Arc<Resend>),
-    #[cfg(feature = "test-outbox")]
-    Outbox(mpsc::UnboundedSender<Mail>),
 }
 
 struct Resend {
@@ -175,7 +176,7 @@ impl Resend {
         let body = ResendRequest {
             from: &self.from.0,
             to: [&mail.to],
-            subject: &mail.subject,
+            subject: mail.subject,
             text: &mail.text,
         };
         let response = self
@@ -186,9 +187,11 @@ impl Resend {
             .send()
             .await
             .map_err(|error| MailError::from_request(&error))?;
-        match response.status() {
-            status if status.is_success() => Ok(()),
-            status => Err(MailError::Status(status)),
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(MailError::Status(status))
         }
     }
 }
@@ -198,42 +201,26 @@ impl MailTransport {
         Self(Kind::Log)
     }
 
-    // The endpoint is a parameter so a test can point it at a local server.
-    pub fn resend(endpoint: &str, key: ResendApiKey, from: MailFrom) -> Result<Self, MailError> {
-        // A redirect would send the key to wherever the answer points.
+    // The endpoint is a parameter so a test can point it at a local server. The error of a failed
+    // build is kept: it names no URL or request, and it says why, such as an empty root store.
+    pub fn resend(
+        endpoint: &str,
+        key: ResendApiKey,
+        from: MailFrom,
+    ) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .timeout(SEND_TIMEOUT)
+            // A redirect would send the key to wherever the answer points.
             .redirect(Policy::none())
-            .build()
-            .map_err(|_| MailError::Client)?;
+            // The VM reaches Resend directly, so a proxy variable must not reroute the key.
+            .no_proxy()
+            .build()?;
         Ok(Self(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
             key,
             from,
         }))))
-    }
-
-    /// For tests only: a transport that hands each email to the returned `Outbox`. It exists only
-    /// in a build with the `test-outbox` feature, which only the dev-dependency of this crate turns
-    /// on, and no configuration value selects it.
-    #[cfg(feature = "test-outbox")]
-    pub fn outbox() -> (Self, Outbox) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Self(Kind::Outbox(sender)), Outbox(receiver))
-    }
-}
-
-/// The receiving end of the test transport.
-#[cfg(feature = "test-outbox")]
-pub struct Outbox(mpsc::UnboundedReceiver<Mail>);
-
-#[cfg(feature = "test-outbox")]
-impl Outbox {
-    /// Waits for the next email, up to a limit, so a test that expects none to arrive late fails
-    /// instead of hanging.
-    pub async fn next(&mut self, limit: Duration) -> Option<Mail> {
-        tokio::time::timeout(limit, self.0.recv()).await.ok()?
     }
 }
 
@@ -257,24 +244,20 @@ impl Mailer {
     pub fn send(&self, message: Message) {
         let mailer = self.clone();
         tokio::spawn(async move {
-            let kind = message.kind();
-            if let Err(error) = mailer.deliver(message).await {
-                tracing::warn!(kind, %error, "email not sent");
+            let mail = message.render(&mailer.web_origin);
+            if let Err(error) = mailer.deliver(&mail).await {
+                tracing::warn!(kind = mail.kind, %error, "email not sent");
             }
         });
     }
 
-    async fn deliver(&self, message: Message) -> Result<(), MailError> {
+    async fn deliver(&self, mail: &Mail) -> Result<(), MailError> {
         match &self.transport.0 {
             Kind::Log => {
-                tracing::info!(kind = message.kind(), "email not sent, no sender is set up");
+                tracing::info!(kind = mail.kind, "email not sent, no sender is set up");
                 Ok(())
             }
-            Kind::Resend(resend) => resend.send(&message.render(&self.web_origin)).await,
-            #[cfg(feature = "test-outbox")]
-            Kind::Outbox(sender) => sender
-                .send(message.render(&self.web_origin))
-                .map_err(|_| MailError::OutboxClosed),
+            Kind::Resend(resend) => resend.send(mail).await,
         }
     }
 }

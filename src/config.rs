@@ -91,13 +91,20 @@ pub enum ConfigError {
     MissingResendApiKey,
     #[error("LUMIO_MAIL_FROM is not set, and sending email needs a sender")]
     MissingMailFrom,
-    // The value is left out: for the key it is the secret.
-    #[error("{name} is not valid UTF-8")]
-    MailSettingNotUtf8 { name: &'static str },
+    #[error(
+        "LUMIO_MAIL_FROM must be an address such as no-reply@example.com or Lumio <no-reply@example.com>"
+    )]
+    InvalidMailFrom,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
+    InvalidResendApiKey,
+    #[error("LUMIO_WEB_ORIGIN must use https in production")]
+    InsecureWebOrigin,
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
+    // The value is left out: it may hold a password or the key.
     #[error("{name} is not valid UTF-8")]
-    DatabaseUrlNotUtf8 { name: &'static str },
+    NotUtf8 { name: &'static str },
     // The value is left out: it holds the password.
     #[error("{name} is not a valid PostgreSQL URL: {source}")]
     InvalidDatabaseUrl {
@@ -113,13 +120,13 @@ pub fn database_url(
     lookup(name)
         .ok_or(ConfigError::MissingDatabaseUrl { name })?
         .into_string()
-        .map_err(|_| ConfigError::DatabaseUrlNotUtf8 { name })?
+        .map_err(|_| ConfigError::NotUtf8 { name })?
         .parse()
         .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
 }
 
 // A variable that is set but empty counts as unset, as a blank line in an env file is meant.
-fn mail_setting(
+fn optional_setting(
     name: &'static str,
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<String>, ConfigError> {
@@ -127,7 +134,7 @@ fn mail_setting(
         .map(|value| {
             value
                 .into_string()
-                .map_err(|_| ConfigError::MailSettingNotUtf8 { name })
+                .map_err(|_| ConfigError::NotUtf8 { name })
         })
         .transpose()
         .map(|value| value.filter(|value| !value.is_empty()))
@@ -135,22 +142,26 @@ fn mail_setting(
 
 // Production is the default, so a deployment that forgets the variable fails to start instead of
 // running with a transport that sends nothing.
-fn mail_config(lookup: &impl Fn(&str) -> Option<OsString>) -> Result<MailConfig, ConfigError> {
-    let development = match lookup(ENVIRONMENT)
-        .as_deref()
-        .and_then(|value| value.to_str())
-    {
-        None | Some("production") => false,
-        Some("development") => true,
-        Some(_) => return Err(ConfigError::InvalidEnvironment),
-    };
-    match (mail_setting(RESEND_API_KEY, lookup)?, development) {
-        (Some(api_key), _) => Ok(MailConfig::Resend {
-            api_key: ResendApiKey::new(api_key),
-            from: MailFrom::new(
-                mail_setting(MAIL_FROM, lookup)?.ok_or(ConfigError::MissingMailFrom)?,
-            ),
-        }),
+fn development(lookup: &impl Fn(&str) -> Option<OsString>) -> Result<bool, ConfigError> {
+    match optional_setting(ENVIRONMENT, lookup)?.as_deref() {
+        None | Some("production") => Ok(false),
+        Some("development") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidEnvironment),
+    }
+}
+
+fn mail_config(
+    development: bool,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<MailConfig, ConfigError> {
+    match (optional_setting(RESEND_API_KEY, lookup)?, development) {
+        (Some(api_key), _) => {
+            let from = optional_setting(MAIL_FROM, lookup)?.ok_or(ConfigError::MissingMailFrom)?;
+            Ok(MailConfig::Resend {
+                api_key: ResendApiKey::parse(api_key).ok_or(ConfigError::InvalidResendApiKey)?,
+                from: MailFrom::parse(&from).ok_or(ConfigError::InvalidMailFrom)?,
+            })
+        }
         (None, true) => Ok(MailConfig::Log),
         (None, false) => Err(ConfigError::MissingResendApiKey),
     }
@@ -174,7 +185,13 @@ impl Config {
         let value = lookup(WEB_ORIGIN).ok_or(ConfigError::MissingWebOrigin)?;
         let web_origin =
             WebOrigin::parse(&value.to_string_lossy()).ok_or(ConfigError::InvalidWebOrigin)?;
-        let mail = mail_config(&lookup)?;
+        // The `__Host-` session cookie and the reset link both need https, so production never
+        // accepts a plain http origin.
+        let development = development(&lookup)?;
+        if !development && !web_origin.as_str().starts_with("https://") {
+            return Err(ConfigError::InsecureWebOrigin);
+        }
+        let mail = mail_config(development, &lookup)?;
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
