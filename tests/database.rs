@@ -1707,7 +1707,9 @@ async fn a_pool_for_a_role_that_bypasses_rls_cannot_connect() {
     let a = test_db.seed("A").await;
     sqlx::raw_sql(
         "create role bypasser login nosuperuser bypassrls;
-         grant connect on database lumio to bypasser",
+         do $$ begin
+             execute format('grant connect on database %I to bypasser', current_database());
+         end $$",
     )
     .execute(&mut test_db.connect("postgres").await)
     .await

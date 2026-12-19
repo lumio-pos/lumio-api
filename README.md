@@ -78,7 +78,8 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 cargo test
 ```
 
-The database tests start `postgres:18.7` containers, so Docker must be running.
+The database tests start one `postgres:18.7` container for each test binary and give each test its own database in it, so Docker must be running.
+The container removes itself a few seconds after the test process ends, also when it is killed.
 CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml` lists.
 
 ## OpenAPI

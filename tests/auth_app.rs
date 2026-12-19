@@ -38,7 +38,6 @@ impl Tokens {
 }
 
 struct Fixture {
-    // Held so the container lives as long as the test, and for a second connection.
     db: TestDb,
     app: Router,
     inbox: Inbox,

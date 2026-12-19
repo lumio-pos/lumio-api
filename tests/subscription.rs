@@ -16,8 +16,6 @@ const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const TIME_FORMAT: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'"#;
 
 struct Fixture {
-    // Held so the container lives as long as the test.
-    _db: TestDb,
     app: Router,
     inbox: Inbox,
     superuser: PgConnection,
@@ -30,7 +28,6 @@ impl Fixture {
         let superuser = db.connect("postgres").await;
         sign_up(&app, &mut inbox, EMAIL).await;
         Self {
-            _db: db,
             app,
             inbox,
             superuser,

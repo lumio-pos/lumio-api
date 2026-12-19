@@ -16,7 +16,6 @@ use super::{
 };
 
 pub struct Fixture {
-    // Held so the container lives as long as the test.
     pub db: TestDb,
     pub app: Router,
     pub inbox: Inbox,

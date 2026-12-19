@@ -15,8 +15,6 @@ use common::{
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
 struct Fixture {
-    // Held so the container lives as long as the test.
-    _db: TestDb,
     app: Router,
     inbox: Inbox,
     superuser: PgConnection,
@@ -28,7 +26,6 @@ impl Fixture {
         let (app, inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         Self {
-            _db: db,
             app,
             inbox,
             superuser,

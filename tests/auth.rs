@@ -75,8 +75,7 @@ const ALL_PERMISSIONS: [&str; 35] = [
 ];
 
 struct Fixture {
-    // Held so the container lives as long as the test.
-    _db: TestDb,
+    db: TestDb,
     app: Router,
     inbox: Inbox,
     superuser: PgConnection,
@@ -88,7 +87,7 @@ impl Fixture {
         let (app, inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         Self {
-            _db: db,
+            db,
             app,
             inbox,
             superuser,
@@ -372,7 +371,7 @@ async fn the_notice_for_an_address_with_an_account_is_throttled_the_same_way() {
     f.inbox.assert_empty().await;
 
     // A new app has a fresh per-address budget, as after the hour of the first three starts.
-    let (app, inbox) = app_with_inbox(f._db.database()).await;
+    let (app, inbox) = app_with_inbox(f.db.database()).await;
     f.app = app;
     f.inbox = inbox;
     f.age_the_code().await;
@@ -390,10 +389,10 @@ async fn a_start_that_waits_for_a_confirm_sees_the_account_it_created() {
     f.start_and_read_code(EMAIL).await;
     // A start within 2 minutes of a code would be throttled, whatever the account.
     f.age_the_code().await;
-    let mut app = f._db.connect("lumio_app").await;
+    let mut app = f.db.connect("lumio_app").await;
 
     // The open transaction stands for a confirm that holds the pending row and is about to commit.
-    let mut confirm = f._db.connect("postgres").await;
+    let mut confirm = f.db.connect("postgres").await;
     sqlx::query("begin").execute(&mut confirm).await.unwrap();
     sqlx::query("select from pending_registration where email = $1 for update")
         .bind(EMAIL)
