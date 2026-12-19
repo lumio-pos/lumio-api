@@ -11,24 +11,17 @@ removes it here and records the decision where it belongs.
 Q numbers refer to the owner's numbered list of 24 product questions, answered on 10 December
 2026, with further answers on 11, 17 and 18 December 2026. The proposed answers in
 `contract/questions.md` are the basis to build on since 19 December 2026 (`CLAUDE.md`, "Fixed"),
-and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11, Q23,
-Q24, O2, O8 and O11. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number
-have an id such as O2. Team items have a number. Ids are never reused or renumbered, and a new
+and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11 and
+Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number have an
+id with the letter O. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
-The team items still open are 1, 2, 7, 8, 9, 10, 11, 12, 13, 14, 17, 21, 27, 29 and 30. Each one
-names what is still open inside it. The answers to the other team items are in
-`contract/questions.md` under their ids, except items 4 and 6, which `stack.md` answers in layers 3
-and 11, and item 19, which `.claude/rules/openapi.md` answers.
+The team items still open are 1, 2, 7, 8, 9, 10, 13, 14, 21, 27, 29 and 30. Each one names what
+is still open inside it. The answers to the other team items are in `contract/questions.md` under
+their ids, except items 4, 6, 11 and 12, which `stack.md` answers in layers 3, 11, 13 and 17, and
+item 19, which `.claude/rules/openapi.md` answers.
 
 ## The owner decides
-
-### Q23. What to port from the existing app
-
-- **Question.** Which parts of the earlier desktop point of sale, an existing product and not the new `lumio-desktop` cashier, does the team port into Lumio? This has not been asked yet.
-- **Options.** None recorded yet.
-- **Recommendation.** Assessment: ask before any code is ported. `stack.md` (layers 1 and 8) already notes that ported code needs an upgrade pass, because that app may embed an older axum and SeaORM. The app's axum version is not known.
-- **What waits on it.** Any code ported from the earlier desktop point of sale (`stack.md`, layers 1 and 8). No milestone ports code today (assessment).
 
 ### Q24. Launch date, team and support
 
@@ -37,27 +30,16 @@ and 11, and item 19, which `.claude/rules/openapi.md` answers.
 - **Recommendation.** Assessment: ask them before the launch checklist is written.
 - **What waits on it.** The launch checklist and the support process, which includes how customer service switches add-ons on for a tenant. No endpoint of release 1 waits on it (assessment).
 
-### O2. Price of the add-ons
+## Inputs only the owner has
 
-- **Question.** Does switching on the payment gateway or digital receipts cost extra? The owner decided on 11 December 2026 that Lumio customer service switches them on for a tenant that asks, and did not say whether that costs extra. Until it is answered, Q5 (one plan, everything included) stands.
-- **Options.** A) Included in the one plan, so Q5 stays as decided. B) Sold separately, which reopens Q5 and needs an entitlement per tenant next to the switch.
-- **Recommendation.** Price is the owner's call. Assessment: the API needs the per-tenant switch either way, and an entitlement model only under B.
-- **What waits on it.** Whether the API needs an entitlement model besides the per-tenant switch. Both features are phase 2, so nothing in release 1 waits on it.
+Whatever the session settles, it cannot supply these. The owner holds each one. LUM-72
+(deployment) and the launch checklist read this list.
 
-### O8. How client developers get the API contract
-
-- **Question.** How do the developers of the other Lumio repositories get `openapi.json`? The Android developer has access to the Android repository only, and the web developer to the web repository only. The desktop cashier is built in its own repository. Until this is answered, a GitHub Release of the API carries no files.
-- **Options.** A) Read access to this repository, with a copy of `openapi.json` committed in each client repository and refreshed by a script. B) Attach `openapi.json` to every API GitHub Release. C) Copy the file into each client repository by hand. D) Fetch `GET /openapi.json` from a running API, local or on a test server. E) The owner sends each new version of the file.
-- **Recommendation.** Assessment: A now, because it always shows the current develop contract while the API is built. Add B from the first API release, so each client version can name the contract version it targets. A committed copy in each client repository lets builds and CI run without an API. The same question is `lumio-web` O6, `lumio-android` O6 and `lumio-desktop` O17, and the owner decides them together.
-- **What waits on it.** The content of API GitHub Releases, and how the Android, web and desktop client code is kept in step with the spec.
-
-### O11. reqwest 0.13 and a direct rustls
-
-- **Question.** May `rustls` be added (default features off, `ring`, `std`, `tls12`), so the mail client moves from reqwest 0.12, which has had no release since 22 December 2025, to 0.13 without aws-lc-rs?
-- **Options.** A: approve `rustls` and move to reqwest 0.13 with `rustls-no-provider`. B: stay on 0.12 until a fix needs 0.13. C: take 0.13's default `rustls` with aws-lc-rs (C build, more licences in `deny.toml`).
-- **Recommendation.** A, before LUM-72 deploys the API.
-- **In the code.** reqwest 0.12.28 since LUM-14.
-- **What waits on it.** Nothing blocks. A security fix to the reqwest client stack would need it.
+- **Bank account.** The one Lumio account that tenants transfer to (`contract/questions.md`, row C101). Waits on it: the bank details of the first invoice.
+- **Resend account and sender domain.** The production Resend account and a domain the owner controls that Resend verifies (item 29). Waits on it: the sign-up code and the reset link in production.
+- **Firebase service account key.** The credential the API uses to send push alerts to the owner app through FCM (`stack.md`, layers 4 and 5). Waits on it: push alerts to the owner app.
+- **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15). Waits on it: every deployment step.
+- **Launch date, team and support.** Q24 above.
 
 ## The team decides
 
@@ -116,22 +98,6 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **In the code.** Not built yet. The API reads its database URL from an environment variable today.
 - **What waits on it.** The deploy procedure.
 
-### 11. Alerting and outside uptime check
-
-- **Options.** Which tool sends the log-based alerts, and which check from outside the VM watches it.
-- **Working default.** Pick a concrete alert tool and an outside-the-VM uptime check before launch. Error data stays in the API's own JSON logs, and no hosted error service is used before a data-residency check (`contract/questions.md`, row 11).
-- **Reason.** Assessment: "log-based alerts" names no tool, and nothing on a single VM can report the VM itself down. No alert tool was researched.
-- **In the code.** Not built yet.
-- **What waits on it.** Launch. Alerts are a launch blocker.
-
-### 12. Backup targets
-
-- **Options.** RPO, RTO, retention and restore drill values, to be set by the team.
-- **Working default.** Write down RPO, RTO and retention, encrypt the repository, and schedule a recurring restore drill off the production VM. The device re-push window is 14 days (`contract/questions.md`, row 12).
-- **Reason.** Assessment: no values are set yet.
-- **In the code.** Not built yet.
-- **What waits on it.** The backup and restore runbook.
-
 ### 13. Reverse proxy
 
 - **Options.** Caddy v2.11.9, or nginx 1.30.9 with nginx-acme v0.4.2 or Certbot.
@@ -147,15 +113,6 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Reason.** It has documented process-max, an async spool and managed identity. WAL-G defaults to 16 upload streams and its Azure buffer defaults contradict each other.
 - **In the code.** Not built yet.
 - **What waits on it.** The backup and restore runbook.
-
-### 17. Staff PIN verifier: iteration count
-
-- **Question.** How many PBKDF2 iterations does the staff PIN verifier use? The devices check PINs offline, so each cashier must check exactly what the server creates. The Android and desktop cashier repositories both say their PIN check waits until the API states it.
-- **Options.** A count set by timing on the weakest supported till.
-- **Working default.** PBKDF2-HMAC-SHA256 over a 16-byte random salt, base64 encoded (`contract/questions.md`, row 17). The count is open, because the timing has not been done. Owner and manager passwords stay on Argon2id (item 9).
-- **Reason.** Assessment. A 6-digit PIN has one million values, so a copied till database can be guessed against whichever hash is chosen (see the Linux till note in `research/staff-pin-and-device-auth.md`). The hash only raises the cost of that guessing. The key store of the device and its failure counter carry the defence.
-- **In the code.** Not built yet.
-- **What waits on it.** The offline PIN check of both cashiers, and the staff PIN endpoints that set and reset a PIN.
 
 ### 21. Report dates: business dates or instants
 
@@ -177,12 +134,12 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 
 ### 29. Mail service
 
-- **Question.** Which service sends the sign-up code, the password reset link and the invitation, from which domain, and where does it keep the data?
-- **Options.** Resend, or another mail service.
-- **Working default.** Resend, settled by the session on 19 December 2026 from `contract/questions.md`, row C79. The sender domain and the data location are still open.
+- **Question.** From which domain does the mail service send the sign-up code, the password reset link and the invitation, and where does it keep the data?
+- **Options.** A domain the owner controls, verified at the mail service. The data location is a statement from the service.
+- **Working default.** Resend, settled by the session on 19 December 2026 from `contract/questions.md`, row C79. The sender domain and the data location are the two inputs still open.
 - **Reason.** Assessment. Resend is an outside service that receives email addresses, so it is a sub-processor and the data residency check of `research/data-protection.md` applies. A launch needs a verified sender domain.
 - **In the code.** Built in LUM-14: `src/mail.rs` sends the sign-up code and the reset link through Resend's `POST /emails` with `LUMIO_RESEND_API_KEY` and `LUMIO_MAIL_FROM`. Assessment: Resend keeps each email's content, the code and the link included, so access to its dashboard is limited to the owner, and click and open tracking stay off on the sending domain.
-- **What waits on it.** The production account and the verified sender domain (launch input of LUM-72), and the data residency statement.
+- **What waits on it.** The production account and the verified sender domain (launch input of LUM-72, listed under "Inputs only the owner has"), and the data residency statement.
 
 ### 30. Limits and lifetimes of sign-in
 

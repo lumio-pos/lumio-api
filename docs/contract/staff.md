@@ -1,6 +1,6 @@
 # Staff and PINs contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17). Error codes use block `16`.
+Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17, answered under "The PIN verifier"). Error codes use block `16`.
 
 ## Scope
 
@@ -9,7 +9,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - A cashier picks their own profile on the till and enters a PIN of 6 digits, with no email. A PIN works only on a device enrolled to one of the outlets of the profile. An email is needed only to sign in to the back office. Easy PINs are rejected and repeated wrong PINs lock the profile. Basis: `CLAUDE.md` "Fixed" (11 December 2026).
 - A profile is deactivated, and deleted only when no record names it. Basis: C46. Two profiles may share a display name, and the web client warns. Basis: C47.
 - The PIN is set by a manager, always online. The browser makes a random PIN and shows it once, and the API checks the rules and never makes or returns a PIN. Basis: C92.
-- Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working defaults of team items 16 and 17. The iteration count is open (item 17): until it sets one the build uses 100000. The length of the timed lock is a proposal (C121).
+- Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working default of team item 16 and the count of team item 17, settled by the session on 19 December 2026 ("The PIN verifier"). The length of the timed lock is a proposal (C121).
 - The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
 - A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
 - Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`).
@@ -89,7 +89,7 @@ Rules for the pull entity:
 - A profile is in the pull of an outlet when it is active and works in that outlet. A profile with `hasAllOutlets` is in the pull of every outlet of the tenant, also one created later.
 - A profile that is deactivated, deleted, or taken out of an outlet arrives as a `delete` for that outlet (`sync.md`, `SyncChangeAction`). The till then removes it. Ops the till already queued under that profile are still pushed and accepted (`sync.md`).
 - A change of the name, the role, the verifier or the lock arrives as an `upsert` at the next pull.
-- The verifier reaches every till of the profile's outlets. It does not protect the PIN against a reader: all 10^6 PINs can be tried against it in minutes on one GPU (assessment). What protects it: (1) only an authenticated device that is not revoked, in an outlet the profile works in, receives it; (2) the till keeps pulled data only in a database encrypted with a key held in the platform key store (Android Keystore), and excludes that database from backups (`android:allowBackup=false` or a backup rule that excludes it); (3) the server never accepts a PIN alone, only together with a device credential of the sale's outlet (`createRefund`). The remaining risk: anyone who reads a till's decrypted database learns every PIN of that outlet, the Owner's included. Proposal (C126).
+- The verifier reaches every till of the profile's outlets. It does not protect the PIN against a reader: all 10^6 PINs can be tried against it in seconds on one GPU (assessment, "The PIN verifier"). What protects it: (1) only an authenticated device that is not revoked, in an outlet the profile works in, receives it; (2) the till keeps pulled data only in a database encrypted with a key held in the platform key store (Android Keystore), and excludes that database from backups (`android:allowBackup=false` or a backup rule that excludes it); (3) the server never accepts a PIN alone, only together with a device credential of the sale's outlet (`createRefund`). The remaining risk: anyone who reads a till's decrypted database learns every PIN of that outlet, the Owner's included. Proposal (C126).
 
 ### The PIN
 
@@ -117,7 +117,13 @@ pbkdf2-sha256$<iterations>$<salt>$<key>
 - `key`: 32 bytes in standard base64 with padding, 44 characters.
 - The key is PBKDF2 (RFC 8018) with HMAC-SHA-256, the 6 digit characters of the PIN as ASCII (UTF-8) bytes, the decoded salt, the count `iterations`, and an output of 32 bytes.
 
-The count is inside the string, so a till reads it from each verifier and never hard-codes one. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
+The count is inside the string, so a till reads it from each verifier and never hard-codes one. A till accepts any count, and the API can raise it later. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
+
+The count is 100000, the count of the test vector below. The session settled it on 19 December 2026 on the owner's word, so the owner can overturn it. The reasons:
+
+- A 6-digit PIN has 10^6 values. One RTX 4090 tries 8865.7 kH/s of PBKDF2-HMAC-SHA256 at 999 iterations ([hashcat 6.2.6, mode 10900](https://gist.github.com/Chick3nman/32e662a5bb63bc4f51b847bb422222fd), checked 19 December 2026). Assessment: the rate falls in proportion to the count, so it is about 89,000 a second at 100000 iterations, and every PIN falls in about 11 seconds. At the 600,000 of the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) (checked 19 December 2026) it is about 15,000 a second, and every PIN falls in about 68 seconds.
+- Neither count protects a copied verifier. So the count is not set against that attacker. It is set by what a weak till can compute while the cashier waits (assessment).
+- No timing on a current low-end till was found. The client teams time the check on their weakest supported till and report to the API if it passes one second.
 
 Test vector, for the clients and the API tests: the PIN `482916`, the 16 bytes `00 01 02 ... 0f` as salt and 100000 iterations give
 
