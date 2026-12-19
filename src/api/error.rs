@@ -57,7 +57,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
-/// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
+/// - `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
 /// - `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
 /// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
@@ -588,7 +588,7 @@ fn rate_limited_or_busy_response() -> ResponseBuilder {
             .build()
     };
     ResponseBuilder::new()
-        .description("Either a request budget of the client is used up (`E-100007`), or two passwords are already being hashed (`E-110009`). In both nothing of the request was done and the code, token or password is unchanged. The first has `Retry-After` and `meta.retryAfterSeconds`. The second says to retry in a few seconds.")
+        .description("Either a request budget of the client is used up (`E-100007`), or two passwords or PINs are already being hashed (`E-110009`). In both nothing of the request was done and the code, token, password or PIN is unchanged. The first has `Retry-After` and `meta.retryAfterSeconds`. The second says to retry in a few seconds.")
         .header(RETRY_AFTER.as_str(), retry_after_header().build())
         .content(
             "application/json",
@@ -602,7 +602,7 @@ fn rate_limited_or_busy_response() -> ResponseBuilder {
                     (
                         "busy",
                         example(
-                            "Two passwords are already being hashed.",
+                            "Two passwords or PINs are already being hashed.",
                             serde_json::to_value(busy).expect("an error body serialises to JSON"),
                         ),
                     ),

@@ -366,3 +366,54 @@ async fn the_fourth_reset_request_for_one_address_in_15_minutes_leaves_the_third
     .await;
     assert_ok(&reset);
 }
+
+const PIN_PATH: &str = "/api/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001/pin";
+const PIN_BUDGET: usize = 60;
+
+// A PUT with no session: the route answers 401 before it reads the body or reaches the database.
+fn put(path: &str, peer: &str) -> Request<Body> {
+    let request = Request::put(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"pin": "482916"}"#))
+        .unwrap();
+    from_peer(request, peer)
+}
+
+#[tokio::test]
+async fn the_pin_route_has_its_own_budget_of_put_requests_per_address() {
+    let app = app(unreachable_database());
+    // Neither a GET of the path nor a PUT of another path is counted or limited.
+    let other_put = || put("/api/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001", SHOP);
+    let get = || from_peer(Request::get(PIN_PATH).body(Body::empty()).unwrap(), SHOP);
+    for _ in 0..PIN_BUDGET + 10 {
+        assert_eq!(
+            send(&app, get()).await.status,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            send(&app, other_put()).await.status,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    for n in 1..=PIN_BUDGET {
+        let reply = send(&app, put(PIN_PATH, SHOP)).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "request {n}");
+    }
+    assert_rate_limited(&send(&app, put(PIN_PATH, SHOP)).await);
+
+    assert_eq!(
+        send(&app, get()).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        send(&app, other_put()).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // Another address and another group are not affected.
+    assert_eq!(
+        send(&app, put(PIN_PATH, OTHER_SHOP)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    hit_times(&app, SIGN_IN, SHOP, 60).await;
+}

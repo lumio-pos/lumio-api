@@ -5,7 +5,6 @@ use axum::{
 };
 use sea_orm::{ActiveEnum, ConnectionTrait, DbBackend, Statement};
 use serde::Deserialize;
-use serde_json::json;
 use utoipa::ToSchema;
 
 use super::{StaffManageRefused, StaffMissing, guard, scope};
@@ -13,15 +12,15 @@ use crate::{
     api::{
         envelope::EmptySuccessBody,
         error::{
-            ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
-            identity_error, response_examples,
+            ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
+            RateLimitedOrBusy, database_error, identity_error, response_examples,
         },
         fields::path_uuid,
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
     },
-    audit,
+    audit::Changes,
     db::{Database, TenantTx, entity::staff::LockState},
     identity::{Identity, Pin, PinError},
     permission::Permission,
@@ -31,7 +30,7 @@ use crate::{
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct StaffPinSet {
-    /// The new PIN: exactly 6 digits, `0` to `9`, and not an easy one. The service never logs it, stores it as it is or returns it.
+    /// The new PIN: exactly 6 digits, `0` to `9`, and not an easy one. Only a salted verifier of it is stored, and it is never logged or returned.
     #[schema(pattern = "^[0-9]{6}$", examples("482916"))]
     pin: String,
 }
@@ -68,7 +67,7 @@ fn pin_error(error: PinError) -> ApiError {
     operation_id = "setStaffPin",
     tag = crate::api::STAFF_TAG,
     summary = "Set the PIN of a staff profile",
-    description = "Sets the PIN of a profile, or replaces it, and releases the hard lock of the profile, so it is also the way to release one. It needs `staff.manage`. The PIN is exactly 6 digits and not an easy one, else 400 `E-160002` or `E-160003` on `pin`, and the answer never says which easy rule matched. The service stores a salted PBKDF2 verifier of the PIN and never the PIN. The PIN is not written to a log or an audit entry. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. A tenant in `read_only` gets 403 `E-100010`. It works on a deactivated profile, and the same PIN as before is accepted. A profile that ever had a PIN set cannot be deleted. The write is recorded as `staff.pin_set`, with `isPinSet` and `lockState` only.",
+    description = "Sets the PIN of a profile, or replaces it, and releases the hard lock of the profile, so it is also the way to release one. It needs `staff.manage`. The PIN is exactly 6 digits and not an easy one, else 400 `E-160002` or `E-160003` on `pin`, and the answer never says which easy rule matched. The PIN is not written to a log or an audit entry. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. A tenant in `read_only` gets 403 `E-100010`. It works on a deactivated profile, and the same PIN as before is accepted. A profile that ever had a PIN set cannot be deleted. The write is recorded as `staff.pin_set`, with `isPinSet` and `lockState` only. Too many PIN sets from one address answer 429 `E-100007`, and too many hashes at once answer 429 `E-110009`: nothing is written, retry later.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     request_body(
         content = StaffPinSet,
@@ -83,6 +82,7 @@ fn pin_error(error: PinError) -> ApiError {
         (status = FORBIDDEN, response = inline(StaffManageRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
+        (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
@@ -100,8 +100,8 @@ pub(in crate::api) async fn set_staff_pin(
     let pin = Pin::parse(&body.pin).map_err(pin_error)?;
     let session = &principal.session;
 
-    // Before the transaction: 100,000 rounds would hold the profile row and a connection of the
-    // small pool while they run.
+    // The hash runs before the transaction, so it holds neither the profile row nor a connection of
+    // the small pool.
     let verifier = identity.pin_verifier(pin).await.map_err(identity_error)?;
 
     let tx = TenantTx::begin(&database, session.tenant_id)
@@ -110,7 +110,7 @@ pub(in crate::api) async fn set_staff_pin(
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
-    // SQL, not the entity: the model has no `pin_verifier`, so no `Debug` can print it.
+    // Raw SQL: the entity has no `pin_verifier` (see `db/entity.rs`).
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update staff
@@ -120,20 +120,17 @@ pub(in crate::api) async fn set_staff_pin(
     ))
     .await
     .map_err(database_error)?;
-    audit::record(
-        &tx,
-        session.staff_id,
-        "staff.pin_set",
-        "staff",
-        staff_id,
-        Some(json!({
-            "isPinSet": target.row.pin_set_at.is_some(),
-            "lockState": target.row.lock_state.to_value(),
-        })),
-        Some(json!({"isPinSet": true, "lockState": LockState::None.to_value()})),
-    )
-    .await
-    .map_err(database_error)?;
+    let mut changes = Changes::default();
+    changes.record("isPinSet", target.row.pin_set_at.is_some(), true);
+    changes.record(
+        "lockState",
+        target.row.lock_state.to_value(),
+        LockState::None.to_value(),
+    );
+    changes
+        .write(&tx, session.staff_id, "staff.pin_set", "staff", staff_id)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(EmptySuccessBody::ok()))
 }

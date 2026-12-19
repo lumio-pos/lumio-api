@@ -10,6 +10,5 @@ alter table staff
     add constraint staff_lock_state_check check (lock_state in ('none', 'hard')),
     add constraint staff_locked_at_check check ((lock_state = 'hard') = (locked_at is not null));
 
--- A PIN is set by a route, and a hard lock is set and released by routes that come later, so the app
--- may write all four columns.
+-- `setStaffPin` writes all four columns. The routes that set a hard lock come later.
 grant update (pin_verifier, pin_set_at, lock_state, locked_at) on staff to lumio_app;

@@ -10,7 +10,7 @@ use serde_json::json;
 mod common;
 use common::{
     EMAIL, capture_logs,
-    fixture::{Fixture, created, id, ok},
+    fixture::{Fixture, id, ok},
     send,
 };
 
@@ -25,20 +25,7 @@ async fn no_log_line_holds_a_pin_or_its_verifier() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     let cashier = f.role_id("Cashier").await;
-    created(
-        &f.post(
-            "/api/staff",
-            &owner,
-            &json!({
-                "id": id(1),
-                "name": "Agus",
-                "roleId": cashier,
-                "hasAllOutlets": true,
-                "outletIds": [],
-            }),
-        )
-        .await,
-    );
+    f.create_profile(&owner, 1, &cashier, &[]).await;
 
     ok(&f.put(PATH, &owner, &json!({"pin": PIN})).await);
     f.put(PATH, &owner, &json!({"pin": "135790"})).await;
@@ -55,7 +42,10 @@ async fn no_log_line_holds_a_pin_or_its_verifier() {
     send(&f.app, not_json).await;
 
     let verifier: String = f
-        .scalar("select pin_verifier from staff where name = 'Agus'")
+        .scalar(&format!(
+            "select pin_verifier from staff where id = '{}'",
+            id(1)
+        ))
         .await;
     let text = logs.text();
     assert!(text.contains("/api/staff/{staffId}/pin"), "{text}");

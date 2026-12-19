@@ -100,14 +100,27 @@ pub fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
+fn app_with_pin_iterations(
+    database: Database,
+    transport: MailTransport,
+    pin_iterations: u32,
+) -> Router {
     lumio_api::app(
         database,
         WebOrigin::parse(WEB_ORIGIN).unwrap(),
         transport,
-        PinIterations::new(PIN_ITERATIONS).unwrap(),
+        PinIterations::new(pin_iterations).unwrap(),
     )
     .layer(middleware::map_request(assign_peer))
+}
+
+pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
+    app_with_pin_iterations(database, transport, PIN_ITERATIONS)
+}
+
+// For a test that needs a PIN set to take long: `pin_iterations` is the PBKDF2 count.
+pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
+    app_with_pin_iterations(database, MailTransport::log(), pin_iterations)
 }
 
 // The log transport: for tests that do not read the emails.

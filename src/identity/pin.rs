@@ -1,8 +1,9 @@
 use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use pbkdf2::pbkdf2_hmac;
+use pbkdf2::pbkdf2_hmac_array;
 use sha2::Sha256;
+use thiserror::Error;
 
 const DIGITS: usize = 6;
 pub(super) const SALT_LEN: usize = 16;
@@ -19,9 +20,11 @@ const FIXED_EASY: [[u8; DIGITS]; 6] = [
 ];
 
 /// Why a PIN is refused. It never says which easy rule matched.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum PinError {
+    #[error("a PIN is exactly 6 digits")]
     NotSixDigits,
+    #[error("the PIN is too easy")]
     TooEasy,
 }
 
@@ -53,10 +56,9 @@ impl fmt::Debug for Pin {
 
 fn is_easy(digits: &[u8; DIGITS]) -> bool {
     let step = |pair: &[u8]| (pair[1] + 10 - pair[0]) % 10;
-    let constant_step = digits
-        .windows(2)
-        .all(|pair| step(pair) == step(&digits[..2]));
-    let repeated_pair = digits[..2] == digits[2..4] && digits[2..4] == digits[4..];
+    let first = step(&digits[..2]);
+    let constant_step = digits.windows(2).all(|pair| step(pair) == first);
+    let repeated_pair = digits[..4] == digits[2..];
     let repeated_triple = digits[..3] == digits[3..];
     constant_step || repeated_pair || repeated_triple || FIXED_EASY.contains(digits)
 }
@@ -67,8 +69,7 @@ fn is_easy(digits: &[u8; DIGITS]) -> bool {
 pub struct PinIterations(u32);
 
 impl PinIterations {
-    /// The count the session settled on 19 December 2026 (`docs/contract/staff.md`, "The PIN
-    /// verifier").
+    /// The count of the test vector in `docs/contract/staff.md`, "The PIN verifier".
     pub const DEFAULT: Self = Self(100_000);
 
     /// A count from 1 to 2147483647, the range the verifier format allows.
@@ -85,8 +86,7 @@ impl PinIterations {
 
 /// `pbkdf2-sha256$<iterations>$<salt>$<key>` of `docs/contract/staff.md`, "The PIN verifier".
 pub(super) fn verifier(pin: &Pin, salt: &[u8; SALT_LEN], iterations: PinIterations) -> String {
-    let mut key = [0; KEY_LEN];
-    pbkdf2_hmac::<Sha256>(&pin.0, salt, iterations.get(), &mut key);
+    let key = pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, salt, iterations.get());
     format!(
         "pbkdf2-sha256${}${}${}",
         iterations.get(),
@@ -159,16 +159,5 @@ mod tests {
     fn debug_hides_the_digits() {
         let pin = Pin::parse("482916").unwrap();
         assert_eq!(format!("{pin:?}"), "Pin(..)");
-    }
-
-    #[test]
-    fn the_iteration_count_is_one_to_2147483647() {
-        assert!(PinIterations::new(0).is_none());
-        assert_eq!(PinIterations::new(1).unwrap().get(), 1);
-        assert_eq!(
-            PinIterations::new(2_147_483_647).unwrap().get(),
-            2_147_483_647
-        );
-        assert!(PinIterations::new(2_147_483_648).is_none());
     }
 }

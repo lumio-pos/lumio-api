@@ -1,6 +1,6 @@
 use std::{ffi::OsString, net::SocketAddr, os::unix::ffi::OsStringExt};
 
-use lumio_api::{Config, ConfigError, MailConfig, PinIterations, database_url};
+use lumio_api::{Config, ConfigError, MailConfig, database_url};
 
 const OWNER_DATABASE_URL: &str = "LUMIO_OWNER_DATABASE_URL";
 const WEB_ORIGIN: (&str, &str) = ("LUMIO_WEB_ORIGIN", "https://app.lumio.test");
@@ -406,7 +406,6 @@ fn pin_iterations(value: &'static str) -> Result<u32, ConfigError> {
 #[test]
 fn pin_iterations_default_to_100000() {
     let config = Config::from_lookup(lookup_dev(&[DATABASE_URL, WEB_ORIGIN])).unwrap();
-    assert_eq!(config.pin_iterations, PinIterations::DEFAULT);
     assert_eq!(config.pin_iterations.get(), 100_000);
 }
 

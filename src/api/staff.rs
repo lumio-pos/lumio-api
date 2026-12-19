@@ -103,10 +103,10 @@ fn changed_staff_outlets() -> Schema {
 ///
 /// - `none`: not locked.
 /// - `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.
-#[derive(Clone, Copy, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("none"))]
-pub(super) enum StaffLockState {
+enum StaffLockState {
     None,
     Hard,
 }

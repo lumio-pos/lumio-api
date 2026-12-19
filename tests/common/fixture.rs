@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::{
-    EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox, post_json, run,
-    scalar, send, sign_up,
+    EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox, app_with_slow_pins,
+    post_json, run, scalar, send, sign_up,
 };
 
 pub struct Fixture {
@@ -35,6 +35,12 @@ impl Fixture {
             inbox,
             superuser,
         }
+    }
+
+    // The same business behind an app whose PIN verifiers use `pin_iterations` rounds.
+    pub fn with_slow_pins(mut self, pin_iterations: u32) -> Self {
+        self.app = app_with_slow_pins(self.db.database(), pin_iterations);
+        self
     }
 
     pub async fn sign_in(&self, email: &str) -> SignedIn {
@@ -140,6 +146,20 @@ impl Fixture {
     pub async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
         let body = json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"});
         created(&self.post("/api/outlets", who, &body).await);
+    }
+
+    // Creates a staff profile and checks that it answered 201. The outlet numbers are `id` numbers,
+    // and no outlet means all of them.
+    pub async fn create_profile(&self, who: &SignedIn, number: u32, role: &str, outlets: &[u32]) {
+        let outlet_ids: Vec<String> = outlets.iter().map(|outlet| id(*outlet)).collect();
+        let body = json!({
+            "id": id(number),
+            "name": format!("Profile {number}"),
+            "roleId": role,
+            "hasAllOutlets": outlets.is_empty(),
+            "outletIds": outlet_ids,
+        });
+        created(&self.post("/api/staff", who, &body).await);
     }
 
     // The number of rows in a table, over all tenants.

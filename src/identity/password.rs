@@ -6,10 +6,7 @@ use argon2::{
 };
 use rand::{TryRng, rngs::SysRng};
 use thiserror::Error;
-use tokio::{
-    sync::{AcquireError, Semaphore},
-    task::JoinError,
-};
+use tokio::{sync::Semaphore, task::JoinError};
 
 use super::{
     Identity, IdentityError,
@@ -30,7 +27,7 @@ const CONCURRENT_HASHES: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum HashError {
-    #[error("the password hashes in flight are at the cap")]
+    #[error("the hashes in flight are at the cap")]
     Busy,
     #[error("the operating system gave no random bytes: {0}")]
     Random(#[from] rand::rngs::SysError),
@@ -38,8 +35,6 @@ pub enum HashError {
     Argon2(String),
     #[error("the hashing task did not finish: {0}")]
     Task(#[from] JoinError),
-    #[error("the hashing permits were closed: {0}")]
-    Closed(#[from] AcquireError),
 }
 
 /// What a password check found, for the identity function that then counts it or acts on it.
@@ -113,15 +108,16 @@ impl PasswordHasher {
     }
 
     /// The verifier of the PIN. It shares the permits of the password hashes, so the two together
-    /// stay inside the blocking pool and the CPU of the VM. Unlike `hash` it waits for a permit:
-    /// only a signed-in user with `staff.manage` gets here, and a short wait costs the manager
-    /// less than a refusal and a retry.
+    /// stay inside the blocking pool and the CPU of the VM. Fails with `Busy` like `hash`: the
+    /// semaphore is fair, so while one PIN request waited for a permit no sign-in could get one.
     pub(super) async fn pin_verifier(
         &self,
         pin: Pin,
         iterations: PinIterations,
     ) -> Result<String, HashError> {
-        let permit = Arc::clone(&self.permits).acquire_owned().await?;
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| HashError::Busy)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let mut salt = [0; pin::SALT_LEN];
