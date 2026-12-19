@@ -33,7 +33,10 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
     runners::AsyncRunner,
 };
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::{OnceCell, mpsc, oneshot},
+};
 use tower::ServiceExt;
 use tracing::subscriber::DefaultGuard;
 
@@ -424,53 +427,189 @@ pub async fn run(superuser: &mut PgConnection, sql: &str) {
         .unwrap();
 }
 
-// One container per test: each test gets a fresh schema, and the container is removed when its
-// TestDb drops, which a static container shared by all tests never is.
-pub struct TestDb {
-    _container: ContainerAsync<GenericImage>,
+// One PostgreSQL server per test binary, started by the first test that needs it. Each test
+// copies the migrated template into a database of its own, so it sees a fresh schema and no
+// other test's rows.
+//
+// A static is never dropped, so the container has to end another way, also when the test process
+// is killed. The process keeps one session named `LEASE` open for its whole life. A loop in the
+// container checks for it every second and stops PostgreSQL after two checks without it, so one
+// missed check does not stop it. A check that cannot connect, for example when every slot is
+// taken, counts as neither held nor gone. A longer interval could miss the lease of a binary that
+// ends within it, and the container would then wait the 120 s meant for a process that never
+// connects. Docker removes the stopped container with its volume. `timeout` stops the server
+// after `SERVER_LIFETIME_SECONDS` if the process hangs with its session open.
+const LEASE: &str = "lumio_test_lease";
+const SERVER_LIFETIME_SECONDS: &str = "900";
+const WATCH_LEASE: &str = r#"
+docker-entrypoint.sh postgres "$@" &
+server=$!
+limit=120 idle=0
+while kill -0 $server 2>/dev/null; do
+    sleep 1
+    if held=$(psql -U postgres -Atc "select exists (select from pg_stat_activity where application_name = '$LEASE')" 2>/dev/null); then
+        if [ "$held" = t ]; then limit=2 idle=0; else idle=$((idle + 1)); fi
+    elif [ $limit = 120 ]; then
+        idle=$((idle + 1))
+    fi
+    if [ $idle -ge $limit ]; then break; fi
+done
+kill -INT $server 2>/dev/null
+wait $server
+"#;
+// Docker's default 64 MiB of `/dev/shm` is too small for the dynamic shared memory of many sessions.
+const SHM_BYTES: u64 = 256 * 1024 * 1024;
+const TEMPLATE: &str = "lumio_template";
+
+struct Server {
     host: String,
     port: u16,
+    // Held so the handle is never dropped, which would remove the container.
+    _container: ContainerAsync<GenericImage>,
 }
 
-impl TestDb {
-    pub async fn start() -> Self {
+static SERVER: OnceCell<Server> = OnceCell::const_new();
+static NEXT_DATABASE: AtomicU32 = AtomicU32::new(1);
+
+impl Server {
+    async fn start() -> Self {
         let container = GenericImage::new("postgres", POSTGRES_TAG)
+            .with_entrypoint("timeout")
             .with_exposed_port(5432.tcp())
             // Once and on stderr: the image's temporary init server logs the same line on stdout.
             .with_wait_for(WaitFor::log(LogWaitStrategy::stderr(
                 "database system is ready to accept connections",
             )))
+            // The server is a throwaway: `fsync` is off because nothing in it must survive a crash,
+            // and `shared_buffers` is below the default 128 MB to keep memory low. 200 connections
+            // cover the tests of one binary running at once: each opens a pool of up to 6 and up
+            // to 3 single connections. INT is PostgreSQL's fast shutdown: the default TERM waits
+            // for every client to leave.
+            .with_cmd(
+                [
+                    "--signal=INT",
+                    "--kill-after=10",
+                    SERVER_LIFETIME_SECONDS,
+                    "bash",
+                    "-c",
+                    WATCH_LEASE,
+                    "lumio-postgres",
+                    "-c",
+                    "fsync=off",
+                    "-c",
+                    "max_connections=200",
+                    "-c",
+                    "shared_buffers=64MB",
+                ]
+                .map(str::to_owned),
+            )
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
-            .with_env_var("POSTGRES_DB", "lumio")
+            .with_env_var("LEASE", LEASE)
+            .with_shm_size(SHM_BYTES)
+            .with_host_config_modifier(|host_config| host_config.auto_remove = Some(true))
             .start()
             .await
             .unwrap();
-        let test_db = Self {
+        let server = Self {
             host: container.get_host().await.unwrap().to_string(),
             port: container.get_host_port_ipv4(5432.tcp()).await.unwrap(),
             _container: container,
         };
-        let mut superuser = test_db.connect("postgres").await;
-        sqlx::raw_sql(include_str!("../../db/bootstrap.sql"))
-            .execute(&mut superuser)
+        server.take_lease().await;
+        server.prepare_template().await;
+        server
+    }
+
+    // The session lives on a thread and runtime of its own: one made on a test's runtime would die
+    // with that test.
+    async fn take_lease(&self) {
+        let url = format!(
+            "{}?application_name={LEASE}",
+            self.connection_string("postgres", "postgres")
+        );
+        let (taken, wait) = oneshot::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let _lease = PgConnection::connect(&url).await.unwrap();
+                taken.send(()).unwrap();
+                std::future::pending::<()>().await;
+            });
+        });
+        wait.await.unwrap();
+    }
+
+    fn connection_string(&self, role: &str, database: &str) -> String {
+        format!("postgres://{role}@{}:{}/{database}", self.host, self.port)
+    }
+
+    async fn connect(&self, role: &str, database: &str) -> PgConnection {
+        PgConnection::connect(&self.connection_string(role, database))
             .await
-            .unwrap();
-        db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+            .unwrap()
+    }
+
+    // `create database ... template` fails while any session is connected to the template, so
+    // every connection to it is closed.
+    async fn prepare_template(&self) {
+        let mut maintenance = self.connect("postgres", "postgres").await;
+        run(&mut maintenance, &format!("create database {TEMPLATE}")).await;
+        let mut superuser = self.connect("postgres", TEMPLATE).await;
+        bootstrap(&mut superuser).await;
+        superuser.close().await.unwrap();
+        let owner = self.connection_string("lumio_owner", TEMPLATE);
+        db::migrate(&owner.parse().unwrap()).await.unwrap();
+        maintenance.close().await.unwrap();
+    }
+}
+
+// The roles and grants of `db/bootstrap.sql`. A database copied from the template keeps the
+// grants inside it but not those on the database itself, so each copy runs the file again.
+async fn bootstrap(superuser: &mut PgConnection) {
+    sqlx::raw_sql(include_str!("../../db/bootstrap.sql"))
+        .execute(superuser)
+        .await
+        .unwrap();
+}
+
+pub struct TestDb {
+    server: &'static Server,
+    name: String,
+}
+
+impl TestDb {
+    pub async fn start() -> Self {
+        let server = SERVER.get_or_init(Server::start).await;
+        let name = format!(
+            "lumio_test_{}",
+            NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut maintenance = server.connect("postgres", "postgres").await;
+        run(
+            &mut maintenance,
+            &format!("create database {name} template {TEMPLATE}"),
+        )
+        .await;
+        maintenance.close().await.unwrap();
+        let test_db = Self { server, name };
+        let mut superuser = test_db.connect("postgres").await;
+        bootstrap(&mut superuser).await;
+        superuser.close().await.unwrap();
         test_db
     }
 
-    fn connection_string(&self, role: &str) -> String {
-        format!("postgres://{role}@{}:{}/lumio", self.host, self.port)
-    }
-
     pub fn url(&self, role: &str) -> DatabaseUrl {
-        self.connection_string(role).parse().unwrap()
+        self.server
+            .connection_string(role, &self.name)
+            .parse()
+            .unwrap()
     }
 
     pub async fn connect(&self, role: &str) -> PgConnection {
-        PgConnection::connect(&self.connection_string(role))
-            .await
-            .unwrap()
+        self.server.connect(role, &self.name).await
     }
 
     pub fn app_pool(&self, max_connections: u32) -> PgPool {
