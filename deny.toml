@@ -11,6 +11,9 @@ ignore = [
 # permissive as MIT.
 allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
+# rustls-platform-verifier, which reqwest 0.13 uses for the system roots, lists webpki-root-certs for
+# wasm32 only, so the API never builds it. cargo-deny checks every target.
+exceptions = [{ crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] }]
 
 [bans]
 wildcards = "deny"

@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, Inbox, REFRESH, REQUEST_RESET, RESET, Reply, SIGN_IN,
-    START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer, post_json, send,
-    unreachable_database,
+    START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer, http_client, post_json,
+    send, unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
@@ -243,7 +243,7 @@ async fn a_request_on_a_socket_is_limited_by_the_address_caddy_forwards() {
         std::future::pending(),
         std::time::Duration::from_secs(1),
     ));
-    let client = reqwest::Client::new();
+    let client = http_client();
     let post = |forwarded: &'static str| {
         client
             .post(&url)

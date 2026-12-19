@@ -89,6 +89,12 @@ pub fn from_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
     request
 }
 
+// A client of the test's own needs the crypto provider the API installs when it builds the mail client.
+pub fn http_client() -> reqwest::Client {
+    lumio_api::install_crypto_provider();
+    reqwest::Client::new()
+}
+
 pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
     lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
         .layer(middleware::map_request(assign_peer))

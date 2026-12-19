@@ -228,6 +228,7 @@ impl MailTransport {
         key: ResendApiKey,
         from: MailFrom,
     ) -> Result<Self, reqwest::Error> {
+        install_crypto_provider();
         let client = Client::builder()
             .timeout(SEND_TIMEOUT)
             // A redirect would send the key to wherever the answer points.
@@ -241,6 +242,25 @@ impl MailTransport {
             key,
             from,
         }))))
+    }
+}
+
+/// Installs ring as the process-wide rustls provider. reqwest is built with `rustls-no-provider`,
+/// and building any client panics when the process has none. `MailTransport::resend` calls it, so
+/// the API needs nothing more, and a test that builds its own client calls it first. Calling it
+/// again is fine: an error only says a provider is installed already, and ring is the only one this
+/// crate enables.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange, \
+              and its successor is a crate for rustls 0.24, which reqwest 0.13 does not use"
+)]
+pub fn install_crypto_provider() {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::debug!("a rustls crypto provider is installed already");
     }
 }
 
