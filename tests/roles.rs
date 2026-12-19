@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, GET_SESSION, PASSWORD, Reply, assert_error, assert_not_signed_in, bearer,
-    fixture::{Fixture, created, ok},
+    fixture::{Fixture, column, created, ok},
     post_json, request, run, send,
 };
 
@@ -41,14 +41,6 @@ fn permissions_of(role: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn names(list: &Value) -> Vec<&str> {
-    list.as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["name"].as_str().unwrap())
-        .collect()
-}
-
 #[tokio::test]
 async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
     let mut f = Fixture::signed_up().await;
@@ -78,12 +70,7 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
     let second = f
         .get(&format!("{PERMISSIONS}?page=2&pageSize=30"), &owner)
         .await;
-    let codes: Vec<&str> = ok(&second)
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["code"].as_str().unwrap())
-        .collect();
+    let codes = column(ok(&second), "code");
     assert_eq!(
         codes,
         [
@@ -132,7 +119,7 @@ async fn roles_are_listed_and_read_and_the_owner_role_always_lists_every_permiss
 
     let list = f.get(ROLES, &manager).await;
     let rows = ok(&list);
-    assert_eq!(names(rows), ["Cashier", "Manager", "Owner"]);
+    assert_eq!(column(rows, "name"), ["Cashier", "Manager", "Owner"]);
     assert_eq!(
         list.body["meta"],
         json!({"page": 1, "pageSize": 50, "total": 3})
@@ -155,7 +142,7 @@ async fn roles_are_listed_and_read_and_the_owner_role_always_lists_every_permiss
     let newest_first = f
         .get(&format!("{ROLES}?sort=-name&pageSize=2"), &owner)
         .await;
-    assert_eq!(names(ok(&newest_first)), ["Owner", "Manager"]);
+    assert_eq!(column(ok(&newest_first), "name"), ["Owner", "Manager"]);
     assert_error(
         &f.get(&format!("{ROLES}?sort=version"), &owner).await,
         StatusCode::BAD_REQUEST,
@@ -188,7 +175,7 @@ async fn a_manager_template_user_cannot_create_edit_or_delete_a_role() {
     let mut f = Fixture::signed_up().await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let cashier_role = f.role_id("Cashier").await;
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_before = f.count("audit_event").await;
 
     denied(
         &f.post(
@@ -208,9 +195,9 @@ async fn a_manager_template_user_cannot_create_edit_or_delete_a_role() {
     );
     denied(&f.delete(&role_path(&cashier_role), &manager).await);
 
-    let roles: i64 = f.scalar("select count(*) from role").await;
+    let roles = f.count("role").await;
     assert_eq!(roles, 3);
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 }
 
@@ -282,7 +269,7 @@ async fn a_clone_of_the_owner_role_lacks_roles_manage_and_a_repeat_answers_the_s
         "E-100009",
         "_root",
     );
-    let roles: i64 = f.scalar("select count(*) from role").await;
+    let roles = f.count("role").await;
     assert_eq!(roles, 5);
 }
 
@@ -323,7 +310,7 @@ async fn a_create_is_refused_for_a_taken_name_an_unknown_source_and_a_bad_body()
             field,
         );
     }
-    let roles: i64 = f.scalar("select count(*) from role").await;
+    let roles = f.count("role").await;
     assert_eq!(roles, 3);
     assert_eq!(f.audit_entries("role.create").await, 0);
 
@@ -446,7 +433,7 @@ async fn an_edit_is_refused_for_the_owner_role_a_bad_list_a_taken_name_and_an_un
     let owner_role = f.role_id("Owner").await;
     let cashier_role = f.role_id("Cashier").await;
     let path = role_path(&cashier_role);
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_before = f.count("audit_event").await;
 
     for body in [
         json!({"name": "Boss"}),
@@ -521,7 +508,7 @@ async fn an_edit_is_refused_for_the_owner_role_a_bad_list_a_taken_name_and_an_un
         .scalar("select count(*) from role where version <> 1")
         .await;
     assert_eq!(versions, 0);
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 }
 
@@ -678,7 +665,7 @@ async fn a_delete_is_refused_for_the_owner_role_a_role_in_use_and_an_unknown_rol
     f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     let owner_role = f.role_id("Owner").await;
     let cashier_role = f.role_id("Cashier").await;
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_before = f.count("audit_event").await;
 
     assert_error(
         &f.delete(&role_path(&owner_role), &owner).await,
@@ -704,9 +691,9 @@ async fn a_delete_is_refused_for_the_owner_role_a_role_in_use_and_an_unknown_rol
         "E-100008",
         "_root",
     );
-    let roles: i64 = f.scalar("select count(*) from role").await;
+    let roles = f.count("role").await;
     assert_eq!(roles, 3);
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 }
 
@@ -753,13 +740,13 @@ async fn a_read_only_tenant_reads_roles_but_cannot_write_them() {
         &f.post(ROLES, &owner, &clone_body(1, "Temp", &cashier_role))
             .await,
     );
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_before = f.count("audit_event").await;
     // The trial ended 8 days ago and the grace lasts 7.
     f.run("update subscription set trial_ends_at = now() - interval '8 days'")
         .await;
 
     assert_eq!(
-        names(ok(&f.get(ROLES, &owner).await)),
+        column(ok(&f.get(ROLES, &owner).await), "name"),
         ["Cashier", "Manager", "Owner", "Temp"]
     );
     assert_eq!(
@@ -779,7 +766,7 @@ async fn a_read_only_tenant_reads_roles_but_cannot_write_them() {
             .await,
     );
     refused(&f.delete(&role_path(&id(1)), &owner).await);
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 }
 

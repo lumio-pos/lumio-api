@@ -9,10 +9,9 @@ use super::{
     envelope::Meta,
     error::{ApiError, invalid_query},
     fields,
+    paging::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE},
 };
 
-const DEFAULT_LIMIT: u64 = 50;
-const MAX_LIMIT: u64 = 200;
 const MICROS_TO_NANOS: i128 = 1_000;
 
 /// The place a page of a cursor list ends: the time and the id of its last row. The list is
@@ -67,9 +66,11 @@ pub(super) struct CursorPaging {
 
 impl CursorPaging {
     pub(super) fn new(cursor: Option<&str>, limit: Option<u64>) -> Result<Self, Response> {
-        let limit = limit.unwrap_or(DEFAULT_LIMIT);
-        if !(1..=MAX_LIMIT).contains(&limit) {
-            return Err(invalid_query(format!("`limit` is from 1 to {MAX_LIMIT}.")));
+        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(invalid_query(format!(
+                "`limit` is from 1 to {MAX_PAGE_SIZE}."
+            )));
         }
         let after = cursor
             .map(|text| Cursor::parse(text).ok_or(ApiError::InvalidCursor))

@@ -1633,3 +1633,34 @@ async fn only_one_cause_check_connects_at_a_time() {
     let third = database.connect_once().await;
     assert!(matches!(third, Some(Ok(()))), "{third:?}");
 }
+
+// The audit list reads a tenant's log newest first and pages with a row comparison. Without an
+// index on that order each page reads and sorts the rows of every tenant. The planner may still
+// choose a scan on a small table, so the scan is switched off to see which index it can use.
+#[tokio::test]
+async fn the_audit_list_query_uses_the_index_of_its_order() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = Database::new(test_db.app_pool(1));
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    tx.execute_unprepared("set local enable_seqscan = off")
+        .await
+        .unwrap();
+    let plan = tx
+        .query_all_raw(raw(
+            "explain select id, at, action from audit_event
+             where (at, id) < (now(), $1)
+             order by at desc, id desc limit 51",
+            [a.audit_event.into()],
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|line| line.try_get_by_index::<String>(0).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    tx.commit().await.unwrap();
+
+    assert!(plan.contains("audit_event_tenant_id_at_id_idx"), "{plan}");
+}

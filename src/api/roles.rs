@@ -23,8 +23,8 @@ use super::{
     envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyRequest, InvalidQueryRequest,
-        NotSignedIn, PayloadTooLarge, PermissionRefused, database_error, invalid_field,
-        response_examples, response_type, sqlstate,
+        NotSignedIn, PayloadTooLarge, PermissionRefused, constraint, database_error, invalid_field,
+        response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
@@ -41,6 +41,9 @@ use crate::{
 };
 
 const NAME_MAX: usize = 60;
+// The key from staff to role. It is `on delete restrict`, so the delete fails at once while a
+// profile holds the role, an assignment that commits during the delete included.
+const STAFF_ROLE_KEY: &str = "staff_tenant_id_role_id_fkey";
 
 /// A permission of the tenant's roles, as `listPermissions` returns it.
 #[derive(Serialize, ToSchema)]
@@ -648,6 +651,13 @@ struct RoleChange {
     permissions: Option<Vec<Permission>>,
 }
 
+// A rule of the list that the entry at `position` breaks.
+fn bad_permission(position: usize, what: &str) -> Response {
+    let field = format!("permissions.{position}");
+    let message = format!("`{field}` {what}.");
+    invalid_field(field, message)
+}
+
 impl RoleUpdate {
     fn check(self) -> Result<RoleChange, Response> {
         let name = self
@@ -659,15 +669,10 @@ impl RoleUpdate {
             .map(|names| {
                 let mut list: Vec<Permission> = Vec::with_capacity(names.len());
                 for (position, name) in names.iter().enumerate() {
-                    let field = format!("permissions.{position}");
-                    let permission = Permission::from_name(name).ok_or_else(|| {
-                        invalid_field(field.clone(), format!("`{field}` is not a permission."))
-                    })?;
+                    let permission = Permission::from_name(name)
+                        .ok_or_else(|| bad_permission(position, "is not a permission"))?;
                     if list.contains(&permission) {
-                        return Err(invalid_field(
-                            field.clone(),
-                            format!("`{field}` is in the list already."),
-                        ));
+                        return Err(bad_permission(position, "is in the list already"));
                     }
                     list.push(permission);
                 }
@@ -815,11 +820,12 @@ pub(super) async fn delete_role(
     role::Entity::delete_by_id((tx.tenant_id(), role_id))
         .exec(&tx)
         .await
-        .map_err(|error| match sqlstate(&error).as_deref() {
-            // The key of staff is `on delete restrict`, which PostgreSQL reports as 23001 and not
-            // as the 23503 of a key that no action covers.
-            Some("23001" | "23503") => ApiError::RoleInUse,
-            _ => database_error(error),
+        .map_err(|error| {
+            if constraint(&error).as_deref() == Some(STAFF_ROLE_KEY) {
+                ApiError::RoleInUse
+            } else {
+                database_error(error)
+            }
         })?;
     audit::record(
         &tx,

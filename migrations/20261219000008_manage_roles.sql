@@ -12,3 +12,6 @@ alter table role alter column is_owner set default false;
 grant insert (tenant_id, id, name, permissions, create_hash) on role to lumio_app;
 grant update (name, permissions, version) on role to lumio_app;
 grant delete on role to lumio_app;
+
+-- listAuditEvents reads newest first by at and id, and the row comparison of its cursor uses it.
+create index audit_event_tenant_id_at_id_idx on audit_event (tenant_id, at desc, id desc);

@@ -5,6 +5,7 @@ use axum::{
 };
 use sea_orm::{DbErr, RuntimeErr};
 use serde::Serialize;
+use sqlx::error::DatabaseError;
 use std::{borrow::Cow, time::Duration};
 use utoipa::{
     ToResponse, ToSchema,
@@ -773,14 +774,23 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
     }
 }
 
-/// The SQLSTATE of an error that the database raised.
-pub(super) fn sqlstate(error: &DbErr) -> Option<String> {
+fn raised_by_database(error: &DbErr) -> Option<&dyn DatabaseError> {
     let (DbErr::Query(RuntimeErr::SqlxError(error)) | DbErr::Exec(RuntimeErr::SqlxError(error))) =
         error
     else {
         return None;
     };
-    error.as_database_error()?.code().map(Cow::into_owned)
+    error.as_database_error()
+}
+
+/// The SQLSTATE of an error that the database raised.
+pub(super) fn sqlstate(error: &DbErr) -> Option<String> {
+    raised_by_database(error)?.code().map(Cow::into_owned)
+}
+
+/// The constraint that an error from the database names, if any.
+pub(super) fn constraint(error: &DbErr) -> Option<String> {
+    raised_by_database(error)?.constraint().map(str::to_owned)
 }
 
 pub(super) fn database_error(error: DbErr) -> ApiError {

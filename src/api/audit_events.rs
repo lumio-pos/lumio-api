@@ -2,7 +2,7 @@ use axum::{Json, extract::State, response::Response};
 use sea_orm::{
     ColumnTrait, EntityTrait, ExprTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
-    sea_query::{Alias, Expr},
+    sea_query::{Alias, Expr, SimpleExpr},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -220,10 +220,7 @@ fn is_date_time(text: &str) -> bool {
     rest == "Z" || (rest.len() == 6 && rest.starts_with(['+', '-']) && rest[1..] == *"99:99")
 }
 
-fn instant_bound(
-    text: &str,
-    field: &'static str,
-) -> Result<sea_orm::sea_query::SimpleExpr, Response> {
+fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     if is_date_time(text) {
         Ok(Expr::value(text.to_owned()).cast_as(Alias::new("timestamptz")))
     } else {

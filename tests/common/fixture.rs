@@ -126,6 +126,11 @@ impl Fixture {
         self.db.connect("postgres").await
     }
 
+    // The number of rows in a table, over all tenants.
+    pub async fn count(&mut self, table: &str) -> i64 {
+        self.scalar(&format!("select count(*) from {table}")).await
+    }
+
     pub async fn audit_entries(&mut self, action: &str) -> i64 {
         self.scalar(&format!(
             "select count(*) from audit_event where action = '{action}'"
@@ -159,6 +164,15 @@ pub fn ok(reply: &Reply) -> &Value {
     assert_eq!(reply.body["success"], true);
     assert_eq!(reply.body["errors"], json!([]));
     &reply.body["result"]
+}
+
+// The string field `key` of every row of an array result.
+pub fn column<'a>(rows: &'a Value, key: &str) -> Vec<&'a str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[key].as_str().unwrap())
+        .collect()
 }
 
 pub fn created(reply: &Reply) -> &Value {

@@ -7,8 +7,8 @@ use super::{
 };
 use crate::db::TenantTx;
 
-const DEFAULT_PAGE_SIZE: u64 = 50;
-const MAX_PAGE_SIZE: u64 = 200;
+pub(super) const DEFAULT_PAGE_SIZE: u64 = 50;
+pub(super) const MAX_PAGE_SIZE: u64 = 200;
 
 /// The page of an offset list (`docs/contract/conventions.md`, "Paging and sorting").
 #[derive(Clone, Copy)]
@@ -80,7 +80,7 @@ impl Paging {
     }
 }
 
-/// The field a list can be ordered by. The offset lists so far have the same two.
+/// The field an offset list can be ordered by: `name` or `createdAt`.
 #[derive(Clone, Copy)]
 enum SortField {
     Name,

@@ -1,5 +1,5 @@
 mod app_session;
-mod audit;
+mod audit_events;
 mod auth;
 mod bearer;
 mod business_day;
@@ -216,7 +216,7 @@ fn api_router() -> OpenApiRouter<AppState> {
             roles::update_role,
             roles::delete_role
         ))
-        .routes(routes!(audit::list_audit_events))
+        .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -278,7 +278,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
-                .schema_from::<audit::AuditEvent>()
+                .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
                 .security_scheme(
