@@ -12,14 +12,8 @@ impl Identity {
         current: Password,
         new: Password,
     ) -> Result<(), IdentityError> {
-        let stored_hash: Option<String> = self
-            .call(
-                "select identity_find_account($1)",
-                [session.email.as_str().into()],
-            )
-            .await?;
-        let password_ok = self.hasher.verify(current, stored_hash.clone()).await?;
-        let new_hash = if password_ok {
+        let checked = self.check_password(&session.email, current).await?;
+        let new_hash = if checked.password_ok {
             Some(self.hasher.hash(new).await?)
         } else {
             None
@@ -31,8 +25,8 @@ impl Identity {
                 "select identity_change_password($1, $2, $3, $4, $5)",
                 [
                     session.account_id.into(),
-                    stored_hash.into(),
-                    password_ok.into(),
+                    checked.stored_hash.into(),
+                    checked.password_ok.into(),
                     new_hash.into(),
                     current_session.hash().into(),
                 ],

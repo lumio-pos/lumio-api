@@ -1,6 +1,11 @@
 use std::time::Instant;
 
-use axum::{Json, extract::State, http::header::SET_COOKIE, response::IntoResponse};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, header::SET_COOKIE},
+    response::IntoResponse,
+};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
@@ -12,7 +17,7 @@ use super::{
         RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
-    principal::Principal,
+    principal::{AnyPrincipal, Credential},
     rate_limit::{EmailGroup, RateLimiter},
     session::SessionBody,
 };
@@ -207,15 +212,15 @@ pub(super) async fn create_session(
     operation_id = "getSession",
     tag = super::AUTH_TAG,
     summary = "Get the signed-in user",
-    description = "Returns the user of the session cookie with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute.",
-    security(("session" = [])),
+    description = "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
+    security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "The signed-in user.", body = SessionBody),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
-pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
+pub(super) async fn get_session(principal: AnyPrincipal) -> Json<SessionBody> {
     Json(SessionBody::from(principal.session))
 }
 
@@ -224,15 +229,15 @@ pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
     path = "/auth/sign-out",
     operation_id = "deleteSession",
     tag = super::AUTH_TAG,
-    summary = "Sign out of the back office",
-    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. Other sessions of the account stay. A tenant in `read_only` can sign out.",
-    security(("session" = [], "csrf" = [])),
+    summary = "Sign out of the back office or the owner app",
+    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+    security(("session" = [], "csrf" = []), ("bearer" = [])),
     responses(
         (
             status = OK,
             description = "The session is ended.",
             body = EmptySuccessBody,
-            headers(("set-cookie" = String, description = "The cookie, cleared: `__Host-lumio_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`.")),
+            headers(("set-cookie" = String, description = "Only for a cookie session. The cookie, cleared: `__Host-lumio_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`.")),
             example = EmptySuccessBody::ok,
         ),
         (status = UNAUTHORIZED, response = NotSignedIn),
@@ -242,16 +247,23 @@ pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
 )]
 pub(super) async fn delete_session(
     State(identity): State<Identity>,
-    principal: Principal,
+    principal: AnyPrincipal,
 ) -> Result<impl IntoResponse, ApiError> {
-    identity
-        .delete_session(&principal.token)
-        .await
-        .map_err(identity_error)?;
-    Ok((
-        [(SET_COOKIE, cookie::clear()?)],
-        Json(EmptySuccessBody::ok()),
-    ))
+    let mut headers = HeaderMap::new();
+    match &principal.credential {
+        Credential::Cookie(token) => {
+            identity
+                .delete_session(token)
+                .await
+                .map_err(identity_error)?;
+            headers.insert(SET_COOKIE, cookie::clear()?);
+        }
+        Credential::Bearer(token) => identity
+            .delete_app_session(token)
+            .await
+            .map_err(identity_error)?,
+    }
+    Ok((headers, Json(EmptySuccessBody::ok())))
 }
 
 response_type!(pub(super) InvalidStartRequest, ApiError::InvalidEmail, "The body is not valid JSON or does not match the schema (`E-100005`), or `email` is not a plain ASCII address of 3 to 254 characters (`E-110001`).");
@@ -263,13 +275,13 @@ response_type!(
 );
 
 response_type!(
-    InvalidSignInRequest,
+    pub(super) InvalidSignInRequest,
     ApiError::InvalidBody,
     "The body is not valid JSON or does not match the schema (`E-100005`)."
 );
 
 response_type!(
-    SignInRefused,
+    pub(super) SignInRefused,
     ApiError::WrongCredentials,
     "The email or the password is wrong, the account is locked or its staff profile is deactivated, or the email or the password cannot be valid. The causes are not told apart."
 );

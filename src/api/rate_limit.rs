@@ -38,6 +38,12 @@ const REGISTRATION: Budget = Budget::new(20, HOUR);
 // is about one password check a second, which the VM can hash.
 const SIGN_IN: Budget = Budget::new(60, Duration::from_secs(10 * 60));
 
+// The owner app refreshes its pair every 15 minutes and hashes no password, so a refresh is far
+// cheaper than a sign-in. Many owner phones share one carrier address, and a phone that comes back
+// online refreshes at once, so the budget is 300 in 10 minutes. It is still
+// half a try a second for anyone guessing a 256-bit token.
+const REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
+
 // Reset requests, reset confirms and password changes are rare for a person. 20 an hour covers a
 // shop that resets several staff passwords in one sitting.
 const PASSWORD: Budget = Budget::new(20, HOUR);
@@ -73,15 +79,20 @@ enum Group {
     Registration,
     SignIn,
     Password,
+    Refresh,
 }
 
-const CLIENT_GROUPS: [(Group, Budget, &[&str]); 3] = [
+const CLIENT_GROUPS: [(Group, Budget, &[&str]); 4] = [
     (
         Group::Registration,
         REGISTRATION,
         &["/auth/sign-up/email", "/auth/verify-email"],
     ),
-    (Group::SignIn, SIGN_IN, &["/auth/sign-in/email"]),
+    (
+        Group::SignIn,
+        SIGN_IN,
+        &["/auth/sign-in/email", "/auth/app/sign-in"],
+    ),
     (
         Group::Password,
         PASSWORD,
@@ -91,6 +102,7 @@ const CLIENT_GROUPS: [(Group, Budget, &[&str]); 3] = [
             "/auth/change-password",
         ],
     ),
+    (Group::Refresh, REFRESH, &["/auth/refresh-token"]),
 ];
 
 impl Group {

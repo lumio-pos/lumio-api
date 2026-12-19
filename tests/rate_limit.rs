@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    CHANGE, CONFIRM, EMAIL, Inbox, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app,
-    app_with_inbox, assert_error, assert_ok, from_peer, post_json, send, unreachable_database,
+    APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, Inbox, REFRESH, REQUEST_RESET, RESET, Reply, SIGN_IN,
+    START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer, post_json, send,
+    unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
@@ -48,11 +49,13 @@ fn assert_rate_limited(reply: &Reply) {
 }
 
 #[tokio::test]
-async fn the_request_after_the_limit_gets_429_on_each_of_the_six_routes() {
+async fn the_request_after_the_limit_gets_429_on_each_of_the_eight_routes() {
     let routes = [
         (START, 20),
         (CONFIRM, 20),
         (SIGN_IN, 60),
+        (APP_SIGN_IN, 60),
+        (REFRESH, 300),
         (REQUEST_RESET, 20),
         (RESET, 20),
         (CHANGE, 20),
@@ -91,6 +94,19 @@ async fn routes_of_one_group_share_a_budget() {
     hit_times(&app, CHANGE, SHOP, 6).await;
     assert_rate_limited(&hit(&app, REQUEST_RESET, SHOP).await);
     assert_rate_limited(&hit(&app, CHANGE, SHOP).await);
+}
+
+#[tokio::test]
+async fn the_app_sign_in_shares_the_sign_in_budget_and_the_refresh_has_its_own() {
+    let app = app(unreachable_database());
+    hit_times(&app, SIGN_IN, SHOP, 30).await;
+    hit_times(&app, APP_SIGN_IN, SHOP, 30).await;
+    assert_rate_limited(&hit(&app, SIGN_IN, SHOP).await);
+    assert_rate_limited(&hit(&app, APP_SIGN_IN, SHOP).await);
+    assert_ne!(
+        hit(&app, REFRESH, SHOP).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 #[tokio::test]

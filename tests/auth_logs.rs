@@ -8,9 +8,10 @@ use serde_json::json;
 
 mod common;
 use common::{
-    BUSINESS, CHANGE, CONFIRM, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET,
-    SIGN_IN, START, SignedIn, TestDb, WRONG_PASSWORD, app, app_with_inbox, assert_ok, capture_logs,
-    confirm_body, post_json, post_json_with, request, run, send, sign_up,
+    APP_SIGN_IN, BUSINESS, CHANGE, CONFIRM, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REFRESH,
+    REQUEST_RESET, RESET, SIGN_IN, START, SignedIn, TestDb, WRONG_PASSWORD, app, app_with_inbox,
+    assert_ok, bearer, capture_logs, confirm_body, post_json, post_json_with, request, run, send,
+    sign_up,
 };
 
 // The mail runs in a task spawned after the answer.
@@ -177,6 +178,86 @@ async fn a_reset_link_a_token_and_the_passwords_are_never_logged() {
         WRONG_PASSWORD,
         signed_in.token.as_str(),
         signed_in.csrf.as_str(),
+    ] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+// The access token and the refresh token are bearer secrets: no log line of a request that makes,
+// carries, swaps or revokes one may print either, a refused refresh and a reuse included.
+#[tokio::test]
+async fn an_app_access_token_and_a_refresh_token_are_never_logged() {
+    let (logs, _default) = capture_logs();
+
+    let db = TestDb::start().await;
+    let (app, mut inbox) = app_with_inbox(db.database()).await;
+    sign_up(&app, &mut inbox, EMAIL).await;
+
+    let tokens_of = |reply: &common::Reply| {
+        let result = &reply.body["result"];
+        (
+            result["accessToken"].as_str().unwrap().to_owned(),
+            result["refreshToken"].as_str().unwrap().to_owned(),
+        )
+    };
+    let first = tokens_of(
+        &post_json(
+            &app,
+            APP_SIGN_IN,
+            json!({"email": EMAIL, "password": PASSWORD}),
+        )
+        .await,
+    );
+    let refresh = |token: &str| post_json(&app, REFRESH, json!({"refreshToken": token}));
+    let second = tokens_of(&refresh(&first.1).await);
+    // The same token again is the grace, and a third use is a reuse that ends the family.
+    let graced = tokens_of(&refresh(&first.1).await);
+    assert_eq!(refresh(&first.1).await.status, 401);
+    let signed_in = tokens_of(
+        &post_json(
+            &app,
+            APP_SIGN_IN,
+            json!({"email": EMAIL, "password": PASSWORD}),
+        )
+        .await,
+    );
+    for (method, path) in [
+        (Method::GET, GET_SESSION),
+        (Method::POST, "/api/auth/sign-out"),
+    ] {
+        assert_eq!(
+            send(&app, bearer(method, path, &signed_in.0)).await.status,
+            200
+        );
+    }
+    // A dead access token and a wrong password are refused and logged too.
+    assert_eq!(
+        send(&app, bearer(Method::GET, GET_SESSION, &second.0))
+            .await
+            .status,
+        401
+    );
+    post_json(
+        &app,
+        APP_SIGN_IN,
+        json!({"email": EMAIL, "password": WRONG_PASSWORD}),
+    )
+    .await;
+
+    let text = logs.text();
+    assert!(text.contains("refresh-token"), "{text}");
+    for secret in [
+        first.0.as_str(),
+        first.1.as_str(),
+        second.0.as_str(),
+        second.1.as_str(),
+        graced.0.as_str(),
+        graced.1.as_str(),
+        signed_in.0.as_str(),
+        signed_in.1.as_str(),
+        EMAIL,
+        PASSWORD,
+        WRONG_PASSWORD,
     ] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }

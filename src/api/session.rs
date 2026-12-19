@@ -45,18 +45,19 @@ pub(super) struct Session {
     /// The email of the account, lowercase.
     #[schema(examples("siti@warungsiti.example"))]
     email: String,
-    /// The value to send in the `x-csrf-token` header of every POST, PUT, PATCH and DELETE request. It belongs to this session only.
+    /// The value to send in the `x-csrf-token` header of every POST, PUT, PATCH and DELETE request. It belongs to this session only. Null for a bearer token, which needs none.
     #[schema(
+        required = true,
         min_length = 64,
         max_length = 64,
         pattern = "^[0-9a-f]{64}$",
         examples("3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48")
     )]
-    csrf_token: String,
-    /// When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`.
+    csrf_token: Option<String>,
+    /// When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`. For a bearer token it equals `expiresAt`.
     #[schema(format = DateTime, examples("2026-12-19T09:30:00.000Z"))]
     idle_expires_at: String,
-    /// When the session ends whatever happens: 12 hours after sign-in.
+    /// When the session ends whatever happens: 12 hours after sign-in. For a bearer token it is the end of the access token.
     #[schema(format = DateTime, examples("2026-12-19T21:00:00.000Z"))]
     expires_at: String,
     #[schema(schema_with = role)]
@@ -101,7 +102,7 @@ impl From<identity::Session> for SessionBody {
                 tenant_id: session.tenant_id.to_string(),
                 staff_id: session.staff_id.to_string(),
                 email: session.email,
-                csrf_token: session.csrf_token.as_str().to_owned(),
+                csrf_token: session.csrf_token.map(|token| token.as_str().to_owned()),
                 idle_expires_at: session.idle_expires_at,
                 expires_at: session.expires_at,
                 role: SessionRole {

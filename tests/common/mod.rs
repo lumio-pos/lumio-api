@@ -39,6 +39,9 @@ pub const START: &str = "/api/auth/sign-up/email";
 pub const CONFIRM: &str = "/api/auth/verify-email";
 pub const SIGN_IN: &str = "/api/auth/sign-in/email";
 pub const GET_SESSION: &str = "/api/auth/get-session";
+pub const SIGN_OUT: &str = "/api/auth/sign-out";
+pub const APP_SIGN_IN: &str = "/api/auth/app/sign-in";
+pub const REFRESH: &str = "/api/auth/refresh-token";
 pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const CHANGE: &str = "/api/auth/change-password";
@@ -473,4 +476,34 @@ pub fn request(
         builder = builder.header("x-csrf-token", csrf);
     }
     builder.body(Body::empty()).unwrap()
+}
+
+// A request that carries this value in the `Authorization` header and nothing else.
+pub fn authorization(method: Method, path: &str, value: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, value)
+        .body(Body::empty())
+        .unwrap()
+}
+
+// A request that carries an app access token in the `Authorization` header and nothing else.
+pub fn bearer(method: Method, path: &str, token: &str) -> Request<Body> {
+    authorization(method, path, &format!("Bearer {token}"))
+}
+
+pub fn is_token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn assert_not_signed_in(reply: &Reply) {
+    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
+}
+
+pub fn assert_sign_in_refused(reply: &Reply) {
+    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110005", "_root");
 }

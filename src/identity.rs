@@ -1,3 +1,4 @@
+mod app_session;
 mod change;
 mod input;
 mod password;
@@ -9,11 +10,12 @@ use sea_orm::{DbBackend, DbErr, QueryResult, Statement, TryGetable, Value};
 use thiserror::Error;
 
 use crate::{db::Database, permission::RoleTemplates};
+pub use app_session::AppTokens;
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 pub use session::Session;
-pub use token::{CsrfToken, ResetToken, SessionToken};
+pub use token::{AppAccessToken, AppRefreshToken, CsrfToken, ResetToken, SessionToken};
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
@@ -23,6 +25,8 @@ pub enum IdentityError {
     ResetTokenRefused,
     #[error("the current password is wrong or the account is locked")]
     CurrentPasswordRefused,
+    #[error("the refresh token is unknown, expired or reused")]
+    RefreshTokenRefused,
     #[error(transparent)]
     Hash(#[from] HashError),
     #[error("the operating system gave no random bytes: {0}")]

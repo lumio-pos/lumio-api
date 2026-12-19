@@ -1,4 +1,6 @@
+mod app_session;
 mod auth;
+mod bearer;
 mod client_key;
 mod cookie;
 mod envelope;
@@ -34,7 +36,7 @@ use utoipa::openapi::{
     Response, Type,
     header::HeaderBuilder,
     path::{ParameterBuilder, ParameterIn},
-    security::{ApiKey, ApiKeyValue, SecurityScheme},
+    security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
     tag::TagBuilder,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -173,6 +175,8 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::create_session))
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
+        .routes(routes!(app_session::create_app_session))
+        .routes(routes!(app_session::refresh_app_session))
         .routes(routes!(password::request_password_reset))
         .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
@@ -197,7 +201,7 @@ fn base_document() -> OpenApi {
         .tags(Some([
             TagBuilder::new()
                 .name(AUTH_TAG)
-                .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie, and password reset and change."))
+                .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."))
                 .build(),
             TagBuilder::new()
                 .name(HEALTH_TAG)
@@ -211,6 +215,7 @@ fn base_document() -> OpenApi {
         .components(Some(
             error::document(ComponentsBuilder::new())
                 .schema_from::<session::Session>()
+                .schema_from::<app_session::AppTokens>()
                 .security_scheme(
                     "session",
                     SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
@@ -224,6 +229,17 @@ fn base_document() -> OpenApi {
                         "x-csrf-token",
                         "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
                     ))),
+                )
+                .security_scheme(
+                    "bearer",
+                    SecurityScheme::Http({
+                        let mut http = Http::new(HttpAuthScheme::Bearer);
+                        http.bearer_format = Some("opaque".to_owned());
+                        http.description = Some(
+                            "The `accessToken` of `createAppSession` or `refreshAppSession`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. It needs no CSRF token.".to_owned(),
+                        );
+                        http
+                    }),
                 )
                 .build(),
         ))

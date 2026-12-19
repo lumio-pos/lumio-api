@@ -1,6 +1,6 @@
 use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
 
-use super::{CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
+use super::{AppAccessToken, CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
 use crate::{db::TenantTx, permission};
 
 /// The signed-in back-office user, read afresh for every request, so a change to the role or the
@@ -10,7 +10,8 @@ pub struct Session {
     pub tenant_id: Uuid,
     pub staff_id: Uuid,
     pub email: String,
-    pub csrf_token: CsrfToken,
+    /// None for a session of an app access token, which needs none.
+    pub csrf_token: Option<CsrfToken>,
     pub idle_expires_at: String,
     pub expires_at: String,
     pub role: Role,
@@ -31,10 +32,7 @@ impl Identity {
         email: &Email,
         password: Password,
     ) -> Result<Option<SessionToken>, IdentityError> {
-        let stored_hash: Option<String> = self
-            .call("select identity_find_account($1)", [email.as_str().into()])
-            .await?;
-        let password_ok = self.hasher.verify(password, stored_hash.clone()).await?;
+        let checked = self.check_password(email.as_str(), password).await?;
         let token = SessionToken::generate()?;
         let csrf_token = CsrfToken::generate()?;
         let signed_in: bool = self
@@ -42,8 +40,8 @@ impl Identity {
                 "select identity_complete_sign_in($1, $2, $3, $4, $5)",
                 [
                     email.as_str().into(),
-                    stored_hash.into(),
-                    password_ok.into(),
+                    checked.stored_hash.into(),
+                    checked.password_ok.into(),
                     token.hash().into(),
                     csrf_token.as_str().into(),
                 ],
@@ -54,14 +52,36 @@ impl Identity {
 
     /// The live session of a token, or none. Expiry is judged by the database clock.
     pub async fn session(&self, token: &SessionToken) -> Result<Option<Session>, IdentityError> {
-        let Some(row) = self
-            .call_row(
-                "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
-                 from identity_find_session($1)",
-                [token.hash().into()],
-            )
-            .await?
-        else {
+        self.load_session(
+            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
+             from identity_find_session($1)",
+            token.hash(),
+        )
+        .await
+    }
+
+    /// The live session of an app access token, or none. It is the same session as a cookie gives,
+    /// without a CSRF token.
+    pub async fn app_session(
+        &self,
+        token: &AppAccessToken,
+    ) -> Result<Option<Session>, IdentityError> {
+        self.load_session(
+            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
+             from identity_find_app_session($1)",
+            token.hash(),
+        )
+        .await
+    }
+
+    // The credential function says who the token belongs to. The role and the outlets are read
+    // afresh here, so every kind of credential gets the same session.
+    async fn load_session(
+        &self,
+        credential_sql: &str,
+        token_hash: Vec<u8>,
+    ) -> Result<Option<Session>, IdentityError> {
+        let Some(row) = self.call_row(credential_sql, [token_hash.into()]).await? else {
             return Ok(None);
         };
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
@@ -99,7 +119,9 @@ impl Identity {
             tenant_id,
             staff_id: profile.try_get("", "staff_id")?,
             email: row.try_get("", "email")?,
-            csrf_token: CsrfToken::from_stored(row.try_get("", "csrf_token")?),
+            csrf_token: row
+                .try_get::<Option<String>>("", "csrf_token")?
+                .map(CsrfToken::from_stored),
             idle_expires_at: row.try_get("", "idle_expires_at")?,
             expires_at: row.try_get("", "expires_at")?,
             role: Role {
