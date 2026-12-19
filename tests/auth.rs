@@ -370,6 +370,17 @@ async fn the_notice_for_an_address_with_an_account_is_throttled_the_same_way() {
     );
     assert_ok(&f.start(EMAIL).await);
     f.inbox.assert_empty().await;
+
+    // A new app has a fresh per-address budget, as after the hour of the first three starts.
+    let (app, inbox) = app_with_inbox(f._db.database()).await;
+    f.app = app;
+    f.inbox = inbox;
+    f.age_the_code().await;
+    assert_ok(&f.start(EMAIL).await);
+    assert_eq!(
+        f.inbox.mail().await.subject,
+        "You already have a Lumio account"
+    );
 }
 
 // The function answers the status itself, so the test calls it on a connection of the app role.

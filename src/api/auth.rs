@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::{Json, extract::State, http::header::SET_COOKIE, response::IntoResponse};
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -86,7 +88,7 @@ pub(super) async fn start_registration(
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
     // Over its budget an address gets the answer of an accepted start, with no database call and no
     // mail, so the budget does not show which addresses have an account.
-    if !limiter.email_within_budget(EmailGroup::Start, &email) {
+    if !limiter.email_within_budget(EmailGroup::Start, &email, Instant::now()) {
         return Ok(Json(EmptySuccessBody::ok()));
     }
     let outcome = identity

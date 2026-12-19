@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::{
     Json,
     extract::State,
@@ -86,7 +88,7 @@ pub(super) async fn request_password_reset(
     let email = Email::parse(&body.email).ok_or(ApiError::InvalidEmail)?;
     // Over its budget an address gets the answer of an accepted request, with no database call and
     // no mail, so the budget does not show which addresses have an account.
-    if !limiter.email_within_budget(EmailGroup::Reset, &email) {
+    if !limiter.email_within_budget(EmailGroup::Reset, &email, Instant::now()) {
         return Ok(Json(EmptySuccessBody::ok()));
     }
     let token = identity

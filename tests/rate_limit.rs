@@ -172,12 +172,9 @@ async fn behind_caddy_a_missing_or_broken_header_falls_back_to_the_peer() {
 }
 
 #[tokio::test]
-async fn the_limit_applies_before_the_origin_check_and_before_the_body_is_read() {
+async fn the_limit_applies_before_the_body_is_read() {
     let app = app(unreachable_database());
     hit_times(&app, SIGN_IN, SHOP, 60).await;
-
-    let cross_site = post(SIGN_IN, SHOP, &[("origin", "https://evil.example")]);
-    assert_rate_limited(&send(&app, cross_site).await);
 
     let not_json = from_peer(
         Request::post(SIGN_IN)
@@ -189,14 +186,33 @@ async fn the_limit_applies_before_the_origin_check_and_before_the_body_is_read()
 }
 
 #[tokio::test]
-async fn a_cross_site_request_still_gets_its_403_within_the_limit() {
+async fn cross_site_and_non_post_requests_do_not_spend_the_budget() {
     let app = app(unreachable_database());
-    let reply = send(
-        &app,
-        post(SIGN_IN, SHOP, &[("origin", "https://evil.example")]),
-    )
-    .await;
-    assert_error(&reply, StatusCode::FORBIDDEN, "E-110007", "_root");
+    for _ in 0..70 {
+        let cross_site = post(SIGN_IN, SHOP, &[("origin", "https://evil.example")]);
+        let reply = send(&app, cross_site).await;
+        assert_error(&reply, StatusCode::FORBIDDEN, "E-110007", "_root");
+        let get = from_peer(Request::get(SIGN_IN).body(Body::empty()).unwrap(), SHOP);
+        let reply = send(&app, get).await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+    hit_times(&app, SIGN_IN, SHOP, 60).await;
+    assert_rate_limited(&hit(&app, SIGN_IN, SHOP).await);
+}
+
+#[tokio::test]
+async fn the_addresses_of_one_ipv6_48_share_a_budget() {
+    let app = app(unreachable_database());
+    for n in 1..=20 {
+        // Each request comes from another /64 of one /48.
+        let peer = format!("[2001:db8:1:{n}::1]:50000");
+        let reply = hit(&app, START, &peer).await;
+        assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS, "request {n}");
+    }
+    assert_rate_limited(&hit(&app, START, "[2001:db8:1:99::1]:50000").await);
+    // Another /48 has its own budget.
+    let other = hit(&app, START, "[2001:db8:2:1::1]:50000").await;
+    assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 // The one test through a real socket: `serve` must hand the peer address to the limiter. The

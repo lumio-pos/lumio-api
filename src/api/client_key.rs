@@ -4,15 +4,17 @@ use axum::http::{HeaderMap, HeaderName};
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
-// An IPv6 client owns a whole /64, so a prefix is one client. Keying by the full address would let
-// it dodge a limit by rotating through the 2^64 addresses of its own network.
-const IPV6_PREFIX_BYTES: usize = 8;
+// An IPv6 client is keyed by its /48: a tunnel broker or a server host hands out a /48
+// for free, and any longer prefix gives one attacker tens of thousands of keys, enough to fill
+// the client table and push every honest newcomer into the overflow bucket.
+const IPV6_PREFIX_BYTES: usize = 6;
 
 // The address a client's budgets are kept under. Caddy runs on the same VM, so every request
-// reaches this service from loopback and the real client is in `X-Forwarded-For`. Caddy appends
-// the address it saw to the right end, and everything to its left was written by the client, so
-// only the rightmost value is trusted. A peer that is not loopback is a client that reached the
-// port directly, and its header is its own claim and is ignored.
+// reaches this service from loopback and the real client is in `X-Forwarded-For`. Caddy sends the
+// address it saw as the rightmost value; by default it drops what the client sent, and if it ever
+// keeps it, that is to the left, so only the rightmost value is trusted. A peer that is not
+// loopback is a client that reached the port directly, and its header is its own claim and is
+// ignored.
 pub(super) fn client_key(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
     let peer = peer.to_canonical();
     let address = if peer.is_loopback() {
@@ -158,16 +160,16 @@ mod tests {
                 "203.0.113.7",
             ),
             (
-                "an IPv6 peer is keyed by its /64",
+                "an IPv6 peer is keyed by its /48",
                 "2001:db8:1:2:aaaa:bbbb:cccc:dddd",
                 &[],
-                "2001:db8:1:2::",
+                "2001:db8:1::",
             ),
             (
-                "a forwarded IPv6 client is keyed by its /64",
+                "a forwarded IPv6 client is keyed by its /48",
                 "127.0.0.1",
                 &["2001:db8:1:2:aaaa:bbbb:cccc:dddd"],
-                "2001:db8:1:2::",
+                "2001:db8:1::",
             ),
         ];
         for (name, peer, lines, expected) in cases {
@@ -180,15 +182,19 @@ mod tests {
     }
 
     #[test]
-    fn two_addresses_of_one_ipv6_network_share_a_key() {
+    fn two_addresses_of_one_ipv6_48_share_a_key() {
         let none = HeaderMap::new();
         assert_eq!(
             client_key(ip("2001:db8:1:2::1"), &none),
             client_key(ip("2001:db8:1:2:ffff::9"), &none)
         );
-        assert_ne!(
+        assert_eq!(
             client_key(ip("2001:db8:1:2::1"), &none),
             client_key(ip("2001:db8:1:3::1"), &none)
+        );
+        assert_ne!(
+            client_key(ip("2001:db8:1:2::1"), &none),
+            client_key(ip("2001:db8:2::1"), &none)
         );
     }
 }

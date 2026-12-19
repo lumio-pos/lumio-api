@@ -312,7 +312,7 @@ pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuil
 fn retry_after_header() -> HeaderBuilder {
     HeaderBuilder::new()
         .description(Some(
-            "Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`.",
+            "Only with `E-100007`. Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`.",
         ))
         .schema(Some(
             ObjectBuilder::new()

@@ -3,62 +3,73 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
+
+use crate::window::{Budget, FixedWindow};
 
 // Assessment: well under Resend's 10 requests a second per team and under its plan quotas
 // (https://resend.com/docs/api-reference/rate-limit, checked 19 December 2026), and far above what
 // the sign-up and reset routes send once their per-IP and per-address limits hold.
 const MAX_IN_FLIGHT: usize = 8;
-const MAX_PER_HOUR: u32 = 300;
+// Two pools, so a flood of sign-ups for invented addresses cannot stop the reset links of existing
+// accounts. Each is an assessment under Resend's quotas.
+const MAX_SIGN_UP_PER_HOUR: u32 = 150;
+const MAX_ACCOUNT_PER_HOUR: u32 = 150;
 const WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// The hourly pool a message is counted in.
+#[derive(Clone, Copy)]
+pub(super) enum Pool {
+    /// Codes for addresses that may not exist, so anyone can ask for them.
+    SignUp,
+    /// Mail for an existing account, which needs that account's own address.
+    Account,
+}
 
 /// How many emails the API sends at once and per hour, across all clients and all kinds of
 /// message. It sits in the mailer, so every message, present or future, goes through it.
 pub(super) struct MailBudget {
-    in_flight: Arc<Semaphore>,
-    max_per_hour: u32,
-    hour: Mutex<Hour>,
-}
-
-// A fixed window: up to twice the limit can go out across its edge.
-struct Hour {
-    ends: Instant,
-    sent: u32,
+    pub(super) in_flight: Arc<Semaphore>,
+    budgets: [Budget; 2],
+    windows: Mutex<[FixedWindow; 2]>,
 }
 
 impl MailBudget {
     pub(super) fn new(now: Instant) -> Self {
-        Self::with_limits(MAX_IN_FLIGHT, MAX_PER_HOUR, now)
+        Self::with_limits(
+            MAX_IN_FLIGHT,
+            MAX_SIGN_UP_PER_HOUR,
+            MAX_ACCOUNT_PER_HOUR,
+            now,
+        )
     }
 
-    pub(super) fn with_limits(max_in_flight: usize, max_per_hour: u32, now: Instant) -> Self {
+    pub(super) fn with_limits(
+        max_in_flight: usize,
+        sign_up_per_hour: u32,
+        account_per_hour: u32,
+        now: Instant,
+    ) -> Self {
+        // In the order of `Pool`, which indexes both arrays.
+        let budgets = [
+            Budget::new(sign_up_per_hour, WINDOW),
+            Budget::new(account_per_hour, WINDOW),
+        ];
         Self {
             in_flight: Arc::new(Semaphore::new(max_in_flight)),
-            max_per_hour,
-            hour: Mutex::new(Hour {
-                ends: now + WINDOW,
-                sent: 0,
-            }),
+            budgets,
+            windows: Mutex::new(budgets.map(|budget| FixedWindow::new(budget, now))),
         }
     }
 
-    /// Counts one send and returns the permit to hold until it ends, or `None` when it would pass
-    /// either limit. A send that is refused is not counted.
-    pub(super) fn admit(&self, now: Instant) -> Option<OwnedSemaphorePermit> {
-        let permit = Arc::clone(&self.in_flight).try_acquire_owned().ok()?;
-        // The counter holds only a number, so a panic in another thread leaves nothing broken.
-        let mut hour = self.hour.lock().unwrap_or_else(PoisonError::into_inner);
-        if hour.ends <= now {
-            *hour = Hour {
-                ends: now + WINDOW,
-                sent: 0,
-            };
-        }
-        if hour.sent >= self.max_per_hour {
-            return None;
-        }
-        hour.sent += 1;
-        Some(permit)
+    /// Counts one send in its pool, or answers `false` when the pool is spent. A send that is
+    /// refused is not counted. The in-flight limit is not checked here: a send over it waits.
+    pub(super) fn admit(&self, pool: Pool, now: Instant) -> bool {
+        // The windows hold only counters, so a panic in another thread leaves nothing broken.
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows[pool as usize]
+            .hit(self.budgets[pool as usize], now)
+            .is_ok()
     }
 }
 
@@ -67,39 +78,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ninth_send_in_flight_is_refused_until_one_ends() {
+    fn the_151st_send_of_a_pool_is_refused_and_the_next_window_starts_again() {
         let now = Instant::now();
         let budget = MailBudget::new(now);
-        let mut held: Vec<_> = (0..MAX_IN_FLIGHT)
-            .map(|_| budget.admit(now).expect("within the limit"))
-            .collect();
-        assert!(budget.admit(now).is_none());
-        held.pop();
-        assert!(budget.admit(now).is_some());
-    }
-
-    #[test]
-    fn the_301st_send_in_a_window_is_refused_and_the_next_window_starts_again() {
-        let now = Instant::now();
-        let budget = MailBudget::new(now);
-        for _ in 0..MAX_PER_HOUR {
-            assert!(budget.admit(now).is_some());
+        for _ in 0..MAX_SIGN_UP_PER_HOUR {
+            assert!(budget.admit(Pool::SignUp, now));
         }
-        assert!(budget.admit(now).is_none());
-        assert!(
-            budget
-                .admit(now + WINDOW - Duration::from_secs(1))
-                .is_none()
-        );
-        assert!(budget.admit(now + WINDOW).is_some());
+        assert!(!budget.admit(Pool::SignUp, now));
+        assert!(!budget.admit(Pool::SignUp, now + WINDOW - Duration::from_secs(1)));
+        assert!(budget.admit(Pool::SignUp, now + WINDOW));
     }
 
     #[test]
-    fn a_send_over_the_hourly_limit_does_not_keep_its_permit() {
+    fn a_spent_sign_up_pool_leaves_the_account_pool() {
         let now = Instant::now();
-        let budget = MailBudget::with_limits(1, 1, now);
-        drop(budget.admit(now));
-        assert!(budget.admit(now).is_none());
-        assert_eq!(budget.in_flight.available_permits(), 1);
+        let budget = MailBudget::new(now);
+        for _ in 0..MAX_SIGN_UP_PER_HOUR {
+            assert!(budget.admit(Pool::SignUp, now));
+        }
+        assert!(!budget.admit(Pool::SignUp, now));
+        for _ in 0..MAX_ACCOUNT_PER_HOUR {
+            assert!(budget.admit(Pool::Account, now));
+        }
+        assert!(!budget.admit(Pool::Account, now));
+    }
+
+    #[tokio::test]
+    async fn a_ninth_send_waits_for_a_slot_until_one_ends() {
+        let budget = MailBudget::new(Instant::now());
+        let mut held = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            held.push(
+                Arc::clone(&budget.in_flight)
+                    .acquire_owned()
+                    .await
+                    .expect("the semaphore is open"),
+            );
+        }
+        assert_eq!(budget.in_flight.available_permits(), 0);
+        let ninth = tokio::spawn(Arc::clone(&budget.in_flight).acquire_owned());
+        tokio::task::yield_now().await;
+        assert!(!ninth.is_finished());
+        held.pop();
+        assert!(ninth.await.unwrap().is_ok());
     }
 }

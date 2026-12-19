@@ -5,6 +5,7 @@ mod identity;
 mod mail;
 mod permission;
 mod server;
+mod window;
 
 pub use api::{ApiJson, app, openapi_json};
 pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};

@@ -1745,7 +1745,7 @@
               ],
               "minimum": 1
             },
-            "description": "Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`."
+            "description": "Only with `E-100007`. Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`."
           },
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"
@@ -1788,7 +1788,7 @@
               ],
               "minimum": 1
             },
-            "description": "Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`."
+            "description": "Only with `E-100007`. Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`."
           },
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"

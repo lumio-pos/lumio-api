@@ -116,15 +116,15 @@ pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Ro
                 mailer: Mailer::new(mail, web_origin.clone()),
                 limiter: limiter.clone(),
             })
-            .layer(middleware::from_fn_with_state(
-                web_origin,
-                origin::refuse_cross_site,
-            ))
-            // Added last, so it runs first: before the origin check, before the body is read and
-            // before any password is hashed.
+            // Added before the origin check, so it runs after it: a cross-site request from a
+            // browser is refused without spending the budget of the address it comes from.
             .layer(middleware::from_fn_with_state(
                 limiter,
                 rate_limit::limit_clients,
+            ))
+            .layer(middleware::from_fn_with_state(
+                web_origin,
+                origin::refuse_cross_site,
             )),
     )
 }

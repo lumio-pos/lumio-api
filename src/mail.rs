@@ -7,7 +7,7 @@ use std::{
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
 
-use budget::MailBudget;
+use budget::{MailBudget, Pool};
 
 use crate::{
     WebOrigin,
@@ -40,6 +40,13 @@ impl Message {
             Self::RegistrationCode { .. } => "registration_code",
             Self::AccountExists { .. } => "account_exists",
             Self::PasswordReset { .. } => "password_reset",
+        }
+    }
+
+    fn pool(&self) -> Pool {
+        match self {
+            Self::RegistrationCode { .. } => Pool::SignUp,
+            Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
         }
     }
 
@@ -255,17 +262,22 @@ impl Mailer {
     }
 
     /// Starts the send in its own task and returns at once. A failure is logged with its kind and
-    /// never retried. A message over the mail budget is not sent and is logged the same way, and
-    /// the caller answers as if it had gone, so the budget shows nothing about the address.
+    /// never retried. A message over the hourly budget of its pool is not sent and is logged the
+    /// same way, and the caller answers as if it had gone, so the budget shows nothing about the
+    /// address. A message over the in-flight limit waits in its task for a slot.
     pub fn send(&self, message: Message) {
-        let Some(permit) = self.budget.admit(Instant::now()) else {
+        if !self.budget.admit(message.pool(), Instant::now()) {
             tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
             return;
-        };
+        }
         let mailer = self.clone();
         tokio::spawn(async move {
-            // Held until the send ends, so the in-flight limit counts it.
-            let _permit = permit;
+            // Waits for a slot instead of dropping the mail: the hourly pools bound how many tasks
+            // wait. Held until the send ends, so the in-flight limit counts it.
+            let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
+                tracing::error!(kind = message.kind(), "email not sent, mail slots closed");
+                return;
+            };
             let mail = message.render(&mailer.web_origin);
             if let Err(error) = mailer.deliver(&mail).await {
                 tracing::warn!(kind = mail.kind, %error, "email not sent");
@@ -320,7 +332,7 @@ mod tests {
         let mailer = Mailer {
             transport: MailTransport::log(),
             web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
-            budget: Arc::new(MailBudget::with_limits(8, 1, Instant::now())),
+            budget: Arc::new(MailBudget::with_limits(8, 1, 1, Instant::now())),
         };
         for _ in 0..2 {
             mailer.send(Message::AccountExists {
