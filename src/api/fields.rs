@@ -34,7 +34,7 @@ pub(super) fn path_uuid(raw: &str, name: &str) -> Result<Uuid, Response> {
 }
 
 // parse_str also takes the simple, braced and URN forms, which no client sends.
-fn uuid(raw: &str) -> Option<Uuid> {
+pub(super) fn uuid(raw: &str) -> Option<Uuid> {
     if raw.len() == 36 {
         Uuid::parse_str(raw).ok()
     } else {

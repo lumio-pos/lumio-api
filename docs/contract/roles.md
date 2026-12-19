@@ -168,8 +168,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `roles.manage`.
 - Request: body `RoleCreate`.
 - Response: 201, `result` is `Role`. 200 on a repeat of the same `id` and body.
-- Errors: 404 `E-130003` the source role. 409 `E-130002` `name`. 409 `id_conflict`.
-- Rules: the new role starts as a copy of the permissions of `sourceRoleId` with version 1, except `roles.manage`, which is never copied, so a clone of the Owner role lacks it. The Owner role can be a source.
+- Errors: 403 `E-130005` the source role holds a permission the caller lacks. 404 `E-130003` the source role. 409 `E-130002` `name`. 409 `id_conflict`.
+- Rules: the new role starts as a copy of the permissions of `sourceRoleId` with version 1, except `roles.manage`, which is never copied, so a clone of the Owner role lacks it. The Owner role can be a source. A copy adds every permission it holds to the new role, so it follows "Never above your own rights" (`E-130005`). Settled by the session on 19 December 2026.
 - Status: Decided that tenants clone templates (11 December 2026). Proposal for the shape (O1.ROL, C86).
 
 ### updateRole

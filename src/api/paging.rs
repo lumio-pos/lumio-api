@@ -46,6 +46,20 @@ impl Paging {
         }
     }
 
+    /// The rows of the page of a list that is in memory, and the number of rows in all pages.
+    pub(super) fn slice<T>(self, items: &[T]) -> (&[T], u64) {
+        let size = usize::try_from(self.page_size).unwrap_or(usize::MAX);
+        let start = usize::try_from(self.page - 1)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(size)
+            .min(items.len());
+        let end = start.saturating_add(size).min(items.len());
+        (
+            &items[start..end],
+            u64::try_from(items.len()).unwrap_or(u64::MAX),
+        )
+    }
+
     /// The rows of the page and the number of rows in all pages.
     pub(super) async fn fetch<E>(
         self,
@@ -66,7 +80,7 @@ impl Paging {
     }
 }
 
-/// The field a list can be ordered by. Both lists of this area have the same two.
+/// The field a list can be ordered by. The offset lists so far have the same two.
 #[derive(Clone, Copy)]
 enum SortField {
     Name,

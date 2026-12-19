@@ -364,9 +364,10 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
            and (a.attname in ('created_at', 'updated_at')
-                -- Outlets and legal entities get the id the client made.
+                -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
-                    and not (p.privilege = 'INSERT' and c.relname in ('outlet', 'legal_entity')))
+                    and not (p.privilege = 'INSERT'
+                             and c.relname in ('outlet', 'legal_entity', 'role')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash'))
                 or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
          order by 1",
@@ -920,23 +921,29 @@ async fn inserts_for_another_tenant_are_rejected() {
     assert_eq!(inserted.created_at, inserted.updated_at);
 }
 
-// Roles and staff are written only by the sign-up function so far, and the audit log is append
-// only, so the app role has no more than a read and an insert.
+// A role is written by its routes within the columns they own, a staff profile by nothing yet, and
+// the audit log is append only, so the app role has no more than a read and an insert there.
 #[tokio::test]
-async fn the_app_role_cannot_write_roles_or_staff_or_edit_the_audit_log() {
+async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let database = test_db.database();
 
     for sql in [
+        // The Owner flag is written by the sign-up function only.
         "insert into role (tenant_id, name, is_owner, permissions) values ($1, 'X', false, '{}')",
+        "update role set is_owner = false",
+        "update role set id = gen_random_uuid()",
+        "update role set tenant_id = tenant_id",
+        "update role set create_hash = null",
+        "update role set created_at = now()",
         "insert into staff (tenant_id, name, role_id, has_all_outlets) values ($1, 'X', $2, true)",
-        "update role set name = 'X'",
         "update staff set name = 'X'",
-        "delete from role",
         "delete from staff",
+        "truncate role",
         "update audit_event set action = 'x'",
         "delete from audit_event",
+        "truncate audit_event",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -950,6 +957,40 @@ async fn the_app_role_cannot_write_roles_or_staff_or_edit_the_audit_log() {
             .unwrap_err();
         assert_denied(error);
     }
+}
+
+// The Owner role is never written through a route, so a route cannot hand out a second one: the
+// flag is not a column the app role may name, and a new role gets the default.
+#[tokio::test]
+async fn a_role_the_app_role_inserts_is_not_an_owner_and_starts_at_version_1() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let row = tx
+        .query_one_raw(raw(
+            "insert into role (tenant_id, name, permissions) values ($1, 'Kasir', '{sales.sell}')
+             returning is_owner, version",
+            [a.tenant.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.try_get::<bool>("", "is_owner").unwrap());
+    assert_eq!(row.try_get::<i32>("", "version").unwrap(), 1);
+    // The unique index on the lowercase name refuses the same name in other letters.
+    let error = tx
+        .execute_raw(raw(
+            "insert into role (tenant_id, name, permissions) values ($1, 'kasir', '{}')",
+            [a.tenant.into()],
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.sql_err(),
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+    ));
 }
 
 // The row is written by the sign-up function, and later by billing paths that do not go through

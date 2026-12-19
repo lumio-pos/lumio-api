@@ -6,6 +6,236 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/audit-events": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "List the audit log of the tenant",
+        "description": "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+        "operationId": "listAuditEvents",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Where the page starts: the `meta.nextCursor` of the previous page, sent unchanged. Absent starts at the newest entry.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many entries a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only entries at or after this instant, written as an RFC 3339 date-time with its zone.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-19T00:00:00Z"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only entries before this instant, written as an RFC 3339 date-time with its zone.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "example": "2026-12-20T00:00:00Z"
+          },
+          {
+            "name": "entityType",
+            "in": "query",
+            "description": "Only entries of this kind of record.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "role"
+          },
+          {
+            "name": "entityId",
+            "in": "query",
+            "description": "Only entries of this record.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+          },
+          {
+            "name": "actorStaffId",
+            "in": "query",
+            "description": "Only entries of this staff member.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+          },
+          {
+            "name": "actorDeviceId",
+            "in": "query",
+            "description": "Only entries of calls from this device.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca3"
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Only entries of this action, such as `role.update`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "role.update"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of audit entries.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidCursor": {
+                    "summary": "The cursor is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100011",
+                          "field": "cursor",
+                          "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/auth/app/sign-in": {
       "post": {
         "tags": [
@@ -2822,6 +3052,1277 @@
         ]
       }
     },
+    "/api/permissions": {
+      "get": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "List the permissions",
+        "description": "Returns one page of every permission that Lumio defines, in a fixed order, so a client can show the choices of a role. It needs `roles.view`.",
+        "operationId": "listPermissions",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many permissions a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of permissions.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "List the roles",
+        "description": "Returns one page of the roles of the tenant. It needs `roles.view`. The order is `sort`, then `id`.",
+        "operationId": "listRoles",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many roles a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`name` or `createdAt`, with `-` in front for descending order. Default `name`. Roles with the same value come in the order of `id`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "name"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of roles.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "Create a role as a copy of another",
+        "description": "Creates a role with the `id` the client made, as a copy of the permissions of `sourceRoleId`, with version 1. The Owner role can be the source. `roles.manage` is never copied, so a copy of the Owner role lacks it. It needs `roles.manage`. A source role with a permission that the user lacks answers 403 `E-130005`, because the copy would give it. A source role that is not one of the tenant answers 404 `E-130003`. A tenant in `read_only` gets 403 `E-100010`. A name that another role has, ignoring letter case, answers 409 `E-130002`. A repeat of the same `id` with the same values answers 200 with the stored role and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `role.create`.",
+        "operationId": "createRole",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The new role and the role to copy.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb2",
+                "name": "Senior cashier",
+                "sourceRoleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier create, so the stored role is returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The role is created.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`). A field rule names the field.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or a source role that has a permission the user lacks (`E-130005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "exceedsOwn": {
+                    "summary": "The source role has a permission the user lacks.",
+                    "value": {
+                      "success": false,
+                      "message": "The change would give a role a permission that the caller lacks.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130005",
+                          "field": "_root",
+                          "message": "The change would give a role a permission that the caller lacks."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The role does not exist, or belongs to another tenant (`E-130003`). For `createRole` it is the source role.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The role is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130003",
+                      "field": "_root",
+                      "message": "The role is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A role with this name exists (`E-130002`), or the `id` belongs to a role with other values (`E-100009`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The `id` belongs to another role.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "nameTaken": {
+                    "summary": "Another role has this name.",
+                    "value": {
+                      "success": false,
+                      "message": "A role with this name exists. Names are compared ignoring letter case.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130002",
+                          "field": "name",
+                          "message": "A role with this name exists. Names are compared ignoring letter case."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/roles/{roleId}": {
+      "get": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "Get a role",
+        "description": "Returns one role. It needs `roles.view`. A role that does not exist, or belongs to another tenant, answers 404 `E-130003`.",
+        "operationId": "getRole",
+        "parameters": [
+          {
+            "name": "roleId",
+            "in": "path",
+            "description": "The role.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The role.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The role does not exist, or belongs to another tenant (`E-130003`). For `createRole` it is the source role.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The role is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130003",
+                      "field": "_root",
+                      "message": "The role is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "Delete a role that nobody holds",
+        "description": "Deletes a role. It needs `roles.manage`. The Owner role answers 403 `E-130001`. A role that a staff profile holds answers 409 `E-130004`, so the caller changes the role of those staff first. The database refuses the delete while a profile holds the role, so an assignment made at the same time cannot slip past. A deleted role reaches devices as a tombstone in the sync pull. The write is recorded as `role.delete`.",
+        "operationId": "deleteRole",
+        "parameters": [
+          {
+            "name": "roleId",
+            "in": "path",
+            "description": "The role.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The role is deleted.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or the Owner role (`E-130001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "ownerRole": {
+                    "summary": "The role is the Owner role.",
+                    "value": {
+                      "success": false,
+                      "message": "The Owner role cannot be edited or deleted.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130001",
+                          "field": "_root",
+                          "message": "The Owner role cannot be edited or deleted."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The role does not exist, or belongs to another tenant (`E-130003`). For `createRole` it is the source role.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The role is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130003",
+                      "field": "_root",
+                      "message": "The role is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A staff profile holds the role (`E-130004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A staff profile holds the role. Change the role of those staff first.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130004",
+                      "field": "_root",
+                      "message": "A staff profile holds the role. Change the role of those staff first."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "roles"
+        ],
+        "summary": "Change the name or the permissions of a role",
+        "description": "Changes the fields that the body names and leaves the others. It needs `roles.manage`. The Owner role answers 403 `E-130001`. A list that holds `roles.manage` is refused as 400 `E-130008` on its position, because only the Owner role holds it. A list that adds a permission the user lacks answers 403 `E-130005`. A permission name that Lumio does not define, or a name twice, is refused as `E-100005` on its position. A name that another role has, ignoring letter case, answers 409 `E-130002`. `version` goes up by one when `name` or `permissions` change. A body that changes nothing, a list with the same permissions in another order included, writes nothing and records no audit entry. A signed-in user gets a change at the next request, and a device at its next sync. The write is recorded as `role.update`, with the changed fields only.",
+        "operationId": "updateRole",
+        "parameters": [
+          {
+            "name": "roleId",
+            "in": "path",
+            "description": "The role.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The fields to change.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleUpdate"
+              },
+              "example": {
+                "name": "Senior cashier",
+                "permissions": [
+                  "sales.sell",
+                  "sales.manual-discount"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The role after the change.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the list holds `roles.manage` (`E-130008`, on `permissions.<n>`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permissionForbidden": {
+                    "summary": "The list holds `roles.manage`.",
+                    "value": {
+                      "success": false,
+                      "message": "`roles.manage` is held by the Owner role only, so no other role can list it.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130008",
+                          "field": "permissions",
+                          "message": "`roles.manage` is held by the Owner role only, so no other role can list it."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), the Owner role (`E-130001`), or a list that gives the role a permission the user lacks (`E-130005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "exceedsOwn": {
+                    "summary": "The list adds a permission the user lacks.",
+                    "value": {
+                      "success": false,
+                      "message": "The change would give a role a permission that the caller lacks.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130005",
+                          "field": "_root",
+                          "message": "The change would give a role a permission that the caller lacks."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "ownerRole": {
+                    "summary": "The role is the Owner role.",
+                    "value": {
+                      "success": false,
+                      "message": "The Owner role cannot be edited or deleted.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130001",
+                          "field": "_root",
+                          "message": "The Owner role cannot be edited or deleted."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The role does not exist, or belongs to another tenant (`E-130003`). For `createRole` it is the source role.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The role is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130003",
+                      "field": "_root",
+                      "message": "The role is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another role has this name, ignoring letter case (`E-130002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A role with this name exists. Names are compared ignoring letter case.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-130002",
+                      "field": "name",
+                      "message": "A role with this name exists. Names are compared ignoring letter case."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/subscription/status": {
       "get": {
         "tags": [
@@ -3217,6 +4718,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -3284,6 +4800,236 @@
           }
         }
       },
+      "AuditEvent": {
+        "type": "object",
+        "description": "One entry of the audit log of the tenant. The log is written and never edited or deleted.",
+        "required": [
+          "id",
+          "at",
+          "actorStaffId",
+          "actorDeviceId",
+          "action",
+          "entityType",
+          "entityId",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What happened, as `<entityType>.<verb>`.",
+            "examples": [
+              "role.update"
+            ]
+          },
+          "actorDeviceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The device the call came from. Null for a back-office call. At least one of the two actor fields is set.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca3"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "actorStaffId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The staff member who acted. Null when only a device is named.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "after": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The fields the write changed, as they are, keyed by their names in the API. Null for a delete.",
+            "examples": [
+              {
+                "name": "Senior cashier"
+              }
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the write happened.",
+            "examples": [
+              "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "before": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The fields the write changed, as they were, keyed by their names in the API. Null for a create.",
+            "examples": [
+              {
+                "name": "Cashier"
+              }
+            ]
+          },
+          "entityId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The record.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "entityType": {
+            "type": "string",
+            "description": "The kind of record, in snake_case.",
+            "examples": [
+              "role"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Entry id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "AuditEventListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of audit entries.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            },
+            "description": "The audit entries of the page, newest first.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0",
+                  "at": "2026-12-19T09:00:00.000Z",
+                  "actorStaffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f",
+                  "actorDeviceId": null,
+                  "action": "role.update",
+                  "entityType": "role",
+                  "entityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1",
+                  "before": {
+                    "name": "Cashier"
+                  },
+                  "after": {
+                    "name": "Senior cashier"
+                  }
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "EmptySuccessBody": {
         "type": "object",
         "description": "Body of a successful response that returns no data.",
@@ -3318,6 +5064,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -3415,6 +5176,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -3483,7 +5259,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed.\n- `E-180005`: status 404. The legal entity is not found.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed.\n- `E-180005`: status 404. The legal entity is not found.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -3495,6 +5271,7 @@
               "E-100008",
               "E-100009",
               "E-100010",
+              "E-100011",
               "E-110001",
               "E-110002",
               "E-110003",
@@ -3507,6 +5284,12 @@
               "E-110010",
               "E-110011",
               "E-110012",
+              "E-130001",
+              "E-130002",
+              "E-130003",
+              "E-130004",
+              "E-130005",
+              "E-130008",
               "E-180001",
               "E-180002",
               "E-180003",
@@ -3615,6 +5398,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -3744,6 +5542,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -3990,6 +5803,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -4186,6 +6014,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -4407,6 +6250,202 @@
           }
         }
       },
+      "Permission": {
+        "type": "string",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets, legal entities and the tenant.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "enum": [
+          "sales.sell",
+          "sales.manual-discount",
+          "sales.view",
+          "sales.refund",
+          "shifts.open",
+          "shifts.close",
+          "shifts.cash-movement",
+          "shifts.view",
+          "shifts.force-close",
+          "day-close-reports.view",
+          "catalogue.view",
+          "catalogue.manage",
+          "recipes.manage",
+          "stock.view",
+          "stock.manage",
+          "costs.view",
+          "selling-settings.view",
+          "tenders.manage",
+          "bill-settings.manage",
+          "discounts.manage",
+          "receipt-settings.manage",
+          "printers.manage",
+          "reports.view",
+          "reports.export",
+          "staff.view",
+          "staff.manage",
+          "devices.view",
+          "devices.manage",
+          "outlets.view",
+          "outlets.manage",
+          "roles.view",
+          "roles.manage",
+          "billing.view",
+          "billing.manage",
+          "audit.view"
+        ],
+        "examples": [
+          "sales.sell"
+        ]
+      },
+      "PermissionInfo": {
+        "type": "object",
+        "description": "A permission of the tenant's roles, as `listPermissions` returns it.",
+        "required": [
+          "code",
+          "area",
+          "description"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "The part of `code` before the dot.",
+            "examples": [
+              "sales"
+            ]
+          },
+          "code": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Permission"
+              }
+            ],
+            "type": "string",
+            "description": "The permission name, `<area>.<action>`.",
+            "examples": [
+              "sales.manual-discount"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "One English sentence on what the permission allows.",
+            "examples": [
+              "Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`."
+            ]
+          }
+        }
+      },
+      "PermissionListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of permissions.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PermissionInfo"
+            },
+            "description": "The permissions of the page.",
+            "examples": [
+              [
+                {
+                  "code": "sales.manual-discount",
+                  "area": "sales",
+                  "description": "Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`."
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "RegistrationConfirm": {
         "type": "object",
         "description": "Request body of `confirmRegistration`.",
@@ -4470,6 +6509,400 @@
             ],
             "maxLength": 254,
             "minLength": 3
+          }
+        }
+      },
+      "Role": {
+        "type": "object",
+        "description": "A role of the tenant: a name and a list of permissions that a person holds through it.",
+        "required": [
+          "id",
+          "name",
+          "isOwner",
+          "permissions",
+          "version",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the role was created.",
+            "examples": [
+              "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Role id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isOwner": {
+            "type": "boolean",
+            "description": "True for the Owner role, which cannot be edited or deleted.",
+            "examples": [
+              false
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Label of the role. Unique in the tenant ignoring letter case.",
+            "examples": [
+              "Cashier"
+            ],
+            "maxLength": 60,
+            "minLength": 1
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "The permissions of the role. The Owner role always lists all of them.",
+            "examples": [
+              [
+                "sales.sell",
+                "shifts.open"
+              ]
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the role last changed.",
+            "examples": [
+              "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Goes up by one each time `name` or `permissions` change. A device compares it to its copy.",
+            "examples": [
+              1
+            ],
+            "minimum": 1
+          }
+        }
+      },
+      "RoleBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one role.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              }
+            ],
+            "type": "object",
+            "description": "The role.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1",
+                "name": "Cashier",
+                "isOwner": false,
+                "permissions": [
+                  "sales.sell",
+                  "shifts.open"
+                ],
+                "version": 1,
+                "createdAt": "2026-12-19T09:00:00.000Z",
+                "updatedAt": "2026-12-19T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "RoleCreate": {
+        "type": "object",
+        "description": "Request body of `createRole`.",
+        "required": [
+          "id",
+          "name",
+          "sourceRoleId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the new role, made by the client. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb2"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the new role. 1 to 60 characters, no blank at either end and no control character.",
+            "examples": [
+              "Senior cashier"
+            ],
+            "maxLength": 60,
+            "minLength": 1
+          },
+          "sourceRoleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The role to copy the permissions from, one of the tenant. `roles.manage` is never copied.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "RoleListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of roles.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "description": "The roles of the page.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1",
+                  "name": "Cashier",
+                  "isOwner": false,
+                  "permissions": [
+                    "sales.sell",
+                    "shifts.open"
+                  ],
+                  "version": 1,
+                  "createdAt": "2026-12-19T09:00:00.000Z",
+                  "updatedAt": "2026-12-19T09:00:00.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "RoleUpdate": {
+        "type": "object",
+        "description": "Request body of `updateRole`. A field that is absent or null stays as it is.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New name, with the rules of `name` in `createRole`.",
+            "examples": [
+              "Senior cashier"
+            ],
+            "maxLength": 60,
+            "minLength": 1
+          },
+          "permissions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "The whole new list, which replaces the old one. No value twice, and never `roles.manage`.",
+            "examples": [
+              [
+                "sales.sell",
+                "shifts.open"
+              ]
+            ]
           }
         }
       },
@@ -4556,48 +6989,7 @@
           "permissions": {
             "type": "array",
             "items": {
-              "type": "string",
-              "description": "The name of one permission, `<area>.<action>`.",
-              "enum": [
-                "sales.sell",
-                "sales.manual-discount",
-                "sales.view",
-                "sales.refund",
-                "shifts.open",
-                "shifts.close",
-                "shifts.cash-movement",
-                "shifts.view",
-                "shifts.force-close",
-                "day-close-reports.view",
-                "catalogue.view",
-                "catalogue.manage",
-                "recipes.manage",
-                "stock.view",
-                "stock.manage",
-                "costs.view",
-                "selling-settings.view",
-                "tenders.manage",
-                "bill-settings.manage",
-                "discounts.manage",
-                "receipt-settings.manage",
-                "printers.manage",
-                "reports.view",
-                "reports.export",
-                "staff.view",
-                "staff.manage",
-                "devices.view",
-                "devices.manage",
-                "outlets.view",
-                "outlets.manage",
-                "roles.view",
-                "roles.manage",
-                "billing.view",
-                "billing.manage",
-                "audit.view"
-              ],
-              "examples": [
-                "sales.sell"
-              ]
+              "$ref": "#/components/schemas/Permission"
             },
             "description": "Every permission of the role. The Owner role lists all of them.",
             "examples": [
@@ -4710,6 +7102,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -4907,6 +7314,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -5054,6 +7476,21 @@
             "type": "object",
             "description": "Metadata about the response. An empty object unless a field below says otherwise.",
             "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
               "page": {
                 "type": "integer",
                 "description": "Only on a list that pages by offset. The page returned, counted from 1.",
@@ -5545,6 +7982,10 @@
   },
   "tags": [
     {
+      "name": "audit",
+      "description": "The audit log of a tenant: who changed what and when. It is written by every write of the API and never edited."
+    },
+    {
       "name": "auth",
       "description": "Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."
     },
@@ -5555,6 +7996,10 @@
     {
       "name": "outlets",
       "description": "The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."
+    },
+    {
+      "name": "roles",
+      "description": "The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."
     },
     {
       "name": "tenant",

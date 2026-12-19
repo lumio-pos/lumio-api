@@ -1,6 +1,11 @@
 // The permissions of `docs/contract/roles.md` and the grants of its three role templates. A role
 // stores these names as text. The Owner role is recognised by its `is_owner` flag, never by its list.
 
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{ObjectBuilder, RefOr, Schema, Type},
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
     SalesSell,
@@ -40,8 +45,8 @@ pub enum Permission {
     AuditView,
 }
 
-// Every permission, in the order of the table in `docs/contract/roles.md`.
-const ALL: [Permission; 35] = [
+/// Every permission, in the order of the table in `docs/contract/roles.md`.
+pub const ALL: [Permission; 35] = [
     Permission::SalesSell,
     Permission::SalesManualDiscount,
     Permission::SalesView,
@@ -120,6 +125,98 @@ impl Permission {
             Self::AuditView => "audit.view",
         }
     }
+
+    /// One English sentence on what the permission allows.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SalesSell => "Take a sale on a cashier device. Checked on the device.",
+            Self::SalesManualDiscount => {
+                "Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`."
+            }
+            Self::SalesView => "List and read synced sales.",
+            Self::SalesRefund => "Refund a sale, in the back office or on a device that is online.",
+            Self::ShiftsOpen => "Open a shift. Checked on the device.",
+            Self::ShiftsClose => "Close a shift. Checked on the device.",
+            Self::ShiftsCashMovement => {
+                "Record a cash in or cash out inside a shift. Checked on the device."
+            }
+            Self::ShiftsView => "List and read shifts and the shift report.",
+            Self::ShiftsForceClose => "Close a shift from the back office.",
+            Self::DayCloseReportsView => "Read day-close reports and the non-cash payment lists.",
+            Self::CatalogueView => "Read categories, items and modifier groups.",
+            Self::CatalogueManage => {
+                "Create and edit categories, items, photos and modifier groups."
+            }
+            Self::RecipesManage => "Create recipe versions.",
+            Self::StockView => "Read stock levels, the ledger and counts.",
+            Self::StockManage => "Record goods in, adjustments, waste and stock counts.",
+            Self::CostsView => "See cost and margin fields. Without it every cost field is null.",
+            Self::SellingSettingsView => {
+                "Read tenders, bill settings, discounts, receipt settings and printers."
+            }
+            Self::TendersManage => "Create and edit tenders and the tenders of an outlet.",
+            Self::BillSettingsManage => "Edit the PBJT rate, the price mode and the outlet rate.",
+            Self::DiscountsManage => "Create and edit preset discounts.",
+            Self::ReceiptSettingsManage => "Edit receipt and order ticket settings.",
+            Self::PrintersManage => "Create, edit and delete printer records of a device.",
+            Self::ReportsView => "Read sales reports and the owner dashboard.",
+            Self::ReportsExport => "Export a report.",
+            Self::StaffView => "Read staff profiles.",
+            Self::StaffManage => {
+                "Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office."
+            }
+            Self::DevicesView => "Read devices.",
+            Self::DevicesManage => "Create enrolment codes, rename and revoke devices.",
+            Self::OutletsView => "Read outlets, legal entities and the tenant.",
+            Self::OutletsManage => {
+                "Create, edit and archive outlets and legal entities, rename the tenant."
+            }
+            Self::RolesView => "Read permissions and roles.",
+            Self::RolesManage => "Create, edit and delete roles. Held by the Owner role only.",
+            Self::BillingView => "Read the subscription, the price and invoices. Web only.",
+            Self::BillingManage => "Change the billing interval. Web only.",
+            Self::AuditView => "Read the audit log of the tenant, all outlets.",
+        }
+    }
+
+    /// The permission a name stands for, or none for a name Lumio does not define.
+    pub fn from_name(name: &str) -> Option<Self> {
+        ALL.into_iter().find(|permission| permission.name() == name)
+    }
+
+    /// The part of the name before the dot, such as `sales`.
+    pub fn area(self) -> &'static str {
+        let name = self.name();
+        name.split_once('.').map_or(name, |(area, _)| area)
+    }
+}
+
+// One schema for the name in every request, response and session, so a client has one enum. It
+// is written here because the meanings of the values are the `description` text of each one.
+impl PartialSchema for Permission {
+    fn schema() -> RefOr<Schema> {
+        let meanings = ALL
+            .iter()
+            .map(|permission| format!("- `{}`: {}", permission.name(), permission.description()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some(ALL.map(Permission::name)))
+            .description(Some(format!(
+                "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n{meanings}"
+            )))
+            .examples(["sales.sell"])
+            .into()
+    }
+}
+
+impl ToSchema for Permission {}
+
+/// Whether `requested` holds a permission that `held` lacks: the rule of `docs/contract/roles.md`,
+/// "Never above your own rights".
+pub fn exceeds(requested: &[String], held: &[String]) -> bool {
+    requested.iter().any(|name| !held.contains(name))
 }
 
 // What the Manager template lacks. It holds every other permission.
@@ -164,4 +261,39 @@ fn names(keep: impl Fn(Permission) -> bool) -> Vec<String> {
         .filter(|&permission| keep(permission))
         .map(|permission| permission.name().to_owned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_request_exceeds_the_held_permissions_only_when_it_holds_one_more() {
+        let held = names(&["sales.sell", "audit.view"]);
+        assert!(!exceeds(&[], &held));
+        assert!(!exceeds(&names(&["audit.view"]), &held));
+        assert!(!exceeds(&names(&["audit.view", "sales.sell"]), &held));
+        assert!(exceeds(&names(&["audit.view", "stock.view"]), &held));
+        assert!(exceeds(&names(&["sales.sell"]), &[]));
+    }
+
+    #[test]
+    fn every_name_finds_its_permission_and_nothing_else_does() {
+        for permission in ALL {
+            assert!(Permission::from_name(permission.name()) == Some(permission));
+        }
+        assert!(Permission::from_name("sales").is_none());
+        assert!(Permission::from_name("Sales.Sell").is_none());
+        assert!(Permission::from_name("").is_none());
+    }
+
+    #[test]
+    fn the_area_is_the_part_before_the_dot() {
+        assert_eq!(Permission::SalesManualDiscount.area(), "sales");
+        assert_eq!(Permission::DayCloseReportsView.area(), "day-close-reports");
+    }
 }

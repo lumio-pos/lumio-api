@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
-use sea_orm::DbErr;
+use sea_orm::{DbErr, RuntimeErr};
 use serde::Serialize;
 use std::{borrow::Cow, time::Duration};
 use utoipa::{
@@ -47,6 +47,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.
 /// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
+/// - `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.
 /// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
 /// - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
@@ -59,6 +60,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
 /// - `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
 /// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
+/// - `E-130001`: status 403. The Owner role cannot be edited or deleted.
+/// - `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.
+/// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
+/// - `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.
+/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role.
+/// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
 /// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
 /// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
@@ -87,6 +94,8 @@ pub enum ApiError {
     IdConflict,
     #[serde(rename = "E-100010")]
     TenantReadOnly,
+    #[serde(rename = "E-100011")]
+    InvalidCursor,
     #[serde(rename = "E-110001")]
     InvalidEmail,
     #[serde(rename = "E-110002")]
@@ -111,6 +120,18 @@ pub enum ApiError {
     PermissionDenied,
     #[serde(rename = "E-110012")]
     InvalidRefreshToken,
+    #[serde(rename = "E-130001")]
+    RoleIsOwner,
+    #[serde(rename = "E-130002")]
+    RoleNameTaken,
+    #[serde(rename = "E-130003")]
+    RoleNotFound,
+    #[serde(rename = "E-130004")]
+    RoleInUse,
+    #[serde(rename = "E-130005")]
+    RoleExceedsOwnPermissions,
+    #[serde(rename = "E-130008")]
+    RolePermissionForbidden,
     #[serde(rename = "E-180001")]
     OutletNotFound,
     #[serde(rename = "E-180002")]
@@ -192,6 +213,10 @@ impl ApiError {
                 StatusCode::FORBIDDEN,
                 "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
             ),
+            Self::InvalidCursor => (
+                StatusCode::BAD_REQUEST,
+                "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+            ),
             Self::InvalidEmail => (
                 StatusCode::BAD_REQUEST,
                 "The email is not a plain ASCII address of 3 to 254 characters.",
@@ -240,6 +265,27 @@ impl ApiError {
                 StatusCode::UNAUTHORIZED,
                 "The refresh token is unknown, expired or reused. Sign in again.",
             ),
+            Self::RoleIsOwner => (
+                StatusCode::FORBIDDEN,
+                "The Owner role cannot be edited or deleted.",
+            ),
+            Self::RoleNameTaken => (
+                StatusCode::CONFLICT,
+                "A role with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::RoleNotFound => (StatusCode::NOT_FOUND, "The role is not found."),
+            Self::RoleInUse => (
+                StatusCode::CONFLICT,
+                "A staff profile holds the role. Change the role of those staff first.",
+            ),
+            Self::RoleExceedsOwnPermissions => (
+                StatusCode::FORBIDDEN,
+                "The change would give a role a permission that the caller lacks.",
+            ),
+            Self::RolePermissionForbidden => (
+                StatusCode::BAD_REQUEST,
+                "`roles.manage` is held by the Owner role only, so no other role can list it.",
+            ),
             Self::OutletNotFound => (StatusCode::NOT_FOUND, "The outlet is not found."),
             Self::OutletOutOfScope => (
                 StatusCode::FORBIDDEN,
@@ -267,6 +313,10 @@ impl ApiError {
             Self::InvalidCode => "code",
             Self::InvalidResetToken => "token",
             Self::InvalidCurrentPassword => "currentPassword",
+            Self::InvalidCursor => "cursor",
+            Self::RoleNameTaken => "name",
+            // The handler names the position, as `permissions.2`.
+            Self::RolePermissionForbidden => "permissions",
             _ => ROOT_FIELD,
         }
     }
@@ -289,10 +339,11 @@ impl ApiError {
 impl ApiError {
     /// The response of an error that names another request field than its code usually does, such
     /// as `newPassword` for `E-110002`, which is about `password` elsewhere.
-    pub(super) fn into_response_in_field(self, field: &'static str) -> Response {
+    pub(super) fn into_response_in_field(self, field: impl Into<Cow<'static, str>>) -> Response {
         let (status, mut body) = self.parts();
+        let field = field.into();
         for detail in &mut body.errors {
-            detail.field = Cow::Borrowed(field);
+            detail.field = field.clone();
         }
         (status, Json(body)).into_response()
     }
@@ -346,10 +397,11 @@ pub(super) fn invalid_query(message: String) -> Response {
 }
 
 // A rule of the body that one field breaks, which the schema alone cannot say.
-pub(super) fn invalid_field(field: &'static str, message: String) -> Response {
+pub(super) fn invalid_field(field: impl Into<Cow<'static, str>>, message: String) -> Response {
+    let field = field.into();
     let mut body = ApiError::InvalidBody.body(Cow::Owned(message));
     for detail in &mut body.errors {
-        detail.field = Cow::Borrowed(field);
+        detail.field = field.clone();
     }
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
@@ -403,6 +455,15 @@ response_type!(
     pub(super) InvalidQueryRequest,
     ApiError::InvalidQuery,
     "A query or path parameter is missing, malformed or out of range (`E-100008`)."
+);
+
+response_examples!(
+    pub(super) InvalidQueryOrCursorRequest,
+    "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+    [
+        ("invalidQuery", "A query parameter is refused.", ApiError::InvalidQuery),
+        ("invalidCursor", "The cursor is malformed.", ApiError::InvalidCursor),
+    ]
 );
 
 response_examples!(
@@ -710,6 +771,16 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
             ApiError::Internal
         }
     }
+}
+
+/// The SQLSTATE of an error that the database raised.
+pub(super) fn sqlstate(error: &DbErr) -> Option<String> {
+    let (DbErr::Query(RuntimeErr::SqlxError(error)) | DbErr::Exec(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    error.as_database_error()?.code().map(Cow::into_owned)
 }
 
 pub(super) fn database_error(error: DbErr) -> ApiError {

@@ -13,7 +13,7 @@ use super::{
     error::ErrorDetail,
     subscription::{self, SubscriptionStatus},
 };
-use crate::{identity, permission};
+use crate::{identity, permission::Permission};
 
 // Uuid has no Serialize here, so ids are strings with the uuid format and this pattern.
 const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
@@ -196,13 +196,7 @@ fn outlet_ids() -> Schema {
 
 fn permissions() -> Schema {
     ArrayBuilder::new()
-        .items(
-            ObjectBuilder::new()
-                .schema_type(Type::String)
-                .enum_values(Some(permission::all_names()))
-                .description(Some("The name of one permission, `<area>.<action>`."))
-                .examples(["sales.sell"]),
-        )
+        .items(Ref::from_schema_name(<Permission as ToSchema>::name()))
         .description(Some(
             "Every permission of the role. The Owner role lists all of them.",
         ))
