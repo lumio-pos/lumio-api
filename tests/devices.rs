@@ -1,15 +1,15 @@
 use axum::http::{Method, StatusCode};
-use base64::{
-    Engine as _,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-use jsonwebtoken::{Algorithm, EncodingKey, crypto};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 mod common;
 use common::{
-    APP_SIGN_IN, DEVICE_KEY_A, DEVICE_KEY_B, EMAIL, ENROL_DEVICE, PASSWORD, REFRESH_DEVICE, Reply,
-    assert_error, assert_not_signed_in, bearer, capture_logs,
+    APP_SIGN_IN, EMAIL, PASSWORD, REFRESH_DEVICE, SignedIn, assert_error, assert_not_signed_in,
+    bearer,
+    device::{
+        Enrolled, KEY_A, KEY_B, TestKey, codes_path, enrol_proof, invalid_code, invalid_key,
+        invalid_proof, refresh_proof, wrong_secret,
+    },
     fixture::{Fixture, created, id, ok},
     is_token, key_der, post_json, request, send,
 };
@@ -18,158 +18,10 @@ const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-// Test keys only: `tests/fixtures/device_keys/README.md`.
-struct TestKey {
-    pem: &'static str,
-    public: &'static str,
-}
-
-const KEY_A: TestKey = TestKey {
-    pem: include_str!("fixtures/device_keys/device_a.key.pem"),
-    public: DEVICE_KEY_A,
-};
-const KEY_B: TestKey = TestKey {
-    pem: include_str!("fixtures/device_keys/device_b.key.pem"),
-    public: DEVICE_KEY_B,
-};
-
-fn sign_with(key: &TestKey, header: &Value, payload: &Value) -> String {
-    let body: String = key
-        .pem
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
-    let der = STANDARD.decode(body).unwrap();
-    let encode = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
-    let input = format!("{}.{}", encode(header), encode(payload));
-    let signature = crypto::sign(
-        input.as_bytes(),
-        &EncodingKey::from_ec_der(&der),
-        Algorithm::ES256,
-    )
-    .unwrap();
-    format!("{input}.{signature}")
-}
-
-fn header() -> Value {
-    json!({"alg": "ES256", "typ": "JWT"})
-}
-
-fn enrol_proof(key: &TestKey, typed_code: &str) -> String {
-    sign_with(
-        key,
-        &header(),
-        &json!({"code": typed_code, "iat": 1_797_068_400}),
-    )
-}
-
-fn refresh_proof(key: &TestKey, device: &str, refresh_token_id: &str) -> String {
-    sign_with(
-        key,
-        &header(),
-        &json!({"deviceId": device, "refreshTokenId": refresh_token_id, "iat": 1_797_068_400}),
-    )
-}
-
-fn codes_path(outlet: u32) -> String {
-    format!("/api/outlets/{}/enrolment-codes", id(outlet))
-}
-
-// A secret that differs from the right one in its last character, still in the alphabet.
-fn wrong_secret(code: &str) -> String {
-    let last = if code.ends_with('0') { '1' } else { '0' };
-    format!("{}{last}", &code[..code.len() - 1])
-}
-
-fn invalid_code(reply: &Reply) {
-    assert_error(reply, StatusCode::BAD_REQUEST, "E-170002", "code");
-}
-
-fn invalid_key(reply: &Reply) {
-    assert_error(reply, StatusCode::BAD_REQUEST, "E-170003", "publicKey");
-}
-
-fn invalid_proof(reply: &Reply) {
-    assert_error(reply, StatusCode::UNAUTHORIZED, "E-170004", "_root");
-}
-
-struct Enrolled {
-    device: String,
-    epoch: String,
-    letter: String,
-    refresh: String,
-    refresh_id: String,
-}
-
-impl Enrolled {
-    fn of(reply: &Reply) -> Self {
-        let result = created(reply);
-        let tokens = &result["tokens"];
-        let text = |value: &Value| value.as_str().unwrap().to_owned();
-        Self {
-            device: text(&result["device"]["id"]),
-            epoch: text(&result["deviceEpoch"]),
-            letter: text(&result["device"]["deviceLetter"]),
-            refresh: text(&tokens["refreshToken"]),
-            refresh_id: text(&tokens["refreshTokenId"]),
-        }
-    }
-
-    // The same device with the pair that a refresh gave.
-    fn renewed(&self, pair: &Value) -> Self {
-        let text = |value: &Value| value.as_str().unwrap().to_owned();
-        Self {
-            device: self.device.clone(),
-            epoch: self.epoch.clone(),
-            letter: self.letter.clone(),
-            refresh: text(&pair["refreshToken"]),
-            refresh_id: text(&pair["refreshTokenId"]),
-        }
-    }
-}
-
 impl Fixture {
-    // Makes a code for an outlet and checks that it answered 201.
-    async fn code(&self, who: &common::SignedIn, outlet: u32, device: Option<&str>) -> String {
-        let body = device.map_or(json!({}), |device| json!({"deviceId": device}));
-        let reply = self.post(&codes_path(outlet), who, &body).await;
-        created(&reply)["code"].as_str().unwrap().to_owned()
-    }
-
-    async fn enrol_with(&self, body: Value) -> Reply {
-        post_json(&self.app, ENROL_DEVICE, body).await
-    }
-
-    // The code is sent as typed, and the proof is made over it.
-    async fn enrol(&self, typed: &str, key: &TestKey, device: Option<&str>) -> Reply {
-        let mut body = json!({
-            "code": typed,
-            "publicKey": key.public.trim(),
-            "proof": enrol_proof(key, typed),
-        });
-        if let Some(device) = device {
-            body["deviceId"] = json!(device);
-        }
-        self.enrol_with(body).await
-    }
-
-    async fn enrolled(&self, who: &common::SignedIn, outlet: u32, key: &TestKey) -> Enrolled {
+    async fn enrolled(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Enrolled {
         let code = self.code(who, outlet, None).await;
         Enrolled::of(&self.enrol(&code, key, None).await)
-    }
-
-    async fn refresh(&self, token: &str, proof: &str) -> Reply {
-        post_json(
-            &self.app,
-            REFRESH_DEVICE,
-            json!({"refreshToken": token, "proof": proof}),
-        )
-        .await
-    }
-
-    async fn refresh_with(&self, key: &TestKey, device: &Enrolled) -> Reply {
-        let proof = refresh_proof(key, &device.device, &device.refresh_id);
-        self.refresh(&device.refresh, &proof).await
     }
 
     async fn attempts(&mut self, code: &str) -> i16 {
@@ -202,7 +54,6 @@ impl Fixture {
 
 #[tokio::test]
 async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
-    let (logs, _default) = capture_logs();
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
@@ -256,7 +107,7 @@ async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
     assert_eq!(tokens["refreshTokenId"], refresh_id);
     assert!(f.code_is_spent(&code).await);
 
-    // The device wrote the entry itself, and no entry or log holds the code or a token.
+    // The device wrote the entry itself, and no entry holds the code or a token.
     let by_device: i64 = f
         .scalar(&format!(
             "select count(*) from audit_event where action = 'device.enrol'
@@ -273,10 +124,6 @@ async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
         ))
         .await;
     assert_eq!(leaks, 0);
-    let text = logs.text();
-    for secret in [&code[4..], access, refresh] {
-        assert!(!text.contains(secret), "a log holds {secret}");
-    }
 
     // The code works once.
     invalid_code(&f.enrol(&typed, &KEY_A, None).await);

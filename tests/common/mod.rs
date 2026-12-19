@@ -1,6 +1,7 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
+pub mod device;
 pub mod fixture;
 
 use std::{
