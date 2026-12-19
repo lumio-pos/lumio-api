@@ -6,7 +6,7 @@ use axum::{
 };
 use lumio_api::db::{
     self, Database, TenantTx,
-    entity::{device, legal_entity, outlet, tenant},
+    entity::{device, legal_entity, outlet, subscription, tenant},
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter,
@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 8] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -35,6 +35,7 @@ const TABLES: [&str; 7] = [
     "role",
     "staff",
     "audit_event",
+    "subscription",
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -92,10 +93,12 @@ impl TestDb {
                   a as (insert into audit_event
                             (tenant_id, actor_staff_id, action, entity_type, entity_id)
                         select tenant_id, id, 'tenant.create', 'tenant', tenant_id from s
-                        returning id)
+                        returning id),
+                  sub as (insert into subscription (tenant_id, trial_ends_at)
+                          select id, now() + interval '30 days' from t returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event
-             from t, l, o, d, r, s, a",
+             from t, l, o, d, r, s, a, sub",
         )
         .bind(name)
         .fetch_one(&mut self.connect("postgres").await)
@@ -696,6 +699,8 @@ async fn seaorm_reads_see_only_the_current_tenant() {
     assert_eq!(model_ids(&outlets, |row| row.id), [a.outlet]);
     let devices = device::Entity::find().all(&tx).await.unwrap();
     assert_eq!(model_ids(&devices, |row| row.id), [a.device]);
+    let subscriptions = subscription::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(model_ids(&subscriptions, |row| row.tenant_id), [a.tenant]);
 
     let b_outlets = outlet::Entity::find()
         .filter(outlet::Column::TenantId.eq(b.tenant))
@@ -740,6 +745,19 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         .await
         .unwrap();
     assert_eq!(uuids(&devices), [a.device]);
+    let subscriptions = tx
+        .query_all_raw(raw("select tenant_id as id from subscription", []))
+        .await
+        .unwrap();
+    assert_eq!(uuids(&subscriptions), [a.tenant]);
+    let b_subscriptions = tx
+        .query_all_raw(raw(
+            "select tenant_id as id from subscription where tenant_id = $1",
+            [b.tenant.into()],
+        ))
+        .await
+        .unwrap();
+    assert!(b_subscriptions.is_empty());
     let b_legal_entities = tx
         .query_all_raw(raw(
             "select id from legal_entity where tenant_id = $1",
@@ -876,6 +894,61 @@ async fn the_app_role_cannot_write_roles_or_staff_or_edit_the_audit_log() {
             .unwrap_err();
         assert_denied(error);
     }
+}
+
+// The row is written by the sign-up function, and later by billing paths that do not go through
+// TenantTx, so the app role has no more than a read.
+#[tokio::test]
+async fn the_app_role_can_only_read_the_subscription() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    for sql in [
+        "insert into subscription (tenant_id, trial_ends_at) values ($1, now())",
+        "update subscription set trial_ends_at = now() + interval '1 year'",
+        "update subscription set current_period_start = now(), current_period_end = now() + interval '1 day'",
+        "delete from subscription",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx
+            .execute_raw(raw(sql, [a.tenant.into()]))
+            .await
+            .unwrap_err();
+        assert_denied(error);
+    }
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    assert_eq!(
+        subscription::Entity::find().all(&tx).await.unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_subscription_period_has_both_ends_in_order_and_a_known_interval() {
+    let test_db = TestDb::start().await;
+    test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    for sql in [
+        "update subscription set current_period_start = now()",
+        "update subscription set current_period_end = now()",
+        "update subscription set current_period_start = now(), current_period_end = now()",
+        "update subscription set billing_interval = 'weekly'",
+        "update subscription set trial_ends_at = 'infinity'",
+    ] {
+        let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+        assert_sqlstate(&error, "23514");
+    }
+    sqlx::raw_sql(
+        "update subscription set billing_interval = 'yearly',
+            current_period_start = now(), current_period_end = now() + interval '1 year'",
+    )
+    .execute(&mut superuser)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

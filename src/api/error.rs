@@ -427,6 +427,22 @@ impl<'r> ToResponse<'r> for RateLimitedOrBusy {
     }
 }
 
+fn internal_response() -> ResponseBuilder {
+    error_response(
+        ApiError::Internal,
+        "An unexpected error stopped the request. The cause is logged, never returned.",
+    )
+}
+
+// For an operation that can send the 500 itself, not only through the panic handler.
+pub(super) struct Internal;
+
+impl<'r> ToResponse<'r> for Internal {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (INTERNAL_COMPONENT, internal_response().build().into())
+    }
+}
+
 fn database_unavailable_response() -> ResponseBuilder {
     error_response(
         ApiError::DatabaseUnavailable,
@@ -499,13 +515,7 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
             )
             .header_ref(ALLOW, Ref::new(format!("#/components/headers/{ALLOW}"))),
         )
-        .response(
-            INTERNAL_COMPONENT,
-            error_response(
-                ApiError::Internal,
-                "An unexpected error stopped the request. The cause is logged, never returned.",
-            ),
-        )
+        .response(INTERNAL_COMPONENT, internal_response())
         .response(CROSS_SITE_COMPONENT, cross_site_response())
         .response(NOT_SIGNED_IN_COMPONENT, not_signed_in_response())
         .response(RATE_LIMITED_COMPONENT, rate_limited_response())
@@ -534,12 +544,22 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::CurrentPasswordRefused => ApiError::InvalidCurrentPassword,
         IdentityError::RefreshTokenRefused => ApiError::InvalidRefreshToken,
         IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
-        IdentityError::Database(DbErr::ConnectionAcquire(_) | DbErr::Conn(_)) => {
-            tracing::warn!(%error, "database unavailable for an identity operation");
+        IdentityError::Database(error) => database_error(error),
+        error => {
+            tracing::error!(%error, "identity operation failed");
+            ApiError::Internal
+        }
+    }
+}
+
+pub(super) fn database_error(error: DbErr) -> ApiError {
+    match error {
+        DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => {
+            tracing::warn!(%error, "database unavailable");
             ApiError::DatabaseUnavailable
         }
         error => {
-            tracing::error!(%error, "identity operation failed");
+            tracing::error!(%error, "database operation failed");
             ApiError::Internal
         }
     }

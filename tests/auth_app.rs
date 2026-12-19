@@ -232,6 +232,7 @@ async fn the_bearer_session_is_the_cookie_session_without_a_csrf_token() {
         "role",
         "permissions",
         "outletIds",
+        "subscriptionStatus",
     ] {
         assert_eq!(app[field], cookie[field], "{field}");
     }

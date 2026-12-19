@@ -45,6 +45,7 @@ pub const REFRESH: &str = "/api/auth/refresh-token";
 pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const CHANGE: &str = "/api/auth/change-password";
+pub const SUBSCRIPTION_STATUS: &str = "/api/subscription/status";
 pub const EMAIL: &str = "siti@warungsiti.example";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
 pub const WRONG_PASSWORD: &str = "not-the-password";
