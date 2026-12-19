@@ -12,7 +12,7 @@ use axum::{
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
-    sea_query::LockType,
+    sea_query::{LockType, SimpleExpr},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -200,6 +200,52 @@ async fn unclaimed_code(tx: &TenantTx, now: TimeDateTimeWithTimeZone) -> Result<
     Err(ApiError::Internal)
 }
 
+// Ends the codes that match `which` and are live at `now`, so none of them enrols a till.
+async fn end_codes(
+    tx: &TenantTx,
+    which: SimpleExpr,
+    now: TimeDateTimeWithTimeZone,
+) -> Result<(), ApiError> {
+    device_enrolment_code::Entity::update_many()
+        .col_expr(device_enrolment_code::Column::EndedAt, Expr::value(now))
+        .filter(which)
+        .filter(device_enrolment_code::Column::UsedAt.is_null())
+        .filter(device_enrolment_code::Column::EndedAt.is_null())
+        .filter(device_enrolment_code::Column::ExpiresAt.gt(now))
+        .exec(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(())
+}
+
+/// Ends the live codes of a device.
+pub(in crate::api) async fn end_codes_of_device(
+    tx: &TenantTx,
+    device_id: Uuid,
+    now: TimeDateTimeWithTimeZone,
+) -> Result<(), ApiError> {
+    end_codes(
+        tx,
+        device_enrolment_code::Column::DeviceId.eq(device_id),
+        now,
+    )
+    .await
+}
+
+/// Ends the live codes a staff member made.
+pub(in crate::api) async fn end_codes_made_by(
+    tx: &TenantTx,
+    staff_id: Uuid,
+    now: TimeDateTimeWithTimeZone,
+) -> Result<(), ApiError> {
+    end_codes(
+        tx,
+        device_enrolment_code::Column::CreatedBy.eq(staff_id),
+        now,
+    )
+    .await
+}
+
 #[utoipa::path(
     post,
     path = "/outlets/{outletId}/enrolment-codes",
@@ -292,15 +338,7 @@ pub(in crate::api) async fn create_enrolment_code(
     let now = TimeDateTimeWithTimeZone::now_utc();
     let expires_at = now + VALID_FOR;
     if let Some(device_id) = device_id {
-        device_enrolment_code::Entity::update_many()
-            .col_expr(device_enrolment_code::Column::EndedAt, Expr::value(now))
-            .filter(device_enrolment_code::Column::DeviceId.eq(device_id))
-            .filter(device_enrolment_code::Column::UsedAt.is_null())
-            .filter(device_enrolment_code::Column::EndedAt.is_null())
-            .filter(device_enrolment_code::Column::ExpiresAt.gt(now))
-            .exec(&tx)
-            .await
-            .map_err(database_error)?;
+        end_codes_of_device(&tx, device_id, now).await?;
     }
     let code = unclaimed_code(&tx, now).await?;
     let code_id: Uuid = tx

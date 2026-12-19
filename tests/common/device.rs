@@ -68,6 +68,16 @@ pub fn refresh_proof(key: &TestKey, device: &str, refresh_token_id: &str) -> Str
     )
 }
 
+pub const DEVICES: &str = "/api/devices";
+
+pub fn device_path(device: &str) -> String {
+    format!("{DEVICES}/{device}")
+}
+
+pub fn revoke_path(device: &str) -> String {
+    format!("{DEVICES}/{device}/revoke")
+}
+
 pub fn codes_path(outlet: u32) -> String {
     format!("/api/outlets/{}/enrolment-codes", id(outlet))
 }

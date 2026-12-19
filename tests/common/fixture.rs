@@ -164,6 +164,15 @@ impl Fixture {
         .await;
     }
 
+    // The id of the device with the letter in the outlet.
+    pub async fn device_id(&mut self, outlet: u32, letter: &str) -> String {
+        self.scalar(&format!(
+            "select id::text from device where outlet_id = '{}' and device_letter = '{letter}'",
+            id(outlet)
+        ))
+        .await
+    }
+
     // Creates a staff profile and checks that it answered 201. The outlet numbers are `id` numbers,
     // and no outlet means all of them.
     pub async fn create_profile(&self, who: &SignedIn, number: u32, role: &str, outlets: &[u32]) {

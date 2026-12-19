@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
+    device::revoke_path,
     fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, run, send, sign_up,
 };
@@ -347,6 +348,41 @@ async fn archiving_needs_no_device_and_a_repeat_is_safe() {
     );
     let missing = f.post(&archive_path(77), &owner, &json!({})).await;
     assert_error(&missing, StatusCode::NOT_FOUND, "E-180001", "_root");
+}
+
+#[tokio::test]
+async fn only_a_device_that_is_not_revoked_blocks_the_archive() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_devices(1, &["A", "B", "C"]).await;
+    let archive = archive_path(1);
+    let (first, second, third) = (
+        f.device_id(1, "A").await,
+        f.device_id(1, "B").await,
+        f.device_id(1, "C").await,
+    );
+
+    // An active device blocks it, and so does a locked one.
+    f.run(&format!(
+        "update device set last_contact_at = now() - interval '8 days' where id = '{second}'"
+    ))
+    .await;
+    let blocked = f.post(&archive, &owner, &json!({})).await;
+    assert_error(&blocked, StatusCode::CONFLICT, "E-180003", "_root");
+    for device in [&first, &third] {
+        ok(&f.post(&revoke_path(device), &owner, &json!({})).await);
+        let blocked = f.post(&archive, &owner, &json!({})).await;
+        assert_error(&blocked, StatusCode::CONFLICT, "E-180003", "_root");
+    }
+    assert_eq!(f.audit_entries("outlet.archive").await, 0);
+
+    // Once every device is revoked the outlet is archived, and the devices stay.
+    ok(&f.post(&revoke_path(&second), &owner, &json!({})).await);
+    let archived = f.post(&archive, &owner, &json!({})).await;
+    assert_eq!(ok(&archived)["isActive"], false);
+    assert_eq!(f.audit_entries("outlet.archive").await, 1);
+    assert_eq!(f.count("device").await, 3);
 }
 
 #[tokio::test]

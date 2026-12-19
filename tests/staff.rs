@@ -7,6 +7,7 @@ mod common;
 use common::{
     APP_SIGN_IN, BUSINESS, EMAIL, GET_SESSION, PASSWORD, REFRESH, Reply, SIGN_IN, SignedIn,
     WRONG_PASSWORD, assert_error, assert_not_signed_in, assert_sign_in_refused, bearer,
+    device::{Enrolled, KEY_A, KEY_B, invalid_code},
     fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, request, send, sign_up,
 };
@@ -102,6 +103,15 @@ impl Fixture {
     async fn staff_id(&mut self, name: &str) -> String {
         self.scalar(&format!("select id::text from staff where name = '{name}'"))
             .await
+    }
+
+    // The codes of a profile that can still enrol a till.
+    async fn live_codes_of(&mut self, staff: &str) -> i64 {
+        self.scalar(&format!(
+            "select count(*) from device_enrolment_code
+             where created_by = '{staff}' and used_at is null and ended_at is null"
+        ))
+        .await
     }
 
     async fn is_active(&mut self, number: u32) -> bool {
@@ -798,6 +808,35 @@ async fn a_deactivation_ends_every_session_and_token_and_blocks_sign_in_until_re
     let (fresh, _) = app_tokens(&f, MANAGER_EMAIL).await;
     let renewed = send(&f.app, bearer(Method::GET, GET_SESSION, &fresh)).await;
     ok(&renewed);
+}
+
+#[tokio::test]
+async fn a_deactivation_ends_the_live_enrolment_codes_the_profile_made() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 901, "Kedai 1").await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let staff = f.staff_id(MANAGER_EMAIL).await;
+    let till = f.code(&owner, 901, None).await;
+    let device = Enrolled::of(&f.enrol(&till, &KEY_A, None).await).device;
+    let (first, second, spent) = (
+        f.code(&manager, 901, None).await,
+        f.code(&manager, 901, Some(&device)).await,
+        f.code(&manager, 901, None).await,
+    );
+    let owners = f.code(&owner, 901, None).await;
+    created(&f.enrol(&spent, &KEY_B, None).await);
+    // Two of the three codes are live, and the third was used.
+    assert_eq!(f.live_codes_of(&staff).await, 2);
+
+    ok(&f
+        .post(&format!("{STAFF}/{staff}/deactivate"), &owner, &json!({}))
+        .await);
+    assert_eq!(f.live_codes_of(&staff).await, 0);
+    invalid_code(&f.enrol(&first, &KEY_B, None).await);
+    // A code that re-enrols a device ends too, and the code of someone else still works.
+    invalid_code(&f.enrol(&second, &KEY_B, Some(&device)).await);
+    created(&f.enrol(&owners, &KEY_B, None).await);
 }
 
 #[tokio::test]

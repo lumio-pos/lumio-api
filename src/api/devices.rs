@@ -4,11 +4,13 @@
 pub(super) mod enrol;
 pub(super) mod enrolment_code;
 mod letter;
+pub(super) mod manage;
 pub(super) mod refresh;
 mod state;
 
 pub(super) use state::DeviceState;
 
+use sea_orm::prelude::TimeDateTimeWithTimeZone;
 use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
@@ -63,7 +65,8 @@ pub(super) struct Device {
 }
 
 impl Device {
-    fn new(row: device::Model, state: DeviceState) -> Self {
+    fn new(row: device::Model, now: TimeDateTimeWithTimeZone) -> Self {
+        let state = DeviceState::of(row.revoked_at, row.last_contact_at, now);
         Self {
             id: row.id.to_string(),
             name: row.name,
