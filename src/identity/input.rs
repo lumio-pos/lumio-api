@@ -1,5 +1,7 @@
 use rand::{TryRng, rngs::SysRng};
 
+use crate::display_name;
+
 const EMAIL_LEN: std::ops::RangeInclusive<usize> = 3..=254;
 const LOCAL_LEN: std::ops::RangeInclusive<usize> = 1..=64;
 const LABEL_LEN: std::ops::RangeInclusive<usize> = 1..=63;
@@ -9,14 +11,6 @@ const PASSWORD_LEN: std::ops::RangeInclusive<usize> = 8..=128;
 const BUSINESS_NAME_LEN: std::ops::RangeInclusive<usize> = 1..=100;
 const CODE_DIGITS: usize = 6;
 const CODE_VALUES: u32 = 1_000_000;
-
-// The blanks of the `display_name` domain in the first migration, which plain btrim and
-// char::is_whitespace do not match one for one.
-const BLANKS: [char; 19] = [
-    '\u{20}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
-    '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{200b}', '\u{202f}',
-    '\u{205f}', '\u{3000}', '\u{feff}',
-];
 
 /// A plain address `local@domain`, trimmed and lowercased. The address reaches a mail service, so
 /// only the common shape is accepted: no quoted local part, no comment, no IP literal and no
@@ -83,13 +77,7 @@ pub struct BusinessName(String);
 
 impl BusinessName {
     pub fn parse(raw: String) -> Option<Self> {
-        let is_blank = |c: char| BLANKS.contains(&c);
-        let is_control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        let ok = BUSINESS_NAME_LEN.contains(&raw.chars().count())
-            && !raw.starts_with(is_blank)
-            && !raw.ends_with(is_blank)
-            && !raw.chars().any(is_control);
-        ok.then_some(Self(raw))
+        display_name::is_valid(&raw, BUSINESS_NAME_LEN).then_some(Self(raw))
     }
 
     pub fn as_str(&self) -> &str {

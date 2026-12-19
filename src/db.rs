@@ -128,7 +128,10 @@ impl Database {
 
 // The tenant setting lives only inside this transaction, so every statement for the tenant must
 // run on the TenantTx itself. Dropping it without commit rolls back.
-pub struct TenantTx(DatabaseTransaction);
+pub struct TenantTx {
+    transaction: DatabaseTransaction,
+    tenant_id: Uuid,
+}
 
 impl TenantTx {
     pub async fn begin(database: &Database, tenant_id: Uuid) -> Result<Self, DbErr> {
@@ -142,11 +145,18 @@ impl TenantTx {
                 [tenant_id.to_string().into()],
             ))
             .await?;
-        Ok(Self(transaction))
+        Ok(Self {
+            transaction,
+            tenant_id,
+        })
+    }
+
+    pub fn tenant_id(&self) -> Uuid {
+        self.tenant_id
     }
 
     pub async fn commit(self) -> Result<(), DbErr> {
-        self.0.commit().await
+        self.transaction.commit().await
     }
 }
 
@@ -155,23 +165,23 @@ impl TenantTx {
 #[sea_orm::prelude::async_trait::async_trait]
 impl ConnectionTrait for TenantTx {
     fn get_database_backend(&self) -> DbBackend {
-        self.0.get_database_backend()
+        self.transaction.get_database_backend()
     }
 
     async fn execute_raw(&self, statement: Statement) -> Result<ExecResult, DbErr> {
-        self.0.execute_raw(statement).await
+        self.transaction.execute_raw(statement).await
     }
 
     async fn execute_unprepared(&self, sql: &str) -> Result<ExecResult, DbErr> {
-        self.0.execute_unprepared(sql).await
+        self.transaction.execute_unprepared(sql).await
     }
 
     async fn query_one_raw(&self, statement: Statement) -> Result<Option<QueryResult>, DbErr> {
-        self.0.query_one_raw(statement).await
+        self.transaction.query_one_raw(statement).await
     }
 
     async fn query_all_raw(&self, statement: Statement) -> Result<Vec<QueryResult>, DbErr> {
-        self.0.query_all_raw(statement).await
+        self.transaction.query_all_raw(statement).await
     }
 }
 

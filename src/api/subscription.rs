@@ -54,6 +54,12 @@ pub(super) struct SubscriptionStatus {
     changed_at: String,
 }
 
+impl SubscriptionStatus {
+    pub(super) fn is_read_only(&self) -> bool {
+        self.state == SubscriptionState::ReadOnly
+    }
+}
+
 /// Body of a successful response that returns the subscription state.
 #[derive(Serialize, ToSchema)]
 pub(super) struct SubscriptionStatusBody {
@@ -132,15 +138,21 @@ pub(super) async fn load(
     let tx = TenantTx::begin(database, tenant_id)
         .await
         .map_err(database_error)?;
+    let status = load_in(&tx).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(status)
+}
+
+/// The state of the tenant of `tx` now, read inside that transaction.
+pub(super) async fn load_in(tx: &TenantTx) -> Result<SubscriptionStatus, ApiError> {
     let row = subscription::Entity::find()
-        .one(&tx)
+        .one(tx)
         .await
         .map_err(database_error)?;
-    tx.commit().await.map_err(database_error)?;
     // Sign-up writes the row together with the tenant, so a tenant without one is a bug, and no
     // state is made up for it.
     let Some(row) = row else {
-        tracing::error!(%tenant_id, "the tenant has no subscription row");
+        tracing::error!(tenant_id = %tx.tenant_id(), "the tenant has no subscription row");
         return Err(ApiError::Internal);
     };
     // The process clock: `status` stays pure, and the API and PostgreSQL run on the one VM.
@@ -186,7 +198,7 @@ fn status(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> Subscript
 
 // The same text the identity functions write (`identity_utc_text`): UTC with milliseconds. Done here
 // because `status` works on the stored instants, and `identity_utc_text` has no grant for `lumio_app`.
-fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
+pub(super) fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
     let time = time.to_utc();
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
