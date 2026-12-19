@@ -89,7 +89,7 @@ pub fn from_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
     request
 }
 
-// A client of the test's own needs the crypto provider the API installs when it builds the mail client.
+// A client of the test's own needs the crypto provider that `MailTransport::resend` installs.
 pub fn http_client() -> reqwest::Client {
     lumio_api::install_crypto_provider();
     reqwest::Client::new()
