@@ -36,6 +36,13 @@ use tokio::{net::TcpListener, sync::mpsc};
 use tower::ServiceExt;
 use tracing::subscriber::DefaultGuard;
 
+// Test keys only: `tests/fixtures/device_keys/README.md`. The public keys are SPKI DER in base64.
+pub const DEVICE_KEY_A: &str = include_str!("../fixtures/device_keys/device_a.spki.b64");
+pub const DEVICE_KEY_B: &str = include_str!("../fixtures/device_keys/device_b.spki.b64");
+pub fn key_der(spki_base64: &str) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.decode(spki_base64.trim()).unwrap()
+}
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
 pub const START: &str = "/api/auth/sign-up/email";
 pub const CONFIRM: &str = "/api/auth/verify-email";
@@ -44,6 +51,8 @@ pub const GET_SESSION: &str = "/api/auth/get-session";
 pub const SIGN_OUT: &str = "/api/auth/sign-out";
 pub const APP_SIGN_IN: &str = "/api/auth/app/sign-in";
 pub const REFRESH: &str = "/api/auth/refresh-token";
+pub const ENROL_DEVICE: &str = "/api/devices/enrol";
+pub const REFRESH_DEVICE: &str = "/api/devices/refresh";
 pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const ACCEPT_INVITATION: &str = "/api/invitations/accept";

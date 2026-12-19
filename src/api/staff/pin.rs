@@ -20,7 +20,7 @@ use crate::{
         principal::Principal,
         read_only::ensure_writable,
     },
-    audit::Changes,
+    audit::{Actor, Changes},
     db::{Database, TenantTx, entity::staff::LockState},
     identity::{Identity, Pin, PinError},
     permission::Permission,
@@ -128,7 +128,13 @@ pub(in crate::api) async fn set_staff_pin(
         LockState::None.to_value(),
     );
     changes
-        .write(&tx, session.staff_id, "staff.pin_set", "staff", staff_id)
+        .write(
+            &tx,
+            Actor::Staff(session.staff_id),
+            "staff.pin_set",
+            "staff",
+            staff_id,
+        )
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;

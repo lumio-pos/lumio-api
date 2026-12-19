@@ -35,7 +35,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{self, Changes},
+    audit::{self, Actor, Changes},
     db::{Database, TenantTx, entity::role},
     permission::{self, Permission},
 };
@@ -621,7 +621,7 @@ pub(super) async fn create_role(
         Created::New(_) => {
             audit::record(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "role.create",
                 "role",
                 id,
@@ -768,7 +768,7 @@ pub(super) async fn update_role(
         changes
             .write(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "role.update",
                 "role",
                 role_id,
@@ -829,7 +829,7 @@ pub(super) async fn delete_role(
         })?;
     audit::record(
         &tx,
-        principal.session.staff_id,
+        Actor::Staff(principal.session.staff_id),
         "role.delete",
         "role",
         role_id,

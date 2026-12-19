@@ -86,7 +86,7 @@ except where a line names 19 December 2026.
 - **Version.** jsonwebtoken 12.0.0 (2026-11-13, MSRV 1.88). Alternatives: tower-sessions 0.15.0 (2026-02-01), tower-sessions-sqlx-store 0.16.0 (2026-11-11, on sqlx ^0.9), axum-login 0.19.0 (2026-11-21).
 - **Maturity.** jsonwebtoken is stable but had two breaking majors (11.0.0 and 12.0.0) in four months. 12.0.0 is the floor. The own token tables are not a versioned component. tower-sessions and axum-login are pre-1.0.
 - **Why.** A revoked device gets 403 on its next call (`contract/conventions.md`, "Credentials and permissions"), so every request reads the credential row anyway. A signed JWT saves no lookup and adds signing keys to store and rotate (assessment). Own tables keep credentials inside tenant RLS, avoid two pre-1.0 crates whose cookie defaults and session-ID cycling are undocumented, and share storage and expiry logic across sessions and refresh tokens (assessment). jsonwebtoken 12.0.0 adds type-confusion fixes for `sub`, `iss` and `aud` on top of the 10.3.0 fix for `exp` and `nbf`, which matters for the two proofs it still verifies or signs.
-- **Risk.** Every authenticated request costs one indexed read on the 1 vCPU database (assessment). Cookie flags (Secure, HttpOnly, SameSite), session-ID rotation on login and CSRF handling become the team's own code and need tests. Expired rows need a purge job. The jsonwebtoken crypto backend feature names and validation defaults were inferred, not read.
+- **Risk.** Every authenticated request costs one indexed read on the 1 vCPU database (assessment). Cookie flags (Secure, HttpOnly, SameSite), session-ID rotation on login and CSRF handling become the team's own code and need tests. Expired rows need a purge job. The crate is added with `default-features = false` and `features = ["rust_crypto"]`, and `use_pem` stays off (read from the 12.0.0 source, 2026-12-20).
 - **Alternative.** Short-lived access JWTs signed with a `kid` and rotated keys, or tower-sessions 0.15.0 with the Postgres store and a hand-written extractor, or axum-login 0.19.0 on top of it.
 - **Sources.** <https://crates.io/api/v1/crates/jsonwebtoken>, <https://github.com/Keats/jsonwebtoken/blob/master/CHANGELOG.md>, <https://crates.io/api/v1/crates/tower-sessions>, <https://docs.rs/tower-sessions/0.15.0/tower_sessions/>, <https://crates.io/api/v1/crates/tower-sessions-sqlx-store/0.16.0/dependencies>, <https://crates.io/api/v1/crates/axum-login>
 
@@ -275,7 +275,6 @@ saturates before RAM does, because Argon2, backups, ingest and autovacuum share 
 - Memory per key of the in-house rate limiter at its key cap.
 - The pgBackRest 2.60.1 support level for PostgreSQL 18 (experimental since 2.55.0, no later entry read), support for 19.0 final, and whether any tool can restore one tenant from the pooled cluster.
 - The correct tracing-opentelemetry pairing for opentelemetry 0.33.x, and the OTel BatchConfig defaults.
-- jsonwebtoken 12.0.0 crypto backend feature names and validation defaults.
 - Whether testcontainers-modules 0.15.0 works with testcontainers 0.28.0.
 - Whether any crate in the stack requires tokio 1.54 rather than the 1.53 LTS line.
 - Which TypeScript tool builds a client from utoipa 6's OpenAPI output (not researched).

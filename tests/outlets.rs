@@ -311,12 +311,7 @@ async fn archiving_needs_no_device_and_a_repeat_is_safe() {
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_outlet(&owner, 2, "Kedai 2").await;
     let archive = archive_path(1);
-    f.run(&format!(
-        "insert into device (tenant_id, outlet_id, name)
-             select tenant_id, id, 'Kasir 1' from outlet where id = '{}'",
-        id(1)
-    ))
-    .await;
+    f.add_devices(1, &["A"]).await;
 
     let blocked = f.post(&archive, &owner, &json!({})).await;
     assert_error(&blocked, StatusCode::CONFLICT, "E-180003", "_root");

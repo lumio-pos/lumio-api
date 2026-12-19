@@ -17,7 +17,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::Changes,
+    audit::{Actor, Changes},
     db::{Database, TenantTx, entity::tenant},
     permission::Permission,
 };
@@ -168,7 +168,7 @@ pub(super) async fn update_tenant(
         changes
             .write(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "tenant.update",
                 "tenant",
                 tx.tenant_id(),

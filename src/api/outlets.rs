@@ -37,7 +37,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{self, Changes},
+    audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
         entity::{device, legal_entity, outlet},
@@ -631,7 +631,7 @@ pub(super) async fn create_outlet(
             business_day::start(&tx, new.id, new.schedule).await?;
             audit::record(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "outlet.create",
                 "outlet",
                 new.id,
@@ -807,7 +807,7 @@ pub(super) async fn update_outlet(
         changes
             .write(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "outlet.update",
                 "outlet",
                 outlet_id,
@@ -881,7 +881,7 @@ pub(super) async fn archive_outlet(
         changes
             .write(
                 &tx,
-                principal.session.staff_id,
+                Actor::Staff(principal.session.staff_id),
                 "outlet.archive",
                 "outlet",
                 outlet_id,

@@ -38,7 +38,7 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Changes},
+    audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
         entity::{audit_event, invitation},
@@ -400,7 +400,13 @@ async fn cancel(
         let mut changes = Changes::default();
         changes.record("status", "pending", "cancelled");
         changes
-            .write(tx, actor, "invitation.cancel", "invitation", row.id)
+            .write(
+                tx,
+                Actor::Staff(actor),
+                "invitation.cancel",
+                "invitation",
+                row.id,
+            )
             .await
             .map_err(database_error)?;
     }
@@ -520,7 +526,7 @@ pub(in crate::api) async fn create_invitation(
                 // The email is personal data, and `auth.md` does not list it for the entry.
                 audit::record(
                     &tx,
-                    session.staff_id,
+                    Actor::Staff(session.staff_id),
                     "invitation.create",
                     "invitation",
                     new.id,

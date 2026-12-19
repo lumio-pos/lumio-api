@@ -41,7 +41,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{self, Changes},
+    audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
         entity::{role, staff},
@@ -802,7 +802,7 @@ pub(super) async fn create_staff(
             scope::assign(&tx, new.id, &[], &new.outlet_ids).await?;
             audit::record(
                 &tx,
-                session.staff_id,
+                Actor::Staff(session.staff_id),
                 "staff.create",
                 "staff",
                 new.id,
@@ -930,7 +930,13 @@ pub(super) async fn update_staff(
             invitations::cancel_pending(&tx, session.staff_id, staff_id).await?;
         }
         changes
-            .write(&tx, session.staff_id, "staff.update", "staff", staff_id)
+            .write(
+                &tx,
+                Actor::Staff(session.staff_id),
+                "staff.update",
+                "staff",
+                staff_id,
+            )
             .await
             .map_err(database_error)?;
         updated
@@ -1018,7 +1024,13 @@ async fn record_activity(
     let mut changes = Changes::default();
     changes.record("isActive", !is_active, is_active);
     changes
-        .write(tx, session.staff_id, action, "staff", staff_id)
+        .write(
+            tx,
+            Actor::Staff(session.staff_id),
+            action,
+            "staff",
+            staff_id,
+        )
         .await
         .map_err(database_error)
 }
@@ -1126,7 +1138,7 @@ pub(super) async fn delete_staff(
         })?;
     audit::record(
         &tx,
-        session.staff_id,
+        Actor::Staff(session.staff_id),
         "staff.delete",
         "staff",
         staff_id,

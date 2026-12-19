@@ -31,18 +31,23 @@ fn is_token_shaped(raw: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-// Each token type hides its secret from `Debug` and is made the same way. A `hashed` one is also
-// parsed from what a client sends and hashed for storage.
+// Each token type hides its secret from `Debug` and is made the same way. A `hash_only` one is also
+// hashed for storage. A `hashed` one is that and is also parsed from what a client sends.
 macro_rules! secret_token {
     ($(#[$doc:meta])* hashed $name:ident) => {
-        secret_token!($(#[$doc])* $name);
+        secret_token!($(#[$doc])* hash_only $name);
 
         impl $name {
             /// The token a client sent, or none when the value cannot be one of ours.
             pub fn parse(raw: &str) -> Option<Self> {
                 is_token_shaped(raw).then(|| Self(raw.to_owned()))
             }
+        }
+    };
+    ($(#[$doc:meta])* hash_only $name:ident) => {
+        secret_token!($(#[$doc])* $name);
 
+        impl $name {
             /// What the database stores and looks the token up by.
             pub fn hash(&self) -> Vec<u8> {
                 sha256(&self.0)
@@ -87,6 +92,18 @@ secret_token!(
     /// The token the owner app swaps for a new pair, which works once. Only its hash is stored.
     /// `Debug` hides it, so no log line can print it.
     hashed AppRefreshToken
+);
+
+secret_token!(
+    /// The bearer token of a cashier device. Only its hash is stored, and it lives 15 minutes.
+    /// `Debug` hides it, so no log line can print it.
+    hash_only DeviceAccessToken
+);
+
+secret_token!(
+    /// The token a cashier device swaps for a new pair, which works once. Only its hash is stored.
+    /// `Debug` hides it, so no log line can print it.
+    hashed DeviceRefreshToken
 );
 
 secret_token!(
