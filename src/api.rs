@@ -12,6 +12,7 @@ mod password;
 mod principal;
 mod rate_limit;
 mod session;
+mod subscription;
 
 use std::any::Any;
 
@@ -54,6 +55,7 @@ use rate_limit::RateLimiter;
 // Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
 const API_PREFIX: &str = "/api";
 const AUTH_TAG: &str = "auth";
+const BILLING_TAG: &str = "billing";
 const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
 
@@ -180,6 +182,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(password::request_password_reset))
         .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
+        .routes(routes!(subscription::get_subscription_status))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -204,6 +207,10 @@ fn base_document() -> OpenApi {
                 .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."))
                 .build(),
             TagBuilder::new()
+                .name(BILLING_TAG)
+                .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
+                .build(),
+            TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
@@ -215,6 +222,7 @@ fn base_document() -> OpenApi {
         .components(Some(
             error::document(ComponentsBuilder::new())
                 .schema_from::<session::Session>()
+                .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
                 .security_scheme(
                     "session",

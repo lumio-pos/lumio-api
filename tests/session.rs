@@ -140,6 +140,8 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert_eq!(session["staffId"], staff);
     assert_eq!(session["role"]["id"], role);
     assert_eq!(session["outletIds"], json!([outlet]));
+    assert_eq!(session["subscriptionStatus"]["state"], "trial");
+    assert_eq!(session["subscriptionStatus"]["sellingAllowed"], true);
     assert!(session["idleExpiresAt"].as_str().unwrap() < session["expiresAt"].as_str().unwrap());
 
     // The database holds the hash of the token and the limits of `auth.md`.

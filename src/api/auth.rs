@@ -13,15 +13,17 @@ use super::{
     cookie,
     envelope::EmptySuccessBody,
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge, RateLimited,
-        RateLimitedOrBusy, identity_error, response_type,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
+        RateLimited, RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
     principal::{AnyPrincipal, Credential},
     rate_limit::{EmailGroup, RateLimiter},
     session::SessionBody,
+    subscription,
 };
 use crate::{
+    db::Database,
     identity::{BusinessName, Email, Identity, Password, RegistrationCode, StartOutcome},
     mail::{Mailer, Message},
 };
@@ -159,7 +161,7 @@ pub(super) async fn confirm_registration(
     operation_id = "createSession",
     tag = super::AUTH_TAG,
     summary = "Sign in to the back office",
-    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. A client address gets at most 60 sign-in requests in 10 minutes, and the next ones answer 429 `E-100007`. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+    description = "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. A client address gets at most 60 sign-in requests in 10 minutes, and the next ones answer 429 `E-100007`. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The result holds the subscription state of the tenant as `subscriptionStatus`. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
     request_body(
         content = SessionCreate,
         description = "The email and the password.",
@@ -177,11 +179,13 @@ pub(super) async fn confirm_registration(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn create_session(
     State(identity): State<Identity>,
+    State(database): State<Database>,
     ApiJson(body): ApiJson<SessionCreate>,
 ) -> Result<impl IntoResponse, ApiError> {
     // An address or a password that cannot be valid cannot match an account, so it is refused like
@@ -200,9 +204,10 @@ pub(super) async fn create_session(
         .await
         .map_err(identity_error)?
         .ok_or(ApiError::WrongCredentials)?;
+    let subscription_status = subscription::load(&database, session.tenant_id).await?;
     Ok((
         [(SET_COOKIE, cookie::set(&token)?)],
-        Json(SessionBody::from(session)),
+        Json(SessionBody::new(session, subscription_status)),
     ))
 }
 
@@ -212,16 +217,24 @@ pub(super) async fn create_session(
     operation_id = "getSession",
     tag = super::AUTH_TAG,
     summary = "Get the signed-in user",
-    description = "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
+    description = "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request, and the subscription state of the tenant. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "The signed-in user.", body = SessionBody),
         (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
-pub(super) async fn get_session(principal: AnyPrincipal) -> Json<SessionBody> {
-    Json(SessionBody::from(principal.session))
+pub(super) async fn get_session(
+    State(database): State<Database>,
+    principal: AnyPrincipal,
+) -> Result<Json<SessionBody>, ApiError> {
+    let subscription_status = subscription::load(&database, principal.session.tenant_id).await?;
+    Ok(Json(SessionBody::new(
+        principal.session,
+        subscription_status,
+    )))
 }
 
 #[utoipa::path(

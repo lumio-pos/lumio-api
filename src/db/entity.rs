@@ -81,3 +81,25 @@ pub mod device {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod subscription {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "subscription")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        pub trial_ends_at: TimeDateTimeWithTimeZone,
+        pub current_period_start: Option<TimeDateTimeWithTimeZone>,
+        pub current_period_end: Option<TimeDateTimeWithTimeZone>,
+        pub billing_interval: Option<String>,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

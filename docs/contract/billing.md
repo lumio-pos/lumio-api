@@ -32,12 +32,12 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 
 `SubscriptionState` values and what each means for selling:
 
-- `trial`: the 30-day trial runs. `sellingAllowed` is `true`. It ends in `active` when Lumio staff mark the first invoice paid, and otherwise in `grace`. Proposal (C37).
+- `trial`: the 30-day trial runs. `sellingAllowed` is `true`. Paying the first invoice does not end it: the paid period starts where the trial ends ("Invoice period rule"), so the trial ends in `active` when that invoice is paid, and otherwise in `grace`. Proposal (C37).
 - `active`: a paid period runs. `sellingAllowed` is `true`.
 - `grace`: the paid period ended unpaid. `sellingAllowed` is `true`. Proposal (C36).
 - `read_only`: `sellingAllowed` is `false`. Selling is blocked. Reports and export stay available. A device still uploads the sales it already made (sync area).
 
-Marking an invoice paid moves a tenant from `trial`, `grace` or `read_only` to `active`, with a new paid period. A tenant cannot mark its own invoice paid, because no route does it.
+Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then. A tenant in `trial` or `active` stays so until that period starts. A tenant cannot mark its own invoice paid, because no route does it.
 
 ### Subscription
 

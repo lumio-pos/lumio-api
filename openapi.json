@@ -245,7 +245,7 @@
           "auth"
         ],
         "summary": "Get the signed-in user",
-        "description": "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
+        "description": "Returns the user of the session cookie or of the bearer token with the role, the permissions and the outlets of the staff profile, read again on every request, and the subscription state of the tenant. Like any request with a session cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. With a bearer token `csrfToken` is null and both expiry fields are the end of the access token. A request with both a cookie and a bearer token is refused.",
         "operationId": "getSession",
         "parameters": [
           {
@@ -273,6 +273,9 @@
           },
           "401": {
             "$ref": "#/components/responses/NotSignedIn"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -616,7 +619,7 @@
           "auth"
         ],
         "summary": "Sign in to the back office",
-        "description": "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. A client address gets at most 60 sign-in requests in 10 minutes, and the next ones answer 429 `E-100007`. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
+        "description": "Checks the email and password and starts a session. The session cookie `__Host-lumio_session` comes in `Set-Cookie`, and the `csrfToken` to send in `x-csrf-token` is in the result. Every sign-in makes a new token. A wrong email, a wrong password, a locked account, a deactivated staff profile and a body that cannot be a valid email or password all answer the same `E-110005`, so the answer does not tell which emails have an account. Each of the first four costs one password check. A client address gets at most 60 sign-in requests in 10 minutes, and the next ones answer 429 `E-100007`. Five wrong passwords lock the account for 15 minutes. While it is locked even the right password fails, and the lock is not extended. A tenant in `read_only` can sign in. The result holds the subscription state of the tenant as `subscriptionStatus`. The session ends 30 minutes after the latest request, and 12 hours after sign-in whatever happens.",
         "operationId": "createSession",
         "parameters": [
           {
@@ -733,6 +736,9 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -1127,6 +1133,58 @@
             }
           }
         }
+      }
+    },
+    "/api/subscription/status": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "summary": "Get the subscription state of the tenant",
+        "description": "Returns the state of the tenant of the cookie or of the bearer token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. It holds no price and no link to a payment page. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
+        "operationId": "getSubscriptionStatus",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The subscription state of the tenant.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionStatusBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
       }
     }
   },
@@ -1645,7 +1703,8 @@
           "expiresAt",
           "role",
           "permissions",
-          "outletIds"
+          "outletIds",
+          "subscriptionStatus"
         ],
         "properties": {
           "accountId": {
@@ -1806,6 +1865,23 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "subscriptionStatus": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionStatus"
+              }
+            ],
+            "type": "object",
+            "description": "The subscription state of the tenant, so a client needs no second call. It is the result of `getSubscriptionStatus` at the time of the request.",
+            "examples": [
+              {
+                "state": "trial",
+                "sellingAllowed": true,
+                "stateEndsAt": "2027-01-18T09:00:00.000Z",
+                "changedAt": "2026-12-19T09:00:00.000Z"
+              }
+            ]
+          },
           "tenantId": {
             "type": "string",
             "format": "uuid",
@@ -1891,7 +1967,13 @@
                 ],
                 "outletIds": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
-                ]
+                ],
+                "subscriptionStatus": {
+                  "state": "trial",
+                  "sellingAllowed": true,
+                  "stateEndsAt": "2027-01-18T09:00:00.000Z",
+                  "changedAt": "2026-12-19T09:00:00.000Z"
+                }
               }
             ]
           },
@@ -1928,6 +2010,133 @@
             "description": "The password of the account.",
             "examples": [
               "kopi-tubruk-pagi"
+            ]
+          }
+        }
+      },
+      "SubscriptionStatus": {
+        "type": "object",
+        "description": "The subscription state of a tenant, as every signed-in client sees it. It holds no price and no link to pay.",
+        "required": [
+          "state",
+          "sellingAllowed",
+          "stateEndsAt",
+          "changedAt"
+        ],
+        "properties": {
+          "changedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the state last changed.",
+            "examples": [
+              "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "sellingAllowed": {
+            "type": "boolean",
+            "description": "Whether a cashier may start a sale. It covers the subscription only: a device can still be locked or revoked. Clients read this flag and never derive it from `state`.",
+            "examples": [
+              true
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "Where the tenant is in the subscription life, and what each state means for selling.\n\n- `trial`: the 30-day trial runs. Selling is allowed.\n- `active`: a paid period runs. Selling is allowed.\n- `grace`: the trial or the paid period ended unpaid, and the 7 days of grace run. Selling is allowed.\n- `read_only`: the grace ended. Selling is blocked. Reports and export stay available.",
+            "enum": [
+              "trial",
+              "active",
+              "grace",
+              "read_only"
+            ],
+            "examples": [
+              "trial"
+            ]
+          },
+          "stateEndsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the state ends unless the tenant pays: the end of the trial, of the paid period or of the grace. Null in `read_only`.",
+            "examples": [
+              "2027-01-18T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "SubscriptionStatusBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the subscription state.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionStatus"
+              }
+            ],
+            "type": "object",
+            "description": "The subscription state of the tenant.",
+            "examples": [
+              {
+                "state": "trial",
+                "sellingAllowed": true,
+                "stateEndsAt": "2027-01-18T09:00:00.000Z",
+                "changedAt": "2026-12-19T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
             ]
           }
         }
@@ -2340,6 +2549,10 @@
     {
       "name": "auth",
       "description": "Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."
+    },
+    {
+      "name": "billing",
+      "description": "The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."
     },
     {
       "name": "health",

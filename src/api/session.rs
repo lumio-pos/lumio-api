@@ -11,6 +11,7 @@ use utoipa::{
 use super::{
     envelope::{Meta, meta, no_errors, success_true},
     error::ErrorDetail,
+    subscription::{self, SubscriptionStatus},
 };
 use crate::{identity, permission};
 
@@ -66,6 +67,8 @@ pub(super) struct Session {
     permissions: Vec<String>,
     #[schema(schema_with = outlet_ids)]
     outlet_ids: Vec<String>,
+    #[schema(schema_with = subscription_status)]
+    subscription_status: SubscriptionStatus,
 }
 
 #[derive(Serialize)]
@@ -90,8 +93,8 @@ pub(super) struct SessionBody {
     result: Session,
 }
 
-impl From<identity::Session> for SessionBody {
-    fn from(session: identity::Session) -> Self {
+impl SessionBody {
+    pub(super) fn new(session: identity::Session, subscription_status: SubscriptionStatus) -> Self {
         Self {
             success: true,
             message: "OK.",
@@ -111,6 +114,7 @@ impl From<identity::Session> for SessionBody {
                 },
                 permissions: session.permissions,
                 outlet_ids: session.outlet_ids.iter().map(Uuid::to_string).collect(),
+                subscription_status,
             },
         }
     }
@@ -132,6 +136,7 @@ fn result() -> Schema {
             "role": {"id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1", "name": "Owner"},
             "permissions": ["sales.sell", "shifts.open"],
             "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"],
+            "subscriptionStatus": subscription::example(),
         })])
         .into()
 }
@@ -158,6 +163,17 @@ fn role() -> Schema {
             "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1",
             "name": "Owner",
         })])
+        .into()
+}
+
+fn subscription_status() -> Schema {
+    AllOfBuilder::new()
+        .item(Ref::from_schema_name(SubscriptionStatus::name()))
+        .schema_type(Type::Object)
+        .description(Some(
+            "The subscription state of the tenant, so a client needs no second call. It is the result of `getSubscriptionStatus` at the time of the request.",
+        ))
+        .examples([subscription::example()])
         .into()
 }
 
