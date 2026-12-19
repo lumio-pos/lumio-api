@@ -196,6 +196,37 @@ pub mod staff_outlet {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// With `token_hash`, unlike `staff` with its PIN verifier: it is the SHA-256 of 256 random bits, so
+// a `Debug` line that printed it would give nobody the token.
+pub mod invitation {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "invitation")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub staff_id: Uuid,
+        pub email: String,
+        pub token_hash: Vec<u8>,
+        pub expires_at: TimeDateTimeWithTimeZone,
+        pub accepted_at: Option<TimeDateTimeWithTimeZone>,
+        pub cancelled_at: Option<TimeDateTimeWithTimeZone>,
+        pub replaced_at: Option<TimeDateTimeWithTimeZone>,
+        pub created_by: Uuid,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // Without `before` and `after`: they are jsonb, which the enabled sea-orm features cannot map, so
 // a query reads them as text.
 pub mod audit_event {

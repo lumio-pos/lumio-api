@@ -56,6 +56,32 @@ pub(super) fn hash(values: &Value) -> Vec<u8> {
     Sha256::digest(values.to_string().as_bytes()).to_vec()
 }
 
+/// The stored record of `id` when a create repeats it: the record if it came from the same values,
+/// `id_conflict` if it came from other values, and none when the `id` is free.
+pub(super) async fn find<E>(
+    tx: &TenantTx,
+    id: Uuid,
+    hash: &[u8],
+) -> Result<Option<E::Model>, ApiError>
+where
+    E: EntityTrait,
+    E::Model: CreateHash,
+    (Uuid, Uuid): Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    let Some(stored) = E::find_by_id((tx.tenant_id(), id))
+        .one(tx)
+        .await
+        .map_err(database_error)?
+    else {
+        return Ok(None);
+    };
+    if stored.create_hash() == Some(hash) {
+        Ok(Some(stored))
+    } else {
+        Err(ApiError::IdConflict)
+    }
+}
+
 /// Inserts a record whose `id` the client made (`docs/contract/conventions.md`, "Creating a
 /// record"). When the `id` is taken, the stored record answers if it came from the same values,
 /// and `id_conflict` answers if not. The row must carry `hash` as its `create_hash`.
@@ -83,17 +109,11 @@ where
     }
     // The id is taken, so nothing came back: the stored record decides between a repeat and a
     // conflict. The one-row form of the call fails on a taken id instead of reporting it.
-    let stored = E::find_by_id((tx.tenant_id(), id))
-        .one(tx)
-        .await
-        .map_err(database_error)?
+    find::<E>(tx, id, hash)
+        .await?
+        .map(Created::Repeat)
         .ok_or_else(|| {
             tracing::error!(%id, "a record that blocked an insert is not there");
             ApiError::Internal
-        })?;
-    if stored.create_hash() == Some(hash) {
-        Ok(Created::Repeat(stored))
-    } else {
-        Err(ApiError::IdConflict)
-    }
+        })
 }

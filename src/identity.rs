@@ -1,6 +1,7 @@
 mod app_session;
 mod change;
 mod input;
+mod invitation;
 mod password;
 mod pin;
 mod reset;
@@ -19,7 +20,9 @@ use password::PasswordHasher;
 pub use pin::{Pin, PinError, PinIterations};
 pub use session::Session;
 pub use staff_access::revoke_staff_access;
-pub use token::{AppAccessToken, AppRefreshToken, CsrfToken, ResetToken, SessionToken};
+pub use token::{
+    AppAccessToken, AppRefreshToken, CsrfToken, InvitationToken, ResetToken, SessionToken,
+};
 
 #[derive(Debug, Error)]
 pub enum IdentityError {
@@ -31,6 +34,12 @@ pub enum IdentityError {
     CurrentPasswordRefused,
     #[error("the refresh token is unknown, expired or reused")]
     RefreshTokenRefused,
+    #[error(
+        "the invitation is unknown, used, cancelled or expired, or its profile cannot accept it"
+    )]
+    InvitationRefused,
+    #[error("the email of the invitation has an account")]
+    AccountExists,
     #[error(transparent)]
     Hash(#[from] HashError),
     #[error("the operating system gave no random bytes: {0}")]

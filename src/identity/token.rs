@@ -97,6 +97,13 @@ secret_token!(
 );
 
 secret_token!(
+    /// The secret in an invitation link. Only its hash is stored, and it works once. `Debug` hides
+    /// it, so no log line can print it. `as_str` is for the link in the email, the only place the
+    /// raw token leaves the identity layer.
+    hashed InvitationToken
+);
+
+secret_token!(
     /// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
     CsrfToken
 );

@@ -72,6 +72,7 @@ const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
 const BILLING_TAG: &str = "billing";
 const HEALTH_TAG: &str = "health";
+const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const ROLES_TAG: &str = "roles";
@@ -232,6 +233,12 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(staff::pin::set_staff_pin))
         .routes(routes!(staff::deactivate_staff))
         .routes(routes!(staff::reactivate_staff))
+        .routes(routes!(
+            staff::invitations::list_invitations,
+            staff::invitations::create_invitation
+        ))
+        .routes(routes!(staff::invitations::accept_invitation))
+        .routes(routes!(staff::invitations::cancel_invitation))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -263,6 +270,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(BILLING_TAG)
                 .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
+                .build(),
+            TagBuilder::new()
+                .name(INVITATIONS_TAG)
+                .description(Some("The invitation of a staff profile to the back office: a manager emails a single-use link, the invited person sets a password, and the account is linked to the profile. A manager can list and cancel invitations."))
                 .build(),
             TagBuilder::new()
                 .name(OUTLETS_TAG)
@@ -299,6 +310,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
                 .schema_from::<staff::Staff>()
+                .schema_from::<staff::invitations::Invitation>()
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()

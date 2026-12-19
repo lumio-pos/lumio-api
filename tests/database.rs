@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -38,6 +38,7 @@ const TABLES: [&str; 10] = [
     "subscription",
     "outlet_business_day",
     "staff_outlet",
+    "invitation",
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -48,7 +49,8 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 16] = [
+const IDENTITY_FUNCTIONS: [&str; 17] = [
+    "identity_accept_invitation",
     "identity_change_password",
     "identity_check_registration_code",
     "identity_check_reset_token",
@@ -245,8 +247,14 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                     where a.attrelid = c.oid and a.attname = 'tenant_id'
                       and a.atttypid = 'uuid'::regtype and a.attnotnull and not a.attisdropped
                 ) as has_tenant_id,
-                (select count(*) from pg_policy p where p.polrelid = c.oid and p.polpermissive)
+                (select count(*) from pg_policy p
+                 where p.polrelid = c.oid and p.polpermissive and p.polroles = '{0}')
                     as permissive_policies,
+                (select count(*) from pg_policy p
+                 where p.polrelid = c.oid and p.polroles <> '{0}'
+                   and not (p.polname = 'platform_read' and p.polcmd = 'r'
+                            and p.polroles = array['lumio_owner'::regrole::oid]))
+                    as other_policies,
                 exists (
                     select 1 from pg_policy p
                     cross join lateral (select format(
@@ -323,10 +331,15 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             !table.get::<bool, _>("has_tenant_id"),
             "no tenant_id uuid not null column",
         );
-        // Permissive policies are OR-ed, so a second one would open the table.
+        // Permissive policies are OR-ed, so a second one would open the table. The one allowed
+        // exception is the read of the platform role, which the app role never uses.
         fail(
             table.get::<i64, _>("permissive_policies") != 1,
             "not exactly one permissive policy",
+        );
+        fail(
+            table.get::<i64, _>("other_policies") != 0,
+            "a policy for a role that is not the platform read",
         );
         fail(
             !table.get::<bool, _>("has_tenant_policy"),
@@ -368,7 +381,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash'))
                 or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
          order by 1",
@@ -1347,6 +1360,155 @@ async fn a_reset_token_works_once_and_only_for_an_account() {
     assert!(!reset("unknown").await);
     assert!(reset("live").await);
     assert!(!reset("live").await);
+}
+
+// The function reads an invitation before it knows the tenant, so the policy that lets it is read
+// only and for the platform role. Everything else about the table stays with the tenant.
+#[tokio::test]
+async fn an_invitation_is_read_and_written_only_within_its_tenant_and_accepted_once() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let profile_of = async |superuser: &mut PgConnection, tenant: Uuid| -> Uuid {
+        sqlx::query_scalar(
+            "insert into staff (tenant_id, name, role_id, has_all_outlets)
+             select tenant_id, 'Dewi', id, false from role where tenant_id = $1 returning id",
+        )
+        .bind(tenant)
+        .fetch_one(superuser)
+        .await
+        .unwrap()
+    };
+    let profile_a = profile_of(&mut superuser, a.tenant).await;
+    let profile_b = profile_of(&mut superuser, b.tenant).await;
+    for (tenant, creator, profile, token, email) in [
+        (a.tenant, a.staff, profile_a, "token-a", "dewi@example.test"),
+        (b.tenant, b.staff, profile_b, "token-b", "budi@example.test"),
+    ] {
+        sqlx::query(
+            "insert into invitation
+                 (tenant_id, id, staff_id, email, token_hash, expires_at, created_by, create_hash)
+             values ($1, gen_random_uuid(), $2, $3, sha256($4), now() + interval '7 days', $5,
+                     sha256('create'))",
+        )
+        .bind(tenant)
+        .bind(profile)
+        .bind(email)
+        .bind(token.as_bytes())
+        .bind(creator)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    }
+    let database = test_db.database();
+
+    // The app role sees its own tenant's row, and none outside a tenant transaction.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let rows = tx
+        .query_all_raw(raw("select email from invitation", []))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].try_get::<String>("", "email").unwrap(),
+        "dewi@example.test"
+    );
+    // Only the cancel and the replace are the app role's to write.
+    for sql in [
+        "update invitation set accepted_at = now()",
+        "update invitation set token_hash = sha256('other')",
+        "update invitation set email = 'x@example.test'",
+        "update invitation set expires_at = now()",
+        "delete from invitation",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        assert_denied(tx.execute_raw(raw(sql, [])).await.unwrap_err());
+    }
+    let cancelled = tx
+        .execute_raw(raw("update invitation set cancelled_at = now()", []))
+        .await
+        .unwrap();
+    assert_eq!(cancelled.rows_affected(), 1);
+    drop(tx);
+    let mut app = test_db.connect("lumio_app").await;
+    let outside: i64 = sqlx::query_scalar("select count(*) from invitation")
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+    assert_eq!(outside, 0);
+
+    // The platform policy lets the function read, and nothing else: no write and no other role.
+    let platform_reads: i64 = sqlx::query_scalar(
+        "select count(*) from pg_policy p where p.polrelid = 'invitation'::regclass
+           and p.polname = 'platform_read' and p.polcmd = 'r'
+           and p.polroles = array['lumio_owner'::regrole::oid]",
+    )
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(platform_reads, 1);
+
+    let accept = async |app: &mut PgConnection, token: &str| -> String {
+        sqlx::query_scalar("select identity_accept_invitation(sha256($1), 'new-hash', now())")
+            .bind(token.as_bytes())
+            .fetch_one(app)
+            .await
+            .unwrap()
+    };
+    assert_eq!(accept(&mut app, "unknown").await, "invalid");
+    assert_eq!(accept(&mut app, "token-a").await, "accepted");
+    assert_eq!(accept(&mut app, "token-a").await, "invalid");
+    // The tenant setting the function made does not outlive the call on the connection.
+    let leftover: Option<String> =
+        sqlx::query_scalar("select current_setting('app.tenant_id', true)")
+            .fetch_one(&mut app)
+            .await
+            .unwrap();
+    assert!(
+        leftover.as_ref().is_none_or(|value| value.is_empty()),
+        "{leftover:?}"
+    );
+    let accounts: Vec<(Uuid, String)> =
+        sqlx::query_as("select tenant_id, email from account order by email")
+            .fetch_all(&mut superuser)
+            .await
+            .unwrap();
+    assert_eq!(accounts, [(a.tenant, "dewi@example.test".to_owned())]);
+    let linked: Uuid = sqlx::query_scalar("select account_id from staff where id = $1")
+        .bind(profile_a)
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+    let same: Uuid = sqlx::query_scalar("select id from account")
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(linked, same);
+    let entries: i64 = sqlx::query_scalar(
+        "select count(*) from audit_event where action = 'invitation.accept' and tenant_id = $1",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(entries, 1);
+
+    // An email that already has an account, here the one just made, accepts nothing.
+    sqlx::query("update invitation set email = 'dewi@example.test' where tenant_id = $1")
+        .bind(b.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(accept(&mut app, "token-b").await, "account_exists");
+    let pending: i64 = sqlx::query_scalar(
+        "select count(*) from invitation where tenant_id = $1 and accepted_at is null",
+    )
+    .bind(b.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(pending, 1);
 }
 
 #[tokio::test]

@@ -22,7 +22,8 @@ const WINDOW: Duration = Duration::from_secs(60 * 60);
 pub(super) enum Pool {
     /// Codes for addresses that may not exist, so anyone can ask for them.
     SignUp,
-    /// Mail for an existing account, which needs that account's own address.
+    /// Every other mail: for an existing account, which needs that account's own address, and an
+    /// invitation, which needs a signed-in manager.
     Account,
 }
 
