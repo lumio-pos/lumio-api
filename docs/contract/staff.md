@@ -117,12 +117,12 @@ pbkdf2-sha256$<iterations>$<salt>$<key>
 - `key`: 32 bytes in standard base64 with padding, 44 characters.
 - The key is PBKDF2 (RFC 8018) with HMAC-SHA-256, the 6 digit characters of the PIN as ASCII (UTF-8) bytes, the decoded salt, the count `iterations`, and an output of 32 bytes.
 
-The count is inside the string, so a till reads it from each verifier and never hard-codes one. A till accepts any count, and the API can raise it later. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
+The count is inside the string, so a till reads it from each verifier, accepts any count the format allows and never hard-codes one. A change of the count needs no client release, because it applies to the next PIN that is set. A till compares the computed key with the stored key in constant time.
 
 The count is 100000, the count of the test vector below. The session settled it on 19 December 2026 on the owner's word, so the owner can overturn it. The reasons:
 
-- A 6-digit PIN has 10^6 values. One RTX 4090 tries 8865.7 kH/s of PBKDF2-HMAC-SHA256 at 999 iterations ([hashcat 6.2.6, mode 10900](https://gist.github.com/Chick3nman/32e662a5bb63bc4f51b847bb422222fd), checked 19 December 2026). Assessment: the rate falls in proportion to the count, so it is about 89,000 a second at 100000 iterations, and every PIN falls in about 11 seconds. At the 600,000 of the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) (checked 19 December 2026) it is about 15,000 a second, and every PIN falls in about 68 seconds.
-- Neither count protects a copied verifier. So the count is not set against that attacker. It is set by what a weak till can compute while the cashier waits (assessment).
+- A 6-digit PIN has 10^6 values. One RTX 4090 tries 8865.7 kH/s of PBKDF2-HMAC-SHA256 at 999 iterations ([hashcat 6.2.6, mode 10900](https://gist.github.com/Chick3nman/32e662a5bb63bc4f51b847bb422222fd), checked 19 December 2026). Assessment: the rate falls in proportion to the count, so it is about 89,000 a second at 100000 iterations, and every PIN falls in about 11 seconds. At the 600000 of the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) (checked 19 December 2026) it is about 15,000 a second, and every PIN falls in about 68 seconds.
+- Neither count protects a copied verifier, so the count is not set against that attacker. It is set by what a weak till can compute while the cashier waits (assessment).
 - No timing on a current low-end till was found. The client teams time the check on their weakest supported till and report to the API if it passes one second.
 
 Test vector, for the clients and the API tests: the PIN `482916`, the 16 bytes `00 01 02 ... 0f` as salt and 100000 iterations give

@@ -32,13 +32,13 @@ item 19, which `.claude/rules/openapi.md` answers.
 
 ## Inputs only the owner has
 
-Whatever the session settles, it cannot supply these. The owner holds each one. LUM-72
+The session cannot supply these. The owner holds each one. LUM-72
 (deployment) and the launch checklist read this list.
 
 - **Bank account.** The one Lumio account that tenants transfer to (`contract/questions.md`, row C101). Waits on it: the bank details of the first invoice.
 - **Resend account and sender domain.** The production Resend account and a domain the owner controls that Resend verifies (item 29). Waits on it: the sign-up code and the reset link in production.
 - **Firebase service account key.** The credential the API uses to send push alerts to the owner app through FCM (`stack.md`, layers 4 and 5). Waits on it: push alerts to the owner app.
-- **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15). Waits on it: every deployment step.
+- **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15), and the region of the VM if one already runs. An existing VM's region replaces the pick in layer 15. Waits on it: every deployment step.
 - **Launch date, team and support.** Q24 above.
 
 ## The team decides
@@ -139,7 +139,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Working default.** Resend, settled by the session on 19 December 2026 from `contract/questions.md`, row C79. The sender domain and the data location are the two inputs still open.
 - **Reason.** Assessment. Resend is an outside service that receives email addresses, so it is a sub-processor and the data residency check of `research/data-protection.md` applies. A launch needs a verified sender domain.
 - **In the code.** Built in LUM-14: `src/mail.rs` sends the sign-up code and the reset link through Resend's `POST /emails` with `LUMIO_RESEND_API_KEY` and `LUMIO_MAIL_FROM`. Assessment: Resend keeps each email's content, the code and the link included, so access to its dashboard is limited to the owner, and click and open tracking stay off on the sending domain.
-- **What waits on it.** The production account and the verified sender domain (launch input of LUM-72, listed under "Inputs only the owner has"), and the data residency statement.
+- **What waits on it.** The inputs under "Inputs only the owner has" (launch input of LUM-72) and the data residency statement.
 
 ### 30. Limits and lifetimes of sign-in
 
