@@ -417,6 +417,19 @@ async fn reusable_parameters_and_headers_are_described() {
     }
 }
 
+// Every path parameter of this API is an id, so a UUID fills each one.
+fn fill_path_parameters(template: &str) -> String {
+    let mut path = String::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        path.push_str(before);
+        path.push_str("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0");
+        rest = after.split_once('}').unwrap().1;
+    }
+    path.push_str(rest);
+    path
+}
+
 #[tokio::test]
 async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     const PROBED: [Method; 6] = [
@@ -443,15 +456,12 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
         reply.status
     };
 
-    for path in document["paths"].as_object().unwrap().keys() {
-        assert!(
-            !path.contains('{'),
-            "{path}: fill in path parameters to probe it"
-        );
+    for template in document["paths"].as_object().unwrap().keys() {
+        let path = &fill_path_parameters(template);
         let mut documented = HashSet::new();
         for (_, key, operation) in operations(&document)
             .into_iter()
-            .filter(|(operation_path, ..)| operation_path == path)
+            .filter(|(operation_path, ..)| operation_path == template)
         {
             let method = Method::from_bytes(key.to_uppercase().as_bytes()).unwrap();
             let statuses: Vec<&str> = operation["responses"]

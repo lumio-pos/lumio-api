@@ -16,6 +16,9 @@ pub struct Session {
     pub expires_at: String,
     pub role: Role,
     pub permissions: Vec<String>,
+    /// Whether the profile works in every outlet, the ones opened later included.
+    pub has_all_outlets: bool,
+    /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
     pub outlet_ids: Vec<Uuid>,
 }
 
@@ -93,10 +96,11 @@ impl Identity {
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
-                        r.permissions,
+                        r.permissions, s.has_all_outlets,
                         case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
-                             -- Until the outlets of a staff profile can be chosen, only the all-outlets choice exists.
-                             else '{}'::uuid[] end as outlet_ids
+                             else array(select so.outlet_id from staff_outlet so
+                                        where so.staff_id = s.id order by so.outlet_id)
+                        end as outlet_ids
                  from staff s
                  join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
                  where s.account_id = $1",
@@ -129,6 +133,7 @@ impl Identity {
                 name: profile.try_get("", "role_name")?,
             },
             permissions,
+            has_all_outlets: profile.try_get("", "has_all_outlets")?,
             outlet_ids: profile.try_get("", "outlet_ids")?,
         }))
     }

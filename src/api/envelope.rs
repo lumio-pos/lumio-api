@@ -1,7 +1,10 @@
 use serde::Serialize;
 use utoipa::{
     ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::ArrayBuilder},
+    openapi::{
+        ObjectBuilder, Ref, Schema, Type,
+        schema::{AllOfBuilder, ArrayBuilder},
+    },
 };
 
 use super::error::ErrorDetail;
@@ -13,6 +16,13 @@ pub(super) struct Meta {
     // Only the 429 of a spent budget sends it, so every other body keeps `meta` empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) retry_after_seconds: Option<u64>,
+    // Only a list that pages by offset sends these three.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) page: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) page_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) total: Option<u64>,
 }
 
 /// Body of a successful response that returns no data.
@@ -69,6 +79,37 @@ pub(super) fn meta() -> Schema {
             "Metadata about the response. An empty object unless a field below says otherwise.",
         ))
         .property(
+            "page",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .description(Some(
+                    "Only on a list that pages by offset. The page returned, counted from 1.",
+                ))
+                .examples([1]),
+        )
+        .property(
+            "pageSize",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .maximum(Some(200))
+                .description(Some(
+                    "Only on a list that pages by offset. The most rows a page holds.",
+                ))
+                .examples([50]),
+        )
+        .property(
+            "total",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(0))
+                .description(Some(
+                    "Only on a list that pages by offset. How many rows match, over all pages.",
+                ))
+                .examples([3]),
+        )
+        .property(
             "retryAfterSeconds",
             ObjectBuilder::new()
                 .schema_type(Type::Integer)
@@ -79,6 +120,73 @@ pub(super) fn meta() -> Schema {
                 .examples([30]),
         )
         .examples([serde_json::json!({})])
+        .into()
+}
+
+// The envelope of a success that returns one result: the five fields every body has.
+// `$schema` describes the `result` property: a reference to the schema of the result, with the
+// description and example that a bare reference cannot carry.
+macro_rules! success_body {
+    ($vis:vis $name:ident, $doc:literal, $result:ty, $schema:expr) => {
+        #[doc = $doc]
+        #[derive(::serde::Serialize, ::utoipa::ToSchema)]
+        $vis struct $name {
+            #[schema(schema_with = $crate::api::envelope::success_true)]
+            success: bool,
+            /// Explanation in English for developers. Not meant to be shown to end users.
+            #[schema(min_length = 1, examples("OK."))]
+            message: &'static str,
+            #[schema(schema_with = $crate::api::envelope::meta)]
+            meta: $crate::api::envelope::Meta,
+            #[schema(schema_with = $crate::api::envelope::no_errors)]
+            errors: [$crate::api::error::ErrorDetail; 0],
+            #[schema(schema_with = $name::result_schema)]
+            result: $result,
+        }
+
+        impl $name {
+            $vis fn new(result: $result, meta: $crate::api::envelope::Meta) -> Self {
+                Self {
+                    success: true,
+                    message: "OK.",
+                    meta,
+                    errors: [],
+                    result,
+                }
+            }
+
+            fn result_schema() -> ::utoipa::openapi::Schema {
+                $schema
+            }
+        }
+    };
+}
+pub(super) use success_body;
+
+/// The `result` of a body that returns one object of the schema `name`.
+pub(super) fn object_result(
+    name: impl Into<String>,
+    description: &str,
+    example: serde_json::Value,
+) -> Schema {
+    AllOfBuilder::new()
+        .item(Ref::from_schema_name(name))
+        .schema_type(Type::Object)
+        .description(Some(description))
+        .examples([example])
+        .into()
+}
+
+/// The `result` of a body that returns an array of objects of the schema `name`.
+pub(super) fn array_result(
+    name: impl Into<String>,
+    description: &str,
+    example: serde_json::Value,
+) -> Schema {
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name(name))
+        .description(Some(description))
+        .examples([example])
         .into()
 }
 

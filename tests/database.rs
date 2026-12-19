@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 10] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -36,6 +36,8 @@ const TABLES: [&str; 8] = [
     "staff",
     "audit_event",
     "subscription",
+    "outlet_business_day",
+    "staff_outlet",
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -81,8 +83,9 @@ impl TestDb {
             "with t as (insert into tenant (name) values ($1) returning id),
                   l as (insert into legal_entity (tenant_id, name)
                         select id, 'PT ' || $1 from t returning tenant_id, id),
-                  o as (insert into outlet (tenant_id, legal_entity_id, name)
-                        select tenant_id, id, $1 || ' Pusat' from l returning tenant_id, id),
+                  o as (insert into outlet (tenant_id, legal_entity_id, name, time_zone)
+                        select tenant_id, id, $1 || ' Pusat', 'Asia/Jakarta' from l
+                        returning tenant_id, id),
                   d as (insert into device (tenant_id, outlet_id, name)
                         select tenant_id, id, 'Kasir 1' from o returning id),
                   r as (insert into role (tenant_id, name, is_owner, permissions)
@@ -95,10 +98,16 @@ impl TestDb {
                         select tenant_id, id, 'tenant.create', 'tenant', tenant_id from s
                         returning id),
                   sub as (insert into subscription (tenant_id, trial_ends_at)
-                          select id, now() + interval '30 days' from t returning tenant_id)
+                          select id, now() + interval '30 days' from t returning tenant_id),
+                  bd as (insert into outlet_business_day
+                             (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
+                         select tenant_id, id, '-infinity', 'Asia/Jakarta', '00:00' from o
+                         returning tenant_id),
+                  so as (insert into staff_outlet (tenant_id, staff_id, outlet_id)
+                         select s.tenant_id, s.id, o.id from s, o returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event
-             from t, l, o, d, r, s, a, sub",
+             from t, l, o, d, r, s, a, sub, bd, so",
         )
         .bind(name)
         .fetch_one(&mut self.connect("postgres").await)
@@ -343,8 +352,8 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
     .unwrap();
     assert!(!app_touches_migrations);
 
-    // Column grants keep the keys, the timestamps and a device's outlet out of the app's hands. A
-    // table-wide grant would pass the cross-tenant tests, because WITH CHECK also raises 42501.
+    // Column grants keep the keys, the timestamps, the create hashes and a device's outlet out of
+    // the app's hands. A table-wide grant would pass the cross-tenant tests, because WITH CHECK also raises 42501.
     let writable_protected_columns: Vec<String> = sqlx::query_scalar(
         "select c.relname || '.' || a.attname || ' ' || p.privilege
          from pg_class c
@@ -354,8 +363,11 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relkind in ('r', 'p')
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
-           and (a.attname in ('id', 'created_at', 'updated_at')
-                or (p.privilege = 'UPDATE' and a.attname = 'tenant_id')
+           and (a.attname in ('created_at', 'updated_at')
+                -- Outlets and legal entities get the id the client made.
+                or (a.attname = 'id'
+                    and not (p.privilege = 'INSERT' and c.relname in ('outlet', 'legal_entity')))
+                or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash'))
                 or (p.privilege = 'UPDATE' and c.relname = 'device' and a.attname = 'outlet_id'))
          order by 1",
     )
@@ -518,8 +530,14 @@ async fn names_must_be_trimmed_printable_and_bounded() {
     // As the superuser: a CHECK constraint binds every role.
     let mut superuser = test_db.connect("postgres").await;
     let mut insert = async |table: &str, name: &str| {
+        // An outlet must also say its zone, or the name check is never reached.
+        let (zone_column, zone) = if table == "outlet" {
+            (", time_zone", ", 'Asia/Jakarta'")
+        } else {
+            ("", "")
+        };
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "insert into {table} (tenant_id, name) values ($1, $2)"
+            "insert into {table} (tenant_id, name{zone_column}) values ($1, $2{zone})"
         )))
         .bind(a.tenant)
         .bind(name)
@@ -614,6 +632,7 @@ async fn parent_link_cannot_cross_tenants() {
         tenant_id: Set(a.tenant),
         legal_entity_id: Set(Some(b.legal_entity)),
         name: Set("A Cabang".to_owned()),
+        time_zone: Set("Asia/Jakarta".to_owned()),
         ..Default::default()
     }
     .insert(&tx)
@@ -675,11 +694,13 @@ async fn query_outside_tenant_tx_sees_no_rows() {
                 .unwrap();
         assert_eq!(count, 0, "{table}");
     }
-    let error = sqlx::query("insert into outlet (tenant_id, name) values ($1, 'x')")
-        .bind(a.tenant)
-        .execute(&mut app)
-        .await
-        .unwrap_err();
+    let error = sqlx::query(
+        "insert into outlet (tenant_id, name, time_zone) values ($1, 'x', 'Asia/Jakarta')",
+    )
+    .bind(a.tenant)
+    .execute(&mut app)
+    .await
+    .unwrap_err();
     assert_sqlstate(&error, "42501");
 }
 
@@ -786,6 +807,26 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
             .unwrap();
         assert!(others.is_empty(), "{table}");
     }
+
+    // These two have no id of their own, so each names the column that holds one.
+    for (table, column, own) in [
+        ("outlet_business_day", "outlet_id", a.outlet),
+        ("staff_outlet", "staff_id", a.staff),
+    ] {
+        let rows = tx
+            .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
+            .await
+            .unwrap();
+        assert_eq!(uuids(&rows), [own], "{table}");
+        let others = tx
+            .query_all_raw(raw(
+                &format!("select {column} as id from {table} where tenant_id = $1"),
+                [b.tenant.into()],
+            ))
+            .await
+            .unwrap();
+        assert!(others.is_empty(), "{table}");
+    }
 }
 
 #[tokio::test]
@@ -809,6 +850,7 @@ async fn inserts_for_another_tenant_are_rejected() {
     let outlet = outlet::ActiveModel {
         tenant_id: Set(b.tenant),
         name: Set("B Cabang".to_owned()),
+        time_zone: Set("Asia/Jakarta".to_owned()),
         ..Default::default()
     };
     assert_denied(outlet.insert(&tx).await.unwrap_err());
@@ -834,6 +876,20 @@ async fn inserts_for_another_tenant_are_rejected() {
         .unwrap_err();
     assert_denied(error);
     drop(tx);
+
+    for sql in [
+        "insert into outlet_business_day
+             (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
+         values ($1, $2, now(), 'Asia/Jakarta', '00:00')",
+        "insert into staff_outlet (tenant_id, staff_id, outlet_id) values ($1, $3, $2)",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx
+            .execute_raw(raw(sql, [b.tenant.into(), b.outlet.into(), b.staff.into()]))
+            .await
+            .unwrap_err();
+        assert_denied(error);
+    }
 
     // execute_unprepared takes no parameters, so the id is part of the SQL.
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
@@ -922,6 +978,58 @@ async fn the_app_role_can_only_read_the_subscription() {
         subscription::Entity::find().all(&tx).await.unwrap().len(),
         1
     );
+}
+
+// A change of the business day schedule deletes the rows that have not started and adds one, so
+// no row is ever edited. A staff assignment is added or removed the same way.
+#[tokio::test]
+async fn the_app_role_cannot_edit_a_schedule_row_or_an_assignment() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    for sql in [
+        "update outlet_business_day set time_zone = 'Asia/Makassar'",
+        "update outlet_business_day set effective_from = now()",
+        "update staff_outlet set outlet_id = outlet_id",
+        "update staff_outlet set staff_id = staff_id",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx.execute_raw(raw(sql, [])).await.unwrap_err();
+        assert_denied(error);
+    }
+}
+
+#[tokio::test]
+async fn an_outlet_keeps_its_create_hash_and_takes_only_known_zones_and_whole_minute_cutoffs() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+    let mut superuser = test_db.connect("postgres").await;
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_raw(raw("update outlet set create_hash = null", []))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    drop(tx);
+
+    for sql in [
+        "update outlet set time_zone = 'Asia/Tokyo'",
+        "update outlet set business_day_cutoff = '04:00:30'",
+        "update outlet set create_hash = '\\x00'",
+        "update outlet set address = ''",
+        "update outlet set phone = ' 0541'",
+        "update outlet_business_day set time_zone = 'UTC'",
+        "update outlet_business_day set business_day_cutoff = '04:00:30'",
+    ] {
+        let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+        assert_sqlstate(&error, "23514");
+    }
 }
 
 #[tokio::test]
@@ -1170,6 +1278,16 @@ async fn updates_and_deletes_cannot_touch_another_tenant() {
         .await
         .unwrap();
     assert_eq!(deleted.rows_affected(), 0);
+    for table in ["outlet_business_day", "staff_outlet"] {
+        let deleted = tx
+            .execute_raw(raw(
+                &format!("delete from {table} where tenant_id = $1"),
+                [b.tenant.into()],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(deleted.rows_affected(), 0, "{table}");
+    }
     tx.commit().await.unwrap();
 
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();

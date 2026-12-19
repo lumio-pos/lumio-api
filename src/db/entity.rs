@@ -28,6 +28,7 @@ pub mod legal_entity {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: Uuid,
         pub name: String,
+        pub create_hash: Option<Vec<u8>>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
     }
@@ -50,6 +51,12 @@ pub mod outlet {
         pub id: Uuid,
         pub legal_entity_id: Option<Uuid>,
         pub name: String,
+        pub address: Option<String>,
+        pub phone: Option<String>,
+        pub time_zone: String,
+        pub business_day_cutoff: TimeTime,
+        pub archived_at: Option<TimeDateTimeWithTimeZone>,
+        pub create_hash: Option<Vec<u8>>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
     }

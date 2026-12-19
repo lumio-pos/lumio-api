@@ -96,7 +96,7 @@ impl Fixture {
 #[tokio::test]
 async fn signing_in_sets_the_cookie_and_returns_the_session() {
     let mut f = Fixture::signed_up().await;
-    f.run("insert into outlet (tenant_id, name) select id, 'Main' from tenant")
+    f.run("insert into outlet (tenant_id, name, time_zone) select id, 'Main', 'Asia/Jakarta' from tenant")
         .await;
 
     let reply = f.sign_in(EMAIL, PASSWORD).await;
@@ -392,8 +392,8 @@ async fn two_tenants_see_only_their_own_session() {
     let mut f = Fixture::signed_up().await;
     sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
     f.run(
-        "insert into outlet (tenant_id, name)
-         select t.id, o.name from tenant t
+        "insert into outlet (tenant_id, name, time_zone)
+         select t.id, o.name, 'Asia/Jakarta' from tenant t
          join account a on a.tenant_id = t.id
          join (values ('siti@warungsiti.example', 'Siti 1'),
                       ('budi@kopibudi.example', 'Budi 1'),

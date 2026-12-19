@@ -1,18 +1,27 @@
 mod app_session;
 mod auth;
 mod bearer;
+mod business_day;
 mod client_key;
 mod cookie;
+mod create;
 mod envelope;
 mod error;
+mod fields;
 mod health;
 mod json;
+mod legal_entities;
 mod origin;
+mod outlets;
+mod paging;
 mod password;
 mod principal;
+mod query;
 mod rate_limit;
+mod read_only;
 mod session;
 mod subscription;
+mod tenant;
 
 use std::any::Any;
 
@@ -58,6 +67,8 @@ const AUTH_TAG: &str = "auth";
 const BILLING_TAG: &str = "billing";
 const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
+const OUTLETS_TAG: &str = "outlets";
+const TENANT_TAG: &str = "tenant";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
@@ -183,6 +194,15 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
         .routes(routes!(subscription::get_subscription_status))
+        .routes(routes!(tenant::get_tenant, tenant::update_tenant))
+        .routes(routes!(outlets::list_outlets, outlets::create_outlet))
+        .routes(routes!(outlets::get_outlet, outlets::update_outlet))
+        .routes(routes!(outlets::archive_outlet))
+        .routes(routes!(
+            legal_entities::list_legal_entities,
+            legal_entities::create_legal_entity
+        ))
+        .routes(routes!(legal_entities::update_legal_entity))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -211,6 +231,14 @@ fn base_document() -> OpenApi {
                 .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
                 .build(),
             TagBuilder::new()
+                .name(OUTLETS_TAG)
+                .description(Some("The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."))
+                .build(),
+            TagBuilder::new()
+                .name(TENANT_TAG)
+                .description(Some("The business that holds the account: its name."))
+                .build(),
+            TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
@@ -222,6 +250,9 @@ fn base_document() -> OpenApi {
         .components(Some(
             error::document(ComponentsBuilder::new())
                 .schema_from::<session::Session>()
+                .schema_from::<tenant::Tenant>()
+                .schema_from::<outlets::Outlet>()
+                .schema_from::<legal_entities::LegalEntity>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
                 .security_scheme(

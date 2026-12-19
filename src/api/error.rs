@@ -44,6 +44,9 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.
+/// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.
+/// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
+/// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
 /// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
 /// - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
@@ -54,7 +57,13 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 /// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
+/// - `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
 /// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
+/// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
+/// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
+/// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
+/// - `E-180004`: status 409. The outlet is archived, so it cannot be changed.
+/// - `E-180005`: status 404. The legal entity is not found.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -72,6 +81,12 @@ pub enum ApiError {
     PayloadTooLarge,
     #[serde(rename = "E-100007")]
     RateLimited,
+    #[serde(rename = "E-100008")]
+    InvalidQuery,
+    #[serde(rename = "E-100009")]
+    IdConflict,
+    #[serde(rename = "E-100010")]
+    TenantReadOnly,
     #[serde(rename = "E-110001")]
     InvalidEmail,
     #[serde(rename = "E-110002")]
@@ -92,8 +107,20 @@ pub enum ApiError {
     TooManyPasswordChecks,
     #[serde(rename = "E-110010")]
     InvalidCurrentPassword,
+    #[serde(rename = "E-110011")]
+    PermissionDenied,
     #[serde(rename = "E-110012")]
     InvalidRefreshToken,
+    #[serde(rename = "E-180001")]
+    OutletNotFound,
+    #[serde(rename = "E-180002")]
+    OutletOutOfScope,
+    #[serde(rename = "E-180003")]
+    OutletHasDevices,
+    #[serde(rename = "E-180004")]
+    OutletArchived,
+    #[serde(rename = "E-180005")]
+    LegalEntityNotFound,
 }
 
 /// One reason the request failed.
@@ -153,6 +180,18 @@ impl ApiError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many requests from this client. Retry after the time in the Retry-After header.",
             ),
+            Self::InvalidQuery => (
+                StatusCode::BAD_REQUEST,
+                "A query or path parameter is missing, malformed or out of range.",
+            ),
+            Self::IdConflict => (
+                StatusCode::CONFLICT,
+                "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+            ),
+            Self::TenantReadOnly => (
+                StatusCode::FORBIDDEN,
+                "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+            ),
             Self::InvalidEmail => (
                 StatusCode::BAD_REQUEST,
                 "The email is not a plain ASCII address of 3 to 254 characters.",
@@ -193,10 +232,28 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The current password is wrong, or the account is locked.",
             ),
+            Self::PermissionDenied => (
+                StatusCode::FORBIDDEN,
+                "The signed-in user lacks the permission this operation needs.",
+            ),
             Self::InvalidRefreshToken => (
                 StatusCode::UNAUTHORIZED,
                 "The refresh token is unknown, expired or reused. Sign in again.",
             ),
+            Self::OutletNotFound => (StatusCode::NOT_FOUND, "The outlet is not found."),
+            Self::OutletOutOfScope => (
+                StatusCode::FORBIDDEN,
+                "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+            ),
+            Self::OutletHasDevices => (
+                StatusCode::CONFLICT,
+                "The outlet has a device that is not revoked. Revoke its devices first.",
+            ),
+            Self::OutletArchived => (
+                StatusCode::CONFLICT,
+                "The outlet is archived and cannot be changed.",
+            ),
+            Self::LegalEntityNotFound => (StatusCode::NOT_FOUND, "The legal entity is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -248,6 +305,13 @@ impl IntoResponse for ApiError {
     }
 }
 
+// So a handler that can also fail with a named field returns `Response` and still uses `?` on an `ApiError`.
+impl From<ApiError> for Response {
+    fn from(error: ApiError) -> Self {
+        error.into_response()
+    }
+}
+
 // A response of `ApiError::RateLimited` alone has no wait to tell, so this is the only way to send it.
 pub(super) fn rate_limited(wait: Duration) -> Response {
     // Rounded up and at least 1: a 0 would tell the client to retry at once and be refused again.
@@ -276,6 +340,24 @@ pub(super) fn invalid_body(message: String) -> Response {
         .into_response()
 }
 
+// The caller's own text says what is wrong with this query or path parameter.
+pub(super) fn invalid_query(message: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError::InvalidQuery.body(Cow::Owned(message))),
+    )
+        .into_response()
+}
+
+// A rule of the body that one field breaks, which the schema alone cannot say.
+pub(super) fn invalid_field(field: &'static str, message: String) -> Response {
+    let mut body = ApiError::InvalidBody.body(Cow::Owned(message));
+    for detail in &mut body.errors {
+        detail.field = Cow::Borrowed(field);
+    }
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
 // A documented error response of one route: a named component whose example is the error.
 macro_rules! response_type {
     ($vis:vis $name:ident, $error:expr, $text:expr) => {
@@ -290,6 +372,61 @@ macro_rules! response_type {
     };
 }
 pub(super) use response_type;
+
+// A response whose status more than one code can fill, with one named example for each.
+macro_rules! response_examples {
+    ($vis:vis $name:ident, $text:expr, [$(($key:literal, $summary:literal, $error:expr)),+ $(,)?]) => {
+        $vis struct $name;
+
+        impl<'r> ::utoipa::ToResponse<'r> for $name {
+            fn response() -> (&'r str, ::utoipa::openapi::RefOr<::utoipa::openapi::Response>) {
+                let response = $crate::api::error::error_examples_response(
+                    $text,
+                    [$(($key, $summary, $error)),+],
+                );
+                (stringify!($name), ::utoipa::openapi::RefOr::T(response.build()))
+            }
+        }
+    };
+}
+pub(super) use response_examples;
+
+response_type!(
+    pub(super) InvalidBodyRequest,
+    ApiError::InvalidBody,
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`). A field rule names the field."
+);
+
+response_type!(
+    pub(super) InvalidQueryRequest,
+    ApiError::InvalidQuery,
+    "A query or path parameter is missing, malformed or out of range (`E-100008`)."
+);
+
+response_examples!(
+    pub(super) InvalidBodyOrPathRequest,
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a path parameter is malformed (`E-100008`).",
+    [
+        ("invalidBody", "The body is refused.", ApiError::InvalidBody),
+        ("invalidPath", "A path parameter is malformed.", ApiError::InvalidQuery),
+    ]
+);
+
+response_type!(
+    pub(super) PermissionRefused,
+    ApiError::PermissionDenied,
+    "The signed-in user lacks the permission the operation needs (`E-110011`)."
+);
+
+response_examples!(
+    pub(super) WriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        ("crossSite", "The request comes from another site.", ApiError::CrossSiteRequest),
+        ("permission", "The user lacks the permission.", ApiError::PermissionDenied),
+        ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
+    ]
+);
 
 fn error_details() -> Schema {
     let (_, body) = ApiError::NotFound.parts();
@@ -377,6 +514,27 @@ fn rate_limited_or_busy_response() -> ResponseBuilder {
                     ),
                 ]),
         )
+}
+
+pub(super) fn error_examples_response<const N: usize>(
+    description: &str,
+    examples: [(&str, &str, ApiError); N],
+) -> ResponseBuilder {
+    ResponseBuilder::new().description(description).content(
+        "application/json",
+        ContentBuilder::new()
+            .schema(Some(Ref::from_schema_name(ErrorBody::name())))
+            .examples_from_iter(examples.map(|(key, summary, error)| {
+                let (_, body) = error.parts();
+                let example = ExampleBuilder::new()
+                    .summary(summary)
+                    .value(Some(
+                        serde_json::to_value(body).expect("an error body serialises to JSON"),
+                    ))
+                    .build();
+                (key, example)
+            })),
+    )
 }
 
 fn cross_site_response() -> ResponseBuilder {

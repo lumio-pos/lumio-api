@@ -7,7 +7,10 @@ use super::{
     bearer, cookie,
     error::{ApiError, identity_error},
 };
-use crate::identity::{AppAccessToken, Identity, Session, SessionToken};
+use crate::{
+    identity::{AppAccessToken, Identity, Session, SessionToken},
+    permission::Permission,
+};
 
 const X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
 
@@ -32,6 +35,34 @@ pub(super) struct AnyPrincipal {
 pub(super) struct Principal {
     pub(super) session: Session,
     pub(super) token: SessionToken,
+}
+
+impl AnyPrincipal {
+    /// Refuses with 403 `E-110011` a caller whose role lacks the permission. A handler calls it
+    /// before any other check, so a caller without the permission learns nothing about a record.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+}
+
+impl Principal {
+    /// As `AnyPrincipal::require`.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+}
+
+// The Owner role holds every permission in its session, even one added after its list was stored.
+fn require(session: &Session, permission: Permission) -> Result<(), ApiError> {
+    if session
+        .permissions
+        .iter()
+        .any(|held| held == permission.name())
+    {
+        Ok(())
+    } else {
+        Err(ApiError::PermissionDenied)
+    }
 }
 
 impl<S> FromRequestParts<S> for AnyPrincipal
