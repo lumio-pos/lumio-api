@@ -127,3 +127,31 @@ async fn a_slow_resend_does_not_slow_the_answer_and_the_send_times_out() {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }
+
+#[tokio::test]
+async fn a_ninth_concurrent_send_waits_for_a_slot_and_is_sent_without_slowing_any_answer() {
+    let (endpoint, mut requests) = stand_in(StatusCode::OK, Duration::from_secs(300)).await;
+    let db = TestDb::start().await;
+    let app = app_with_transport(db.database(), resend_to(&endpoint));
+
+    for n in 1..=9 {
+        let email = format!("user{n}@warungsiti.example");
+        let answer = tokio::time::timeout(
+            Duration::from_secs(5),
+            post_json(&app, START, json!({"email": email})),
+        )
+        .await
+        .expect("the answer waited for a mail slot");
+        assert_ok(&answer);
+    }
+    for _ in 0..8 {
+        next(&mut requests).await;
+    }
+    assert!(requests.try_recv().is_err(), "a ninth send did not wait");
+
+    // The send timeout ends the first eight, and the ninth takes a slot.
+    tokio::time::timeout(Duration::from_secs(30), requests.recv())
+        .await
+        .expect("the ninth mail was dropped")
+        .unwrap();
+}

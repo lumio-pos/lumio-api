@@ -1,4 +1,5 @@
 mod auth;
+mod client_key;
 mod cookie;
 mod envelope;
 mod error;
@@ -7,6 +8,7 @@ mod json;
 mod origin;
 mod password;
 mod principal;
+mod rate_limit;
 mod session;
 
 use std::any::Any;
@@ -45,6 +47,7 @@ use crate::{
 };
 use error::ApiError;
 pub use json::ApiJson;
+use rate_limit::RateLimiter;
 
 // Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
 const API_PREFIX: &str = "/api";
@@ -66,6 +69,7 @@ struct AppState {
     database: Database,
     identity: Identity,
     mailer: Mailer,
+    limiter: RateLimiter,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -92,8 +96,15 @@ impl FromRef<AppState> for Mailer {
     }
 }
 
+impl FromRef<AppState> for RateLimiter {
+    fn from_ref(state: &AppState) -> Self {
+        state.limiter.clone()
+    }
+}
+
 pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Router {
     let (router, openapi) = api_router().split_for_parts();
+    let limiter = RateLimiter::new();
     with_middleware(
         router
             .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
@@ -103,7 +114,14 @@ pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Ro
                 identity: Identity::new(database.clone()),
                 database,
                 mailer: Mailer::new(mail, web_origin.clone()),
+                limiter: limiter.clone(),
             })
+            // Added before the origin check, so it runs after it: a cross-site request from a
+            // browser is refused without spending the budget of the address it comes from.
+            .layer(middleware::from_fn_with_state(
+                limiter,
+                rate_limit::limit_clients,
+            ))
             .layer(middleware::from_fn_with_state(
                 web_origin,
                 origin::refuse_cross_site,

@@ -1,16 +1,17 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
 use sea_orm::DbErr;
 use serde::Serialize;
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 use utoipa::{
     ToResponse, ToSchema,
     openapi::{
         ComponentsBuilder, ContentBuilder, ObjectBuilder, Ref, RefOr, Response as OpenApiResponse,
-        Schema, Type, header::HeaderBuilder, response::ResponseBuilder, schema::ArrayBuilder,
+        Schema, Type, example::ExampleBuilder, header::HeaderBuilder, response::ResponseBuilder,
+        schema::ArrayBuilder,
     },
 };
 
@@ -25,6 +26,10 @@ const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
 const PAYLOAD_TOO_LARGE_COMPONENT: &str = "PayloadTooLarge";
 const DATABASE_UNAVAILABLE_COMPONENT: &str = "DatabaseUnavailable";
 const NOT_SIGNED_IN_COMPONENT: &str = "NotSignedIn";
+const RATE_LIMITED_COMPONENT: &str = "RateLimited";
+const RATE_LIMITED_OR_BUSY_COMPONENT: &str = "RateLimitedOrBusy";
+// The wait the documented examples show.
+const EXAMPLE_RETRY_AFTER_SECONDS: u64 = 30;
 // core's ROOT_FIELD: the reason is not about one request field.
 const ROOT_FIELD: &str = "_root";
 
@@ -38,6 +43,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
+/// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.
 /// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
 /// - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
@@ -63,6 +69,8 @@ pub enum ApiError {
     InvalidBody,
     #[serde(rename = "E-100006")]
     PayloadTooLarge,
+    #[serde(rename = "E-100007")]
+    RateLimited,
     #[serde(rename = "E-110001")]
     InvalidEmail,
     #[serde(rename = "E-110002")]
@@ -138,6 +146,10 @@ impl ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "The request body is over the size limit of this operation.",
             ),
+            Self::RateLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests from this client. Retry after the time in the Retry-After header.",
+            ),
             Self::InvalidEmail => (
                 StatusCode::BAD_REQUEST,
                 "The email is not a plain ASCII address of 3 to 254 characters.",
@@ -199,7 +211,7 @@ impl ApiError {
         ErrorBody {
             success: false,
             message: message.clone(),
-            meta: Meta {},
+            meta: Meta::default(),
             errors: vec![ErrorDetail {
                 field: Cow::Borrowed(self.field()),
                 code: self,
@@ -227,6 +239,25 @@ impl IntoResponse for ApiError {
         let (status, body) = self.parts();
         (status, Json(body)).into_response()
     }
+}
+
+// A response of `ApiError::RateLimited` alone has no wait to tell, so this is the only way to send it.
+pub(super) fn rate_limited(wait: Duration) -> Response {
+    // Rounded up and at least 1: a 0 would tell the client to retry at once and be refused again.
+    let seconds = (wait.as_secs() + u64::from(wait.subsec_nanos() > 0)).max(1);
+    let (status, body) = rate_limited_body(seconds);
+    (
+        status,
+        [(RETRY_AFTER, HeaderValue::from(seconds))],
+        Json(body),
+    )
+        .into_response()
+}
+
+fn rate_limited_body(retry_after_seconds: u64) -> (StatusCode, ErrorBody) {
+    let (status, mut body) = ApiError::RateLimited.parts();
+    body.meta.retry_after_seconds = Some(retry_after_seconds);
+    (status, body)
 }
 
 // The caller's own text says what is wrong with this body, so it replaces the generic message.
@@ -278,6 +309,69 @@ pub(super) fn error_response(error: ApiError, description: &str) -> ResponseBuil
     )
 }
 
+fn retry_after_header() -> HeaderBuilder {
+    HeaderBuilder::new()
+        .description(Some(
+            "Only with `E-100007`. Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`.",
+        ))
+        .schema(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .examples([EXAMPLE_RETRY_AFTER_SECONDS]),
+        ))
+}
+
+fn rate_limited_example() -> serde_json::Value {
+    let (_, body) = rate_limited_body(EXAMPLE_RETRY_AFTER_SECONDS);
+    serde_json::to_value(body).expect("an error body serialises to JSON")
+}
+
+fn rate_limited_response() -> ResponseBuilder {
+    ResponseBuilder::new()
+        .description("A request budget of the client is used up. Nothing of the request was done. Retry after `Retry-After` seconds.")
+        .header(RETRY_AFTER.as_str(), retry_after_header().build())
+        .content(
+        "application/json",
+        ContentBuilder::new()
+            .schema(Some(Ref::from_schema_name(ErrorBody::name())))
+            .example(Some(rate_limited_example())),
+    )
+}
+
+// The same 429 status also carries `E-110009` on the operations that hash a password, and one
+// operation response has only one entry per status, so that response shows both.
+fn rate_limited_or_busy_response() -> ResponseBuilder {
+    let (_, busy) = ApiError::TooManyPasswordChecks.parts();
+    let example = |summary: &str, value| {
+        ExampleBuilder::new()
+            .summary(summary)
+            .value(Some(value))
+            .build()
+    };
+    ResponseBuilder::new()
+        .description("Either a request budget of the client is used up (`E-100007`), or two passwords are already being hashed (`E-110009`). In both nothing of the request was done and the code, token or password is unchanged. The first has `Retry-After` and `meta.retryAfterSeconds`. The second says to retry in a few seconds.")
+        .header(RETRY_AFTER.as_str(), retry_after_header().build())
+        .content(
+            "application/json",
+            ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name(ErrorBody::name())))
+                .examples_from_iter([
+                    (
+                        "rateLimited",
+                        example("A request budget is used up.", rate_limited_example()),
+                    ),
+                    (
+                        "busy",
+                        example(
+                            "Two passwords are already being hashed.",
+                            serde_json::to_value(busy).expect("an error body serialises to JSON"),
+                        ),
+                    ),
+                ]),
+        )
+}
+
 fn cross_site_response() -> ResponseBuilder {
     error_response(
         ApiError::CrossSiteRequest,
@@ -299,6 +393,30 @@ pub(super) struct CrossSiteRequest;
 impl<'r> ToResponse<'r> for CrossSiteRequest {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         (CROSS_SITE_COMPONENT, cross_site_response().build().into())
+    }
+}
+
+// A layer sends the 429 before any route runs, so every operation of a limited route can return it.
+pub(super) struct RateLimited;
+
+impl<'r> ToResponse<'r> for RateLimited {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            RATE_LIMITED_COMPONENT,
+            rate_limited_response().build().into(),
+        )
+    }
+}
+
+// For the operations that can also answer `E-110009`.
+pub(super) struct RateLimitedOrBusy;
+
+impl<'r> ToResponse<'r> for RateLimitedOrBusy {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        (
+            RATE_LIMITED_OR_BUSY_COMPONENT,
+            rate_limited_or_busy_response().build().into(),
+        )
     }
 }
 
@@ -383,6 +501,11 @@ pub(super) fn document(components: ComponentsBuilder) -> ComponentsBuilder {
         )
         .response(CROSS_SITE_COMPONENT, cross_site_response())
         .response(NOT_SIGNED_IN_COMPONENT, not_signed_in_response())
+        .response(RATE_LIMITED_COMPONENT, rate_limited_response())
+        .response(
+            RATE_LIMITED_OR_BUSY_COMPONENT,
+            rate_limited_or_busy_response(),
+        )
         .response(PAYLOAD_TOO_LARGE_COMPONENT, payload_too_large_response())
         .response(
             DATABASE_UNAVAILABLE_COMPONENT,

@@ -3,16 +3,21 @@
 
 use std::{
     io,
+    net::{Ipv4Addr, SocketAddr},
     num::NonZeroU32,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, Method, Request, StatusCode, header},
+    middleware,
 };
 use lumio_api::{
     MailFrom, MailTransport, ResendApiKey, WebOrigin,
@@ -53,8 +58,37 @@ pub fn unreachable_database() -> Database {
     Database::new(db::pool(&url, NonZeroU32::MIN))
 }
 
+// A request that comes from a socket has a peer address, and the rate limiter keys on it. A test
+// request has none, so unless it names one with `from_peer`, each request gets a new address in
+// 10.0.0.0/8. No test is then rate limited by accident, whatever number of requests it sends, and
+// the limiter itself has no switch that could turn it off.
+static NEXT_PEER: AtomicU32 = AtomicU32::new(1);
+
+async fn assign_peer(mut request: Request<Body>) -> Request<Body> {
+    if request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_none()
+    {
+        let n = NEXT_PEER.fetch_add(1, Ordering::Relaxed) & 0x00ff_ffff;
+        let address = Ipv4Addr::from(0x0a00_0000 | n);
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((address, 50000))));
+    }
+    request
+}
+
+// Names the peer address of a request, as the server does for a request on a socket.
+pub fn from_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
+    let peer: SocketAddr = peer.parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    request
+}
+
 pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
     lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
+        .layer(middleware::map_request(assign_peer))
 }
 
 // The log transport: for tests that do not read the emails.

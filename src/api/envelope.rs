@@ -7,8 +7,13 @@ use utoipa::{
 use super::error::ErrorDetail;
 
 // Braced, not a unit struct: serde writes a unit struct as null, and `meta` is always an object.
-#[derive(Serialize)]
-pub(super) struct Meta {}
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Meta {
+    // Only the 429 of a spent budget sends it, so every other body keeps `meta` empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) retry_after_seconds: Option<u64>,
+}
 
 /// Body of a successful response that returns no data.
 #[derive(Serialize, ToSchema)]
@@ -32,7 +37,7 @@ impl EmptySuccessBody {
         Self {
             success: true,
             message: "OK.",
-            meta: Meta {},
+            meta: Meta::default(),
             errors: [],
             result: (),
         }
@@ -61,8 +66,18 @@ pub(super) fn meta() -> Schema {
     ObjectBuilder::new()
         .schema_type(Type::Object)
         .description(Some(
-            "Metadata about the response. No route sends any yet, so it is always an empty object.",
+            "Metadata about the response. An empty object unless a field below says otherwise.",
         ))
+        .property(
+            "retryAfterSeconds",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .description(Some(
+                    "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                ))
+                .examples([30]),
+        )
         .examples([serde_json::json!({})])
         .into()
 }

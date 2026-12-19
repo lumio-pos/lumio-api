@@ -1,12 +1,20 @@
-use std::{fmt, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
+
+use budget::{MailBudget, Pool};
 
 use crate::{
     WebOrigin,
     identity::{Email, RegistrationCode, ResetToken},
 };
+
+mod budget;
 
 /// Where the real transport sends mail.
 pub const RESEND_ENDPOINT: &str = "https://api.resend.com/emails";
@@ -27,13 +35,27 @@ pub enum Message {
 }
 
 impl Message {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::RegistrationCode { .. } => "registration_code",
+            Self::AccountExists { .. } => "account_exists",
+            Self::PasswordReset { .. } => "password_reset",
+        }
+    }
+
+    fn pool(&self) -> Pool {
+        match self {
+            Self::RegistrationCode { .. } => Pool::SignUp,
+            Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
+        }
+    }
+
     // The link is built here from the configured origin and nowhere else, so a request header can
     // never point it at another site.
     fn render(&self, web_origin: &WebOrigin) -> Mail {
         let origin = web_origin.as_str();
-        let (kind, to, subject, text) = match self {
+        let (to, subject, text) = match self {
             Self::RegistrationCode { to, code } => (
-                "registration_code",
                 to,
                 "Your Lumio sign-up code",
                 format!(
@@ -43,7 +65,6 @@ impl Message {
                 ),
             ),
             Self::AccountExists { to } => (
-                "account_exists",
                 to,
                 "You already have a Lumio account",
                 format!(
@@ -53,7 +74,6 @@ impl Message {
                 ),
             ),
             Self::PasswordReset { to, token } => (
-                "password_reset",
                 to,
                 "Reset your Lumio password",
                 format!(
@@ -65,7 +85,7 @@ impl Message {
             ),
         };
         Mail {
-            kind,
+            kind: self.kind(),
             to: to.as_str().to_owned(),
             subject,
             text,
@@ -229,6 +249,7 @@ impl MailTransport {
 pub struct Mailer {
     transport: MailTransport,
     web_origin: WebOrigin,
+    budget: Arc<MailBudget>,
 }
 
 impl Mailer {
@@ -236,14 +257,27 @@ impl Mailer {
         Self {
             transport,
             web_origin,
+            budget: Arc::new(MailBudget::new(Instant::now())),
         }
     }
 
     /// Starts the send in its own task and returns at once. A failure is logged with its kind and
-    /// never retried.
+    /// never retried. A message over the hourly budget of its pool is not sent and is logged the
+    /// same way, and the caller answers as if it had gone, so the budget shows nothing about the
+    /// address. A message over the in-flight limit waits in its task for a slot.
     pub fn send(&self, message: Message) {
+        if !self.budget.admit(message.pool(), Instant::now()) {
+            tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
+            return;
+        }
         let mailer = self.clone();
         tokio::spawn(async move {
+            // Waits for a slot instead of dropping the mail: the hourly pools bound how many tasks
+            // wait. Held until the send ends, so the in-flight limit counts it.
+            let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
+                tracing::error!(kind = message.kind(), "email not sent, mail slots closed");
+                return;
+            };
             let mail = message.render(&mailer.web_origin);
             if let Err(error) = mailer.deliver(&mail).await {
                 tracing::warn!(kind = mail.kind, %error, "email not sent");
@@ -259,5 +293,61 @@ impl Mailer {
             }
             Kind::Resend(resend) => resend.send(mail).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_budget_is_logged_without_its_address_and_not_sent() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let mailer = Mailer {
+            transport: MailTransport::log(),
+            web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
+            budget: Arc::new(MailBudget::with_limits(8, 1, 1, Instant::now())),
+        };
+        for _ in 0..2 {
+            mailer.send(Message::AccountExists {
+                to: Email::parse("siti@warungsiti.example").unwrap(),
+            });
+        }
+        tokio::task::yield_now().await;
+
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let dropped: Vec<_> = logs
+            .lines()
+            .filter(|line| line.contains("email not sent, mail budget spent"))
+            .collect();
+        assert_eq!(dropped.len(), 1, "{logs}");
+        assert!(dropped[0].contains(r#""kind":"account_exists""#), "{logs}");
+        assert!(!logs.contains("warungsiti"), "{logs}");
     }
 }
