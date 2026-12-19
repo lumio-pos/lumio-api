@@ -52,7 +52,7 @@ number from the owner's list of 24 questions, answered on 10 December 2026, or a
 
 - **Need.** A per-tenant switch for the payment gateway and for digital receipts that only platform staff can set, and a platform-side tool or procedure to set it. A tenant cannot set it.
 - **Why.** Lumio customer service switches these features on when a tenant asks.
-- **Basis.** Decided by the owner on 11 December 2026. The switch and the platform-side tool are assessment. Whether switching on costs extra is open (O2), and Q5 (one plan, everything included) stands until then.
+- **Basis.** Decided by the owner on 11 December 2026. The switch and the platform-side tool are assessment. Switching on costs nothing extra: both features are in the one plan (O2, settled by the session on 19 December 2026, `CLAUDE.md`).
 - **When.** Phase 2, with the two features. Nothing in release 1 depends on it.
 
 ## Sync
@@ -176,7 +176,7 @@ such as offline editing of shared open bills.
 
 ### Staff profiles and PINs
 
-- **Need.** Staff profiles with a name, an email only for people who sign in to the back office, and a verifier of a 6-digit PIN synced to the enrolled devices of every outlet the staff member works in, with the verifier algorithm, its parameters and its salt encoding stated in the contract (team choice 17). A blocklist check that rejects easily guessed PINs such as 123456 and 000000 when a PIN is set. A per-profile lock after repeated wrong PINs, with lock events reported on sync. Invitations with hashed single-use tokens for back-office users, online PIN reset, device revoke, and a bounded pool for Argon2id hashing on the server (owner and manager passwords, and PIN verifiers if team choice 17 picks Argon2id).
+- **Need.** Staff profiles with a name, an email only for people who sign in to the back office, and a verifier of a 6-digit PIN synced to the enrolled devices of every outlet the staff member works in, with the verifier algorithm, its parameters and its salt encoding stated in the contract (team choice 17). A blocklist check that rejects easily guessed PINs such as 123456 and 000000 when a PIN is set. A per-profile lock after repeated wrong PINs, with lock events reported on sync. Invitations with hashed single-use tokens for back-office users, online PIN reset, device revoke, and a bounded pool for Argon2id hashing on the server (owner and manager passwords).
 - **Why.** A cashier picks their profile name on a shared till and enters the PIN, with no email. A PIN works only on a device enrolled to the outlet. The till checks the PIN offline, so both cashiers must check exactly what the server creates, and the Android cashier (release 1) waits for the algorithm. The server has 1 vCPU and 1 GB RAM (Q16). Staff are managed in the web back office.
 - **Basis.** Decided by the owner on 11 December 2026 (Q18b): every staff PIN has 6 digits, a cashier picks the profile name and enters the PIN without an email, an email is required only for back-office users, easily guessed PINs are rejected, a PIN works only on an enrolled device of the outlet, and repeated wrong PINs lock the profile. The number of wrong PINs before the lock, and how a locked profile is released, are team choice 16 in `../open-questions.md`. The verifier algorithm is team choice 17, and the 6-digit PIN rule needs a field error code (team choice 19). The rest is assessment, see `staff-pin-and-device-auth.md`. The memory per hash depends on the Argon2id row, which is team choice 9: OWASP lists rows from 46 MiB down to 7 MiB with equal defence ([OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), checked 2026-12-10).
 
@@ -212,7 +212,7 @@ The web back office builds its TypeScript client from `openapi.json` and holds a
 
 - **Need.** A first-party endpoint that takes browser errors, and may also take Content Security Policy reports, and writes them to the API's JSON logs. A report carries no page contents, form values or session identifiers.
 - **Why.** Nothing else on the 1 GB VM can take them. Self-hosted error trackers ask for far more memory than the VM has (assessment).
-- **Basis.** Raised by `lumio-web` O5, an owner question there. It is needed only if that question picks this route. Where a hosted error service would send data is the residency check of team choice 11.
+- **Basis.** Raised by `lumio-web` O5, an owner question there. It is needed only if that question picks this route. Where a hosted error service would send data is the residency check of `../contract/questions.md`, row 11.
 
 ## Catalogue, printing and app delivery
 
@@ -259,7 +259,7 @@ The web back office builds its TypeScript client from `openapi.json` and holds a
 - **Need.** OpenAPI 3.1.0, which `openapi.json` declares, and a schema shape that a Kotlin code tool accepts: discriminated enums, and no untagged unions. The web back office adds a TypeScript tool, which needs no `oneOf` with sibling `properties` and every integer format declared.
 - **Why.** Kotlin client code is built from `GET /openapi.json`, and the tools have gaps. The web back office builds a TypeScript client from the same spec, with a tool not yet researched (`../stack.md`, layer 6).
 - **Basis.** OpenAPI Generator lists OpenAPI 3.1 as "beta support" ([OpenAPI Generator README](https://github.com/OpenAPITools/openapi-generator/blob/master/README.md), checked 2026-12-11). Its Kotlin generator marks oneOf, anyOf and allOf as not supported ([OpenAPI Generator: Kotlin](https://openapi-generator.tech/docs/generators/kotlin/), checked 2026-12-11). The utoipa 6.0.0 docs list "OpenAPI 3.1" as a feature and describe the `openapi` module as an implementation of OpenAPI 3.2 ([docs.rs: utoipa](https://docs.rs/utoipa/latest/utoipa/), checked 2026-12-11). The code settles which version is declared: `openapi.json` declares "openapi": "3.1.0", so the beta note above applies. Whether a Kotlin tool handles the real spec is not known.
-- **Depends on.** How client developers get `openapi.json`, which is open (O8).
+- **Depends on.** How client developers get `openapi.json` (O8, settled by the session on 19 December 2026, `CLAUDE.md`): a copy committed in each client repository, and the file attached to every API GitHub Release.
 
 ### Shared Rust crates and test vectors
 

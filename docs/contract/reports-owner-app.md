@@ -215,7 +215,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Rules:
   - Idempotent. `current` means the caller's own owner-app sign-in session. Proposal (C64): one token per sign-in session, and the call replaces the stored one, so a changed FCM token needs no delete first. No per-outlet alert switch.
   - The FCM sender is a background job (team items 6 and 24). It sends a data message that holds only `PushAlertType`.
-  - The residency check for FCM follows the Azure region question (O10).
+  - The residency check for FCM follows the Azure region (`../stack.md`, layer 15).
 - Status: Working default (team item 24, A). The route shape is a proposal (C64).
 
 ### deletePushToken
@@ -274,5 +274,5 @@ The questions of this area, with their proposed answers, are in [questions.md](q
 | R15 | C41 |
 | R17 | C95 |
 | R18 | C85 |
-| FCM residency (item 24, O10) | O10 |
+| FCM residency (item 24, O10) | O10, and `../stack.md`, layer 15 |
 | `lumio-desktop` O14, O11 and the Android notes | "Client repos" and "Not release 1" |

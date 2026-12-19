@@ -44,8 +44,8 @@ seen. A bullet that starts with "Assessment" is a judgement, not a sourced fact.
 
 ### Assessment
 
-- Assessment: hosting the VM and backups in Azure Indonesia Central keeps sales and account data in Indonesia and avoids the unsettled transfer rules. No source requires it. Which region the owner's VM uses is not recorded (O10 in `../open-questions.md`).
-- Assessment: every outside service that receives personal data (email sending, error reporting, a sync service in another country, later WhatsApp or a payment gateway) is a sub-processor and possibly a transfer abroad. That is why a hosted error tracker (team choice 11) needs a residency check. PowerSync Cloud would have needed one too, but the owner decided on 11 December 2026 that sync is a custom op log in the API (Q15).
+- Assessment: hosting the VM and backups in Azure Indonesia Central keeps sales and account data in Indonesia and avoids the unsettled transfer rules. No source requires it. The region is Indonesia Central, settled by the session on 19 December 2026 (`../stack.md`, layer 15).
+- Assessment: every outside service that receives personal data (email sending, error reporting, a sync service in another country, later WhatsApp or a payment gateway) is a sub-processor and possibly a transfer abroad. That is why a hosted error tracker (`../stack.md`, layer 13) needs a residency check. PowerSync Cloud would have needed one too, but the owner decided on 11 December 2026 that sync is a custom op log in the API (Q15).
 
 ## PSE registration
 

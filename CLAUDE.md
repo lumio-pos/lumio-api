@@ -57,7 +57,12 @@ Decided on 19 December 2026:
 - `lumio-api` is built by the owner's Claude Code sessions, auth included.
 - Until release 1 of the API is finished, the session squash merges each work pull request into `develop` itself once the gates and CI pass, and builds the milestones strictly one after another. Release and back-merge pull requests stay with the owner. For this repository this bullet takes precedence over `CONTRIBUTING.md`, "Roles" and "Pull requests", where they say the owner merges.
 - Until then the session also settles open product and team points itself and records each one where the repository keeps decisions, marked as settled by the session so the owner can overturn it.
-- These crates may be added, each in the pull request that first needs it and with the fewest features: argon2, rand, sha2, pbkdf2, base64, rust_decimal, tokio-stream, reqwest, jsonwebtoken, image, and proptest for tests. Any other new crate is asked for first.
+- These crates may be added, each in the pull request that first needs it and with the fewest features: argon2, rand, sha2, pbkdf2, base64, rust_decimal, tokio-stream, reqwest, jsonwebtoken, image, and proptest for tests, plus rustls (default features off, `ring`, `std` and `tls12`), added by the session under O11 below. Any other new crate is asked for first.
+- The owner handed the open questions in `docs/open-questions.md` to the session ("open questions? you decide!"). Its answers follow, each marked as settled by the session.
+- Q23: nothing is ported from the earlier desktop point of sale into this repository in release 1. Settled by the session.
+- O2: the payment gateway and digital receipts are included in the one plan. The API has no entitlement model, only the per-tenant switch. Settled by the session.
+- O8: client developers get read access to this repository and commit a copy of `openapi.json` in their own repository. The GitHub Release carries the file too ("Releases"). Granting the access is the owner's action. Settled by the session.
+- O11: the HTTP client moves to reqwest 0.13 with `rustls-no-provider`, in its own issue (LUM-77). Settled by the session.
 - The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
 
 ## Not decided
@@ -83,7 +88,7 @@ cargo test --locked
 
 - The version is `package.version` in `Cargo.toml`, and `Cargo.lock` changes with it. It is `0.1.0` today, so a first release `v0.1.0` gets the empty release commit that `/release` describes.
 - Tag `vX.Y.Z`, release name `vX.Y.Z`.
-- The GitHub Release carries no files until the owner answers how clients get the API contract.
+- The GitHub Release carries `openapi.json`, which `/release` attaches.
 
 ## Claude Code
 

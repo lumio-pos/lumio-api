@@ -104,7 +104,7 @@ All pages were read on 10 December 2026.
 
 ### Assessment
 
-- Assessment: a staff profile holds a name, role memberships per outlet, and a PIN verifier (Argon2id or PBKDF2 over a random salt, team choice 17 in `../open-questions.md`), never the PIN. The verifier syncs to the devices of every outlet the staff member works in, which check PINs offline and keep a per-staff failure counter.
+- Assessment: a staff profile holds a name, role memberships per outlet, and a PIN verifier (PBKDF2-HMAC-SHA256 over a random salt, `../contract/staff.md`, "The PIN verifier"), never the PIN. The verifier syncs to the devices of every outlet the staff member works in, which check PINs offline and keep a per-staff failure counter.
 - Assessment: PIN resets and hard-disable releases are online-only actions by a manager.
 - No action needs a supervisor approval (decided by the owner on 17 December 2026), so no approval records are stored. A shared team PIN is not offered.
 - Assessment: fingerprint login would make the merchant process specific personal data (explicit consent, DPIA). It is left out.

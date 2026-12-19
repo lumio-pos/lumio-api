@@ -65,7 +65,7 @@ Prices of the one plan. Web only, never sent to a bearer-token caller.
 | `taxMode` | string, enum `InvoiceTaxMode` | required | `none`, `ppn` | `none`: prices carry no PPN. `ppn`: PPN is added on top. Always `none` until Lumio is PKP. |
 | `taxRatePercent` | string, decimal | nullable | pattern above | PPN rate as a percent. `null` when `taxMode` is `none`. |
 
-Proposal (C22): the plan stores both prices as data, and the amounts go on the launch checklist. Examples in the final contract are illustrative.
+Proposal (C22): the plan stores both prices as data, and `questions.md`, C22, holds the launch amounts. Examples in the final contract are illustrative.
 
 ### Invoice
 
@@ -114,7 +114,7 @@ Invoice period rule (Proposal, C102):
 
 ### InvoiceTransfer
 
-What a tenant needs to pay an open invoice by bank transfer. Web only. Proposal (C101): the bank details come from server configuration, one Lumio account for every tenant, and the account goes on the launch checklist.
+What a tenant needs to pay an open invoice by bank transfer. Web only. Proposal (C101): the bank details come from server configuration, one Lumio account for every tenant, and the account is an input only the owner has (`../open-questions.md`).
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|

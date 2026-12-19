@@ -18,8 +18,12 @@ The choices inside these layers that stay open are in `open-questions.md`, under
 decides". The proposed answers that the owner's sessions build on since 19 December 2026 are in
 `contract/questions.md`.
 
+The layers 13, 15, 17 and 18 hold choices the session settled on 19 December 2026 (`CLAUDE.md`,
+"Decided on 19 December 2026"). The owner can overturn each of them.
+
 A sentence marked "assessment" is a judgement, not a sourced fact. Memory figures are estimates.
-Nothing here was measured on the VM. All versions and sources were checked on 10 December 2026.
+Nothing here was measured on the VM. All versions and sources were checked on 10 December 2026,
+except where a line names 19 December 2026.
 
 ## The stack at a glance
 
@@ -37,12 +41,12 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 | 10 | Tenant isolation mechanics (row-level security, per-transaction settings, database roles, pooling) | forced RLS, non-owner app role, TenantTx, no pooler | not verified (practice, not a versioned component) |
 | 11 | Background jobs and scheduling | in-house periodic jobs in the API process, systemd timers for OS tasks | not a versioned component. No apalis. |
 | 12 | Password hashing | Argon2id, capped concurrency | argon2 0.6.0 (2026-08-27, MSRV 1.85), password-hash 0.6.1 (0.6.0 is yanked) |
-| 13 | Observability, alerting and log retention | tracing to JSON logs, optional OTLP | tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89) |
+| 13 | Observability, alerting and log retention | tracing to JSON logs, optional OTLP, Better Stack Uptime for alerts | Better Stack Uptime, free plan (checked 2026-12-19). tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89) |
 | 14 | Testing | testcontainers, proptest, cargo-deny | testcontainers 0.28.0, testcontainers-modules 0.15.0, proptest 1.12.0, turmoil 0.7.2, cargo-deny 0.22.3, cargo-audit 0.23.0 |
-| 15 | Build, deployment and process supervision | CI builds, systemd on the VM | not verified (the distro's systemd version, current docs show systemd 262) |
+| 15 | Build, deployment and process supervision | CI builds, systemd on the VM, in Azure Indonesia Central (fallback rule in layer 15) | not verified (the distro's systemd version, current docs show systemd 262) |
 | 16 | TLS and reverse proxy | Caddy | Caddy v2.11.9 (05 Nov, year inferred as 2026 from asset timestamps) |
 | 17 | Backups and restore | pgBackRest to Azure Blob | pgBackRest v2.60.1 (2026-11-16) |
-| 18 | Outbound HTTP and email | reqwest with rustls on ring, Resend API | reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14 |
+| 18 | Outbound HTTP and email | reqwest 0.13 with rustls on ring, Resend API | Approved: reqwest 0.13 (0.13.5, 2026-09-08). In the code until LUM-77: reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14. |
 
 ## Layer notes
 
@@ -52,7 +56,7 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 - **Version.** axum 0.8.9 (2026-04-14, MSRV 1.80, newest and newest stable on crates.io).
 - **Maturity.** Stable, but still 0.x. No 0.9 is published. The Unreleased changelog section already lists breaking items.
 - **Why.** The earlier desktop point of sale, an existing product and not the new `lumio-desktop` cashier, already embeds axum, so the team's knowledge carries over. A single stateless Rust process is the smallest kind of API server for a 1 GB VM (assessment).
-- **Risk.** Code ported from that earlier desktop app breaks if that app is on axum 0.7. 0.8 changed path syntax to `/{id}`, and the old syntax panics. The next axum release carries breaking changes. The default body limit is 2 MB, so sync batch routes need an explicit limit. `ListenerExt::limit_connections` is only in Unreleased, so it cannot cap SSE connections in 0.8.9. Per-stream memory, the default keep-alive interval and slow-client backpressure are undocumented. A request-wide TimeoutLayer would cut SSE streams.
+- **Risk.** The next axum release carries breaking changes. The default body limit is 2 MB, so sync batch routes need an explicit limit. `ListenerExt::limit_connections` is only in Unreleased, so it cannot cap SSE connections in 0.8.9. Per-stream memory, the default keep-alive interval and slow-client backpressure are undocumented. A request-wide TimeoutLayer would cut SSE streams.
 - **Alternative.** actix-web (not compared in any source, and it throws away existing axum knowledge).
 - **Sources.** <https://crates.io/api/v1/crates/axum>, <https://github.com/tokio-rs/axum/blob/main/axum/CHANGELOG.md>, <https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html>, <https://docs.rs/axum/latest/axum/response/sse/index.html>, <https://docs.rs/axum/latest/axum/middleware/index.html>, <https://docs.rs/crate/sea-orm/2.0.4/source/Cargo.toml>, <https://crates.io/api/v1/crates/sqlx>
 
@@ -122,7 +126,7 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 - **Version.** sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02).
 - **Maturity.** Stable. SeaORM 2.x has been stable since 2026-07-19. SQLx is 0.x.
 - **Why.** The team already knows SeaORM. 2.0.4 sits on sqlx 0.9.x, so the job backend can share one sqlx major. SQLx 0.9.1 fixes a pool bug that could wedge maintenance in a CPU spin, which matters on 1 vCPU.
-- **Risk.** Pool defaults are not documented, so set `max_connections`, `acquire_timeout` and `idle_timeout` by hand. Code ported from the desktop app needs an upgrade pass: DatabaseConnection is now a struct, ExprTrait must be imported, and Postgres auto-increment is now an identity column. SeaQL says the 1.0 API still works in 2.0, so the upgrade can be incremental. Decoding a NUMERIC wider than about 28 digits into Decimal fails.
+- **Risk.** Pool defaults are not documented, so set `max_connections`, `acquire_timeout` and `idle_timeout` by hand. Decoding a NUMERIC wider than about 28 digits into Decimal fails.
 - **Alternative.** SQLx directly with `.sql` queries.
 - **Sources.** <https://crates.io/api/v1/crates/sea-orm>, <https://docs.rs/crate/sea-orm/2.0.4/source/Cargo.toml>, <https://www.sea-ql.org/blog/2026-07-27-sea-orm-2.0/>, <https://docs.rs/sea-orm/2.0.4/sea_orm/struct.SqlxPostgresConnector.html>, <https://crates.io/api/v1/crates/sqlx>, <https://raw.githubusercontent.com/launchbadge/sqlx/main/CHANGELOG.md>, <https://docs.rs/sqlx/0.9.1/sqlx/postgres/types/index.html>, <https://crates.io/api/v1/crates/rust_decimal>
 
@@ -173,13 +177,13 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 
 ### 13. Observability, alerting and log retention
 
-- **Pick.** tracing with tracing-subscriber writing newline-delimited JSON to stdout and journald, with a journald size cap and retention period, Postgres log rotation, and personal fields (emails, IPs, device ids) redacted or hashed. No OpenTelemetry Collector on the VM. OTLP export straight from the app is optional, behind a config switch, with sampled traces and a small batch queue, and only once a receiving backend is chosen. Alerting (assessment, tool not researched): an uptime or heartbeat check from outside the VM, disk, memory, swap and WAL-archive-failure checks, and one job that turns the named domain events (quarantined sales, unsynced-sale age, auth lockouts, device clock skew) into notifications. Error data stays in the JSON logs. Sentry's ErrorLayer waits for a data-residency check (`open-questions.md`, item 11).
-- **Version.** tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89).
+- **Pick.** tracing with tracing-subscriber writing newline-delimited JSON to stdout and journald, with a journald size cap and retention period, Postgres log rotation, and personal fields (emails, IPs, device ids) redacted or hashed. No OpenTelemetry Collector on the VM. OTLP export straight from the app is optional, behind a config switch, with sampled traces and a small batch queue, and only once a receiving backend is chosen. Alerting, settled by the session on 19 December 2026: Better Stack Uptime. One HTTP monitor on `GET /api/health/ready` runs from outside the VM, and heartbeats cover the backup and the periodic jobs of layer 11. The log-based alerts (the named domain events: quarantined sales, unsynced-sale age, auth lockouts, device clock skew, and the disk, memory, swap and WAL-archive-failure checks) come from a systemd timer on the VM that reads the journal and reports to a heartbeat, so no log line leaves the VM. Alerts go by email. A phone call is the owner's choice at launch. Error data stays in the JSON logs. Sentry's ErrorLayer waits for a data-residency check (`contract/questions.md`, row 11).
+- **Version.** tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry, opentelemetry_sdk and opentelemetry-otlp 0.33.1 (2026-10-09), tracing-opentelemetry 0.34.0 (2026-09-23), sentry 0.49.6 (2026-11-16, MSRV 1.89). Better Stack Uptime, free plan (checked 19 December 2026).
 - **Maturity.** tracing is stable 0.1. OpenTelemetry Rust is 0.x, with traces Beta and metrics and logs Stable. sentry is 0.x.
-- **Why.** JSON logs to journald add no process. The OpenTelemetry docs list "no additional moving parts" for the no-collector setup. The Collector has no documented footprint and its docs example uses limit_mib 4000. Nothing on the VM can report that the VM itself is down, so one check must live outside it (assessment).
-- **Risk.** No alert tool, log store or OTLP backend is chosen yet, so alerts are a launch blocker. The OpenTelemetry crates and tracing-opentelemetry must be upgraded as a set, and the 0.34 and 0.33 pairing is unverified. The export batch queue lives in the API process with undocumented memory. sentry's tracing layer API changed in 0.49.4. Logs share a small disk with data, WAL and the pgBackRest spool.
+- **Why.** JSON logs to journald add no process. The OpenTelemetry docs list "no additional moving parts" for the no-collector setup. The Collector has no documented footprint and its docs example uses limit_mib 4000. Nothing on the VM can report that the VM itself is down, so one check must live outside it (assessment). The free plan of Better Stack has 10 monitors and heartbeats and alerts by Slack and email. Phone call and SMS alerts need the paid Responder licence.
+- **Risk.** No log store or OTLP backend is chosen yet. The monitor, the heartbeats and the timer are not built, so alerts stay a launch blocker. The free plan's limit holds the one monitor, the backup heartbeat, the journal timer heartbeat and seven more, so the periodic jobs must share heartbeats when there are more than seven (assessment). Where Better Stack keeps its data was not checked. The monitor and the heartbeats carry no personal data (assessment). The OpenTelemetry crates and tracing-opentelemetry must be upgraded as a set, and the 0.34 and 0.33 pairing is unverified. The export batch queue lives in the API process with undocumented memory. sentry's tracing layer API changed in 0.49.4. Logs share a small disk with data, WAL and the pgBackRest spool.
 - **Alternative.** OpenTelemetry Collector v0.166.0 with memory_limiter (a separate Go process).
-- **Sources.** <https://crates.io/api/v1/crates/tracing>, <https://docs.rs/tracing-subscriber/0.3.23/tracing_subscriber/fmt/index.html>, <https://github.com/open-telemetry/opentelemetry-rust>, <https://opentelemetry.io/docs/languages/rust/>, <https://opentelemetry.io/docs/collector/deploy/other/no-collector/>, <https://opentelemetry.io/docs/collector/configuration/>, <https://crates.io/api/v1/crates/tracing-opentelemetry>, <https://github.com/getsentry/sentry-rust/blob/master/CHANGELOG.md>
+- **Sources.** <https://crates.io/api/v1/crates/tracing>, <https://docs.rs/tracing-subscriber/0.3.23/tracing_subscriber/fmt/index.html>, <https://github.com/open-telemetry/opentelemetry-rust>, <https://opentelemetry.io/docs/languages/rust/>, <https://opentelemetry.io/docs/collector/deploy/other/no-collector/>, <https://opentelemetry.io/docs/collector/configuration/>, <https://crates.io/api/v1/crates/tracing-opentelemetry>, <https://github.com/getsentry/sentry-rust/blob/master/CHANGELOG.md>, <https://betterstack.com/pricing> (checked 19 December 2026)
 
 ### 14. Testing
 
@@ -193,13 +197,13 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 
 ### 15. Build, deployment and process supervision
 
-- **Pick.** The binary is built in CI, never on the VM (assessment: compiling this crate set on 1 vCPU and 1 GB is unrealistic). Deploy copies a versioned binary, keeps the previous one, runs migrations as a separate step, then restarts and runs a smoke test (assessment). systemd units, no Docker. The API runs with MemoryHigh (throttle), a generous MemoryMax, and hardening (NoNewPrivileges, ProtectSystem). PostgreSQL follows its documented OOM pattern: the postmaster at oom_score_adj -1000 set by a root-owned startup script, and children reset through PG_OOM_ADJUST_FILE and PG_OOM_ADJUST_VALUE. A modest swap file sits on the Azure temporary disk, created by cloud-init on each boot, if the VM size has one.
+- **Pick.** The binary is built in CI, never on the VM (assessment: compiling this crate set on 1 vCPU and 1 GB is unrealistic). Deploy copies a versioned binary, keeps the previous one, runs migrations as a separate step, then restarts and runs a smoke test (assessment). systemd units, no Docker. The API runs with MemoryHigh (throttle), a generous MemoryMax, and hardening (NoNewPrivileges, ProtectSystem). PostgreSQL follows its documented OOM pattern: the postmaster at oom_score_adj -1000 set by a root-owned startup script, and children reset through PG_OOM_ADJUST_FILE and PG_OOM_ADJUST_VALUE. A modest swap file sits on the Azure temporary disk, created by cloud-init on each boot, if the VM size has one. Hosting, settled by the session on 19 December 2026: the VM runs in Azure Indonesia Central (Jakarta). If no size with 1 vCPU and 1 GB RAM is sold there, it falls back to Southeast Asia (Singapore). One storage account holds two containers: `backups` for pgBackRest (layer 17) and `photos` for item photos.
 - **Version.** Not verified (the distro's systemd version, current docs show systemd 262).
 - **Maturity.** Stable.
-- **Why.** systemd gives the same cgroup memory controls as containers without a resident daemon whose size is undocumented. MemoryHigh throttles instead of killing.
-- **Risk.** Applying -1000 through the unit's OOMScoreAdjust option is untested: every forked backend may inherit it and become unkillable unless the child reset is set, so check `/proc/<pid>/oom_score_adj` of a backend. The app and Postgres backends can still be killed. Too low a MemoryMax turns a spike into an OOM kill and restart of the API. Strict overcommit (`vm.overcommit_memory=2`) on 1 GB with little swap can make allocations fail early, so test it before adopting. Whether the VM size has a temporary disk is unknown. Microsoft advises against swap on the OS or data disks. Rollback after a migration may fail the Migrator check (not checked).
+- **Why.** systemd gives the same cgroup memory controls as containers without a resident daemon whose size is undocumented. MemoryHigh throttles instead of killing. Indonesia Central has been generally available since 15 April 2025 with three availability zones and keeps data in the country. Microsoft's pages did not confirm that a size with 1 vCPU and 1 GB RAM, such as a B-series size, is sold there, so the runbook checks `az vm list-skus --location indonesiacentral` first and runs the same check for `southeastasia` before it falls back.
+- **Risk.** Applying -1000 through the unit's OOMScoreAdjust option is untested: every forked backend may inherit it and become unkillable unless the child reset is set, so check `/proc/<pid>/oom_score_adj` of a backend. The app and Postgres backends can still be killed. Too low a MemoryMax turns a spike into an OOM kill and restart of the API. Strict overcommit (`vm.overcommit_memory=2`) on 1 GB with little swap can make allocations fail early, so test it before adopting. Whether the VM size has a temporary disk is unknown. Microsoft advises against swap on the OS or data disks. Rollback after a migration may fail the Migrator check (not checked). Southeast Asia is outside Indonesia, so the transfer rules of `research/data-protection.md` apply if the fallback is used (assessment). A fallback is recorded in this layer in the same pull request, so the owner sees that data is kept outside Indonesia and can overturn it.
 - **Alternative.** Docker Engine 29.10.1 with `--memory` limits.
-- **Sources.** <https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html>, <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>, <https://www.postgresql.org/docs/current/kernel-resources.html>, <https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html>, <https://learn.microsoft.com/en-gb/troubleshoot/azure/virtual-machines/linux/create-swap-file-linux-vm>, <https://learn.microsoft.com/en-us/azure/virtual-machines/managed-disks-overview>, <https://docs.docker.com/engine/containers/resource_constraints/>
+- **Sources.** <https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html>, <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>, <https://www.postgresql.org/docs/current/kernel-resources.html>, <https://www.kernel.org/doc/html/latest/admin-guide/sysctl/vm.html>, <https://learn.microsoft.com/en-gb/troubleshoot/azure/virtual-machines/linux/create-swap-file-linux-vm>, <https://learn.microsoft.com/en-us/azure/virtual-machines/managed-disks-overview>, <https://docs.docker.com/engine/containers/resource_constraints/>, <https://news.microsoft.com/id-id/2025/04/15/general-availability-of-indonesia-central-cloud-region/>, <https://news.microsoft.com/id-id/2025/05/27/microsoft-opens-indonesia-central/> (both checked 19 December 2026)
 
 ### 16. TLS and reverse proxy
 
@@ -213,22 +217,22 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 
 ### 17. Backups and restore
 
-- **Pick.** pgBackRest to Azure Blob (off the VM) with managed-identity auth, repository encryption, process-max 1, archive-async with a bounded local spool and an alert when it grows, scheduled full or differential backups from systemd timers, and continuous WAL archiving for point-in-time recovery. The plan states RPO, RTO and retention, and runs a recurring restore drill off the production VM that checks row counts per tenant (assessment). The window N in which a device can re-push acknowledged ops (rule 8 of the sync checklist in `research/sync.md`) is set to at least the backup interval plus detection time plus the 7-day offline window (assessment). The per-tenant COPY export job stays for single-tenant recovery.
+- **Pick.** pgBackRest to Azure Blob (off the VM, the `backups` container of layer 15) with managed-identity auth, repository encryption, process-max 1, archive-async with a bounded local spool and an alert when it grows, and continuous WAL archiving for point-in-time recovery. Targets, settled by the session on 19 December 2026: RPO 5 minutes, RTO 4 hours, a weekly full and a daily differential backup from systemd timers with 4 fulls kept, and a monthly restore drill off the production VM. Assessment: the drill checks row counts per tenant. The window N in which a device can re-push acknowledged ops (rule 8 of the sync checklist in `research/sync.md`) is at least the backup interval plus detection time plus the 7-day offline window (assessment), and is set to 14 days (`contract/questions.md`, row 12). The per-tenant COPY export job stays for single-tenant recovery.
 - **Version.** pgBackRest v2.60.1 (2026-11-16).
 - **Maturity.** Stable.
 - **Why.** It documents Azure Blob, managed identity (since v2.58.0), point-in-time recovery, process-max and async archiving. v2.60.1 fixes a bug where each process could retain up to 64 MiB.
-- **Risk.** Losing the VM loses everything since the last archived WAL. Server-only data (identity, refunds, catalogue, subscriptions, audit) has no device copy, so device re-push cannot rebuild it (assessment). An unreachable Blob container with async archiving fills the spool and then the disk (assessment). A restore drill does not fit next to production on the same 1 GB VM (assessment). The Azure container must exist and must not have hierarchical namespace enabled. Single-tenant restore from the pooled cluster is not documented. The PG 18 support level in 2.60.1 is unconfirmed (experimental since 2.55.0). A backup run competes with Postgres for the single vCPU, so schedule it off-peak.
+- **Risk.** Losing the VM loses everything since the last archived WAL. Nobody measured the RPO or the RTO on this VM: the first restore drill times the RTO, and the RPO holds only if WAL is archived at least that often, so PostgreSQL runs with `archive_timeout = 300` (assessment). Server-only data (identity, refunds, catalogue, subscriptions, audit) has no device copy, so device re-push cannot rebuild it (assessment). An unreachable Blob container with async archiving fills the spool and then the disk (assessment). A restore drill does not fit next to production on the same 1 GB VM (assessment). The Azure container must exist and must not have hierarchical namespace enabled. Single-tenant restore from the pooled cluster is not documented. The PG 18 support level in 2.60.1 is unconfirmed (experimental since 2.55.0). A backup run competes with Postgres for the single vCPU, so schedule it off-peak.
 - **Alternative.** WAL-G v3.0.10 (16 upload streams by default, and its Azure buffer defaults contradict each other, so it must be tuned down by hand).
 - **Sources.** <https://pgbackrest.org/release.html>, <https://pgbackrest.org/>, <https://pgbackrest.org/configuration.html>, <https://pgbackrest.org/user-guide.html>, <https://github.com/wal-g/wal-g/releases>, <https://github.com/wal-g/wal-g/blob/master/docs/STORAGES.md>
 
 ### 18. Outbound HTTP and email
 
-- **Pick.** reqwest 0.12 with default features off, `json` and `rustls-tls-native-roots`: HTTP/1.1 only, rustls on ring, roots from the OS store. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
-- **Version.** reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14.
-- **Maturity.** Stable, but the 0.12 line has had no release since 2025-12-22. 0.13.5 (2026-09-08) is current.
-- **Why.** reqwest is approved (`CLAUDE.md`, 19 December 2026). In 0.13 the `rustls` feature builds aws-lc-rs (C and assembly), and the ring path needs a direct `rustls` dependency that is not approved.
-- **Risk.** Fixes land on 0.13 only. The VM must keep `ca-certificates` installed: with an empty root store the API starts and every send fails as a connection error. Duplicate tower-http (0.6 from reqwest, 0.7 direct).
-- **Alternative.** reqwest 0.13 with `rustls-no-provider` and a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose provider is installed at startup. This waits on the owner question O11 in `open-questions.md`.
+- **Pick.** reqwest 0.13 with `rustls-no-provider` and the fewest other features, plus a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose provider is installed at startup. Both crates are approved and the move is settled by the session on 19 December 2026 (`CLAUDE.md`, "Decided on 19 December 2026"). The move is its own issue, LUM-77. Until it lands the code keeps reqwest 0.12 with default features off, `json` and `rustls-tls-native-roots`: HTTP/1.1 only, rustls on ring, roots from the OS store. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
+- **Version.** Approved: reqwest 0.13 (0.13.5, 2026-09-08). In the code until LUM-77: reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14 (`Cargo.toml`, `Cargo.lock`).
+- **Maturity.** Stable. The 0.12 line has had no release since 2025-12-22, and 0.13.5 is current.
+- **Why.** In 0.13 the `rustls` feature builds aws-lc-rs (C and assembly), and the ring path needs a direct `rustls` dependency, which `CLAUDE.md` approves.
+- **Risk.** Until LUM-77 lands, fixes land on 0.13 only. The VM must keep `ca-certificates` installed with the 0.12 setup: with an empty root store the API starts and every send fails as a connection error. How 0.13 loads roots with `rustls-no-provider` is for LUM-77 to check (assessment). Duplicate tower-http (0.6 from reqwest, 0.7 direct).
+- **Alternative.** Stay on 0.12 until a fix needs 0.13, or take 0.13's default `rustls` with aws-lc-rs (a C build and more licences in `deny.toml`).
 - **Sources.** <https://crates.io/crates/reqwest/versions>, <https://docs.rs/crate/reqwest/0.13.5/features>, <https://resend.com/docs/api-reference/rate-limit> (checked 19 December 2026).
 
 ## Memory budget on the 1 GB VM
@@ -264,6 +268,7 @@ saturates before RAM does, because Argon2, backups, ingest and autovacuum share 
 
 - Measured RAM of PostgreSQL 18, the axum process, Caddy and pgBackRest on this VM, and how much of the 1 GB is usable after the guest OS. Every budget figure is an estimate.
 - The Azure VM series, whether it is a burstable size with CPU credits, and whether it has a temporary disk for swap. The owner decision states only 1 vCPU and 1 GB RAM.
+- Whether Azure Indonesia Central sells a size with 1 vCPU and 1 GB RAM (layer 15).
 - Argon2id timing for 12 MiB t=3, 9 MiB t=4 and 19 MiB t=2 on the VM under sustained load, and the DEFAULT_M_COST of argon2 0.6.0.
 - Whether `set_config(..., true)` behaves correctly behind PgBouncer transaction mode (only matters if a pooler is added).
 - Memory per open SSE stream, axum's default keep-alive interval and slow-client backpressure.
@@ -273,13 +278,12 @@ saturates before RAM does, because Argon2, backups, ingest and autovacuum share 
 - jsonwebtoken 12.0.0 crypto backend feature names and validation defaults.
 - Whether testcontainers-modules 0.15.0 works with testcontainers 0.28.0.
 - Whether any crate in the stack requires tokio 1.54 rather than the 1.53 LTS line.
-- The desktop app's axum version, so the size of the 0.7 to 0.8 porting step is unknown.
 - Which TypeScript tool builds a client from utoipa 6's OpenAPI output (not researched).
 - Whether a Kotlin tool handles the real spec.
 - Where secrets live: systemd LoadCredential and Azure Key Vault were not checked.
-- Which alert tool, log store and outside-the-VM uptime check to use (not researched).
+- Which log store to use, if any, and where Better Stack keeps its data.
 - How an older binary behaves against a newer schema at the sqlx Migrator check, which decides whether rollback works.
 - Whether the `-- no-transaction` directive and the up and down rules behave the same in the sqlx 0.9.1 tag as on main.
 - Which data is server-only and has no device copy, as a confirmed list.
-- RPO, RTO and retention, which the team has not set. The re-push window N is 14 days (`contract/questions.md`, row 12).
+- Whether the RPO and the RTO of layer 17 hold on this VM. The first restore drill shows it.
 - Why tokio 1.54.0 was yanked.
