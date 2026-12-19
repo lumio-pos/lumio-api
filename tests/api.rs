@@ -526,6 +526,14 @@ async fn every_schema_property_has_description_and_example() {
             non_empty_str(&schema["description"]),
             "{name}: no description"
         );
+        // An enum is the one schema that has no properties: its values are the content.
+        if schema["enum"]
+            .as_array()
+            .is_some_and(|values| !values.is_empty())
+        {
+            assert!(schema.get("type").is_some(), "{name}: no type");
+            continue;
+        }
         let properties = schema["properties"].as_object();
         assert!(
             properties.is_some_and(|p| !p.is_empty()),

@@ -7,8 +7,8 @@ use super::{
 };
 use crate::db::TenantTx;
 
-const DEFAULT_PAGE_SIZE: u64 = 50;
-const MAX_PAGE_SIZE: u64 = 200;
+pub(super) const DEFAULT_PAGE_SIZE: u64 = 50;
+pub(super) const MAX_PAGE_SIZE: u64 = 200;
 
 /// The page of an offset list (`docs/contract/conventions.md`, "Paging and sorting").
 #[derive(Clone, Copy)]
@@ -46,6 +46,20 @@ impl Paging {
         }
     }
 
+    /// The rows of the page of a list that is in memory, and the number of rows in all pages.
+    pub(super) fn slice<T>(self, items: &[T]) -> (&[T], u64) {
+        let size = usize::try_from(self.page_size).unwrap_or(usize::MAX);
+        let start = usize::try_from(self.page - 1)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(size)
+            .min(items.len());
+        let end = start.saturating_add(size).min(items.len());
+        (
+            &items[start..end],
+            u64::try_from(items.len()).unwrap_or(u64::MAX),
+        )
+    }
+
     /// The rows of the page and the number of rows in all pages.
     pub(super) async fn fetch<E>(
         self,
@@ -66,7 +80,7 @@ impl Paging {
     }
 }
 
-/// The field a list can be ordered by. Both lists of this area have the same two.
+/// The field an offset list can be ordered by: `name` or `createdAt`.
 #[derive(Clone, Copy)]
 enum SortField {
     Name,

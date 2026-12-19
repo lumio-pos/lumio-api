@@ -1,6 +1,8 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
+pub mod fixture;
+
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},

@@ -1,0 +1,137 @@
+use axum::response::Response;
+use sea_orm::{
+    ExprTrait,
+    prelude::{TimeDateTimeWithTimeZone, Uuid},
+    sea_query::{Expr, Iden, SimpleExpr},
+};
+
+use super::{
+    envelope::Meta,
+    error::{ApiError, invalid_query},
+    fields,
+    paging::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE},
+};
+
+const MICROS_TO_NANOS: i128 = 1_000;
+
+/// The place a page of a cursor list ends: the time and the id of its last row. The list is
+/// ordered by time and then id, newest first, so the pair names one place even when rows share a
+/// time. The text carries no tenant data and is not trusted, because the tenant always comes from
+/// the transaction.
+#[derive(Clone, Copy)]
+pub(super) struct Cursor {
+    at: TimeDateTimeWithTimeZone,
+    id: Uuid,
+}
+
+impl Cursor {
+    pub(super) fn new(at: TimeDateTimeWithTimeZone, id: Uuid) -> Self {
+        Self { at, id }
+    }
+
+    // Microseconds, which is all the precision PostgreSQL keeps, so the text names the exact row.
+    fn text(self) -> String {
+        format!(
+            "{}~{}",
+            self.at.unix_timestamp_nanos() / MICROS_TO_NANOS,
+            self.id
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (micros, id) = text.split_once('~')?;
+        if micros.is_empty() || !micros.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let nanos = i128::from(micros.parse::<i64>().ok()?) * MICROS_TO_NANOS;
+        Some(Self {
+            at: TimeDateTimeWithTimeZone::from_unix_timestamp_nanos(nanos).ok()?,
+            id: fields::uuid(id)?,
+        })
+    }
+
+    /// The rows after this place in the order `at` descending, then `id` descending. A row
+    /// comparison, so rows with the same `at` neither repeat nor go missing between pages.
+    pub(super) fn rows_after(self, at: impl Iden + 'static, id: impl Iden + 'static) -> SimpleExpr {
+        Expr::tuple([Expr::col(at), Expr::col(id)])
+            .lt(Expr::tuple([Expr::value(self.at), Expr::value(self.id)]))
+    }
+}
+
+/// The `cursor` and `limit` of a cursor list (`docs/contract/conventions.md`, "Paging and sorting").
+pub(super) struct CursorPaging {
+    limit: u64,
+    after: Option<Cursor>,
+}
+
+impl CursorPaging {
+    pub(super) fn new(cursor: Option<&str>, limit: Option<u64>) -> Result<Self, Response> {
+        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(invalid_query(format!(
+                "`limit` is from 1 to {MAX_PAGE_SIZE}."
+            )));
+        }
+        let after = cursor
+            .map(|text| Cursor::parse(text).ok_or(ApiError::InvalidCursor))
+            .transpose()?;
+        Ok(Self { limit, after })
+    }
+
+    pub(super) fn after(&self) -> Option<Cursor> {
+        self.after
+    }
+
+    /// One row more than a page, so that row says whether rows follow.
+    pub(super) fn fetch_limit(&self) -> u64 {
+        self.limit + 1
+    }
+
+    /// Cuts the extra row off `rows` and returns the `meta` of the page.
+    pub(super) fn finish<T>(&self, rows: &mut Vec<T>, cursor_of: impl Fn(&T) -> Cursor) -> Meta {
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        Meta {
+            has_more: Some(has_more),
+            next_cursor: rows
+                .last()
+                .filter(|_| has_more)
+                .map(|row| cursor_of(row).text()),
+            ..Meta::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0";
+
+    #[test]
+    fn a_cursor_text_parses_back_to_the_same_text() {
+        let text = format!("1797674400123456~{ID}");
+        assert_eq!(Cursor::parse(&text).unwrap().text(), text);
+    }
+
+    #[test]
+    fn text_that_is_not_microseconds_and_a_uuid_is_refused() {
+        for text in [
+            "",
+            "~",
+            ID,
+            &format!("~{ID}"),
+            &format!("-1~{ID}"),
+            &format!("+1~{ID}"),
+            &format!("1.5~{ID}"),
+            &format!("99999999999999999999~{ID}"),
+            &format!("9223372036854775807~{ID}"),
+            "1797674400123456~not-a-uuid",
+            &format!("1797674400123456~{ID}~{ID}"),
+            &format!("1797674400123456~{}", ID.replace('-', "")),
+        ] {
+            assert!(Cursor::parse(text).is_none(), "{text}");
+        }
+    }
+}

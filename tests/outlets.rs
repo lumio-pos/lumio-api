@@ -1,17 +1,16 @@
 use std::time::Duration;
 
 use axum::{
-    Router,
     body::Body,
-    http::{Method, Request, StatusCode, header},
+    http::{Method, Request, StatusCode},
 };
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 
 mod common;
 use common::{
-    APP_SIGN_IN, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox,
-    assert_error, assert_not_signed_in, bearer, post_json, run, scalar, send, sign_up,
+    APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
+    fixture::{Fixture, column, created, ok},
+    post_json, run, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -38,101 +37,7 @@ fn outlet_body(number: u32, name: &str) -> Value {
     json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"})
 }
 
-struct Fixture {
-    // Held so the container lives as long as the test.
-    _db: TestDb,
-    app: Router,
-    inbox: Inbox,
-    superuser: PgConnection,
-}
-
 impl Fixture {
-    async fn signed_up() -> Self {
-        let db = TestDb::start().await;
-        let (app, mut inbox) = app_with_inbox(db.database()).await;
-        let superuser = db.connect("postgres").await;
-        sign_up(&app, &mut inbox, EMAIL).await;
-        Self {
-            _db: db,
-            app,
-            inbox,
-            superuser,
-        }
-    }
-
-    async fn sign_in(&self, email: &str) -> SignedIn {
-        let reply = post_json(
-            &self.app,
-            SIGN_IN,
-            json!({"email": email, "password": PASSWORD}),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        SignedIn::of(&reply)
-    }
-
-    // Another staff profile of the first tenant. It signs in with the same password.
-    async fn add_staff(
-        &mut self,
-        email: &str,
-        role: &str,
-        has_all_outlets: bool,
-        outlets: &[u32],
-    ) -> SignedIn {
-        let staff: String = scalar(
-            &mut self.superuser,
-            &format!(
-                "with a as (
-                     insert into account (tenant_id, email, password_hash)
-                     select tenant_id, '{email}', password_hash from account where email = '{EMAIL}'
-                     returning id, tenant_id)
-                 insert into staff (tenant_id, name, role_id, has_all_outlets, account_id)
-                 select a.tenant_id, '{email}', r.id, {has_all_outlets}, a.id
-                 from a join role r on r.tenant_id = a.tenant_id and r.name = '{role}'
-                 returning id::text"
-            ),
-        )
-        .await;
-        for outlet in outlets {
-            run(
-                &mut self.superuser,
-                &format!(
-                    "insert into staff_outlet (tenant_id, staff_id, outlet_id)
-                     select tenant_id, '{staff}', '{}' from staff where id = '{staff}'",
-                    id(*outlet)
-                ),
-            )
-            .await;
-        }
-        self.sign_in(email).await
-    }
-
-    async fn call(
-        &self,
-        method: Method,
-        path: &str,
-        who: &SignedIn,
-        body: Option<&Value>,
-    ) -> Reply {
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::COOKIE, &who.cookie)
-            .header("x-csrf-token", &who.csrf);
-        let body = match body {
-            Some(body) => {
-                builder = builder.header(header::CONTENT_TYPE, "application/json");
-                Body::from(body.to_string())
-            }
-            None => Body::empty(),
-        };
-        send(&self.app, builder.body(body).unwrap()).await
-    }
-
-    async fn run(&mut self, sql: &str) {
-        run(&mut self.superuser, sql).await;
-    }
-
     // Creates an outlet and checks that it answered 201.
     async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
         created(&self.post(OUTLETS, who, &outlet_body(number, name)).await);
@@ -142,73 +47,10 @@ impl Fixture {
         let body = json!({"id": id(number), "name": name});
         created(&self.post(LEGAL_ENTITIES, who, &body).await);
     }
-
-    async fn get(&self, path: &str, who: &SignedIn) -> Reply {
-        self.call(Method::GET, path, who, None).await
-    }
-
-    async fn post(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
-        self.call(Method::POST, path, who, Some(body)).await
-    }
-
-    async fn patch(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
-        self.call(Method::PATCH, path, who, Some(body)).await
-    }
-
-    async fn scalar<T>(&mut self, sql: &str) -> T
-    where
-        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
-    {
-        scalar(&mut self.superuser, sql).await
-    }
-
-    // A second superuser connection, for a transaction that another request has to wait for.
-    async fn other_superuser(&self) -> PgConnection {
-        self._db.connect("postgres").await
-    }
-
-    async fn audit_entries(&mut self, action: &str) -> i64 {
-        self.scalar(&format!(
-            "select count(*) from audit_event where action = '{action}'"
-        ))
-        .await
-    }
-
-    // The `before` and `after` of the only entry of the action.
-    async fn audit_values(&mut self, action: &str) -> (Value, Value) {
-        let (before, after): (String, String) =
-            sqlx::query_as("select before::text, after::text from audit_event where action = $1")
-                .bind(action)
-                .fetch_one(&mut self.superuser)
-                .await
-                .unwrap();
-        (
-            serde_json::from_str(&before).unwrap(),
-            serde_json::from_str(&after).unwrap(),
-        )
-    }
-}
-
-fn ok(reply: &Reply) -> &Value {
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.body["success"], true);
-    assert_eq!(reply.body["errors"], json!([]));
-    &reply.body["result"]
-}
-
-fn created(reply: &Reply) -> &Value {
-    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-    assert_eq!(reply.body["success"], true);
-    &reply.body["result"]
 }
 
 fn names(reply: &Reply) -> Vec<&str> {
-    ok(reply)
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["name"].as_str().unwrap())
-        .collect()
+    column(ok(reply), "name")
 }
 
 #[tokio::test]
@@ -285,7 +127,7 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
         })
         .await;
     assert_error(&other_cutoff, StatusCode::CONFLICT, "E-100009", "_root");
-    let outlets: i64 = f.scalar("select count(*) from outlet").await;
+    let outlets = f.count("outlet").await;
     assert_eq!(outlets, 1);
 
     // An absent cut-off is 00:00, and saying so repeats the create.
@@ -308,7 +150,9 @@ async fn a_manager_sees_only_the_outlets_they_hold() {
             .await;
     }
     // The outlet that the manager holds is archived later: archiving keeps the assignment.
-    let manager = f.add_staff(MANAGER_EMAIL, "Manager", false, &[1, 2]).await;
+    let manager = f
+        .add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str(), id(2).as_str()])
+        .await;
     assert_eq!(
         f.get("/api/auth/get-session", &manager).await.body["result"]["outletIds"],
         json!([id(1), id(2)])
@@ -360,7 +204,7 @@ async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let partial = f.add_staff(MANAGER_EMAIL, "Owner", false, &[1]).await;
+    let partial = f.add_staff(MANAGER_EMAIL, "Owner", &[id(1).as_str()]).await;
 
     let reply = f.post(OUTLETS, &partial, &outlet_body(2, "Kedai 2")).await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-180002", "_root");
@@ -381,9 +225,9 @@ async fn a_user_without_the_permission_gets_e_110011_before_anything_else_is_che
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_legal_entity(&owner, 900, "PT A").await;
-    let manager = f.add_staff(MANAGER_EMAIL, "Manager", true, &[]).await;
-    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", true, &[]).await;
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
+    let audit_before = f.count("audit_event").await;
 
     let denied = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
     // A manager reads but does not manage. The ids need not exist, and the body need not make
@@ -416,7 +260,7 @@ async fn a_user_without_the_permission_gets_e_110011_before_anything_else_is_che
     assert_eq!(ok(&f.get(TENANT, &cashier).await)["name"], "Warung Bu Siti");
     assert_eq!(ok(&f.get(TENANT, &manager).await)["name"], "Warung Bu Siti");
 
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 }
 
@@ -426,7 +270,7 @@ async fn a_read_only_tenant_lists_but_cannot_write() {
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_legal_entity(&owner, 900, "PT A").await;
-    let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_before = f.count("audit_event").await;
     // The trial ended 8 days ago and the grace lasts 7.
     f.run("update subscription set trial_ends_at = now() - interval '8 days'")
         .await;
@@ -460,10 +304,10 @@ async fn a_read_only_tenant_lists_but_cannot_write() {
         )
         .await,
     );
-    let outlets: i64 = f.scalar("select count(*) from outlet").await;
+    let outlets = f.count("outlet").await;
     assert_eq!(outlets, 1);
     assert_eq!(f.audit_entries("outlet.update").await, 0);
-    let audit_after: i64 = f.scalar("select count(*) from audit_event").await;
+    let audit_after = f.count("audit_event").await;
     assert_eq!(audit_after, audit_before);
 
     // Paying lifts the block at the next write.
@@ -499,7 +343,10 @@ async fn archiving_needs_no_device_and_a_repeat_is_safe() {
     let (before, after) = f.audit_values("outlet.archive").await;
     assert_eq!(
         (before, after),
-        (json!({"isActive": true}), json!({"isActive": false}))
+        (
+            Some(json!({"isActive": true})),
+            Some(json!({"isActive": false}))
+        )
     );
 
     let changed = f
@@ -588,7 +435,7 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
     query(f.get(&format!("{LEGAL_ENTITIES}?page=-1"), &owner).await);
     query(f.patch(&format!("{OUTLETS}/x"), &owner, &json!({})).await);
 
-    let outlets: i64 = f.scalar("select count(*) from outlet").await;
+    let outlets = f.count("outlet").await;
     assert_eq!(outlets, 0);
 }
 
@@ -612,14 +459,14 @@ async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
         .as_str()
         .unwrap()
         .to_owned();
-    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    let rows = f.count("outlet_business_day").await;
     assert_eq!(rows, 2);
     let (before, after) = f.audit_values("outlet.update").await;
     assert_eq!(
         (before, after),
         (
-            json!({"businessDayCutoff": "00:00"}),
-            json!({"businessDayCutoff": "04:00"})
+            Some(json!({"businessDayCutoff": "00:00"})),
+            Some(json!({"businessDayCutoff": "04:00"}))
         )
     );
 
@@ -677,7 +524,7 @@ async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
         ok(&second)["businessDayEffectiveFrom"],
         json!(effective_from)
     );
-    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    let rows = f.count("outlet_business_day").await;
     assert_eq!(rows, 2);
     let local_time: String = f
         .scalar(&format!(
@@ -696,7 +543,7 @@ async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
         .await;
     assert_eq!(ok(&back)["businessDayCutoff"], "00:00");
     assert_eq!(ok(&back)["businessDayEffectiveFrom"], Value::Null);
-    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    let rows = f.count("outlet_business_day").await;
     assert_eq!(rows, 1);
 
     // A new zone is a change of the schedule too.
@@ -709,7 +556,7 @@ async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
         .await;
     assert_eq!(ok(&moved)["timeZone"], "Asia/Jayapura");
     assert!(ok(&moved)["businessDayEffectiveFrom"].is_string());
-    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    let rows = f.count("outlet_business_day").await;
     assert_eq!(rows, 2);
     assert_eq!(f.audit_entries("outlet.update").await, 4);
 }
@@ -750,11 +597,11 @@ async fn an_update_changes_only_what_it_names_and_records_changed_fields_only() 
     let (before, after) = f.audit_values("outlet.update").await;
     assert_eq!(
         before,
-        json!({"name": "Kedai 1", "address": "Jl. Lama", "legalEntityId": id(900)})
+        Some(json!({"name": "Kedai 1", "address": "Jl. Lama", "legalEntityId": id(900)}))
     );
     assert_eq!(
         after,
-        json!({"name": "Kedai Baru", "address": null, "legalEntityId": null})
+        Some(json!({"name": "Kedai Baru", "address": null, "legalEntityId": null}))
     );
     let updated: bool = f.scalar("select updated_at > created_at from outlet").await;
     assert!(updated);
@@ -781,8 +628,8 @@ async fn the_tenant_is_renamed_and_a_same_name_records_nothing() {
     assert_eq!(
         (before, after),
         (
-            json!({"name": "Warung Bu Siti"}),
-            json!({"name": "Warung Siti Jaya"})
+            Some(json!({"name": "Warung Bu Siti"})),
+            Some(json!({"name": "Warung Siti Jaya"}))
         )
     );
     let entity: String = f
@@ -854,7 +701,10 @@ async fn legal_entities_are_created_once_renamed_and_listed_by_page() {
     let (before, after) = f.audit_values("legal_entity.update").await;
     assert_eq!(
         (before, after),
-        (json!({"name": "PT Kopi"}), json!({"name": "PT Kopi Raya"}))
+        (
+            Some(json!({"name": "PT Kopi"})),
+            Some(json!({"name": "PT Kopi Raya"}))
+        )
     );
     f.patch(&path, &owner, &json!({"name": "PT Kopi Raya"}))
         .await;
@@ -1072,7 +922,7 @@ async fn a_zone_move_west_with_a_late_cutoff_would_repeat_a_business_date_and_is
         "E-100005",
         "businessDayCutoff",
     );
-    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    let rows = f.count("outlet_business_day").await;
     assert_eq!(rows, 1);
     assert_eq!(f.audit_entries("outlet.update").await, 0);
 
@@ -1090,8 +940,8 @@ async fn a_zone_move_west_with_a_late_cutoff_would_repeat_a_business_date_and_is
 #[tokio::test]
 async fn a_bad_body_or_query_is_checked_after_the_permission() {
     let mut f = Fixture::signed_up().await;
-    let manager = f.add_staff(MANAGER_EMAIL, "Manager", true, &[]).await;
-    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", true, &[]).await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     let denied = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
 
     denied(&f.post(OUTLETS, &manager, &json!({"name": "X"})).await);

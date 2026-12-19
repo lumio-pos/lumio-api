@@ -1,5 +1,6 @@
 use sea_orm::{
-    ActiveModelTrait, EntityTrait, IntoActiveModel, PrimaryKeyTrait, TryInsertResult, prelude::Uuid,
+    ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait, TryInsertResult,
+    prelude::Uuid,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -29,6 +30,12 @@ impl<T> Created<T> {
 /// A row that keeps the hash of the request that created it.
 pub(super) trait CreateHash {
     fn create_hash(&self) -> Option<&[u8]>;
+
+    /// The answer to an insert of this row that the database refused. A table with a unique
+    /// constraint besides its key overrides it, because that constraint is not an unexpected error.
+    fn insert_error(error: DbErr) -> ApiError {
+        database_error(error)
+    }
 }
 
 impl CreateHash for outlet::Model {
@@ -68,7 +75,7 @@ where
         .on_conflict_do_nothing()
         .exec_with_returning_many(tx)
         .await
-        .map_err(database_error)?;
+        .map_err(E::Model::insert_error)?;
     if let TryInsertResult::Inserted(rows) = inserted
         && let Some(stored) = rows.into_iter().next()
     {

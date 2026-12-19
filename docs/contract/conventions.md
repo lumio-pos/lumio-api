@@ -23,13 +23,13 @@ The codes in the first column exist in `src/api/error.rs`. The others have no co
 | `E-100004` | 503 | The database cannot serve the request now. Retry later. |
 | `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
 | `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. |
-| `invalid_cursor` | 400 | The cursor is malformed or expired. |
+| `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. |
 | `E-100009` (`id_conflict`) | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `E-100010` (`tenant_read_only`) | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
 | `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |
 | `E-100007` (`rate_limited`) | 429 | A budget of the client is used up. `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
 
-A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`. `rate_limited` is `E-100007`, `invalid_query` is `E-100008`, `id_conflict` is `E-100009` and `tenant_read_only` is `E-100010` (settled by the session on 19 December 2026). `invalid_cursor` has no code yet.
+A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`. `rate_limited` is `E-100007`, `invalid_query` is `E-100008`, `id_conflict` is `E-100009`, `tenant_read_only` is `E-100010` and `invalid_cursor` is `E-100011` (settled by the session on 19 December 2026).
 
 ## Paging and sorting
 

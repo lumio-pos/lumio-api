@@ -1,10 +1,12 @@
 mod app_session;
+mod audit_events;
 mod auth;
 mod bearer;
 mod business_day;
 mod client_key;
 mod cookie;
 mod create;
+mod cursor;
 mod envelope;
 mod error;
 mod fields;
@@ -19,6 +21,7 @@ mod principal;
 mod query;
 mod rate_limit;
 mod read_only;
+mod roles;
 mod session;
 mod subscription;
 mod tenant;
@@ -56,6 +59,7 @@ use crate::{
     db::Database,
     identity::Identity,
     mail::{MailTransport, Mailer},
+    permission,
 };
 use error::ApiError;
 pub use json::ApiJson;
@@ -63,11 +67,13 @@ use rate_limit::RateLimiter;
 
 // Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
 const API_PREFIX: &str = "/api";
+const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
 const BILLING_TAG: &str = "billing";
 const HEALTH_TAG: &str = "health";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
+const ROLES_TAG: &str = "roles";
 const TENANT_TAG: &str = "tenant";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -203,6 +209,14 @@ fn api_router() -> OpenApiRouter<AppState> {
             legal_entities::create_legal_entity
         ))
         .routes(routes!(legal_entities::update_legal_entity))
+        .routes(routes!(roles::list_permissions))
+        .routes(routes!(roles::list_roles, roles::create_role))
+        .routes(routes!(
+            roles::get_role,
+            roles::update_role,
+            roles::delete_role
+        ))
+        .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -223,6 +237,10 @@ fn base_document() -> OpenApi {
         )
         .tags(Some([
             TagBuilder::new()
+                .name(AUDIT_TAG)
+                .description(Some("The audit log of a tenant: who changed what and when. It is written by every write of the API and never edited."))
+                .build(),
+            TagBuilder::new()
                 .name(AUTH_TAG)
                 .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."))
                 .build(),
@@ -233,6 +251,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(OUTLETS_TAG)
                 .description(Some("The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."))
+                .build(),
+            TagBuilder::new()
+                .name(ROLES_TAG)
+                .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
             TagBuilder::new()
                 .name(TENANT_TAG)
@@ -253,6 +275,10 @@ fn base_document() -> OpenApi {
                 .schema_from::<tenant::Tenant>()
                 .schema_from::<outlets::Outlet>()
                 .schema_from::<legal_entities::LegalEntity>()
+                .schema_from::<permission::Permission>()
+                .schema_from::<roles::PermissionInfo>()
+                .schema_from::<roles::Role>()
+                .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
                 .security_scheme(

@@ -1,0 +1,182 @@
+// A business signed up through the API, with the helpers that the tests of one area share.
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+use super::{
+    EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox, post_json, run,
+    scalar, send, sign_up,
+};
+
+pub struct Fixture {
+    // Held so the container lives as long as the test.
+    pub db: TestDb,
+    pub app: Router,
+    pub inbox: Inbox,
+    pub superuser: PgConnection,
+}
+
+impl Fixture {
+    pub async fn signed_up() -> Self {
+        let db = TestDb::start().await;
+        let (app, mut inbox) = app_with_inbox(db.database()).await;
+        let superuser = db.connect("postgres").await;
+        sign_up(&app, &mut inbox, EMAIL).await;
+        Self {
+            db,
+            app,
+            inbox,
+            superuser,
+        }
+    }
+
+    pub async fn sign_in(&self, email: &str) -> SignedIn {
+        let reply = post_json(
+            &self.app,
+            SIGN_IN,
+            json!({"email": email, "password": PASSWORD}),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        SignedIn::of(&reply)
+    }
+
+    // Another staff profile of the first tenant, who signs in with the same password. It works in
+    // the outlets named, or in all when none is.
+    pub async fn add_staff(&mut self, email: &str, role: &str, outlets: &[&str]) -> SignedIn {
+        let staff: String = self
+            .scalar(&format!(
+                "with a as (
+                     insert into account (tenant_id, email, password_hash)
+                     select tenant_id, '{email}', password_hash from account where email = '{EMAIL}'
+                     returning id, tenant_id)
+                 insert into staff (tenant_id, name, role_id, has_all_outlets, account_id)
+                 select a.tenant_id, '{email}', r.id, {}, a.id
+                 from a join role r on r.tenant_id = a.tenant_id and r.name = '{role}'
+                 returning id::text",
+                outlets.is_empty()
+            ))
+            .await;
+        for outlet in outlets {
+            self.run(&format!(
+                "insert into staff_outlet (tenant_id, staff_id, outlet_id)
+                 select tenant_id, '{staff}', '{outlet}' from staff where id = '{staff}'"
+            ))
+            .await;
+        }
+        self.sign_in(email).await
+    }
+
+    pub async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        who: &SignedIn,
+        body: Option<&Value>,
+    ) -> Reply {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, &who.cookie)
+            .header("x-csrf-token", &who.csrf);
+        let body = match body {
+            Some(body) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        send(&self.app, builder.body(body).unwrap()).await
+    }
+
+    pub async fn get(&self, path: &str, who: &SignedIn) -> Reply {
+        self.call(Method::GET, path, who, None).await
+    }
+
+    pub async fn post(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
+        self.call(Method::POST, path, who, Some(body)).await
+    }
+
+    pub async fn patch(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
+        self.call(Method::PATCH, path, who, Some(body)).await
+    }
+
+    pub async fn delete(&self, path: &str, who: &SignedIn) -> Reply {
+        self.call(Method::DELETE, path, who, None).await
+    }
+
+    pub async fn run(&mut self, sql: &str) {
+        run(&mut self.superuser, sql).await;
+    }
+
+    pub async fn scalar<T>(&mut self, sql: &str) -> T
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+    {
+        scalar(&mut self.superuser, sql).await
+    }
+
+    // A second superuser connection, for a transaction that another request has to wait for.
+    pub async fn other_superuser(&self) -> PgConnection {
+        self.db.connect("postgres").await
+    }
+
+    // The number of rows in a table, over all tenants.
+    pub async fn count(&mut self, table: &str) -> i64 {
+        self.scalar(&format!("select count(*) from {table}")).await
+    }
+
+    pub async fn audit_entries(&mut self, action: &str) -> i64 {
+        self.scalar(&format!(
+            "select count(*) from audit_event where action = '{action}'"
+        ))
+        .await
+    }
+
+    // The `before` and `after` of the latest entry of the action.
+    pub async fn audit_values(&mut self, action: &str) -> (Option<Value>, Option<Value>) {
+        let (before, after): (Option<String>, Option<String>) = sqlx::query_as(
+            "select before::text, after::text from audit_event where action = $1
+             order by id desc limit 1",
+        )
+        .bind(action)
+        .fetch_one(&mut self.superuser)
+        .await
+        .unwrap();
+        let parse = |text: Option<String>| text.map(|text| serde_json::from_str(&text).unwrap());
+        (parse(before), parse(after))
+    }
+
+    // The id of a role of the first tenant, by name.
+    pub async fn role_id(&mut self, name: &str) -> String {
+        self.scalar(&format!("select id::text from role where name = '{name}'"))
+            .await
+    }
+}
+
+pub fn ok(reply: &Reply) -> &Value {
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["success"], true);
+    assert_eq!(reply.body["errors"], json!([]));
+    &reply.body["result"]
+}
+
+// The string field `key` of every row of an array result.
+pub fn column<'a>(rows: &'a Value, key: &str) -> Vec<&'a str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[key].as_str().unwrap())
+        .collect()
+}
+
+pub fn created(reply: &Reply) -> &Value {
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(reply.body["success"], true);
+    &reply.body["result"]
+}

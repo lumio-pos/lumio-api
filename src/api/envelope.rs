@@ -23,6 +23,11 @@ pub(super) struct Meta {
     pub(super) page_size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) total: Option<u64>,
+    // Only a list that pages by cursor sends these two. The last page has no `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) has_more: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) next_cursor: Option<String>,
 }
 
 /// Body of a successful response that returns no data.
@@ -108,6 +113,25 @@ pub(super) fn meta() -> Schema {
                     "Only on a list that pages by offset. How many rows match, over all pages.",
                 ))
                 .examples([3]),
+        )
+        .property(
+            "hasMore",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .description(Some(
+                    "Only on a list that pages by cursor. True when rows follow the page.",
+                ))
+                .examples([true]),
+        )
+        .property(
+            "nextCursor",
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .min_length(Some(1))
+                .description(Some(
+                    "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                ))
+                .examples(["1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"]),
         )
         .property(
             "retryAfterSeconds",
