@@ -15,25 +15,15 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, PayloadTooLarge, RateLimited, identity_error,
             response_examples, response_type,
         },
-        fields::body_uuid,
         json::ApiJson,
     },
-    identity::{DeviceRefresh, DeviceRefreshToken, Identity, verify_refresh_proof},
+    identity::{DeviceRefreshOutcome, DeviceRefreshToken, Identity, verify_refresh_proof},
 };
-
-const PROOF_MAX: usize = 1024;
 
 /// Request body of `refreshDeviceToken`.
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::api) struct DeviceTokenRefresh {
-    /// The device the refresh token was issued to.
-    #[schema(
-        format = "uuid",
-        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
-    )]
-    device_id: String,
+pub(in crate::api) struct DeviceRefresh {
     /// The refresh token that `enrolDevice` or the last refresh gave.
     #[schema(
         pattern = "^[0-9a-f]{64}$",
@@ -85,12 +75,11 @@ response_type!(
     operation_id = "refreshDeviceToken",
     tag = crate::api::DEVICES_TAG,
     summary = "Swap a refresh token for a new pair of device tokens",
-    description = "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use within 60 seconds returns one more pair, once only, so a response lost on the way does not end the session. A third use, or a use after the 60 seconds, is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A reuse is only seen after a valid proof, so a stolen token without the key cannot end the session of its device. The device of a refresh token must be the `deviceId` of the body. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke. After that it gets 403 `E-170005`. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
+    description = "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use within 60 seconds returns one more pair, once only, so a response lost on the way does not end the session. A third use, or a use after the 60 seconds, is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A reuse is only seen after a valid proof, so a stolen token without the key cannot end the session of its device. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke. After that it gets 403 `E-170005`. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
     request_body(
-        content = DeviceTokenRefresh,
-        description = "The device, its refresh token and the proof.",
+        content = DeviceRefresh,
+        description = "The refresh token and the proof.",
         example = json!({
-            "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
             "refreshToken": "a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a799d1f3a5c7e2b4086",
             "proof": include_str!("../../../tests/fixtures/device_keys/device_a.refresh_proof.txt").trim_end(),
         }),
@@ -108,37 +97,33 @@ response_type!(
 )]
 pub(in crate::api) async fn refresh_device_token(
     State(identity): State<Identity>,
-    body: Result<ApiJson<DeviceTokenRefresh>, Response>,
+    body: Result<ApiJson<DeviceRefresh>, Response>,
 ) -> Result<Json<DeviceTokensBody>, Response> {
     let ApiJson(body) = body?;
-    let device_id = body_uuid(&body.device_id, "deviceId")?;
     let token =
         DeviceRefreshToken::parse(&body.refresh_token).ok_or(ApiError::InvalidDeviceProof)?;
     let known = identity
         .find_device_refresh(&token)
         .await
         .map_err(identity_error)?
-        .filter(|known| known.device_id == device_id)
         .ok_or(ApiError::InvalidDeviceProof)?;
-    if body.proof.len() > PROOF_MAX
-        || !verify_refresh_proof(
-            &body.proof,
-            &known.public_key,
-            device_id,
-            known.refresh_token_id,
-        )
-    {
+    if !verify_refresh_proof(
+        &body.proof,
+        &known.public_key,
+        known.device_id,
+        known.refresh_token_id,
+    ) {
         return Err(ApiError::InvalidDeviceProof.into());
     }
     match identity
-        .refresh_device(&token, device_id)
+        .refresh_device(&token)
         .await
         .map_err(identity_error)?
     {
-        DeviceRefresh::Refreshed(tokens) => {
+        DeviceRefreshOutcome::Refreshed(tokens) => {
             Ok(Json(DeviceTokensBody::new(tokens.into(), Meta::default())))
         }
-        DeviceRefresh::Refused => Err(ApiError::InvalidDeviceProof.into()),
-        DeviceRefresh::Revoked => Err(ApiError::DeviceRevoked.into()),
+        DeviceRefreshOutcome::Refused => Err(ApiError::InvalidDeviceProof.into()),
+        DeviceRefreshOutcome::Revoked => Err(ApiError::DeviceRevoked.into()),
     }
 }

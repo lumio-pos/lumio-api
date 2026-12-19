@@ -1,16 +1,13 @@
 // Cashier devices: a till is enrolled to one outlet with a short code and keeps its credential
-// fresh with a proof signed by its own key (`docs/contract/devices.md`). The list, rename and
-// revoke routes are not built yet.
+// fresh with a proof signed by its own key (`docs/contract/devices.md`).
 
 pub(super) mod enrol;
 pub(super) mod enrolment_code;
 mod letter;
-mod principal;
 pub(super) mod refresh;
 mod state;
 
-pub use principal::DevicePrincipal;
-pub use state::DeviceState;
+pub(super) use state::DeviceState;
 
 use serde::Serialize;
 use serde_json::{Value, json};

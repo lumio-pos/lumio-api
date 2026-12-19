@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::{
-    EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox, app_with_slow_pins,
-    post_json, run, scalar, send, sign_up,
+    DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox,
+    app_with_slow_pins, post_json, run, scalar, send, sign_up,
 };
 
 pub struct Fixture {
@@ -146,6 +146,23 @@ impl Fixture {
     pub async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
         let body = json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"});
         created(&self.post("/api/outlets", who, &body).await);
+    }
+
+    // Puts a device with each letter in the outlet, straight into the table.
+    pub async fn add_devices(&mut self, outlet: u32, letters: &[&str]) {
+        self.run(&format!(
+            "insert into device (tenant_id, outlet_id, name, public_key, device_letter)
+             select o.tenant_id, o.id, 'Till ' || l, decode('{}', 'base64'), l
+             from outlet o, unnest(array[{}]) l where o.id = '{}'",
+            DEVICE_KEY_A.trim(),
+            letters
+                .iter()
+                .map(|letter| format!("'{letter}'"))
+                .collect::<Vec<_>>()
+                .join(","),
+            id(outlet),
+        ))
+        .await;
     }
 
     // Creates a staff profile and checks that it answered 201. The outlet numbers are `id` numbers,

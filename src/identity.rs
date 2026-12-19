@@ -18,7 +18,8 @@ use thiserror::Error;
 use crate::{db::Database, permission::RoleTemplates};
 pub use app_session::AppTokens;
 pub use device::{
-    DeviceRefresh, DeviceTokens, EnrolmentTarget, claim_enrolment_handle, issue_device_credentials,
+    DeviceRefreshOutcome, DeviceTokens, EnrolmentTarget, claim_enrolment_handle,
+    issue_device_credentials,
 };
 pub use device_key::{DevicePublicKey, verify_enrolment_proof, verify_refresh_proof};
 pub use enrolment_code::EnrolmentCode;

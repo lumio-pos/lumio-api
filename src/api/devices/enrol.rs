@@ -36,7 +36,6 @@ use crate::{
 
 // A typed code is 10 characters, 11 with the hyphen, and a few more for spaces.
 const CODE_MAX: usize = 32;
-const PROOF_MAX: usize = 1024;
 
 /// Request body of `enrolDevice`.
 #[derive(Deserialize, ToSchema)]
@@ -125,7 +124,7 @@ success_body!(
 
 response_examples!(
     EnrolDeviceInvalid,
-    "The body is not valid JSON or does not match the schema (`E-100005`), the code is not a live code of this device (`E-170002`, which names `code`), or the key is not an EC P-256 key in the format above or the proof does not verify with it (`E-170003`, which names `publicKey`). The first check to fail is reported, in that order.",
+    "The body is not valid JSON or does not match the schema (`E-100005`), the code is not a live code of this device (`E-170002`, which names `code`), or the key is not an EC P-256 key in the format of `publicKey` or the proof does not verify with it (`E-170003`, which names `publicKey`). The first check to fail is reported, in that order.",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -158,7 +157,8 @@ response_examples!(
     ]
 );
 
-// The checks of the body that need no database, in the order of the contract.
+// The checks that run before the transaction, in the order of the contract. The code check is a
+// call of its own, so a wrong secret is counted whatever follows.
 struct Checked {
     target: EnrolmentTarget,
     key: DevicePublicKey,
@@ -186,7 +186,7 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
         return Err(ApiError::InvalidEnrolmentCode.into());
     }
     let key = DevicePublicKey::parse(&body.public_key).ok_or(ApiError::InvalidPublicKey)?;
-    if body.proof.len() > PROOF_MAX || !verify_enrolment_proof(&body.proof, &key, &body.code) {
+    if !verify_enrolment_proof(&body.proof, &key, &body.code) {
         return Err(ApiError::InvalidPublicKey.into());
     }
     Ok(Checked { target, key })
@@ -198,7 +198,7 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
     operation_id = "enrolDevice",
     tag = crate::api::DEVICES_TAG,
     summary = "Enrol a till with an enrolment code",
-    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text and the same work. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
     request_body(
         content = DeviceEnrol,
         description = "The code, the public key of the till and the proof.",
@@ -276,10 +276,7 @@ pub(in crate::api) async fn enrol_device(
 
     let (row, action, before) = match earlier {
         None => {
-            letter::lock(&tx, target.outlet_id).await?;
-            let letter = letter::first_free(&tx, target.outlet_id)
-                .await?
-                .ok_or(ApiError::DeviceLettersUsed)?;
+            let letter = letter::take(&tx, target.outlet_id).await?;
             let row = device::ActiveModel {
                 tenant_id: Set(tx.tenant_id()),
                 outlet_id: Set(target.outlet_id),
@@ -297,10 +294,7 @@ pub(in crate::api) async fn enrol_device(
             let letter = if earlier.outlet_id == target.outlet_id {
                 earlier.device_letter.clone()
             } else {
-                letter::lock(&tx, target.outlet_id).await?;
-                letter::first_free(&tx, target.outlet_id)
-                    .await?
-                    .ok_or(ApiError::DeviceLettersUsed)?
+                letter::take(&tx, target.outlet_id).await?
             };
             let row = device::Entity::update_many()
                 .col_expr(device::Column::OutletId, Expr::value(target.outlet_id))

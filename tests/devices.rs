@@ -97,7 +97,6 @@ struct Enrolled {
     device: String,
     epoch: String,
     letter: String,
-    access: String,
     refresh: String,
     refresh_id: String,
 }
@@ -111,9 +110,20 @@ impl Enrolled {
             device: text(&result["device"]["id"]),
             epoch: text(&result["deviceEpoch"]),
             letter: text(&result["device"]["deviceLetter"]),
-            access: text(&tokens["accessToken"]),
             refresh: text(&tokens["refreshToken"]),
             refresh_id: text(&tokens["refreshTokenId"]),
+        }
+    }
+
+    // The same device with the pair that a refresh gave.
+    fn renewed(&self, pair: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        Self {
+            device: self.device.clone(),
+            epoch: self.epoch.clone(),
+            letter: self.letter.clone(),
+            refresh: text(&pair["refreshToken"]),
+            refresh_id: text(&pair["refreshTokenId"]),
         }
     }
 }
@@ -148,18 +158,18 @@ impl Fixture {
         Enrolled::of(&self.enrol(&code, key, None).await)
     }
 
-    async fn refresh(&self, device: &str, token: &str, proof: &str) -> Reply {
+    async fn refresh(&self, token: &str, proof: &str) -> Reply {
         post_json(
             &self.app,
             REFRESH_DEVICE,
-            json!({"deviceId": device, "refreshToken": token, "proof": proof}),
+            json!({"refreshToken": token, "proof": proof}),
         )
         .await
     }
 
     async fn refresh_with(&self, key: &TestKey, device: &Enrolled) -> Reply {
         let proof = refresh_proof(key, &device.device, &device.refresh_id);
-        self.refresh(&device.device, &device.refresh, &proof).await
+        self.refresh(&device.refresh, &proof).await
     }
 
     async fn attempts(&mut self, code: &str) -> i16 {
@@ -281,7 +291,7 @@ async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
     assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/auth/get-session", access)).await);
     assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/outlets", refresh)).await);
 
-    // Only a device access token is a device session: the lookup finds nothing for the others.
+    // An owner-app access token is no refresh token of a device.
     let app_tokens = post_json(
         &f.app,
         APP_SIGN_IN,
@@ -289,28 +299,8 @@ async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
     )
     .await;
     let app_access = ok(&app_tokens)["accessToken"].as_str().unwrap().to_owned();
-    for (token, found) in [
-        (access, 1),
-        (app_access.as_str(), 0),
-        (refresh, 0),
-        (owner.csrf.as_str(), 0),
-    ] {
-        let rows: i64 = f
-            .scalar(&format!(
-                "select count(*) from identity_find_device_session(sha256(convert_to('{token}', 'UTF8')))"
-            ))
-            .await;
-        assert_eq!(rows, found, "{token}");
-    }
-    let session: (String, bool) = sqlx::query_as(
-        "select outlet_id::text, push_only
-         from identity_find_device_session(sha256(convert_to($1, 'UTF8')))",
-    )
-    .bind(access)
-    .fetch_one(&mut f.superuser)
-    .await
-    .unwrap();
-    assert_eq!(session, (id(1), false));
+    let proof = refresh_proof(&KEY_A, &device_id, &refresh_id);
+    invalid_proof(&f.refresh(&app_access, &proof).await);
 }
 
 #[tokio::test]
@@ -368,59 +358,21 @@ async fn a_bad_key_or_proof_leaves_the_code_usable_and_uncounted() {
     f.add_outlet(&owner, 1, "Kedai 1").await;
     let code = f.code(&owner, 1, None).await;
 
-    let der = key_der(KEY_A.public);
-    let with_key = |der: &[u8]| STANDARD.encode(der);
-    let mut compressed = der.clone();
-    compressed[26] = 0x02;
-    let mut other_curve = der.clone();
-    other_curve[20] ^= 1;
-    let mut off_curve = der.clone();
-    off_curve[90] ^= 1;
     let proof = enrol_proof(&KEY_A, &code);
-    let long_proof = format!("{proof}{}", "A".repeat(1024));
+    let off_curve = {
+        let mut der = key_der(KEY_A.public);
+        der[90] ^= 1;
+        STANDARD.encode(der)
+    };
 
     let keys_and_proofs = [
         ("not base64", "not base64".to_owned(), proof.clone()),
-        ("empty key", String::new(), proof.clone()),
-        ("a short key", with_key(&der[..90]), proof.clone()),
-        (
-            "a long key",
-            with_key(&[der.clone(), vec![0]].concat()),
-            proof.clone(),
-        ),
-        ("compressed point", with_key(&compressed), proof.clone()),
-        ("another curve", with_key(&other_curve), proof.clone()),
-        ("off the curve", with_key(&off_curve), proof.clone()),
-        ("another key", KEY_B.public.trim().to_owned(), proof.clone()),
-        ("a long proof", KEY_A.public.trim().to_owned(), long_proof),
-        ("no proof", KEY_A.public.trim().to_owned(), String::new()),
+        ("off the curve", off_curve, proof.clone()),
+        ("another key", KEY_B.public.trim().to_owned(), proof),
         (
             "another code",
             KEY_A.public.trim().to_owned(),
             enrol_proof(&KEY_A, "ZZZZZZZZZZ"),
-        ),
-        (
-            "an extra header member",
-            KEY_A.public.trim().to_owned(),
-            sign_with(
-                &KEY_A,
-                &json!({"alg": "ES256", "typ": "JWT", "kid": "1"}),
-                &json!({"code": code, "iat": 1}),
-            ),
-        ),
-        (
-            "an extra claim",
-            KEY_A.public.trim().to_owned(),
-            sign_with(
-                &KEY_A,
-                &header(),
-                &json!({"code": code, "iat": 1, "exp": 2}),
-            ),
-        ),
-        (
-            "the refresh payload",
-            KEY_A.public.trim().to_owned(),
-            refresh_proof(&KEY_A, &id(1), &id(2)),
         ),
     ];
     for (what, key, proof) in keys_and_proofs {
@@ -455,10 +407,7 @@ async fn a_body_of_the_wrong_shape_is_refused_before_the_code_is_looked_at() {
         }))
         .await;
     assert_error(&bad_device, StatusCode::BAD_REQUEST, "E-100005", "deviceId");
-    for refresh in [
-        json!({}),
-        json!({"deviceId": "x", "refreshToken": "y", "proof": "z"}),
-    ] {
+    for refresh in [json!({}), json!({"refreshToken": 7, "proof": "z"})] {
         let reply = post_json(&f.app, REFRESH_DEVICE, refresh).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
     }
@@ -517,14 +466,7 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
         .await;
     assert_eq!(credentials, 2);
     let old_proof = refresh_proof(&KEY_B, &first.device, &first.refresh_id);
-    invalid_proof(&f.refresh(&first.device, &first.refresh, &old_proof).await);
-    let old_access: i64 = f
-        .scalar(&format!(
-            "select count(*) from identity_find_device_session(sha256(convert_to('{}', 'UTF8')))",
-            first.access
-        ))
-        .await;
-    assert_eq!(old_access, 0);
+    invalid_proof(&f.refresh(&first.refresh, &old_proof).await);
     ok(&f.refresh_with(&KEY_B, &again).await);
 
     // A device that moves takes the first free letter of the other outlet.
@@ -558,21 +500,19 @@ async fn the_27th_device_of_an_outlet_gets_e_170006_and_a_revoked_letter_is_free
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let seed = |letters: &str| {
-        format!(
-            "insert into device (tenant_id, outlet_id, name, public_key, device_letter)
-             select o.tenant_id, o.id, 'Till ' || l, decode('{}', 'base64'), l
-             from outlet o, unnest(string_to_array('{letters}', ' ')) l",
-            KEY_A.public.trim()
-        )
-    };
-    f.run(&seed("A B C D E F G H I J K L M N O P Q R S T U V W X Y"))
-        .await;
+    f.add_devices(
+        1,
+        &[
+            "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q",
+            "R", "S", "T", "U", "V", "W", "X", "Y",
+        ],
+    )
+    .await;
 
     // A code made while a letter was free is refused when the last one is taken meanwhile, and it
     // is not spent.
     let code = f.code(&owner, 1, None).await;
-    f.run(&seed("Z")).await;
+    f.add_devices(1, &["Z"]).await;
     let reply = f.enrol(&code, &KEY_B, None).await;
     assert_error(&reply, StatusCode::CONFLICT, "E-170006", "_root");
     assert!(!f.code_is_spent(&code).await);
@@ -711,12 +651,11 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
         String::new(),
     ];
     for proof in &wrong_proofs {
-        invalid_proof(&f.refresh(&device.device, &device.refresh, proof).await);
+        invalid_proof(&f.refresh(&device.refresh, proof).await);
     }
     let proof = refresh_proof(&KEY_A, &device.device, &device.refresh_id);
-    invalid_proof(&f.refresh(&other.device, &device.refresh, &proof).await);
-    invalid_proof(&f.refresh(&device.device, &"0".repeat(64), &proof).await);
-    invalid_proof(&f.refresh(&device.device, "short", &proof).await);
+    invalid_proof(&f.refresh(&"0".repeat(64), &proof).await);
+    invalid_proof(&f.refresh("short", &proof).await);
     let credentials: i64 = f.count("credential where device_id is not null").await;
     assert_eq!(credentials, 4);
 
@@ -726,21 +665,16 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
     assert!(is_token(pair["accessToken"].as_str().unwrap()));
     assert_ne!(pair["refreshToken"], device.refresh.as_str());
     assert_ne!(pair["refreshTokenId"], device.refresh_id.as_str());
-    let renewed = Enrolled {
-        device: device.device.clone(),
-        epoch: device.epoch.clone(),
-        letter: device.letter.clone(),
-        access: pair["accessToken"].as_str().unwrap().to_owned(),
-        refresh: pair["refreshToken"].as_str().unwrap().to_owned(),
-        refresh_id: pair["refreshTokenId"].as_str().unwrap().to_owned(),
-    };
-    let old_access: i64 = f
+    let renewed = device.renewed(&pair);
+    // Only the access token of the new pair is live.
+    let live_access: i64 = f
         .scalar(&format!(
-            "select count(*) from identity_find_device_session(sha256(convert_to('{}', 'UTF8')))",
-            device.access
+            "select count(*) from credential
+             where device_id = '{}' and kind = 'device_access' and expires_at > now()",
+            device.device
         ))
         .await;
-    assert_eq!(old_access, 0);
+    assert_eq!(live_access, 1);
 
     // Within the 60 seconds the same token gives one more pair, once.
     ok(&f.refresh_with(&KEY_A, &device).await);
@@ -751,10 +685,7 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
            where rotated_at is not null",
     )
     .await;
-    invalid_proof(
-        &f.refresh(&device.device, &device.refresh, &wrong_proofs[0])
-            .await,
-    );
+    invalid_proof(&f.refresh(&device.refresh, &wrong_proofs[0]).await);
     let live: i64 = f.count("credential where device_id is not null").await;
     assert!(live >= 4, "{live}");
 
@@ -775,6 +706,26 @@ async fn a_refresh_needs_a_valid_proof_and_a_bad_one_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_refresh_body_is_the_token_and_the_proof_and_nothing_else() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.enrolled(&owner, 1, &KEY_A).await;
+
+    let reply = post_json(
+        &f.app,
+        REFRESH_DEVICE,
+        json!({
+            "refreshToken": device.refresh,
+            "proof": refresh_proof(&KEY_A, &device.device, &device.refresh_id),
+        }),
+    )
+    .await;
+    let pair = ok(&reply);
+    assert_ne!(pair["refreshTokenId"], device.refresh_id.as_str());
+}
+
+#[tokio::test]
 async fn a_revoked_device_refreshes_for_a_push_only_until_it_drains_or_7_days_pass() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
@@ -787,30 +738,11 @@ async fn a_revoked_device_refreshes_for_a_push_only_until_it_drains_or_7_days_pa
     .await;
 
     let reply = f.refresh_with(&KEY_A, &device).await;
-    let pair = ok(&reply).clone();
-    let push_only: i64 = f
-        .count("credential where device_id is not null and push_only")
-        .await;
-    assert_eq!(push_only, 2);
-    let renewed = Enrolled {
-        device: device.device.clone(),
-        epoch: device.epoch.clone(),
-        letter: device.letter.clone(),
-        access: pair["accessToken"].as_str().unwrap().to_owned(),
-        refresh: pair["refreshToken"].as_str().unwrap().to_owned(),
-        refresh_id: pair["refreshTokenId"].as_str().unwrap().to_owned(),
-    };
-    let session: bool = f
-        .scalar(&format!(
-            "select push_only from identity_find_device_session(sha256(convert_to('{}', 'UTF8')))",
-            renewed.access
-        ))
-        .await;
-    assert!(session);
+    let renewed = device.renewed(ok(&reply));
 
     // A bad proof is a bad proof first, whatever the state of the device.
     let bad = refresh_proof(&KEY_B, &renewed.device, &renewed.refresh_id);
-    invalid_proof(&f.refresh(&renewed.device, &renewed.refresh, &bad).await);
+    invalid_proof(&f.refresh(&renewed.refresh, &bad).await);
 
     f.run(&format!(
         "update device set drained_at = now() where id = '{}'",

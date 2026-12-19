@@ -1249,7 +1249,7 @@
           "devices"
         ],
         "summary": "Enrol a till with an enrolment code",
-        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text and the same work. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
         "operationId": "enrolDevice",
         "parameters": [
           {
@@ -1292,7 +1292,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON or does not match the schema (`E-100005`), the code is not a live code of this device (`E-170002`, which names `code`), or the key is not an EC P-256 key in the format above or the proof does not verify with it (`E-170003`, which names `publicKey`). The first check to fail is reported, in that order.",
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), the code is not a live code of this device (`E-170002`, which names `code`), or the key is not an EC P-256 key in the format of `publicKey` or the proof does not verify with it (`E-170003`, which names `publicKey`). The first check to fail is reported, in that order.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -1343,13 +1343,13 @@
                     "summary": "The key or the proof is refused.",
                     "value": {
                       "success": false,
-                      "message": "The public key is not an EC P-256 key in the format of the contract, or the proof does not verify with it.",
+                      "message": "The public key is not an EC P-256 key as a 91-byte X.509 SubjectPublicKeyInfo in base64, or the proof does not verify with it.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-170003",
                           "field": "publicKey",
-                          "message": "The public key is not an EC P-256 key in the format of the contract, or the proof does not verify with it."
+                          "message": "The public key is not an EC P-256 key as a 91-byte X.509 SubjectPublicKeyInfo in base64, or the proof does not verify with it."
                         }
                       ],
                       "result": null
@@ -1432,7 +1432,7 @@
           "devices"
         ],
         "summary": "Swap a refresh token for a new pair of device tokens",
-        "description": "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use within 60 seconds returns one more pair, once only, so a response lost on the way does not end the session. A third use, or a use after the 60 seconds, is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A reuse is only seen after a valid proof, so a stolen token without the key cannot end the session of its device. The device of a refresh token must be the `deviceId` of the body. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke. After that it gets 403 `E-170005`. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
+        "description": "The refresh token in the body and a proof signed with the key of the device are the credential, and no cookie or bearer token is sent. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use within 60 seconds returns one more pair, once only, so a response lost on the way does not end the session. A third use, or a use after the 60 seconds, is a reuse: it revokes the family, answers `E-170004` and the revocation is kept. The proof is checked first, and a refresh token that is unknown or of another device, or a proof that does not verify, answers `E-170004` and changes nothing. A reuse is only seen after a valid proof, so a stolen token without the key cannot end the session of its device. A revoked device refreshes with tokens that are good for `pushOperations` only, until its queue is drained or 7 days after the revoke. After that it gets 403 `E-170005`. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can refresh.",
         "operationId": "refreshDeviceToken",
         "parameters": [
           {
@@ -1440,14 +1440,13 @@
           }
         ],
         "requestBody": {
-          "description": "The device, its refresh token and the proof.",
+          "description": "The refresh token and the proof.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeviceTokenRefresh"
+                "$ref": "#/components/schemas/DeviceRefresh"
               },
               "example": {
-                "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
                 "refreshToken": "a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a799d1f3a5c7e2b4086",
                 "proof": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInJlZnJlc2hUb2tlbklkIjoiMDE5NmEzZjAtN2IzYy03ZDJlLTljMWEtNWU0ZjZhN2I4ZDIwIiwiaWF0IjoxNzk3MDY4NDAwfQ.CBbLIxwGTbKgkRJ9hwwhGDMsw-EqlvhyIonjwAJ0XeJIEb0HcjgAaH4jK0OtxiAFJM1XdGQrzdG1auUIsSVcEg"
               }
@@ -8886,36 +8885,14 @@
           }
         }
       },
-      "DeviceState": {
-        "type": "string",
-        "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.",
-        "enum": [
-          "active",
-          "locked",
-          "revoked"
-        ],
-        "examples": [
-          "active"
-        ]
-      },
-      "DeviceTokenRefresh": {
+      "DeviceRefresh": {
         "type": "object",
         "description": "Request body of `refreshDeviceToken`.",
         "required": [
-          "deviceId",
           "refreshToken",
           "proof"
         ],
         "properties": {
-          "deviceId": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The device the refresh token was issued to.",
-            "examples": [
-              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
-            ],
-            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-          },
           "proof": {
             "type": "string",
             "description": "A compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"refreshTokenId\": <the refreshTokenId of the same tokens as refreshToken>, \"iat\": <seconds>}` and nothing else. The signature has the format of `enrolDevice`.",
@@ -8933,6 +8910,18 @@
             "pattern": "^[0-9a-f]{64}$"
           }
         }
+      },
+      "DeviceState": {
+        "type": "string",
+        "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.",
+        "enum": [
+          "active",
+          "locked",
+          "revoked"
+        ],
+        "examples": [
+          "active"
+        ]
       },
       "DeviceTokens": {
         "type": "object",
@@ -9534,7 +9523,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of the contract, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.",
             "enum": [
               "E-100001",
               "E-100002",

@@ -78,7 +78,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 /// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
-/// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of the contract, or the proof does not verify with it.
+/// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.
 /// - `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.
 /// - `E-170005`: status 403. The device is revoked.
 /// - `E-170006`: status 409. All 26 device letters of the outlet are in use.
@@ -366,7 +366,7 @@ impl ApiError {
             ),
             Self::InvalidPublicKey => (
                 StatusCode::BAD_REQUEST,
-                "The public key is not an EC P-256 key in the format of the contract, or the proof does not verify with it.",
+                "The public key is not an EC P-256 key as a 91-byte X.509 SubjectPublicKeyInfo in base64, or the proof does not verify with it.",
             ),
             Self::InvalidDeviceProof => (
                 StatusCode::UNAUTHORIZED,

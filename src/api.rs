@@ -63,7 +63,6 @@ use crate::{
     mail::{MailTransport, Mailer},
     permission,
 };
-pub use devices::{DevicePrincipal, DeviceState};
 use error::ApiError;
 pub use json::ApiJson;
 use rate_limit::RateLimiter;

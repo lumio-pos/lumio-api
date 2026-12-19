@@ -131,8 +131,6 @@ grant select, insert (tenant_id, device_id, epoch, outlet_id, public_key) on dev
 alter table credential
     add column device_id uuid,
     add column device_epoch uuid,
-    -- Set on the tokens issued to a revoked device while it may still push.
-    add column push_only boolean not null default false,
     alter column account_id drop not null,
     drop constraint credential_kind_check,
     add constraint credential_kind_check check (
@@ -147,7 +145,6 @@ alter table credential
         (kind in ('device_access', 'device_refresh')) = (device_id is not null)
         and (device_id is null) = (device_epoch is null)
         and (device_id is null) = (account_id is not null)
-        and (device_id is not null or not push_only)
     ),
     add constraint credential_tenant_id_device_id_fkey foreign key (tenant_id, device_id)
         references device (tenant_id, id) on delete cascade;
@@ -159,19 +156,16 @@ create index credential_tenant_id_device_id_idx on credential (tenant_id, device
 -- identity_refresh_credential so both rotate the same way. It takes the locks of the family, in id
 -- order, and decides. It gives true when the caller may issue a new pair, after it has marked the
 -- token rotated, spent the other refresh tokens of the family and ended its access tokens. It gives
--- false, and changes nothing, for a token that is unknown or that p_allowed refuses, and for an
--- unused token that has expired. It gives false after it has deleted the family when the token was
--- already used: a reuse. It returns instead of raising so the deletion commits. With p_allowed
--- false the family is left alone, so a refresh that is refused for another reason never revokes.
--- A token rotated no more than 60 seconds ago, whose grace is unused, gives one more pair and uses
+-- false, and changes nothing, for a token that is unknown and for an unused token that has
+-- expired. It gives false after it has deleted the family when the token was already used: a reuse.
+-- It returns instead of raising so the deletion commits. A token rotated no more than 60 seconds ago, whose grace is unused, gives one more pair and uses
 -- its grace, and the pair of the first use then counts as reused. It runs with the rights of the
 -- definer function that calls it, and has no grant to lumio_app.
 create function identity_rotate_family(
     p_family uuid,
     p_refresh_kind text,
     p_access_kind text,
-    p_refresh_hash bytea,
-    p_allowed boolean
+    p_refresh_hash bytea
 )
 returns boolean
 language plpgsql
@@ -186,7 +180,7 @@ begin
             v_token := v_row;
         end if;
     end loop;
-    if v_token.id is null or not p_allowed then
+    if v_token.id is null then
         return false;
     end if;
 
@@ -241,10 +235,10 @@ begin
     -- Waiting for it here, before the family, means that delete also sees the pair made below.
     perform from account where tenant_id = v_tenant and id = v_account for share;
 
-    if identity_rotate_family(
-        v_family, 'app_refresh', 'app_access', p_refresh_hash,
-        identity_has_staff_profile(v_tenant, v_account)
-    ) then
+    if not identity_has_staff_profile(v_tenant, v_account) then
+        return;
+    end if;
+    if identity_rotate_family(v_family, 'app_refresh', 'app_access', p_refresh_hash) then
         return query select * from identity_issue_app_pair(
             v_tenant, v_account, v_family, p_new_access_hash, p_new_refresh_hash
         );
@@ -261,8 +255,7 @@ create function identity_issue_device_pair(
     p_epoch uuid,
     p_family uuid,
     p_access_hash bytea,
-    p_refresh_hash bytea,
-    p_push_only boolean
+    p_refresh_hash bytea
 )
 returns table (access_expires_at text, refresh_expires_at text, refresh_token_id uuid)
 language plpgsql
@@ -274,11 +267,11 @@ declare
     v_refresh_id uuid := uuidv7();
 begin
     insert into credential (id, tenant_id, device_id, device_epoch, kind, token_hash, family_id,
-                            push_only, last_used_at, idle_expires_at, expires_at)
+                            last_used_at, idle_expires_at, expires_at)
     values (uuidv7(), p_tenant, p_device, p_epoch, 'device_access', p_access_hash, p_family,
-            p_push_only, now(), v_access_expires, v_access_expires),
+            now(), v_access_expires, v_access_expires),
            (v_refresh_id, p_tenant, p_device, p_epoch, 'device_refresh', p_refresh_hash, p_family,
-            p_push_only, now(), v_refresh_expires, v_refresh_expires);
+            now(), v_refresh_expires, v_refresh_expires);
     return query select identity_utc_text(v_access_expires), identity_utc_text(v_refresh_expires),
                         v_refresh_id;
 end
@@ -308,7 +301,7 @@ begin
     end if;
     delete from credential where tenant_id = v_tenant and device_id = p_device;
     return query select * from identity_issue_device_pair(
-        v_tenant, p_device, p_epoch, uuidv7(), p_access_hash, p_refresh_hash, false
+        v_tenant, p_device, p_epoch, uuidv7(), p_access_hash, p_refresh_hash
     );
 end
 $$;
@@ -342,14 +335,13 @@ $$;
 
 -- Swaps a refresh token for a new pair, after the API has checked the proof. The status is
 -- 'refreshed' with the new expiry times and token id, 'refused' for a token that is unknown,
--- expired, reused or of another device, and 'revoked' when the device is revoked and has drained,
+-- expired, reused or of an epoch the device has left, and 'revoked' when the device is revoked and has drained,
 -- or 7 days have passed since it was revoked. A reuse deletes the family first, and the function
 -- returns instead of raising so the deletion commits. A device that is revoked inside the window
--- gets push-only tokens. The device row is locked first, so a new enrolment, which writes the row
+-- keeps refreshing. The device row is locked first, so a new enrolment, which writes the row
 -- before it deletes the credentials, and a refresh run one after the other.
 create function identity_refresh_device_credential(
     p_refresh_hash bytea,
-    p_device uuid,
     p_new_access_hash bytea,
     p_new_refresh_hash bytea
 )
@@ -372,7 +364,7 @@ begin
     select family_id, tenant_id, credential.device_id, device_epoch
     into v_family, v_tenant, v_device, v_epoch
     from credential where token_hash = p_refresh_hash and kind = 'device_refresh';
-    if not found or v_device <> p_device then
+    if not found then
         return query select v_status, null::text, null::text, null::uuid;
         return;
     end if;
@@ -384,14 +376,11 @@ begin
         if v_row.revoked_at is not null
            and (v_row.drained_at is not null or v_row.revoked_at + interval '7 days' <= now()) then
             v_status := 'revoked';
-        elsif identity_rotate_family(
-            v_family, 'device_refresh', 'device_access', p_refresh_hash, true
-        ) then
+        elsif identity_rotate_family(v_family, 'device_refresh', 'device_access', p_refresh_hash) then
             select p.access_expires_at, p.refresh_expires_at, p.refresh_token_id
             into v_access, v_refresh, v_token
             from identity_issue_device_pair(
-                v_tenant, v_device, v_epoch, v_family, p_new_access_hash, p_new_refresh_hash,
-                v_row.revoked_at is not null
+                v_tenant, v_device, v_epoch, v_family, p_new_access_hash, p_new_refresh_hash
             ) p;
             v_status := 'refreshed';
         end if;
@@ -401,51 +390,15 @@ begin
 end
 $$;
 
--- The device of a live access token, with what the API needs to work out its state, else no row.
--- Only a device access token is found: an owner-app or web token gives nothing here, and a device
--- token gives nothing to the functions that look for those. A revoked device keeps its token, which
--- the API refuses on every route but a push.
-create function identity_find_device_session(p_token_hash bytea)
-returns table (
-    tenant_id uuid,
-    device_id uuid,
-    outlet_id uuid,
-    device_epoch uuid,
-    last_contact_at timestamptz,
-    revoked_at timestamptz,
-    push_only boolean
-)
-language plpgsql
-security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-declare
-    v_tenant uuid;
-    v_device uuid;
-    v_epoch uuid;
-    v_push_only boolean;
-begin
-    select credential.tenant_id, credential.device_id, credential.device_epoch, credential.push_only
-    into v_tenant, v_device, v_epoch, v_push_only
-    from credential
-    where token_hash = p_token_hash and kind = 'device_access' and expires_at > now();
-    if not found then
-        return;
-    end if;
-    perform set_config('app.tenant_id', v_tenant::text, true);
-    return query select v_tenant, d.id, d.outlet_id, d.epoch, d.last_contact_at, d.revoked_at,
-                        v_push_only
-        from device d where d.tenant_id = v_tenant and d.id = v_device and d.epoch = v_epoch;
-    perform set_config('app.tenant_id', '', true);
-end
-$$;
-
 -- Finds a live enrolment code by its handle and checks the secret, with no tenant known yet. It
 -- gives the code, its tenant, outlet and device when the secret is right, and no row for an unknown
 -- handle, a wrong secret, and an expired, used, replaced or exhausted code, so the five are not told
 -- apart. A wrong secret for a live code adds 1 to its count, and the call commits on its own, so
 -- the count stays although the enrolment that carried it fails. It spends nothing: the enrolment
 -- spends the code in its own transaction, after the checks that must leave the code usable.
+-- The answers are alike but the time is not: a wrong secret also locks the row and writes the
+-- count. That tells a caller at most that a handle is live, and the secret behind it still has 5
+-- tries in about a thousand million, so the difference is accepted.
 --
 -- The row is found through platform_read, which sees every tenant, and then locked and written
 -- under the tenant of that row: FORCE row-level security binds the owner too.
@@ -507,19 +460,16 @@ begin
 end
 $$;
 
-revoke all on function identity_rotate_family(uuid, text, text, bytea, boolean) from public;
-revoke all on function identity_issue_device_pair(uuid, uuid, uuid, uuid, bytea, bytea, boolean)
+revoke all on function identity_rotate_family(uuid, text, text, bytea) from public;
+revoke all on function identity_issue_device_pair(uuid, uuid, uuid, uuid, bytea, bytea)
     from public;
 revoke all on function identity_issue_device_credentials(uuid, uuid, bytea, bytea) from public;
 revoke all on function identity_find_device_refresh(bytea) from public;
-revoke all on function identity_refresh_device_credential(bytea, uuid, bytea, bytea) from public;
-revoke all on function identity_find_device_session(bytea) from public;
+revoke all on function identity_refresh_device_credential(bytea, bytea, bytea) from public;
 revoke all on function identity_check_enrolment_code(text, bytea, timestamptz) from public;
 revoke all on function identity_claim_enrolment_handle(text, timestamptz) from public;
 grant execute on function identity_issue_device_credentials(uuid, uuid, bytea, bytea) to lumio_app;
 grant execute on function identity_find_device_refresh(bytea) to lumio_app;
-grant execute on function identity_refresh_device_credential(bytea, uuid, bytea, bytea)
-    to lumio_app;
-grant execute on function identity_find_device_session(bytea) to lumio_app;
+grant execute on function identity_refresh_device_credential(bytea, bytea, bytea) to lumio_app;
 grant execute on function identity_check_enrolment_code(text, bytea, timestamptz) to lumio_app;
 grant execute on function identity_claim_enrolment_handle(text, timestamptz) to lumio_app;

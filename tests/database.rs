@@ -51,7 +51,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 23] = [
+const IDENTITY_FUNCTIONS: [&str; 22] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
@@ -65,7 +65,6 @@ const IDENTITY_FUNCTIONS: [&str; 23] = [
     "identity_find_account",
     "identity_find_app_session",
     "identity_find_device_refresh",
-    "identity_find_device_session",
     "identity_find_session",
     "identity_issue_device_credentials",
     "identity_refresh_credential",
