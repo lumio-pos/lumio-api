@@ -20,6 +20,11 @@ create table subscription (
     constraint subscription_period_check check (
         (current_period_start is null) = (current_period_end is null)
         and current_period_start < current_period_end
+    ),
+    constraint subscription_time_range_check check (
+        trial_ends_at between '2026-01-01Z' and '3000-01-01Z'
+        and current_period_end <= '3000-01-01Z'
+        and current_period_start >= '2026-01-01Z'
     )
 );
 

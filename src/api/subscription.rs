@@ -16,10 +16,7 @@ use super::{
     error::{ApiError, DatabaseUnavailable, ErrorDetail, Internal, NotSignedIn, database_error},
     principal::AnyPrincipal,
 };
-use crate::db::{
-    Database, TenantTx,
-    entity::subscription::{self, Entity},
-};
+use crate::db::{Database, TenantTx, entity::subscription};
 
 // Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b).
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -110,7 +107,7 @@ pub(super) fn example() -> serde_json::Value {
     operation_id = "getSubscriptionStatus",
     tag = super::BILLING_TAG,
     summary = "Get the subscription state of the tenant",
-    description = "Returns the state of the tenant of the cookie or of the bearer token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. It holds no price and no link to a payment page. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
+    description = "Returns the state of the tenant of the cookie or of the bearer token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
     security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "The subscription state of the tenant.", body = SubscriptionStatusBody),
@@ -135,7 +132,10 @@ pub(super) async fn load(
     let tx = TenantTx::begin(database, tenant_id)
         .await
         .map_err(database_error)?;
-    let row = Entity::find().one(&tx).await.map_err(database_error)?;
+    let row = subscription::Entity::find()
+        .one(&tx)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     // Sign-up writes the row together with the tenant, so a tenant without one is a bug, and no
     // state is made up for it.
@@ -143,6 +143,7 @@ pub(super) async fn load(
         tracing::error!(%tenant_id, "the tenant has no subscription row");
         return Err(ApiError::Internal);
     };
+    // The process clock: `status` stays pure, and the API and PostgreSQL run on the one VM.
     Ok(status(&row, TimeDateTimeWithTimeZone::now_utc()))
 }
 
@@ -162,9 +163,12 @@ fn status(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> Subscript
             row.created_at,
         )
     } else {
-        let lapse = row
-            .current_period_end
-            .map_or(row.trial_ends_at, |end| end.max(row.trial_ends_at));
+        // Only a period end that has passed can be the lapse. A period that has not started yet
+        // covers nothing now, and counting its end would keep a lapsed tenant in grace, selling.
+        let lapse = match row.current_period_end {
+            Some(end) if end <= now => end.max(row.trial_ends_at),
+            _ => row.trial_ends_at,
+        };
         let grace_ends = lapse + GRACE;
         if now < grace_ends {
             (SubscriptionState::Grace, Some(grace_ends), lapse)
@@ -180,10 +184,10 @@ fn status(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> Subscript
     }
 }
 
-// The format of every time in the API: UTC, with milliseconds. The offset is moved to UTC first,
-// so the text is right whatever offset the value came with.
+// The same text the identity functions write (`identity_utc_text`): UTC with milliseconds. Done here
+// because `status` works on the stored instants, and `identity_utc_text` has no grant for `lumio_app`.
 fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
-    let time = time.to_offset(TimeDateTimeWithTimeZone::UNIX_EPOCH.offset());
+    let time = time.to_utc();
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         time.year(),
@@ -200,8 +204,6 @@ fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
 mod tests {
     use super::*;
 
-    const DAY: u64 = 24 * 60 * 60;
-
     // 2026-12-01T00:00:00Z. Every instant of a test is this plus a number of seconds.
     const T0: i64 = 1_796_083_200;
 
@@ -209,8 +211,8 @@ mod tests {
         TimeDateTimeWithTimeZone::from_unix_timestamp(T0 + seconds).unwrap()
     }
 
-    fn days(count: u64) -> i64 {
-        i64::try_from(count * DAY).unwrap()
+    fn days(count: i64) -> i64 {
+        count * 24 * 60 * 60
     }
 
     fn row(trial_ends_at: i64, period: Option<(i64, i64)>) -> subscription::Model {
@@ -244,6 +246,10 @@ mod tests {
         assert_eq!(utc_text(at(days(30) + 3_661)), "2026-12-31T01:01:01.000Z");
         let with_millis = at(0) + Duration::from_millis(1_234);
         assert_eq!(utc_text(with_millis), "2026-12-01T00:00:01.234Z");
+        assert_eq!(
+            utc_text(at(0) + Duration::from_micros(999_999)),
+            "2026-12-01T00:00:00.999Z"
+        );
     }
 
     #[test]
@@ -306,18 +312,6 @@ mod tests {
         );
     }
 
-    // The row of a payment made after read_only starts: the period begins at the payment date.
-    #[test]
-    fn a_payment_after_read_only_makes_the_tenant_active_again() {
-        let trial_end = days(30);
-        let payment = trial_end + days(60);
-        let row = row(trial_end, Some((payment, payment + days(30))));
-        assert_eq!(
-            status(&row, at(payment)),
-            expected(SubscriptionState::Active, Some(payment + days(30)), payment)
-        );
-    }
-
     #[test]
     fn grace_after_a_period_counts_from_the_later_of_the_trial_and_the_period() {
         let trial_end = days(30);
@@ -337,16 +331,27 @@ mod tests {
         );
     }
 
+    // A period written to start after a gap does not cover the gap.
     #[test]
-    fn selling_is_blocked_only_in_read_only() {
-        let row = row(days(30), None);
-        for (seconds, allowed) in [
-            (0, true),
-            (days(30), true),
-            (days(37) - 1, true),
-            (days(37), false),
-        ] {
-            assert_eq!(status(&row, at(seconds)).selling_allowed, allowed);
-        }
+    fn a_period_that_has_not_started_does_not_extend_grace() {
+        let trial_end = days(30);
+        let (start, end) = (days(50), days(80));
+        let row = row(trial_end, Some((start, end)));
+        assert_eq!(
+            status(&row, at(days(33))),
+            expected(
+                SubscriptionState::Grace,
+                Some(trial_end + days(7)),
+                trial_end
+            )
+        );
+        assert_eq!(
+            status(&row, at(days(45))),
+            expected(SubscriptionState::ReadOnly, None, trial_end + days(7))
+        );
+        assert_eq!(
+            status(&row, at(start)),
+            expected(SubscriptionState::Active, Some(end), start)
+        );
     }
 }

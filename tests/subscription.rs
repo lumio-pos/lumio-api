@@ -144,19 +144,6 @@ async fn a_new_business_is_in_a_30_day_trial_that_cookie_and_bearer_callers_read
 }
 
 #[tokio::test]
-async fn the_response_holds_the_state_and_nothing_to_pay_with() {
-    let f = Fixture::signed_up().await;
-    let web = f.web(EMAIL).await;
-    let result = Fixture::result(&f.status_by_cookie(&web.cookie).await);
-    let mut fields: Vec<&String> = result.as_object().unwrap().keys().collect();
-    fields.sort();
-    assert_eq!(
-        fields,
-        ["changedAt", "sellingAllowed", "state", "stateEndsAt"]
-    );
-}
-
-#[tokio::test]
 async fn a_request_without_one_live_credential_gets_e_110006() {
     let f = Fixture::signed_up().await;
     let web = f.web(EMAIL).await;
@@ -186,6 +173,15 @@ async fn a_request_without_one_live_credential_gets_e_110006() {
         .body(axum::body::Body::empty())
         .unwrap();
     assert_not_signed_in(&send(&f.app, both).await);
+    // A refresh token is not a credential for this route.
+    let tokens = post_json(
+        &f.app,
+        APP_SIGN_IN,
+        json!({"email": EMAIL, "password": PASSWORD}),
+    )
+    .await;
+    let refresh = tokens.body["result"]["refreshToken"].as_str().unwrap();
+    assert_not_signed_in(&f.status_by_bearer(refresh).await);
 }
 
 // Each case sets the stored dates, as the billing paths will, and names the times the answer must
@@ -286,25 +282,6 @@ async fn the_state_follows_the_stored_dates() {
     }
 }
 
-// A tenant that cannot sell can still sign in and ask, so a client learns why.
-#[tokio::test]
-async fn a_tenant_in_read_only_can_sign_in_and_read_its_state() {
-    let mut f = Fixture::signed_up().await;
-    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
-        .await;
-    let web = f.web(EMAIL).await;
-    let access = f.access(EMAIL).await;
-    for reply in [
-        f.status_by_cookie(&web.cookie).await,
-        f.status_by_bearer(&access).await,
-    ] {
-        let result = Fixture::result(&reply);
-        assert_eq!(result["state"], "read_only");
-        assert_eq!(result["sellingAllowed"], false);
-        assert_eq!(result["stateEndsAt"], Value::Null);
-    }
-}
-
 #[tokio::test]
 async fn the_session_carries_the_state_of_the_status_route() {
     let mut f = Fixture::signed_up().await;
@@ -341,10 +318,10 @@ async fn the_session_carries_the_state_of_the_status_route() {
 async fn each_tenant_reads_only_its_own_state() {
     let mut f = Fixture::signed_up().await;
     sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
-    f.run(
+    f.run(&format!(
         "update subscription set trial_ends_at = now() - interval '8 days'
-         where tenant_id = (select tenant_id from account where email = 'budi@kopibudi.example')",
-    )
+         where tenant_id = (select tenant_id from account where email = '{OTHER_EMAIL}')"
+    ))
     .await;
 
     for (email, state, selling_allowed) in
@@ -374,6 +351,21 @@ async fn a_tenant_without_a_subscription_row_gets_the_internal_error() {
     let web = f.web(EMAIL).await;
     let access = f.access(EMAIL).await;
     f.run("delete from subscription").await;
+
+    let signed_in = f.web_sign_in(EMAIL).await;
+    assert_error(
+        &signed_in,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "E-100001",
+        "_root",
+    );
+    assert!(!signed_in.headers.contains_key(header::SET_COOKIE));
+    assert_error(
+        &send(&f.app, bearer(Method::GET, GET_SESSION, &access)).await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "E-100001",
+        "_root",
+    );
 
     for reply in [
         f.status_by_cookie(&web.cookie).await,

@@ -934,6 +934,7 @@ async fn a_subscription_period_has_both_ends_in_order_and_a_known_interval() {
         "update subscription set current_period_end = now()",
         "update subscription set current_period_start = now(), current_period_end = now()",
         "update subscription set billing_interval = 'weekly'",
+        "update subscription set trial_ends_at = 'infinity'",
     ] {
         let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&mut superuser)
