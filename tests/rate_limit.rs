@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, Inbox, REFRESH, REQUEST_RESET, RESET, Reply, SIGN_IN,
-    START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer, http_client, post_json,
-    send, unreachable_database,
+    ACCEPT_INVITATION, APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, Inbox, REFRESH, REQUEST_RESET, RESET,
+    Reply, SIGN_IN, START, TestDb, app, app_with_inbox, assert_error, assert_ok, from_peer,
+    http_client, post_json, send, unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
@@ -49,7 +49,7 @@ fn assert_rate_limited(reply: &Reply) {
 }
 
 #[tokio::test]
-async fn the_request_after_the_limit_gets_429_on_each_of_the_eight_routes() {
+async fn the_request_after_the_limit_gets_429_on_each_of_the_nine_routes() {
     let routes = [
         (START, 20),
         (CONFIRM, 20),
@@ -59,6 +59,7 @@ async fn the_request_after_the_limit_gets_429_on_each_of_the_eight_routes() {
         (REQUEST_RESET, 20),
         (RESET, 20),
         (CHANGE, 20),
+        (ACCEPT_INVITATION, 20),
     ];
     for (path, limit) in routes {
         let app = app(unreachable_database());
@@ -91,9 +92,11 @@ async fn routes_of_one_group_share_a_budget() {
     let app = common::app(unreachable_database());
     hit_times(&app, REQUEST_RESET, SHOP, 7).await;
     hit_times(&app, RESET, SHOP, 7).await;
-    hit_times(&app, CHANGE, SHOP, 6).await;
+    hit_times(&app, CHANGE, SHOP, 3).await;
+    hit_times(&app, ACCEPT_INVITATION, SHOP, 3).await;
     assert_rate_limited(&hit(&app, REQUEST_RESET, SHOP).await);
     assert_rate_limited(&hit(&app, CHANGE, SHOP).await);
+    assert_rate_limited(&hit(&app, ACCEPT_INVITATION, SHOP).await);
 }
 
 #[tokio::test]

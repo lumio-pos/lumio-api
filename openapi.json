@@ -1330,6 +1330,852 @@
         }
       }
     },
+    "/api/invitations": {
+      "get": {
+        "tags": [
+          "invitations"
+        ],
+        "summary": "List the invitations of the tenant",
+        "description": "Returns one page of the invitations of the profiles the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.manage`. `status` keeps the invitations in one state, worked out as `status` of the invitation is, and `staffId` keeps those of one profile. Without them the list holds every state. The order is `sort`, then `id`.",
+        "operationId": "listInvitations",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many invitations a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`createdAt`, with `-` in front for descending order. Default `-createdAt`. Invitations with the same value come in the order of `id`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-createdAt"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only the invitations in this state. Absent lists every state.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, or the profile changed role or was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
+              "enum": [
+                "pending",
+                "accepted",
+                "cancelled",
+                "expired"
+              ],
+              "examples": [
+                "pending"
+              ]
+            },
+            "example": "pending"
+          },
+          {
+            "name": "staffId",
+            "in": "query",
+            "description": "Only the invitations of this staff profile.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of invitations.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "invitations"
+        ],
+        "summary": "Invite a staff profile to the back office",
+        "description": "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007` with the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
+        "operationId": "createInvitation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The profile to invite and where to send the link.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1",
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1",
+                "email": "dewi@warungsiti.example"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier create, so the stored invitation is returned and no email is sent.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The invitation is made and its email is on its way.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or `email` is not a plain ASCII address (`E-110001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidEmail": {
+                    "summary": "The email is not a plain ASCII address.",
+                    "value": {
+                      "success": false,
+                      "message": "The email is not a plain ASCII address of 3 to 254 characters.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110001",
+                          "field": "email",
+                          "message": "The email is not a plain ASCII address of 3 to 254 characters."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or a profile whose role holds a permission the user lacks (`E-130005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "exceedsOwn": {
+                    "summary": "The role of the profile holds a permission the user lacks.",
+                    "value": {
+                      "success": false,
+                      "message": "The change involves a role that holds a permission the caller lacks.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130005",
+                          "field": "_root",
+                          "message": "The change involves a role that holds a permission the caller lacks."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The profile does not exist, belongs to another tenant, or works in no outlet the user works in (`E-160001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The staff profile is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-160001",
+                      "field": "_root",
+                      "message": "The staff profile is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The staff profile is inactive, has an account or has a pending invitation (`E-110016`), or the `id` belongs to an invitation with other values (`E-100009`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The `id` belongs to another invitation.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "notInvitable": {
+                    "summary": "The staff profile cannot be invited.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is inactive, has an account, or has a pending invitation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110016",
+                          "field": "_root",
+                          "message": "The staff profile is inactive, has an account, or has a pending invitation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/invitations/accept": {
+      "post": {
+        "tags": [
+          "invitations"
+        ],
+        "summary": "Accept an invitation and set a password",
+        "description": "Makes the account of the invitation with the email it was sent to and the password, and links it to the staff profile, so the person has the role and the outlets of the profile. It signs nobody in: the person calls `createSession`. The token is the credential, so the route needs no session. The password is hashed before the token is looked at, also for a token that will fail, so the time of the answer says nothing about the token. A token that is malformed, unknown, used, cancelled or expired, or whose profile is deactivated or already has an account, answers the same `E-110013`. An email that already has an account, in this tenant or another, answers 409 `E-110014` and the invitation stays pending. When too many passwords are being hashed, it answers 429 `E-110009` and the token stays valid. Of two accepts of one token at once, one succeeds. A tenant in `read_only` can accept. The write is recorded as `invitation.accept`, with the profile as the actor. A client address gets at most 20 requests an hour on this route, `requestPasswordReset`, `confirmPasswordReset` and `changePassword` together, and the next ones answer 429 `E-100007`.",
+        "operationId": "acceptInvitation",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The token of the link and the password of the new account.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationAccept"
+              },
+              "example": {
+                "token": "3f9a1c5e7b2d40869e1a7c3b5d8f02a46c9e1b7d3a5f80c2e4b6d9a1c3e5f708",
+                "password": "teh-manis-sore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The account is made and linked to the profile.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON or does not match the schema (`E-100005`), `token` is malformed, unknown, used, cancelled or expired, or its profile is inactive (`E-110013`), or `password` is not 8 to 128 characters (`E-110002`). The first field to fail is reported.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPassword": {
+                    "summary": "The password is not 8 to 128 characters.",
+                    "value": {
+                      "success": false,
+                      "message": "The password is not 8 to 128 characters.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110002",
+                          "field": "password",
+                          "message": "The password is not 8 to 128 characters."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidToken": {
+                    "summary": "The invitation cannot be accepted.",
+                    "value": {
+                      "success": false,
+                      "message": "The invitation link is unknown, used, cancelled or expired. Ask for a new invitation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110013",
+                          "field": "token",
+                          "message": "The invitation link is unknown, used, cancelled or expired. Ask for a new invitation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "409": {
+            "description": "The email of the invitation already has an account (`E-110014`). The invitation stays pending.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The email of the invitation already has an account. Sign in, or reset the password.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110014",
+                      "field": "_root",
+                      "message": "The email of the invitation already has an account. Sign in, or reset the password."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        }
+      }
+    },
+    "/api/invitations/{invitationId}/cancel": {
+      "post": {
+        "tags": [
+          "invitations"
+        ],
+        "summary": "Cancel a pending invitation",
+        "description": "Ends a pending invitation, so its link stops working at once. It needs `staff.manage`. An invitation that is accepted, cancelled or expired changes nothing and is returned as it is, so a repeat is safe, and only the first cancel is recorded, as `invitation.cancel`. An invitation that does not exist, belongs to another tenant or belongs to a profile the user cannot see answers 404 `E-110015`. A profile whose role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot cancel the invitation of an owner. It works when the tenant is `read_only`, because it only removes access. To send the link again, cancel the invitation and make a new one.",
+        "operationId": "cancelInvitation",
+        "parameters": [
+          {
+            "name": "invitationId",
+            "in": "path",
+            "description": "The invitation.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The invitation after the call, cancelled when it was pending.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `staff.manage` (`E-110011`), or a profile whose role holds a permission the user lacks (`E-130005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "exceedsOwn": {
+                    "summary": "The role of the profile holds a permission the user lacks.",
+                    "value": {
+                      "success": false,
+                      "message": "The change involves a role that holds a permission the caller lacks.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130005",
+                          "field": "_root",
+                          "message": "The change involves a role that holds a permission the caller lacks."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The invitation does not exist, belongs to another tenant, or belongs to a profile that works in no outlet the user works in (`E-110015`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The invitation is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110015",
+                      "field": "_root",
+                      "message": "The invitation is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/legal-entities": {
       "get": {
         "tags": [
@@ -4971,7 +5817,7 @@
           "staff"
         ],
         "summary": "Delete a staff profile that no record names",
-        "description": "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+        "description": "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
         "operationId": "deleteStaff",
         "parameters": [
           {
@@ -5235,7 +6081,7 @@
           "staff"
         ],
         "summary": "Change a staff profile",
-        "description": "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request. The write is recorded as `staff.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
         "operationId": "updateStaff",
         "parameters": [
           {
@@ -5572,7 +6418,7 @@
           "staff"
         ],
         "summary": "Deactivate a staff profile",
-        "description": "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
+        "description": "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile, recorded as `invitation.cancel`. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
         "operationId": "deactivateStaff",
         "parameters": [
           {
@@ -7218,7 +8064,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -7243,6 +8089,10 @@
               "E-110010",
               "E-110011",
               "E-110012",
+              "E-110013",
+              "E-110014",
+              "E-110015",
+              "E-110016",
               "E-130001",
               "E-130002",
               "E-130003",
@@ -7279,6 +8129,390 @@
               "No route matches this path."
             ],
             "minLength": 1
+          }
+        }
+      },
+      "Invitation": {
+        "type": "object",
+        "description": "An invitation of a staff profile to the back office. The token is never returned: it exists only in the email link.",
+        "required": [
+          "id",
+          "staffId",
+          "email",
+          "status",
+          "expiresAt",
+          "createdAt",
+          "createdByStaffId"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the invitation was made.",
+            "examples": [
+              "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "createdByStaffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who invited.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "email": {
+            "type": "string",
+            "description": "The address the link was sent to, in lowercase.",
+            "examples": [
+              "dewi@warungsiti.example"
+            ],
+            "maxLength": 254,
+            "minLength": 3
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the link stops working: 7 days after the invitation was made.",
+            "examples": [
+              "2026-12-26T09:00:00.000Z"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Invitation id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff profile the account will be linked to.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "status": {
+            "type": "string",
+            "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, or the profile changed role or was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
+            "enum": [
+              "pending",
+              "accepted",
+              "cancelled",
+              "expired"
+            ],
+            "examples": [
+              "pending"
+            ]
+          }
+        }
+      },
+      "InvitationAccept": {
+        "type": "object",
+        "description": "Request body of `acceptInvitation`.",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The password of the new account.",
+            "examples": [
+              "teh-manis-sore"
+            ],
+            "maxLength": 128,
+            "minLength": 8
+          },
+          "token": {
+            "type": "string",
+            "description": "The token of the invitation link: 64 lowercase hex characters.",
+            "examples": [
+              "3f9a1c5e7b2d40869e1a7c3b5d8f02a46c9e1b7d3a5f80c2e4b6d9a1c3e5f708"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "InvitationBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one invitation.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Invitation"
+              }
+            ],
+            "type": "object",
+            "description": "The invitation.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1",
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1",
+                "email": "dewi@warungsiti.example",
+                "status": "pending",
+                "expiresAt": "2026-12-26T09:00:00.000Z",
+                "createdAt": "2026-12-19T09:00:00.000Z",
+                "createdByStaffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "InvitationCreate": {
+        "type": "object",
+        "description": "Request body of `createInvitation`.",
+        "required": [
+          "id",
+          "staffId",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Where the link is sent, and the email the person signs in with. The server trims it and makes it lowercase. A plain ASCII address: `local@domain`, with dots only between the atoms of the local part and at least two labels in the domain.",
+            "examples": [
+              "dewi@warungsiti.example"
+            ],
+            "maxLength": 254,
+            "minLength": 3
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the new invitation, made by the client. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff profile to invite.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "InvitationListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of invitations.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Invitation"
+            },
+            "description": "The invitations of the page, newest first.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1",
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1",
+                  "email": "dewi@warungsiti.example",
+                  "status": "pending",
+                  "expiresAt": "2026-12-26T09:00:00.000Z",
+                  "createdAt": "2026-12-19T09:00:00.000Z",
+                  "createdByStaffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
           }
         }
       },
@@ -10474,6 +11708,10 @@
     {
       "name": "billing",
       "description": "The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."
+    },
+    {
+      "name": "invitations",
+      "description": "The invitation of a staff profile to the back office: a manager emails a single-use link, the invited person sets a password, and the account is linked to the profile. A manager can list and cancel invitations."
     },
     {
       "name": "outlets",

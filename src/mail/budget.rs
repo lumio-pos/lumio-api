@@ -11,10 +11,13 @@ use crate::window::{Budget, FixedWindow};
 // (https://resend.com/docs/api-reference/rate-limit, checked 19 December 2026), and far above what
 // the sign-up and reset routes send once their per-IP and per-address limits hold.
 const MAX_IN_FLIGHT: usize = 8;
-// Two pools, so a flood of sign-ups for invented addresses cannot stop the reset links of existing
-// accounts. Each is an assessment under Resend's quotas.
+// Three pools, so a flood of sign-ups for invented addresses or of invitations cannot stop the reset
+// links of existing accounts. Each is an assessment under Resend's quotas.
 const MAX_SIGN_UP_PER_HOUR: u32 = 150;
 const MAX_ACCOUNT_PER_HOUR: u32 = 150;
+// Invitations go to any address a manager types, so they get their own pool and cannot stop the
+// reset links of existing accounts.
+const MAX_INVITATION_PER_HOUR: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60 * 60);
 
 /// The hourly pool a message is counted in.
@@ -24,14 +27,16 @@ pub(super) enum Pool {
     SignUp,
     /// Mail for an existing account, which needs that account's own address.
     Account,
+    /// Invitations, which a signed-in manager sends to any address.
+    Invitation,
 }
 
 /// How many emails the API sends at once and per hour, across all clients and all kinds of
 /// message. It sits in the mailer, so every message, present or future, goes through it.
 pub(super) struct MailBudget {
     pub(super) in_flight: Arc<Semaphore>,
-    budgets: [Budget; 2],
-    windows: Mutex<[FixedWindow; 2]>,
+    budgets: [Budget; 3],
+    windows: Mutex<[FixedWindow; 3]>,
 }
 
 impl MailBudget {
@@ -40,6 +45,7 @@ impl MailBudget {
             MAX_IN_FLIGHT,
             MAX_SIGN_UP_PER_HOUR,
             MAX_ACCOUNT_PER_HOUR,
+            MAX_INVITATION_PER_HOUR,
             now,
         )
     }
@@ -48,12 +54,14 @@ impl MailBudget {
         max_in_flight: usize,
         sign_up_per_hour: u32,
         account_per_hour: u32,
+        invitation_per_hour: u32,
         now: Instant,
     ) -> Self {
         // In the order of `Pool`, which indexes both arrays.
         let budgets = [
             Budget::new(sign_up_per_hour, WINDOW),
             Budget::new(account_per_hour, WINDOW),
+            Budget::new(invitation_per_hour, WINDOW),
         ];
         Self {
             in_flight: Arc::new(Semaphore::new(max_in_flight)),
@@ -97,6 +105,20 @@ mod tests {
             assert!(budget.admit(Pool::SignUp, now));
         }
         assert!(!budget.admit(Pool::SignUp, now));
+        for _ in 0..MAX_ACCOUNT_PER_HOUR {
+            assert!(budget.admit(Pool::Account, now));
+        }
+        assert!(!budget.admit(Pool::Account, now));
+    }
+
+    #[test]
+    fn a_spent_invitation_pool_leaves_the_account_pool() {
+        let now = Instant::now();
+        let budget = MailBudget::new(now);
+        for _ in 0..MAX_INVITATION_PER_HOUR {
+            assert!(budget.admit(Pool::Invitation, now));
+        }
+        assert!(!budget.admit(Pool::Invitation, now));
         for _ in 0..MAX_ACCOUNT_PER_HOUR {
             assert!(budget.admit(Pool::Account, now));
         }

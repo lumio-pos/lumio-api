@@ -61,6 +61,10 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
 /// - `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
 /// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
+/// - `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.
+/// - `E-110014`: status 409. The email of the invitation already has an account.
+/// - `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.
+/// - `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.
 /// - `E-130001`: status 403. The Owner role cannot be edited or deleted.
 /// - `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.
 /// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
@@ -126,6 +130,14 @@ pub enum ApiError {
     PermissionDenied,
     #[serde(rename = "E-110012")]
     InvalidRefreshToken,
+    #[serde(rename = "E-110013")]
+    InvalidInvitation,
+    #[serde(rename = "E-110014")]
+    AccountExists,
+    #[serde(rename = "E-110015")]
+    InvitationNotFound,
+    #[serde(rename = "E-110016")]
+    StaffNotInvitable,
     #[serde(rename = "E-130001")]
     RoleIsOwner,
     #[serde(rename = "E-130002")]
@@ -281,6 +293,19 @@ impl ApiError {
                 StatusCode::UNAUTHORIZED,
                 "The refresh token is unknown, expired or reused. Sign in again.",
             ),
+            Self::InvalidInvitation => (
+                StatusCode::BAD_REQUEST,
+                "The invitation link is unknown, used, cancelled or expired. Ask for a new invitation.",
+            ),
+            Self::AccountExists => (
+                StatusCode::CONFLICT,
+                "The email of the invitation already has an account. Sign in, or reset the password.",
+            ),
+            Self::InvitationNotFound => (StatusCode::NOT_FOUND, "The invitation is not found."),
+            Self::StaffNotInvitable => (
+                StatusCode::CONFLICT,
+                "The staff profile is inactive, has an account, or has a pending invitation.",
+            ),
             Self::RoleIsOwner => (
                 StatusCode::FORBIDDEN,
                 "The Owner role cannot be edited or deleted.",
@@ -341,7 +366,7 @@ impl ApiError {
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
             Self::InvalidCode => "code",
-            Self::InvalidResetToken => "token",
+            Self::InvalidResetToken | Self::InvalidInvitation => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",
             Self::InvalidPin | Self::PinTooEasy => "pin",
@@ -795,6 +820,8 @@ pub(super) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::ResetTokenRefused => ApiError::InvalidResetToken,
         IdentityError::CurrentPasswordRefused => ApiError::InvalidCurrentPassword,
         IdentityError::RefreshTokenRefused => ApiError::InvalidRefreshToken,
+        IdentityError::InvitationRefused => ApiError::InvalidInvitation,
+        IdentityError::AccountExists => ApiError::AccountExists,
         IdentityError::Hash(HashError::Busy) => ApiError::TooManyPasswordChecks,
         IdentityError::Database(error) => database_error(error),
         error => {

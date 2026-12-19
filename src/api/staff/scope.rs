@@ -7,7 +7,7 @@ use axum::response::Response;
 use sea_orm::{
     ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
     prelude::Uuid,
-    sea_query::{LockType, Query},
+    sea_query::{LockType, Query, SelectStatement},
 };
 
 use crate::{
@@ -51,6 +51,16 @@ pub(super) fn visible_to(session: &Session) -> Condition {
     Condition::all()
         .add(staff::Column::HasAllOutlets.eq(false))
         .add(staff::Column::Id.in_subquery(shared))
+}
+
+/// The ids of the profiles `visible_to` lets the caller see, as a subquery, for a table with a key
+/// to a profile.
+pub(super) fn visible_ids(session: &Session) -> SelectStatement {
+    Query::select()
+        .column(staff::Column::Id)
+        .from(staff::Entity)
+        .cond_where(visible_to(session))
+        .to_owned()
 }
 
 /// The profiles that work in `outlet_id`, those that work in all outlets included, as a condition

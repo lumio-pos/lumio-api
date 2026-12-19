@@ -11,7 +11,7 @@ use budget::{MailBudget, Pool};
 
 use crate::{
     WebOrigin,
-    identity::{Email, RegistrationCode, ResetToken},
+    identity::{Email, InvitationToken, RegistrationCode, ResetToken},
 };
 
 mod budget;
@@ -26,12 +26,17 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CODE_MINUTES: u32 = 10;
 const LINK_MINUTES: u32 = 30;
 
+/// How long an invitation link works. `createInvitation` sets the expiry from it, so the email and
+/// the record say the same.
+pub const INVITATION_DAYS: u32 = 7;
+
 /// An email the API sends. It has no `Debug`, so no log line can print the code, the token or the
 /// address in it.
 pub enum Message {
     RegistrationCode { to: Email, code: RegistrationCode },
     AccountExists { to: Email },
     PasswordReset { to: Email, token: ResetToken },
+    Invitation { to: Email, token: InvitationToken },
 }
 
 impl Message {
@@ -40,6 +45,7 @@ impl Message {
             Self::RegistrationCode { .. } => "registration_code",
             Self::AccountExists { .. } => "account_exists",
             Self::PasswordReset { .. } => "password_reset",
+            Self::Invitation { .. } => "invitation",
         }
     }
 
@@ -47,6 +53,7 @@ impl Message {
         match self {
             Self::RegistrationCode { .. } => Pool::SignUp,
             Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
+            Self::Invitation { .. } => Pool::Invitation,
         }
     }
 
@@ -80,6 +87,17 @@ impl Message {
                     "Open this link to choose a new password:\n\n{origin}/reset-password#token={}\n\n\
                      The link is valid for {LINK_MINUTES} minutes and works once. If you did not \
                      ask for it, ignore this email.",
+                    token.as_str()
+                ),
+            ),
+            Self::Invitation { to, token } => (
+                to,
+                "You are invited to Lumio",
+                format!(
+                    "You are invited to sign in to the Lumio back office. Open this link to choose \
+                     your password:\n\n{origin}/accept-invitation#token={}\n\n\
+                     The link is valid for {INVITATION_DAYS} days and works once. If you did not \
+                     expect this invitation, ignore this email.",
                     token.as_str()
                 ),
             ),
@@ -362,7 +380,7 @@ mod tests {
         let mailer = Mailer {
             transport: MailTransport::log(),
             web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
-            budget: Arc::new(MailBudget::with_limits(8, 1, 1, Instant::now())),
+            budget: Arc::new(MailBudget::with_limits(8, 1, 1, 1, Instant::now())),
         };
         for _ in 0..2 {
             mailer.send(Message::AccountExists {

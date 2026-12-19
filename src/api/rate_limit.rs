@@ -44,8 +44,9 @@ const SIGN_IN: Budget = Budget::new(60, Duration::from_secs(10 * 60));
 // half a try a second for anyone guessing a 256-bit token.
 const REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 
-// Reset requests, reset confirms and password changes are rare for a person. 20 an hour covers a
-// shop that resets several staff passwords in one sitting.
+// Reset requests, reset confirms, password changes and invitation accepts are rare for a person. 20
+// an hour covers a shop that resets several staff passwords, or accepts several invitations, in one
+// sitting.
 const PASSWORD: Budget = Budget::new(20, HOUR);
 
 // A manager sets the PINs of a shop in one sitting, with a few retries. Every set is a PBKDF2 hash
@@ -112,6 +113,7 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 5] = [
             "/auth/request-password-reset",
             "/auth/reset-password",
             "/auth/change-password",
+            "/invitations/accept",
         ],
     ),
     (

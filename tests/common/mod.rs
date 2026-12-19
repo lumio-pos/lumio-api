@@ -46,6 +46,7 @@ pub const APP_SIGN_IN: &str = "/api/auth/app/sign-in";
 pub const REFRESH: &str = "/api/auth/refresh-token";
 pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
+pub const ACCEPT_INVITATION: &str = "/api/invitations/accept";
 pub const CHANGE: &str = "/api/auth/change-password";
 pub const SUBSCRIPTION_STATUS: &str = "/api/subscription/status";
 pub const EMAIL: &str = "siti@warungsiti.example";
@@ -208,7 +209,7 @@ pub fn code_in(text: &str) -> String {
         .to_owned()
 }
 
-// The reset link of a reset email.
+// The link line of a reset or an invitation email.
 pub fn link_in(text: &str) -> String {
     text.lines()
         .find(|line| line.contains("token="))
@@ -253,6 +254,15 @@ impl Inbox {
 
     pub async fn token(&mut self) -> String {
         self.reset_link().await.1
+    }
+
+    // The link and the token of the next email, which must be an invitation.
+    pub async fn invitation_link(&mut self) -> (String, String) {
+        let mail = self.mail().await;
+        assert_eq!(mail.subject, "You are invited to Lumio");
+        let link = link_in(&mail.text);
+        let token = link.split_once("#token=").unwrap().1.to_owned();
+        (link, token)
     }
 
     pub async fn assert_empty(&mut self) {
