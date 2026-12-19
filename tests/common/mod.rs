@@ -22,7 +22,7 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    MailFrom, MailTransport, ResendApiKey, WebOrigin,
+    MailFrom, MailTransport, PinIterations, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -56,6 +56,8 @@ pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
 pub const API_KEY: &str = "re_test_key_0123456789";
 pub const SENDER: &str = "Lumio <no-reply@lumio.test>";
+// Far below the default of 100,000, which would slow every test that sets a PIN.
+pub const PIN_ITERATIONS: u32 = 1000;
 const POSTGRES_TAG: &str = "18.7";
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
@@ -99,8 +101,13 @@ pub fn http_client() -> reqwest::Client {
 }
 
 pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
-    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
-        .layer(middleware::map_request(assign_peer))
+    lumio_api::app(
+        database,
+        WebOrigin::parse(WEB_ORIGIN).unwrap(),
+        transport,
+        PinIterations::new(PIN_ITERATIONS).unwrap(),
+    )
+    .layer(middleware::map_request(assign_peer))
 }
 
 // The log transport: for tests that do not read the emails.

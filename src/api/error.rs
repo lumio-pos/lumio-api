@@ -69,6 +69,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
+/// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
+/// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
 /// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
@@ -140,6 +142,10 @@ pub enum ApiError {
     RolePermissionForbidden,
     #[serde(rename = "E-160001")]
     StaffNotFound,
+    #[serde(rename = "E-160002")]
+    InvalidPin,
+    #[serde(rename = "E-160003")]
+    PinTooEasy,
     #[serde(rename = "E-160004")]
     StaffHasRecords,
     #[serde(rename = "E-180001")]
@@ -301,6 +307,11 @@ impl ApiError {
                 "`roles.manage` is held by the Owner role only, so no other role can list it.",
             ),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
+            Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
+            Self::PinTooEasy => (
+                StatusCode::BAD_REQUEST,
+                "The PIN is too easy to guess. Choose another one.",
+            ),
             Self::StaffHasRecords => (
                 StatusCode::CONFLICT,
                 "A record names the staff profile, so it cannot be deleted. Deactivate it instead.",
@@ -333,6 +344,7 @@ impl ApiError {
             Self::InvalidResetToken => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",
+            Self::InvalidPin | Self::PinTooEasy => "pin",
             Self::RoleNameTaken => "name",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",

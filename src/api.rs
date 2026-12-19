@@ -58,7 +58,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     WebOrigin,
     db::Database,
-    identity::Identity,
+    identity::{Identity, PinIterations},
     mail::{MailTransport, Mailer},
     permission,
 };
@@ -125,7 +125,12 @@ impl FromRef<AppState> for RateLimiter {
     }
 }
 
-pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Router {
+pub fn app(
+    database: Database,
+    web_origin: WebOrigin,
+    mail: MailTransport,
+    pin_iterations: PinIterations,
+) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
     with_middleware(
@@ -134,7 +139,7 @@ pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Ro
             .fallback(|| async { ApiError::NotFound })
             .with_state(AppState {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
-                identity: Identity::new(database.clone()),
+                identity: Identity::new(database.clone(), pin_iterations),
                 database,
                 mailer: Mailer::new(mail, web_origin.clone()),
                 limiter: limiter.clone(),
@@ -224,6 +229,7 @@ fn api_router() -> OpenApiRouter<AppState> {
             staff::update_staff,
             staff::delete_staff
         ))
+        .routes(routes!(staff::pin::set_staff_pin))
         .routes(routes!(staff::deactivate_staff))
         .routes(routes!(staff::reactivate_staff))
         .routes(routes!(audit_events::list_audit_events))

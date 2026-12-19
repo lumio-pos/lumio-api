@@ -2,6 +2,7 @@ mod app_session;
 mod change;
 mod input;
 mod password;
+mod pin;
 mod reset;
 mod session;
 mod staff_access;
@@ -15,6 +16,7 @@ pub use app_session::AppTokens;
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
+pub use pin::{Pin, PinError, PinIterations};
 pub use session::Session;
 pub use staff_access::revoke_staff_access;
 pub use token::{AppAccessToken, AppRefreshToken, CsrfToken, ResetToken, SessionToken};
@@ -54,13 +56,15 @@ pub enum StartOutcome {
 pub struct Identity {
     database: Database,
     hasher: PasswordHasher,
+    pin_iterations: PinIterations,
 }
 
 impl Identity {
-    pub fn new(database: Database) -> Self {
+    pub fn new(database: Database, pin_iterations: PinIterations) -> Self {
         Self {
             database,
             hasher: PasswordHasher::new(),
+            pin_iterations,
         }
     }
 

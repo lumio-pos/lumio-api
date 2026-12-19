@@ -1,6 +1,6 @@
 use std::{ffi::OsString, net::SocketAddr, os::unix::ffi::OsStringExt};
 
-use lumio_api::{Config, ConfigError, MailConfig, database_url};
+use lumio_api::{Config, ConfigError, MailConfig, PinIterations, database_url};
 
 const OWNER_DATABASE_URL: &str = "LUMIO_OWNER_DATABASE_URL";
 const WEB_ORIGIN: (&str, &str) = ("LUMIO_WEB_ORIGIN", "https://app.lumio.test");
@@ -390,4 +390,53 @@ fn an_empty_or_non_utf8_environment_is_read_like_the_mail_settings() {
         matches!(error, ConfigError::NotUtf8 { name: "LUMIO_ENV" }),
         "{error:?}"
     );
+}
+
+const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
+
+fn pin_iterations(value: &'static str) -> Result<u32, ConfigError> {
+    Config::from_lookup(lookup_dev(&[
+        DATABASE_URL,
+        WEB_ORIGIN,
+        (PIN_ITERATIONS, value),
+    ]))
+    .map(|config| config.pin_iterations.get())
+}
+
+#[test]
+fn pin_iterations_default_to_100000() {
+    let config = Config::from_lookup(lookup_dev(&[DATABASE_URL, WEB_ORIGIN])).unwrap();
+    assert_eq!(config.pin_iterations, PinIterations::DEFAULT);
+    assert_eq!(config.pin_iterations.get(), 100_000);
+}
+
+#[test]
+fn pin_iterations_are_read_from_lumio_pin_iterations() {
+    assert_eq!(pin_iterations("600000").unwrap(), 600_000);
+    assert_eq!(pin_iterations("1").unwrap(), 1);
+    assert_eq!(pin_iterations("2147483647").unwrap(), 2_147_483_647);
+}
+
+#[test]
+fn a_pin_iteration_count_outside_the_range_or_not_a_number_stops_startup() {
+    for value in [
+        "0",
+        "2147483648",
+        "-1",
+        "abc",
+        "1.5",
+        "1e5",
+        " 100000",
+        "100000 ",
+    ] {
+        let error = pin_iterations(value).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidPinIterations),
+            "{value:?}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "LUMIO_PIN_ITERATIONS must be a whole number from 1 to 2147483647"
+        );
+    }
 }

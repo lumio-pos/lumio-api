@@ -136,6 +136,7 @@ pub mod role {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// Without `pin_verifier`: the model derives `Debug`, which would print it. The one write of it is SQL.
 pub mod staff {
     use sea_orm::entity::prelude::*;
 
@@ -152,8 +153,21 @@ pub mod staff {
         pub account_id: Option<Uuid>,
         pub deactivated_at: Option<TimeDateTimeWithTimeZone>,
         pub create_hash: Option<Vec<u8>>,
+        pub pin_set_at: Option<TimeDateTimeWithTimeZone>,
+        pub lock_state: LockState,
+        pub locked_at: Option<TimeDateTimeWithTimeZone>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    /// The lock the server holds on a profile. A timed lock lives on the till only.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
+    #[sea_orm(rs_type = "String", db_type = "Text")]
+    pub enum LockState {
+        #[sea_orm(string_value = "none")]
+        None,
+        #[sea_orm(string_value = "hard")]
+        Hard,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

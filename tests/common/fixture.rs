@@ -104,6 +104,10 @@ impl Fixture {
         self.call(Method::POST, path, who, Some(body)).await
     }
 
+    pub async fn put(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
+        self.call(Method::PUT, path, who, Some(body)).await
+    }
+
     pub async fn patch(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
         self.call(Method::PATCH, path, who, Some(body)).await
     }
