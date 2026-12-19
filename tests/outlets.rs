@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -9,7 +7,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
-    fixture::{Fixture, column, created, ok},
+    fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, run, send, sign_up,
 };
 
@@ -19,11 +17,6 @@ const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const TENANT: &str = "/api/tenant";
 const OUTLETS: &str = "/api/outlets";
 const LEGAL_ENTITIES: &str = "/api/legal-entities";
-
-// An id of the tests: the same shape as the ones clients make, and distinct per number.
-fn id(number: u32) -> String {
-    format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
-}
 
 fn outlet_path(number: u32) -> String {
     format!("{OUTLETS}/{}", id(number))
@@ -38,11 +31,6 @@ fn outlet_body(number: u32, name: &str) -> Value {
 }
 
 impl Fixture {
-    // Creates an outlet and checks that it answered 201.
-    async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
-        created(&self.post(OUTLETS, who, &outlet_body(number, name)).await);
-    }
-
     async fn add_legal_entity(&self, who: &SignedIn, number: u32, name: &str) {
         let body = json!({"id": id(number), "name": name});
         created(&self.post(LEGAL_ENTITIES, who, &body).await);
@@ -843,19 +831,13 @@ async fn an_update_waits_for_an_archive_in_flight_and_then_answers_e_180004() {
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     // Another transaction archives the outlet and has not committed yet.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(&mut other, "update outlet set archived_at = now()").await;
+    let mut other = f.hold("update outlet set archived_at = now()").await;
 
     let patch = async {
         f.patch(&outlet_path(1), &owner, &json!({"name": "Kedai Baru"}))
             .await
     };
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (reply, ()) = tokio::join!(patch, commit);
+    let (reply, ()) = tokio::join!(patch, commit_later(&mut other));
     assert_error(&reply, StatusCode::CONFLICT, "E-180004", "_root");
 }
 
@@ -865,19 +847,17 @@ async fn a_cutoff_change_repeated_while_the_first_is_in_flight_changes_nothing_t
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     // Another transaction has made the same change to 04:00 and has not committed yet.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        "insert into outlet_business_day
+    let mut other = f
+        .hold(
+            "insert into outlet_business_day
              (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
          select tenant_id, id,
                 (date_trunc('day', now() at time zone 'Asia/Jakarta') + interval '28 hours')
                     at time zone 'Asia/Jakarta',
                 'Asia/Jakarta', '04:00'
          from outlet",
-    )
-    .await;
+        )
+        .await;
     run(
         &mut other,
         "update outlet set business_day_cutoff = '04:00'",
@@ -892,11 +872,7 @@ async fn a_cutoff_change_repeated_while_the_first_is_in_flight_changes_nothing_t
         )
         .await
     };
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (reply, ()) = tokio::join!(patch, commit);
+    let (reply, ()) = tokio::join!(patch, commit_later(&mut other));
     assert_eq!(ok(&reply)["businessDayCutoff"], "04:00");
     assert_eq!(f.audit_entries("outlet.update").await, 0);
 }

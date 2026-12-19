@@ -10,6 +10,16 @@ alter table staff
 -- create_hash and the dates (the trigger sets updated_at).
 grant insert (tenant_id, id, name, role_id, has_all_outlets, create_hash) on staff to lumio_app;
 grant update (name, role_id, has_all_outlets, deactivated_at) on staff to lumio_app;
+
+-- A change of the outlets of a profile is a change of the profile, but it only writes staff_outlet.
+-- The app touches the row by setting a column to its own value, which the row-image test of the
+-- trigger of migration 1 does not see, so the trigger fires on every update. Every route that
+-- updates a profile does so only when something changed.
+drop trigger staff_set_updated_at on staff;
+create trigger staff_set_updated_at
+    before update on staff
+    for each row
+    execute function set_updated_at();
 grant delete on staff to lumio_app;
 
 -- A deactivated profile fails every sign-in and every token refresh like a wrong password, because

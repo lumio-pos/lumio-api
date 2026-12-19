@@ -208,7 +208,7 @@ Rules for every operation below, unless the operation says otherwise:
 - `E-130003`: status 404. Role not found.
 - `E-130004`: status 409. A staff profile holds the role.
 - `E-130005`: status 403. The caller breaks the rule "never above your own rights" ("Scope"). The staff, PIN and invitation operations raise it too.
-- `E-130007`: status 409. The change would leave the tenant without an active person holding the Owner role. The staff operations raise it when they deactivate, delete or move the last one.
+- `E-130007`: status 409. The change would leave the tenant without an active person holding the Owner role. The staff operations raise it when they deactivate, delete or move the last one. Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
 - `E-130008`: status 400, field `permissions.<n>`. `roles.manage` is held by the Owner role only.
 
 All seven are proposals (O1.ROL, C43).

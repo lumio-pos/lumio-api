@@ -2,9 +2,12 @@ use sea_orm::{
     ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect, sea_query::LockType,
 };
 
-use super::{super::roles, scope::Target};
+use super::scope::Target;
 use crate::{
-    api::error::{ApiError, database_error},
+    api::{
+        error::{ApiError, database_error},
+        roles,
+    },
     db::{
         TenantTx,
         entity::{role, staff},
@@ -25,10 +28,16 @@ pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Res
 }
 
 /// Refuses a change that takes an active profile out of the Owner role, or out of use, when no
-/// other active profile holds the Owner role. The Owner role row is locked until the commit, so
-/// of two such changes made at the same time the second counts after the first has committed.
+/// other active profile that holds the Owner role has an account. The Owner role row is locked
+/// until the commit, so of two such changes made at the same time the second counts after the
+/// first has committed.
 pub(super) async fn ensure_owner_stays(tx: &TenantTx, target: &Target) -> Result<(), ApiError> {
-    if !target.role.is_owner || target.row.deactivated_at.is_some() {
+    // Only a profile that can sign in to the back office keeps the tenant owned: the work of the
+    // Owner role, roles and billing, is done there.
+    if !target.role.is_owner
+        || target.row.deactivated_at.is_some()
+        || target.row.account_id.is_none()
+    {
         return Ok(());
     }
     role::Entity::find_by_id((tx.tenant_id(), target.role.id))
@@ -39,6 +48,7 @@ pub(super) async fn ensure_owner_stays(tx: &TenantTx, target: &Target) -> Result
     let others = staff::Entity::find()
         .filter(staff::Column::RoleId.eq(target.role.id))
         .filter(staff::Column::DeactivatedAt.is_null())
+        .filter(staff::Column::AccountId.is_not_null())
         .filter(staff::Column::Id.ne(target.row.id))
         .count(tx)
         .await

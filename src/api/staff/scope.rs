@@ -46,11 +46,24 @@ pub(super) fn visible_to(session: &Session) -> Condition {
     let shared = Query::select()
         .column(staff_outlet::Column::StaffId)
         .from(staff_outlet::Entity)
-        .and_where(staff_outlet::Column::OutletId.is_in(session.outlet_ids.clone()))
+        .and_where(staff_outlet::Column::OutletId.is_in(session.outlet_ids.iter().copied()))
         .to_owned();
     Condition::all()
         .add(staff::Column::HasAllOutlets.eq(false))
         .add(staff::Column::Id.in_subquery(shared))
+}
+
+/// The profiles that work in `outlet_id`, those that work in all outlets included, as a condition
+/// of a query.
+pub(super) fn works_in(outlet_id: Uuid) -> Condition {
+    let works_there = Query::select()
+        .column(staff_outlet::Column::StaffId)
+        .from(staff_outlet::Entity)
+        .and_where(staff_outlet::Column::OutletId.eq(outlet_id))
+        .to_owned();
+    Condition::any()
+        .add(staff::Column::HasAllOutlets.eq(true))
+        .add(staff::Column::Id.in_subquery(works_there))
 }
 
 /// The outlets of a profile that the caller may be told about: all of them for a caller who works
@@ -81,7 +94,7 @@ pub(super) async fn outlet_ids_by_staff(
     staff_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Uuid>>, ApiError> {
     let links = staff_outlet::Entity::find()
-        .filter(staff_outlet::Column::StaffId.is_in(staff_ids.to_vec()))
+        .filter(staff_outlet::Column::StaffId.is_in(staff_ids.iter().copied()))
         .order_by_asc(staff_outlet::Column::OutletId)
         .all(tx)
         .await
@@ -96,17 +109,17 @@ pub(super) async fn outlet_ids_by_staff(
     Ok(by_staff)
 }
 
-/// The profile `id` as the caller sees it. A profile that does not exist, belongs to another
-/// tenant or is out of the caller's sight is not found, so the answer tells nothing about it. A
-/// write passes `lock`, which holds the row until the commit, so two writes of one profile run one
+/// The profile `id` as the caller sees it, with its outlets. A profile that does not exist, belongs
+/// to another tenant or is out of the caller's sight is not found, so the answer tells nothing
+/// about it. With `lock` the row is held until the commit, so two writes of one profile run one
 /// after the other and every check after this reads what the first wrote. `NO KEY UPDATE` leaves
 /// the inserts that point at the profile alone.
-pub(super) async fn load(
+async fn find(
     tx: &TenantTx,
     session: &Session,
     id: Uuid,
     lock: bool,
-) -> Result<Target, ApiError> {
+) -> Result<(staff::Model, Vec<Uuid>), ApiError> {
     let mut select = staff::Entity::find_by_id((tx.tenant_id(), id));
     if lock {
         select = select.lock(LockType::NoKeyUpdate);
@@ -117,9 +130,25 @@ pub(super) async fn load(
         .map_err(database_error)?
         .ok_or(ApiError::StaffNotFound)?;
     let outlet_ids = outlet_ids_of(tx, id).await?;
-    if !sees(session, &row, &outlet_ids) {
-        return Err(ApiError::StaffNotFound);
+    if sees(session, &row, &outlet_ids) {
+        Ok((row, outlet_ids))
+    } else {
+        Err(ApiError::StaffNotFound)
     }
+}
+
+/// The profile `id` for a read.
+pub(super) async fn read(
+    tx: &TenantTx,
+    session: &Session,
+    id: Uuid,
+) -> Result<(staff::Model, Vec<Uuid>), ApiError> {
+    find(tx, session, id, false).await
+}
+
+/// The profile `id` for a write, locked until the commit, with its role.
+pub(super) async fn load(tx: &TenantTx, session: &Session, id: Uuid) -> Result<Target, ApiError> {
+    let (row, outlet_ids) = find(tx, session, id, true).await?;
     let role = role::Entity::find_by_id((tx.tenant_id(), row.role_id))
         .one(tx)
         .await
@@ -157,7 +186,7 @@ pub(super) async fn lock_outlets(
         return Ok(Vec::new());
     }
     let rows = outlet::Entity::find()
-        .filter(outlet::Column::Id.is_in(outlet_ids.to_vec()))
+        .filter(outlet::Column::Id.is_in(outlet_ids.iter().copied()))
         .order_by_asc(outlet::Column::Id)
         .lock(LockType::Share)
         .all(tx)

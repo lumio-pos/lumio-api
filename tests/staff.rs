@@ -7,8 +7,8 @@ mod common;
 use common::{
     APP_SIGN_IN, BUSINESS, EMAIL, GET_SESSION, PASSWORD, REFRESH, Reply, SIGN_IN, SignedIn,
     WRONG_PASSWORD, assert_error, assert_not_signed_in, assert_sign_in_refused, bearer,
-    fixture::{Fixture, column, created, ok},
-    post_json, request, run, send, sign_up,
+    fixture::{Fixture, column, commit_later, created, id, ok},
+    post_json, request, send, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -19,12 +19,6 @@ const STAFF: &str = "/api/staff";
 const OUTLETS: &str = "/api/outlets";
 const ROLES: &str = "/api/roles";
 
-// An id of the tests: the same shape as the ones clients make, and distinct per number. Staff use
-// 1 to 99, outlets 901 and up.
-fn id(number: u32) -> String {
-    format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
-}
-
 fn staff_path(number: u32) -> String {
     format!("{STAFF}/{}", id(number))
 }
@@ -33,19 +27,19 @@ fn action_path(number: u32, action: &str) -> String {
     format!("{}/{action}", staff_path(number))
 }
 
+// The test ids of staff are 1 to 99 and those of outlets 901 and up.
+fn ids(outlets: &[u32]) -> Vec<String> {
+    outlets.iter().map(|outlet| id(*outlet)).collect()
+}
+
 fn body(number: u32, name: &str, role: &str, outlets: &[u32]) -> Value {
-    let outlet_ids: Vec<String> = outlets.iter().map(|outlet| id(*outlet)).collect();
     json!({
         "id": id(number),
         "name": name,
         "roleId": role,
         "hasAllOutlets": outlets.is_empty(),
-        "outletIds": outlet_ids,
+        "outletIds": ids(outlets),
     })
-}
-
-fn ids(outlets: &[u32]) -> Vec<String> {
-    outlets.iter().map(|outlet| id(*outlet)).collect()
 }
 
 fn invalid(reply: &Reply, field: &str) {
@@ -68,17 +62,16 @@ fn last_owner(reply: &Reply) {
     assert_error(reply, StatusCode::CONFLICT, "E-130007", "_root");
 }
 
+fn names(reply: &Reply) -> Vec<&str> {
+    column(ok(reply), "name")
+}
+
 fn sorted(mut names: Vec<&str>) -> Vec<&str> {
     names.sort_unstable();
     names
 }
 
 impl Fixture {
-    async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
-        let body = json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"});
-        created(&self.post(OUTLETS, who, &body).await);
-    }
-
     // Creates a profile and checks that it answered 201.
     async fn add_profile(
         &self,
@@ -94,6 +87,16 @@ impl Fixture {
                 .await,
         )
         .clone()
+    }
+
+    async fn deactivate(&self, who: &SignedIn, number: u32) -> Reply {
+        self.post(&action_path(number, "deactivate"), who, &json!({}))
+            .await
+    }
+
+    async fn reactivate(&self, who: &SignedIn, number: u32) -> Reply {
+        self.post(&action_path(number, "reactivate"), who, &json!({}))
+            .await
     }
 
     async fn staff_id(&mut self, name: &str) -> String {
@@ -172,14 +175,17 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
         "_root",
     );
 
+    // The order of `outletIds` does not make another request.
+    f.add_outlet(&owner, 902, "Kedai 2").await;
+    let two = body(3, "Citra", &cashier, &[902, 901]);
+    let made = created(&f.post(STAFF, &owner, &two).await).clone();
+    let reordered = f
+        .post(STAFF, &owner, &body(3, "Citra", &cashier, &[901, 902]))
+        .await;
+    assert_eq!(ok(&reordered), &made);
+
     // A profile that works in all outlets has no list of its own, and two may share a name.
-    let all = json!({
-        "id": id(2),
-        "name": "Agus Santoso",
-        "roleId": cashier,
-        "hasAllOutlets": true,
-        "outletIds": [],
-    });
+    let all = body(2, "Agus Santoso", &cashier, &[]);
     let profile = created(&f.post(STAFF, &owner, &all).await).clone();
     assert_eq!(profile["hasAllOutlets"], true);
     assert_eq!(profile["outletIds"], json!([]));
@@ -278,9 +284,7 @@ async fn profiles_are_listed_filtered_paged_and_read() {
     f.add_profile(&owner, 2, "Budi", &cashier, &[902]).await;
     f.add_profile(&owner, 3, "Citra", &cashier, &[901, 902])
         .await;
-    ok(&f
-        .post(&action_path(3, "deactivate"), &owner, &json!({}))
-        .await);
+    ok(&f.deactivate(&owner, 3).await);
 
     // The three accounts of the fixture have their own profiles, named by their email.
     let all = f.get(STAFF, &owner).await;
@@ -300,18 +304,12 @@ async fn profiles_are_listed_filtered_paged_and_read() {
         json!({"page": 1, "pageSize": 50, "total": 6})
     );
 
-    let names = |reply: &Reply| -> Vec<String> {
-        column(ok(reply), "name")
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    };
     let in_902 = f
         .get(&format!("{STAFF}?outletId={}", id(902)), &owner)
         .await;
     // Budi and Citra work in it, and so do the three profiles that work in all outlets.
     assert_eq!(
-        sorted(names(&in_902).iter().map(String::as_str).collect()),
+        sorted(names(&in_902)),
         sorted(vec![
             "Budi",
             "Citra",
@@ -409,10 +407,7 @@ async fn a_user_who_works_in_some_outlets_sees_and_changes_only_their_part() {
         .await;
     f.add_profile(&owner, 1, "Pia", &cashier, &[901, 902]).await;
     f.add_profile(&owner, 2, "Rudi", &cashier, &[902]).await;
-    let all = json!({
-        "id": id(3), "name": "Sari", "roleId": cashier, "hasAllOutlets": true, "outletIds": [],
-    });
-    created(&f.post(STAFF, &owner, &all).await);
+    f.add_profile(&owner, 3, "Sari", &cashier, &[]).await;
     f.add_profile(&owner, 4, "Tono", &cashier, &[903]).await;
 
     // Pia shares an outlet with the manager, Tono works in one of theirs, Rudi shares none, and
@@ -433,14 +428,8 @@ async fn a_user_who_works_in_some_outlets_sees_and_changes_only_their_part() {
             &f.patch(&staff_path(number), &manager, &json!({"name": "Baru"}))
                 .await,
         );
-        not_found(
-            &f.post(&action_path(number, "deactivate"), &manager, &json!({}))
-                .await,
-        );
-        not_found(
-            &f.post(&action_path(number, "reactivate"), &manager, &json!({}))
-                .await,
-        );
+        not_found(&f.deactivate(&manager, number).await);
+        not_found(&f.reactivate(&manager, number).await);
         not_found(&f.delete(&staff_path(number), &manager).await);
     }
     // The same answer as for an id nobody has.
@@ -473,9 +462,10 @@ async fn a_user_who_works_in_some_outlets_sees_and_changes_only_their_part() {
         &f.post(STAFF, &manager, &body(10, "Uni", &cashier, &[999]))
             .await,
     );
-    let mut every = body(10, "Uni", &cashier, &[]);
-    every["hasAllOutlets"] = json!(true);
-    out_of_scope(&f.post(STAFF, &manager, &every).await);
+    out_of_scope(
+        &f.post(STAFF, &manager, &body(10, "Uni", &cashier, &[]))
+            .await,
+    );
     let made = created(
         &f.post(STAFF, &manager, &body(10, "Uni", &cashier, &[901, 903]))
             .await,
@@ -543,19 +533,20 @@ async fn a_manager_cannot_touch_a_profile_above_their_rights() {
         )
         .await,
     );
-    let all = |number: u32, name: &str, role: &str| {
-        json!({
-            "id": id(number), "name": name, "roleId": role, "hasAllOutlets": true, "outletIds": [],
-        })
-    };
-    created(&f.post(STAFF, &owner, &all(1, "Rina", &owner_role)).await);
-    created(&f.post(STAFF, &owner, &all(2, "Sinta", &id(700))).await);
-    created(&f.post(STAFF, &manager, &all(3, "Tina", &cashier)).await);
+    f.add_profile(&owner, 1, "Rina", &owner_role, &[]).await;
+    f.add_profile(&owner, 2, "Sinta", &id(700), &[]).await;
+    f.add_profile(&manager, 3, "Tina", &cashier, &[]).await;
     let audit_before = f.count("audit_event").await;
 
     // A new profile, with an owner's role or any role above the manager's own rights.
-    exceeds(&f.post(STAFF, &manager, &all(4, "Uli", &owner_role)).await);
-    exceeds(&f.post(STAFF, &manager, &all(4, "Uli", &id(700))).await);
+    exceeds(
+        &f.post(STAFF, &manager, &body(4, "Uli", &owner_role, &[]))
+            .await,
+    );
+    exceeds(
+        &f.post(STAFF, &manager, &body(4, "Uli", &id(700), &[]))
+            .await,
+    );
     // A profile that holds such a role, edited, moved, switched off or deleted.
     for number in [1, 2] {
         exceeds(
@@ -570,10 +561,7 @@ async fn a_manager_cannot_touch_a_profile_above_their_rights() {
             )
             .await,
         );
-        exceeds(
-            &f.post(&action_path(number, "deactivate"), &manager, &json!({}))
-                .await,
-        );
+        exceeds(&f.deactivate(&manager, number).await);
         exceeds(&f.delete(&staff_path(number), &manager).await);
     }
     // A profile moved into such a role.
@@ -584,13 +572,8 @@ async fn a_manager_cannot_touch_a_profile_above_their_rights() {
         );
     }
     // A deactivated owner cannot be brought back by a manager either.
-    ok(&f
-        .post(&action_path(1, "deactivate"), &owner, &json!({}))
-        .await);
-    exceeds(
-        &f.post(&action_path(1, "reactivate"), &manager, &json!({}))
-            .await,
-    );
+    ok(&f.deactivate(&owner, 1).await);
+    exceeds(&f.reactivate(&manager, 1).await);
     assert!(!f.is_active(1).await);
     assert_eq!(f.count("audit_event").await, audit_before + 1);
 
@@ -599,17 +582,11 @@ async fn a_manager_cannot_touch_a_profile_above_their_rights() {
         .patch(&staff_path(3), &manager, &json!({"roleId": manager_role}))
         .await;
     assert_eq!(ok(&moved)["roleId"], manager_role);
-    ok(&f
-        .post(&action_path(3, "deactivate"), &manager, &json!({}))
-        .await);
-    ok(&f
-        .post(&action_path(3, "reactivate"), &manager, &json!({}))
-        .await);
+    ok(&f.deactivate(&manager, 3).await);
+    ok(&f.reactivate(&manager, 3).await);
     ok(&f.delete(&staff_path(3), &manager).await);
     // The owner may do all of it.
-    ok(&f
-        .post(&action_path(1, "reactivate"), &owner, &json!({}))
-        .await);
+    ok(&f.reactivate(&owner, 1).await);
     let owner_moved = f
         .patch(&staff_path(2), &owner, &json!({"roleId": cashier}))
         .await;
@@ -645,13 +622,8 @@ async fn the_last_active_owner_cannot_be_deactivated_deleted_or_moved() {
     assert_eq!(f.audit_entries("staff.deactivate").await, 0);
 
     // With a second active owner, either may go, but not both.
-    let all = json!({
-        "id": id(1), "name": "Rina", "roleId": owner_role, "hasAllOutlets": true, "outletIds": [],
-    });
-    created(&f.post(STAFF, &owner, &all).await);
-    ok(&f
-        .post(&action_path(1, "deactivate"), &owner, &json!({}))
-        .await);
+    f.add_profile(&owner, 1, "Rina", &owner_role, &[]).await;
+    ok(&f.deactivate(&owner, 1).await);
     last_owner(
         &f.post(&format!("{me_path}/deactivate"), &owner, &json!({}))
             .await,
@@ -666,6 +638,27 @@ async fn the_last_active_owner_cannot_be_deactivated_deleted_or_moved() {
 }
 
 #[tokio::test]
+async fn an_owner_profile_without_an_account_does_not_keep_the_tenant_owned() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let owner_role = f.role_id("Owner").await;
+    let manager_role = f.role_id("Manager").await;
+    let me_path = format!("{STAFF}/{}", f.staff_id(BUSINESS).await);
+    f.add_profile(&owner, 1, "Rina", &owner_role, &[]).await;
+
+    last_owner(
+        &f.post(&format!("{me_path}/deactivate"), &owner, &json!({}))
+            .await,
+    );
+    last_owner(
+        &f.patch(&me_path, &owner, &json!({"roleId": manager_role}))
+            .await,
+    );
+    // The profile without an account never kept the tenant owned, so it may go.
+    ok(&f.deactivate(&owner, 1).await);
+}
+
+#[tokio::test]
 async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
     let mut f = Fixture::signed_up().await;
     let first = f.sign_in(EMAIL).await;
@@ -674,13 +667,9 @@ async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
     let first_staff = f.staff_id(BUSINESS).await;
     let second_staff = f.staff_id(OWNER2_EMAIL).await;
     // Another transaction holds the Owner role, so both requests reach the check and wait there.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        "select id from role where is_owner for no key update",
-    )
-    .await;
+    let mut other = f
+        .hold("select id from role where is_owner for no key update")
+        .await;
 
     let demote_second = async {
         let path = format!("{STAFF}/{second_staff}");
@@ -692,11 +681,7 @@ async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
         f.patch(&path, &second, &json!({"roleId": manager_role}))
             .await
     };
-    let release = async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        run(&mut other, "commit").await;
-    };
-    let (one, two, ()) = tokio::join!(demote_second, demote_first, release);
+    let (one, two, ()) = tokio::join!(demote_second, demote_first, commit_later(&mut other));
 
     let statuses = [one.status, two.status];
     assert!(statuses.contains(&StatusCode::OK), "{statuses:?}");
@@ -727,6 +712,18 @@ async fn app_tokens(f: &Fixture, email: &str) -> (String, String) {
     )
 }
 
+// The session cookie, the access token and the refresh token of a person no longer work.
+async fn assert_cut_off(f: &Fixture, session: &SignedIn, access: &str, refresh: &str) {
+    assert_not_signed_in(&f.get(GET_SESSION, session).await);
+    assert_not_signed_in(&send(&f.app, bearer(Method::GET, GET_SESSION, access)).await);
+    assert_error(
+        &post_json(&f.app, REFRESH, json!({"refreshToken": refresh})).await,
+        StatusCode::UNAUTHORIZED,
+        "E-110012",
+        "_root",
+    );
+}
+
 #[tokio::test]
 async fn a_deactivation_ends_every_session_and_token_and_blocks_sign_in_until_reactivation() {
     let mut f = Fixture::signed_up().await;
@@ -747,14 +744,7 @@ async fn a_deactivation_ends_every_session_and_token_and_blocks_sign_in_until_re
     assert_eq!(ok(&deactivated)["isActive"], false);
     assert_eq!(ok(&deactivated)["hasBackOfficeAccess"], true);
 
-    assert_not_signed_in(&f.get(GET_SESSION, &manager).await);
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, GET_SESSION, &access)).await);
-    assert_error(
-        &post_json(&f.app, REFRESH, json!({"refreshToken": refresh})).await,
-        StatusCode::UNAUTHORIZED,
-        "E-110012",
-        "_root",
-    );
+    assert_cut_off(&f, &manager, &access, &refresh).await;
     let credentials: i64 = f.count("credential").await;
     // Only the owner's session is left.
     assert_eq!(credentials, 1);
@@ -797,13 +787,7 @@ async fn a_deactivation_ends_every_session_and_token_and_blocks_sign_in_until_re
         .await;
     assert_eq!(ok(&reactivated)["isActive"], true);
     // The earlier session and tokens stay dead, and the person signs in again.
-    assert_not_signed_in(&f.get(GET_SESSION, &manager).await);
-    assert_error(
-        &post_json(&f.app, REFRESH, json!({"refreshToken": refresh})).await,
-        StatusCode::UNAUTHORIZED,
-        "E-110012",
-        "_root",
-    );
+    assert_cut_off(&f, &manager, &access, &refresh).await;
     let again = f.sign_in(MANAGER_EMAIL).await;
     assert_eq!(
         ok(&f.get(GET_SESSION, &again).await)["email"],
@@ -818,38 +802,26 @@ async fn a_deactivation_ends_every_session_and_token_and_blocks_sign_in_until_re
 async fn a_deactivation_waits_for_a_refresh_that_holds_the_account() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let (access, refresh) = app_tokens(&f, MANAGER_EMAIL).await;
     let staff = f.staff_id(MANAGER_EMAIL).await;
     // A refresh takes this lock before it issues a pair, so a deactivation has to wait for it and
     // then removes the pair as well.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        &format!("select id from account where email = '{MANAGER_EMAIL}' for share"),
-    )
-    .await;
+    let mut other = f
+        .hold(&format!(
+            "select id from account where email = '{MANAGER_EMAIL}' for share"
+        ))
+        .await;
 
     let started = Instant::now();
     let deactivate = async {
         f.post(&format!("{STAFF}/{staff}/deactivate"), &owner, &json!({}))
             .await
     };
-    let release = async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        run(&mut other, "commit").await;
-    };
-    let (reply, ()) = tokio::join!(deactivate, release);
-    assert!(started.elapsed() >= Duration::from_millis(350));
+    let (reply, ()) = tokio::join!(deactivate, commit_later(&mut other));
+    assert!(started.elapsed() >= Duration::from_millis(250));
     assert_eq!(ok(&reply)["isActive"], false);
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, GET_SESSION, &access)).await);
-    assert_error(
-        &post_json(&f.app, REFRESH, json!({"refreshToken": refresh})).await,
-        StatusCode::UNAUTHORIZED,
-        "E-110012",
-        "_root",
-    );
+    assert_cut_off(&f, &manager, &access, &refresh).await;
 }
 
 #[tokio::test]
@@ -861,13 +833,9 @@ async fn deactivate_and_reactivate_repeat_safely_and_only_deactivate_works_in_a_
     f.add_profile(&owner, 1, "Agus", &cashier, &[901]).await;
     f.add_profile(&owner, 2, "Budi", &cashier, &[901]).await;
 
-    let first = f
-        .post(&action_path(1, "deactivate"), &owner, &json!({}))
-        .await;
+    let first = f.deactivate(&owner, 1).await;
     assert_eq!(ok(&first)["isActive"], false);
-    let repeat = f
-        .post(&action_path(1, "deactivate"), &owner, &json!({}))
-        .await;
+    let repeat = f.deactivate(&owner, 1).await;
     assert_eq!(ok(&repeat)["isActive"], false);
     assert_eq!(f.audit_entries("staff.deactivate").await, 1);
     assert_eq!(
@@ -881,13 +849,9 @@ async fn deactivate_and_reactivate_repeat_safely_and_only_deactivate_works_in_a_
     assert_eq!(ok(&first)["roleId"], cashier);
     assert_eq!(f.outlets_of(1).await, [id(901)]);
 
-    let back = f
-        .post(&action_path(1, "reactivate"), &owner, &json!({}))
-        .await;
+    let back = f.reactivate(&owner, 1).await;
     assert_eq!(ok(&back)["isActive"], true);
-    let repeat = f
-        .post(&action_path(1, "reactivate"), &owner, &json!({}))
-        .await;
+    let repeat = f.reactivate(&owner, 1).await;
     assert_eq!(ok(&repeat)["isActive"], true);
     assert_eq!(f.audit_entries("staff.reactivate").await, 1);
     assert_eq!(
@@ -914,14 +878,9 @@ async fn deactivate_and_reactivate_repeat_safely_and_only_deactivate_works_in_a_
     assert_eq!(f.count("audit_event").await, audit_before);
     // Reads stay open, and so does switching a person off.
     assert_eq!(ok(&f.get(&staff_path(2), &owner).await)["name"], "Budi");
-    let locked = f
-        .post(&action_path(2, "deactivate"), &owner, &json!({}))
-        .await;
+    let locked = f.deactivate(&owner, 2).await;
     assert_eq!(ok(&locked)["isActive"], false);
-    read_only(
-        &f.post(&action_path(2, "reactivate"), &owner, &json!({}))
-            .await,
-    );
+    read_only(&f.reactivate(&owner, 2).await);
     assert!(!f.is_active(2).await);
 }
 
@@ -1057,16 +1016,12 @@ async fn an_assignment_waits_for_an_archive_in_flight_and_then_answers_e_180004(
     f.add_outlet(&owner, 902, "Kedai 2").await;
     f.add_profile(&owner, 1, "Agus", &cashier, &[902]).await;
     // Another transaction archives the outlet and has not committed yet.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        &format!(
+    let mut other = f
+        .hold(&format!(
             "update outlet set archived_at = now() where id = '{}'",
             id(901)
-        ),
-    )
-    .await;
+        ))
+        .await;
 
     let patch = async {
         f.patch(&staff_path(1), &owner, &json!({"outletIds": [id(901)]}))
@@ -1076,11 +1031,7 @@ async fn an_assignment_waits_for_an_archive_in_flight_and_then_answers_e_180004(
         f.post(STAFF, &owner, &body(2, "Budi", &cashier, &[901]))
             .await
     };
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (patched, made, ()) = tokio::join!(patch, create, commit);
+    let (patched, made, ()) = tokio::join!(patch, create, commit_later(&mut other));
     assert_error(&patched, StatusCode::CONFLICT, "E-180004", "_root");
     assert_error(&made, StatusCode::CONFLICT, "E-180004", "_root");
     assert_eq!(f.outlets_of(1).await, [id(902)]);
@@ -1100,37 +1051,22 @@ async fn a_role_deleted_while_a_write_runs_answers_e_130003() {
 
     // No profile holds either role, so another transaction may delete it. The write reads the role
     // before that commits, and the key to the role is what refuses it afterwards.
-    let mut other = f.other_superuser().await;
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        &format!("delete from role where id = '{}'", id(701)),
-    )
-    .await;
+    let mut other = f
+        .hold(&format!("delete from role where id = '{}'", id(701)))
+        .await;
     let make = async { f.post(STAFF, &owner, &body(2, "Budi", &id(701), &[])).await };
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (made, ()) = tokio::join!(make, commit);
+    let (made, ()) = tokio::join!(make, commit_later(&mut other));
     assert_error(&made, StatusCode::NOT_FOUND, "E-130003", "_root");
     assert_eq!(f.count("staff").await, 2);
 
-    run(&mut other, "begin").await;
-    run(
-        &mut other,
-        &format!("delete from role where id = '{}'", id(702)),
-    )
-    .await;
+    let mut other = f
+        .hold(&format!("delete from role where id = '{}'", id(702)))
+        .await;
     let patch = async {
         f.patch(&staff_path(1), &owner, &json!({"roleId": id(702)}))
             .await
     };
-    let commit = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        run(&mut other, "commit").await;
-    };
-    let (patched, ()) = tokio::join!(patch, commit);
+    let (patched, ()) = tokio::join!(patch, commit_later(&mut other));
     assert_error(&patched, StatusCode::NOT_FOUND, "E-130003", "_root");
     assert_eq!(ok(&f.get(&staff_path(1), &owner).await)["roleId"], cashier);
 }
@@ -1216,6 +1152,61 @@ async fn an_update_changes_only_what_differs_and_records_the_changed_fields() {
 }
 
 #[tokio::test]
+async fn an_outlet_change_moves_updated_at() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.add_outlet(&owner, 901, "Kedai 1").await;
+    f.add_outlet(&owner, 902, "Kedai 2").await;
+    let before = f.add_profile(&owner, 1, "Agus", &cashier, &[901]).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let after = f
+        .patch(
+            &staff_path(1),
+            &owner,
+            &json!({"outletIds": [id(901), id(902)]}),
+        )
+        .await;
+    assert_ne!(ok(&after)["updatedAt"], before["updatedAt"]);
+}
+
+#[tokio::test]
+async fn a_repeat_create_after_its_outlet_was_archived_answers_200() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.add_outlet(&owner, 901, "Kedai 1").await;
+    f.add_profile(&owner, 1, "Agus", &cashier, &[901]).await;
+    ok(&f
+        .post(
+            &format!("{OUTLETS}/{}/archive", id(901)),
+            &owner,
+            &json!({}),
+        )
+        .await);
+    let repeat = f
+        .post(STAFF, &owner, &body(1, "Agus", &cashier, &[901]))
+        .await;
+    assert_eq!(ok(&repeat)["id"], id(1));
+}
+
+#[tokio::test]
+async fn a_create_reports_an_unknown_outlet_at_its_position_in_the_request() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.add_outlet(&owner, 902, "Kedai 2").await;
+
+    // Sorted, the unknown outlet 901 would come first.
+    invalid(
+        &f.post(STAFF, &owner, &body(1, "Agus", &cashier, &[902, 901]))
+            .await,
+        "outletIds.1",
+    );
+    assert_eq!(f.count("staff").await, 1);
+}
+
+#[tokio::test]
 async fn another_tenants_records_are_not_found_and_ids_repeat_across_tenants() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
@@ -1235,17 +1226,11 @@ async fn another_tenants_records_are_not_found_and_ids_repeat_across_tenants() {
         &f.patch(&staff_path(1), &owner, &json!({"name": "Baru"}))
             .await,
     );
-    not_found(
-        &f.post(&action_path(1, "deactivate"), &owner, &json!({}))
-            .await,
-    );
-    not_found(
-        &f.post(&action_path(1, "reactivate"), &owner, &json!({}))
-            .await,
-    );
+    not_found(&f.deactivate(&owner, 1).await);
+    not_found(&f.reactivate(&owner, 1).await);
     not_found(&f.delete(&staff_path(1), &owner).await);
     assert_eq!(ok(&f.get(&staff_path(1), &other).await)["name"], "Budi");
-    assert!(ok(&f.get(STAFF, &owner).await).as_array().unwrap().len() == 1);
+    assert_eq!(ok(&f.get(STAFF, &owner).await).as_array().unwrap().len(), 1);
 
     // Its role and its outlet do not exist for this tenant either.
     invalid(
@@ -1261,14 +1246,7 @@ async fn another_tenants_records_are_not_found_and_ids_repeat_across_tenants() {
     );
     // The key of a profile is its tenant and its id.
     let same = f
-        .post(
-            STAFF,
-            &owner,
-            &json!({
-                "id": id(1), "name": "Citra", "roleId": cashier,
-                "hasAllOutlets": true, "outletIds": [],
-            }),
-        )
+        .post(STAFF, &owner, &body(1, "Citra", &cashier, &[]))
         .await;
     assert_eq!(created(&same)["name"], "Citra");
     assert_eq!(ok(&f.get(&staff_path(1), &other).await)["name"], "Budi");
@@ -1323,14 +1301,7 @@ async fn a_deactivated_profile_fails_every_lookup_even_with_a_live_credential() 
         "update staff set deactivated_at = now() where name = '{MANAGER_EMAIL}'"
     ))
     .await;
-    assert_not_signed_in(&f.get(GET_SESSION, &manager).await);
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, GET_SESSION, &access)).await);
-    assert_error(
-        &post_json(&f.app, REFRESH, json!({"refreshToken": refresh})).await,
-        StatusCode::UNAUTHORIZED,
-        "E-110012",
-        "_root",
-    );
+    assert_cut_off(&f, &manager, &access, &refresh).await;
     assert_eq!(f.count("credential").await, 3);
 
     // The refusal came from the profile and nothing else: the same credentials work again.

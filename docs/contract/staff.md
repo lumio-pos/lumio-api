@@ -12,7 +12,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working default of team item 16 and the count of team item 17, settled by the session on 19 December 2026 ("The PIN verifier"). The length of the timed lock is a proposal (C121).
 - The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
 - A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
-- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`).
+- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
 - No supervisor PIN approval exists. Basis: owner decision of 17 December 2026.
 - Not in this draft: the invitation and the account link (`auth.md`), roles and permissions (`roles.md`), enrolment and devices (`devices.md`), the sync pull mechanics (`sync.md`), a till-side sign-out, a staff photo, a staff report and any retention job for the name of a former staff member (C46).
 

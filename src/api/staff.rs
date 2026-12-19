@@ -8,10 +8,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DbErr, EntityTrait, IntoActiveModel, QueryFilter,
-    Set,
+    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Set,
     prelude::{Expr, Uuid},
-    sea_query::Query,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,13 +35,14 @@ use super::{
     principal::Principal,
     query::ApiQuery,
     read_only::ensure_writable,
+    roles::STAFF_ROLE_KEY,
     subscription::utc_text,
 };
 use crate::{
     audit::{self, Changes},
     db::{
         Database, TenantTx,
-        entity::{role, staff, staff_outlet},
+        entity::{role, staff},
     },
     identity::{self, Session},
     permission::Permission,
@@ -52,8 +51,6 @@ use scope::Target;
 
 const NAME_MAX: usize = 100;
 const OUTLETS_MAX: usize = 50;
-// The key from staff to role. A role that is deleted while a request names it fails this key.
-const STAFF_ROLE_KEY: &str = "staff_tenant_id_role_id_fkey";
 
 const ID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
@@ -447,6 +444,10 @@ impl CreateHash for staff::Model {
     }
 }
 
+fn single(staff: Staff) -> Json<StaffBody> {
+    Json(StaffBody::new(staff, Meta::default()))
+}
+
 fn texts(ids: &[Uuid]) -> Vec<String> {
     ids.iter().map(Uuid::to_string).collect()
 }
@@ -489,7 +490,7 @@ async fn find_role(tx: &TenantTx, id: Uuid) -> Result<role::Model, Response> {
         .ok_or_else(|| invalid_field("roleId", "`roleId` is not a role of the tenant.".to_owned()))
 }
 
-// The outlets of a request: UUIDs, none twice, at most 50, in the order of their ids.
+// The outlets of a request: UUIDs, none twice, at most 50, in the order of the request.
 fn outlet_list(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     if raw.len() > OUTLETS_MAX {
         return Err(invalid_field(
@@ -530,11 +531,10 @@ struct NewStaff {
 
 impl StaffCreate {
     fn check(self) -> Result<NewStaff, Response> {
-        let mut outlet_ids = outlet_list(&self.outlet_ids)?;
+        let outlet_ids = outlet_list(&self.outlet_ids)?;
         if self.has_all_outlets != outlet_ids.is_empty() {
             return Err(outlets_mismatch());
         }
-        outlet_ids.sort();
         Ok(NewStaff {
             id: body_uuid(&self.id, "id")?,
             name: display_text(self.name, "name", NAME_MAX)?,
@@ -546,13 +546,16 @@ impl StaffCreate {
 }
 
 impl NewStaff {
-    // Written by the code, so it does not depend on the request's key order or unknown fields.
+    // Written by the code, so it does not depend on the request's key order, its unknown fields or
+    // the order of `outletIds`, which is kept for the checks and sorted here.
     fn values(&self) -> Value {
+        let mut outlet_ids = self.outlet_ids.clone();
+        outlet_ids.sort();
         json!({
             "name": self.name,
             "roleId": self.role_id.to_string(),
             "hasAllOutlets": self.has_all_outlets,
-            "outletIds": texts(&self.outlet_ids),
+            "outletIds": texts(&outlet_ids),
         })
     }
 }
@@ -568,9 +571,8 @@ struct StaffChange {
 impl StaffUpdate {
     fn check(self) -> Result<StaffChange, Response> {
         let outlet_ids = self.outlet_ids.as_deref().map(outlet_list).transpose()?;
-        let empty = outlet_ids.as_ref().map(Vec::is_empty);
-        if (self.has_all_outlets == Some(true) && empty == Some(false))
-            || (self.has_all_outlets == Some(false) && empty == Some(true))
+        if let (Some(has_all_outlets), Some(ids)) = (self.has_all_outlets, &outlet_ids)
+            && has_all_outlets != ids.is_empty()
         {
             return Err(outlets_mismatch());
         }
@@ -634,16 +636,7 @@ pub(super) async fn list_staff(
         None => {}
     }
     if let Some(outlet_id) = outlet_id {
-        let works_there = Query::select()
-            .column(staff_outlet::Column::StaffId)
-            .from(staff_outlet::Entity)
-            .and_where(staff_outlet::Column::OutletId.eq(outlet_id))
-            .to_owned();
-        select = select.filter(
-            Condition::any()
-                .add(staff::Column::HasAllOutlets.eq(true))
-                .add(staff::Column::Id.in_subquery(works_there)),
-        );
+        select = select.filter(scope::works_in(outlet_id));
     }
     let select = sort.apply(
         select,
@@ -699,12 +692,9 @@ pub(super) async fn get_staff(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let target = scope::load(&tx, session, staff_id, false).await?;
+    let (row, outlet_ids) = scope::read(&tx, session, staff_id).await?;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(StaffBody::new(
-        view(session, target.row, &target.outlet_ids),
-        Meta::default(),
-    )))
+    Ok(single(view(session, row, &outlet_ids)))
 }
 
 #[utoipa::path(
@@ -759,7 +749,6 @@ pub(super) async fn create_staff(
     let outlets = scope::lock_outlets(&tx, session, &new.outlet_ids).await?;
     let role = find_role(&tx, new.role_id).await?;
     guard::ensure_within_rights(session, &role)?;
-    scope::refuse_archived_additions(&outlets, &[])?;
 
     let values = new.values();
     let hash = create::hash(&values);
@@ -775,6 +764,9 @@ pub(super) async fn create_staff(
     let created = create::insert::<staff::Entity>(&tx, new.id, row, &hash).await?;
     let status = match &created {
         Created::New(_) => {
+            // Only for a new row: a repeat of a create must answer 200 also after its outlet was
+            // archived. The transaction is dropped without a commit when this refuses.
+            scope::refuse_archived_additions(&outlets, &[])?;
             scope::assign(&tx, new.id, &[], &new.outlet_ids).await?;
             audit::record(
                 &tx,
@@ -793,7 +785,7 @@ pub(super) async fn create_staff(
     };
     let staff = one(&tx, session, created.into_row()).await?;
     tx.commit().await.map_err(database_error)?;
-    Ok((status, Json(StaffBody::new(staff, Meta::default()))))
+    Ok((status, single(staff)))
 }
 
 #[utoipa::path(
@@ -838,7 +830,7 @@ pub(super) async fn update_staff(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let target = scope::load(&tx, session, staff_id, true).await?;
+    let target = scope::load(&tx, session, staff_id).await?;
     if !session.has_all_outlets && change.has_all_outlets == Some(true) {
         return Err(ApiError::OutletOutOfScope.into());
     }
@@ -891,6 +883,8 @@ pub(super) async fn update_staff(
     let outlets_changed = outlet_ids != target.outlet_ids;
     if outlets_changed {
         changes.record("outletIds", texts(&target.outlet_ids), texts(&outlet_ids));
+        // The outlets belong to the profile, so their change moves `updatedAt` too.
+        active.has_all_outlets = Set(has_all_outlets);
     }
 
     let row = if changes.is_empty() {
@@ -906,9 +900,9 @@ pub(super) async fn update_staff(
             .map_err(database_error)?;
         updated
     };
-    let staff = one(&tx, session, row).await?;
+    let staff = view(session, row, &outlet_ids);
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(StaffBody::new(staff, Meta::default())))
+    Ok(single(staff))
 }
 
 #[utoipa::path(
@@ -945,7 +939,7 @@ pub(super) async fn deactivate_staff(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let mut target = scope::load(&tx, session, staff_id, true).await?;
+    let mut target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
     if target.row.deactivated_at.is_none() {
@@ -964,16 +958,13 @@ pub(super) async fn deactivate_staff(
         identity::revoke_staff_access(&tx, staff_id)
             .await
             .map_err(database_error)?;
-        record_activity(&tx, session, staff_id, "staff.deactivate", true, false).await?;
+        record_activity(&tx, session, staff_id, false).await?;
     }
     let Target {
         row, outlet_ids, ..
     } = target;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(StaffBody::new(
-        view(session, row, &outlet_ids),
-        Meta::default(),
-    )))
+    Ok(single(view(session, row, &outlet_ids)))
 }
 
 // The audit entry of a deactivation or a reactivation.
@@ -981,12 +972,15 @@ async fn record_activity(
     tx: &TenantTx,
     session: &Session,
     staff_id: Uuid,
-    action: &str,
-    was_active: bool,
     is_active: bool,
 ) -> Result<(), ApiError> {
+    let action = if is_active {
+        "staff.reactivate"
+    } else {
+        "staff.deactivate"
+    };
     let mut changes = Changes::default();
-    changes.record("isActive", was_active, is_active);
+    changes.record("isActive", !is_active, is_active);
     changes
         .write(tx, session.staff_id, action, "staff", staff_id)
         .await
@@ -1025,22 +1019,19 @@ pub(super) async fn reactivate_staff(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let mut target = scope::load(&tx, session, staff_id, true).await?;
+    let mut target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
     if target.row.deactivated_at.is_some() {
         let mut active = target.row.into_active_model();
         active.deactivated_at = Set(None);
         target.row = active.update(&tx).await.map_err(database_error)?;
-        record_activity(&tx, session, staff_id, "staff.reactivate", false, true).await?;
+        record_activity(&tx, session, staff_id, true).await?;
     }
     let Target {
         row, outlet_ids, ..
     } = target;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(StaffBody::new(
-        view(session, row, &outlet_ids),
-        Meta::default(),
-    )))
+    Ok(single(view(session, row, &outlet_ids)))
 }
 
 #[utoipa::path(
@@ -1049,7 +1040,7 @@ pub(super) async fn reactivate_staff(
     operation_id = "deleteStaff",
     tag = super::STAFF_TAG,
     summary = "Delete a staff profile that no record names",
-    description = "Deletes a profile that no record names. A record is anything made by the profile, such as an audit entry, and a linked back-office account. Any other profile answers 409 `E-160004` and is deactivated instead. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account, answers 409 `E-160004`: deactivate it instead. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -1076,7 +1067,7 @@ pub(super) async fn delete_staff(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let target = scope::load(&tx, session, staff_id, true).await?;
+    let target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
     // The account does not point back at the profile, so no key refuses this delete.
