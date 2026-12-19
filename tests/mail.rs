@@ -1,0 +1,129 @@
+// Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
+// another thread that logs first, with no subscriber, can hide these logs from the one set here.
+// Every test here sets a subscriber for that reason.
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use serde_json::json;
+use tokio::{net::TcpListener, sync::mpsc};
+
+mod common;
+use common::{
+    API_KEY, CONFIRM, EMAIL, Logs, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Received, SENDER,
+    START, TestDb, WEB_ORIGIN, app_with_transport, assert_ok, capture_logs, code_in, confirm_body,
+    link_in, post_json, resend_to, stand_in,
+};
+
+const OTHER_EMAIL: &str = "budi@warungbudi.example";
+
+// The sends run in tasks after the answer, so the log lines they leave come a moment later. A
+// regression that stops logging fails here and does not hang the run.
+async fn logs_until(logs: &Logs, done: impl Fn(&str) -> bool) -> String {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let text = logs.text();
+            if done(&text) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the expected log lines did not appear")
+}
+
+async fn next(requests: &mut mpsc::UnboundedReceiver<Received>) -> Received {
+    tokio::time::timeout(Duration::from_secs(10), requests.recv())
+        .await
+        .expect("Resend got no request")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn resend_gets_the_code_and_the_reset_link_as_a_json_post_with_the_bearer_key() {
+    let (_logs, _default) = capture_logs();
+    let (endpoint, mut requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
+    let db = TestDb::start().await;
+    let app = app_with_transport(db.database(), resend_to(&endpoint));
+
+    assert_ok(&post_json(&app, START, json!({"email": EMAIL})).await);
+    let request = next(&mut requests).await;
+    assert_eq!(request.authorization, format!("Bearer {API_KEY}"));
+    assert_eq!(request.body["from"], SENDER);
+    assert_eq!(request.body["to"], json!([EMAIL]));
+    assert_eq!(request.body["subject"], "Your Lumio sign-up code");
+    let text = request.body["text"].as_str().unwrap();
+    assert!(text.contains("10 minutes"), "{text}");
+    let code = code_in(text);
+    assert_ok(&post_json(&app, CONFIRM, confirm_body(EMAIL, &code)).await);
+
+    assert_ok(&post_json(&app, REQUEST_RESET, json!({"email": EMAIL})).await);
+    let request = next(&mut requests).await;
+    assert_eq!(request.authorization, format!("Bearer {API_KEY}"));
+    assert_eq!(request.body["to"], json!([EMAIL]));
+    assert_eq!(request.body["subject"], "Reset your Lumio password");
+    let text = request.body["text"].as_str().unwrap();
+    assert!(text.contains("30 minutes"), "{text}");
+    let link = link_in(text);
+    let token = link
+        .strip_prefix(&format!("{WEB_ORIGIN}/reset-password#token="))
+        .unwrap();
+    let reset = json!({"token": token, "password": NEW_PASSWORD});
+    assert_ok(&post_json(&app, RESET, reset).await);
+}
+
+#[tokio::test]
+async fn a_failed_send_leaves_the_answer_alone_and_logs_no_secret() {
+    let (logs, _default) = capture_logs();
+    let (broken, mut requests) = stand_in(StatusCode::INTERNAL_SERVER_ERROR, Duration::ZERO).await;
+    // A port nothing listens on: the stand-in's listener is gone once its task ends.
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}/emails", listener.local_addr().unwrap())
+    };
+    let db = TestDb::start().await;
+    let broken_app = app_with_transport(db.database(), resend_to(&broken));
+    let closed_app = app_with_transport(db.database(), resend_to(&closed));
+
+    let reply = post_json(&broken_app, START, json!({"email": EMAIL})).await;
+    assert_ok(&reply);
+    let code = code_in(next(&mut requests).await.body["text"].as_str().unwrap());
+    let refused = post_json(&closed_app, START, json!({"email": OTHER_EMAIL})).await;
+    assert_ok(&refused);
+    assert_eq!(refused.body, reply.body);
+
+    // Both sends have failed once their warnings are logged.
+    let text = logs_until(&logs, |text| text.matches("email not sent").count() == 2).await;
+    assert!(text.contains("Resend answered 500"), "{text}");
+    assert!(text.contains("connection to Resend failed"), "{text}");
+    for secret in [EMAIL, OTHER_EMAIL, API_KEY, code.as_str(), PASSWORD] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+#[tokio::test]
+async fn a_slow_resend_does_not_slow_the_answer_and_the_send_times_out() {
+    let (logs, _default) = capture_logs();
+    let (endpoint, mut requests) = stand_in(StatusCode::OK, Duration::from_secs(300)).await;
+    let db = TestDb::start().await;
+    let app = app_with_transport(db.database(), resend_to(&endpoint));
+
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        post_json(&app, START, json!({"email": EMAIL})),
+    )
+    .await
+    .expect("the answer waited for Resend");
+    assert_ok(&answer);
+    next(&mut requests).await;
+
+    // The send timeout ends the request, which is what keeps tasks from piling up.
+    let text = logs_until(&logs, |text| {
+        text.contains("the request to Resend timed out")
+    })
+    .await;
+    for secret in [EMAIL, API_KEY] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}

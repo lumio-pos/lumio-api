@@ -7,5 +7,6 @@ mod permission;
 mod server;
 
 pub use api::{ApiJson, app, openapi_json};
-pub use config::{Config, ConfigError, WebOrigin, database_url};
+pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};
+pub use mail::{MailFrom, MailTransport, RESEND_ENDPOINT, ResendApiKey};
 pub use server::serve;

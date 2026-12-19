@@ -1330,6 +1330,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
     let app = lumio_api::app(
         test_db.database(),
         lumio_api::WebOrigin::parse("https://app.lumio.test").unwrap(),
+        lumio_api::MailTransport::log(),
     );
     let response = app
         .oneshot(

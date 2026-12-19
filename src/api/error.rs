@@ -38,7 +38,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
-/// - `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
+/// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
 /// - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
@@ -140,7 +140,7 @@ impl ApiError {
             ),
             Self::InvalidEmail => (
                 StatusCode::BAD_REQUEST,
-                "The email is not one ASCII address of 3 to 254 characters.",
+                "The email is not a plain ASCII address of 3 to 254 characters.",
             ),
             Self::InvalidPassword => (
                 StatusCode::BAD_REQUEST,

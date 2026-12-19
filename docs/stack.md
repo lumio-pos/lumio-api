@@ -42,6 +42,7 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 | 15 | Build, deployment and process supervision | CI builds, systemd on the VM | not verified (the distro's systemd version, current docs show systemd 262) |
 | 16 | TLS and reverse proxy | Caddy | Caddy v2.11.9 (05 Nov, year inferred as 2026 from asset timestamps) |
 | 17 | Backups and restore | pgBackRest to Azure Blob | pgBackRest v2.60.1 (2026-11-16) |
+| 18 | Outbound HTTP and email | reqwest with rustls on ring, Resend API | reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14 |
 
 ## Layer notes
 
@@ -219,6 +220,16 @@ Nothing here was measured on the VM. All versions and sources were checked on 10
 - **Risk.** Losing the VM loses everything since the last archived WAL. Server-only data (identity, refunds, catalogue, subscriptions, audit) has no device copy, so device re-push cannot rebuild it (assessment). An unreachable Blob container with async archiving fills the spool and then the disk (assessment). A restore drill does not fit next to production on the same 1 GB VM (assessment). The Azure container must exist and must not have hierarchical namespace enabled. Single-tenant restore from the pooled cluster is not documented. The PG 18 support level in 2.60.1 is unconfirmed (experimental since 2.55.0). A backup run competes with Postgres for the single vCPU, so schedule it off-peak.
 - **Alternative.** WAL-G v3.0.10 (16 upload streams by default, and its Azure buffer defaults contradict each other, so it must be tuned down by hand).
 - **Sources.** <https://pgbackrest.org/release.html>, <https://pgbackrest.org/>, <https://pgbackrest.org/configuration.html>, <https://pgbackrest.org/user-guide.html>, <https://github.com/wal-g/wal-g/releases>, <https://github.com/wal-g/wal-g/blob/master/docs/STORAGES.md>
+
+### 18. Outbound HTTP and email
+
+- **Pick.** reqwest 0.12 with default features off, `json` and `rustls-tls-native-roots`: HTTP/1.1 only, rustls on ring, roots from the OS store. It sends the sign-up code and the reset link through Resend's `POST /emails` (LUM-14). 10 s timeout, no redirects, no proxy, no retries.
+- **Version.** reqwest 0.12.28 (2025-12-22), rustls 0.23.48, ring 0.17.14.
+- **Maturity.** Stable, but the 0.12 line has had no release since 2025-12-22. 0.13.5 (2026-09-08) is current.
+- **Why.** reqwest is approved (`CLAUDE.md`, 19 December 2026). In 0.13 the `rustls` feature builds aws-lc-rs (C and assembly), and the ring path needs a direct `rustls` dependency that is not approved.
+- **Risk.** Fixes land on 0.13 only. The VM must keep `ca-certificates` installed: with an empty root store the API starts and every send fails as a connection error. Duplicate tower-http (0.6 from reqwest, 0.7 direct).
+- **Alternative.** reqwest 0.13 with `rustls-no-provider` and a direct `rustls` (default features off, `ring`, `std`, `tls12`) whose provider is installed at startup. This waits on the owner question O11 in `open-questions.md`.
+- **Sources.** <https://crates.io/crates/reqwest/versions>, <https://docs.rs/crate/reqwest/0.13.5/features>, <https://resend.com/docs/api-reference/rate-limit> (checked 19 December 2026).
 
 ## Memory budget on the 1 GB VM
 

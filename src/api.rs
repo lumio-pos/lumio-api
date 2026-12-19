@@ -37,7 +37,12 @@ use utoipa::openapi::{
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use crate::{WebOrigin, db::Database, identity::Identity, mail::Mailer};
+use crate::{
+    WebOrigin,
+    db::Database,
+    identity::Identity,
+    mail::{MailTransport, Mailer},
+};
 use error::ApiError;
 pub use json::ApiJson;
 
@@ -87,7 +92,7 @@ impl FromRef<AppState> for Mailer {
     }
 }
 
-pub fn app(database: Database, web_origin: WebOrigin) -> Router {
+pub fn app(database: Database, web_origin: WebOrigin, mail: MailTransport) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     with_middleware(
         router
@@ -97,7 +102,7 @@ pub fn app(database: Database, web_origin: WebOrigin) -> Router {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
                 identity: Identity::new(database.clone()),
                 database,
-                mailer: Mailer::Log,
+                mailer: Mailer::new(mail, web_origin.clone()),
             })
             .layer(middleware::from_fn_with_state(
                 web_origin,

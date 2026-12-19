@@ -12,7 +12,7 @@ Q numbers refer to the owner's numbered list of 24 product questions, answered o
 2026, with further answers on 11, 17 and 18 December 2026. The proposed answers in
 `contract/questions.md` are the basis to build on since 19 December 2026 (`CLAUDE.md`, "Fixed"),
 and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11, Q23,
-Q24, O2 and O8. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number
+Q24, O2, O8 and O11. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number
 have an id such as O2. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
@@ -50,6 +50,14 @@ and 11, and item 19, which `.claude/rules/openapi.md` answers.
 - **Options.** A) Read access to this repository, with a copy of `openapi.json` committed in each client repository and refreshed by a script. B) Attach `openapi.json` to every API GitHub Release. C) Copy the file into each client repository by hand. D) Fetch `GET /openapi.json` from a running API, local or on a test server. E) The owner sends each new version of the file.
 - **Recommendation.** Assessment: A now, because it always shows the current develop contract while the API is built. Add B from the first API release, so each client version can name the contract version it targets. A committed copy in each client repository lets builds and CI run without an API. The same question is `lumio-web` O6, `lumio-android` O6 and `lumio-desktop` O17, and the owner decides them together.
 - **What waits on it.** The content of API GitHub Releases, and how the Android, web and desktop client code is kept in step with the spec.
+
+### O11. reqwest 0.13 and a direct rustls
+
+- **Question.** May `rustls` be added (default features off, `ring`, `std`, `tls12`), so the mail client moves from reqwest 0.12, which has had no release since 22 December 2025, to 0.13 without aws-lc-rs?
+- **Options.** A: approve `rustls` and move to reqwest 0.13 with `rustls-no-provider`. B: stay on 0.12 until a fix needs 0.13. C: take 0.13's default `rustls` with aws-lc-rs (C build, more licences in `deny.toml`).
+- **Recommendation.** A, before LUM-72 deploys the API.
+- **In the code.** reqwest 0.12.28 since LUM-14.
+- **What waits on it.** Nothing blocks. A security fix to the reqwest client stack would need it.
 
 ## The team decides
 
@@ -173,8 +181,8 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** Resend, or another mail service.
 - **Working default.** Resend, settled by the session on 19 December 2026 from `contract/questions.md`, row C79. The sender domain and the data location are still open.
 - **Reason.** Assessment. Resend is an outside service that receives email addresses, so it is a sub-processor and the data residency check of `research/data-protection.md` applies. A launch needs a verified sender domain.
-- **In the code.** Not built yet.
-- **What waits on it.** Sign-up and password reset on a deployed API, and the data residency statement.
+- **In the code.** Built in LUM-14: `src/mail.rs` sends the sign-up code and the reset link through Resend's `POST /emails` with `LUMIO_RESEND_API_KEY` and `LUMIO_MAIL_FROM`. Assessment: Resend keeps each email's content, the code and the link included, so access to its dashboard is limited to the owner, and click and open tracking stay off on the sending domain.
+- **What waits on it.** The production account and the verified sender domain (launch input of LUM-72), and the data residency statement.
 
 ### 30. Limits and lifetimes of sign-in
 
@@ -182,5 +190,5 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** The values of LUM-A-29 section 8.5 and of `contract/questions.md`, row C81, plus a per-IP limit for each route.
 - **Working default.** The values of LUM-A-29 section 8.5 and row C81 (access tokens 15 minutes, refresh tokens 30 days), settled by the session on 19 December 2026. The per-IP limits are still open and are set in LUM-39.
 - **Reason.** Assessment. One shop router can serve several back-office users, so a per-IP limit must leave room for them (`stack.md`, layer 3).
-- **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset: a link lives 30 minutes, an account has one live link, and a password change drops it (LUM-38).
+- **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset: a link lives 30 minutes, an account has one live link, and a password change drops it (LUM-38). Sign-up and reset mail: an address gets at most one code or link per 2 minutes (LUM-14, settled by the session).
 - **What waits on it.** The rate limiter on the sign-up, sign-in and password routes (LUM-39).

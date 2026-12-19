@@ -65,7 +65,7 @@ The owner app's credentials. Both tokens are opaque strings.
 
 ### Request bodies
 
-Every body is JSON. A body that is not a JSON object with every required field, or not `application/json`, is `invalid_body`. Email: 3 to 254 characters, trimmed and lowercased by the server. ASCII only: an internationalised address is refused with `E-110001` (settled by the session on 19 December 2026). Password: 8 to 128 characters.
+Every body is JSON. A body that is not a JSON object with every required field, or not `application/json`, is `invalid_body`. Email: 3 to 254 characters, trimmed and lowercased by the server. Only a plain ASCII address `local@domain` is accepted, because the address reaches a mail service: the local part is dot-separated atoms of letters, digits and ``!#$%&'*+/=?^_`{|}~-`` (1 to 64 characters, no leading, trailing or double dot), and the domain is two or more labels of letters, digits and hyphens (1 to 63 characters each, none starting or ending with a hyphen). A quoted local part, a comment, an IP literal, an address with no dot in the domain and an internationalised address are refused with `E-110001` (settled by the session on 19 December 2026). Password: 8 to 128 characters.
 
 | Body | Fields |
 |---|---|
@@ -122,7 +122,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `RegistrationStart`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
 - Errors: 400 `E-110001` `email`. 403 `E-110007`.
-- Rules: the answer is the same whether or not the email has an account, so the route does not tell which emails exist. When an account exists, that address is emailed a notice to sign in or reset the password, and no code is sent. Otherwise the server stores the email and a hash of a 6-digit code and emails the code. Both emails go out after the answer. The code lives 10 minutes. A repeat before the confirm replaces the code. After 100 failed codes for one email in 24 hours, further starts for it are silently dropped with the same answer. It hashes nothing and stores no password. No tenant exists yet.
+- Rules: the answer is the same whether or not the email has an account, so the route does not tell which emails exist. When an account exists, that address is emailed a notice to sign in or reset the password, and no code is sent. Otherwise the server stores the email and a hash of a 6-digit code and emails the code. Both emails go out after the answer. A send that fails is logged with its cause, never the address or the code, and is not retried. A send still running when the service stops is lost without a log line. Either way the user starts again, which replaces the code. The code lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code, issues no new one and sends no mail, and a later repeat before the confirm replaces the code. The 2 minutes are counted from the time the stored code was issued, on the database clock. The same holds for the row stored for an address that already has an account, so the notice mail goes out at most once in 2 minutes. The answer is the same 200 and the call does the same writes in every case, so neither the answer nor its time shows which case it was. This per-address throttle exists so nobody can flood an address with mail (settled by the session on 19 December 2026). The count of wrong codes and the 100-in-24-hours rule are not changed by it. After 100 failed codes for one email in 24 hours, further starts for it are silently dropped with the same answer. It hashes nothing and stores no password. No tenant exists yet.
 - Status: Decided for the fields and the email (owner decision of 10 December 2026, PRD LUM-A-29 story 1). Working default for the code lifetime (item 23).
 
 ### confirmRegistration
@@ -172,7 +172,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `PasswordResetRequest`.
 - Response: 200, `result` is `null`.
 - Errors: 400 `E-110001` `email`. 403 `E-110007`.
-- Rules: the answer is the same for an unknown email. For a known one the server stores a single-use token, deleting any earlier unused token of that account, and sends a link built from the configured web origin and never from the `Host` header. The link lives 30 minutes. A locked account and an account that cannot sign in are known ones and get a link too. The server also stores an unusable token for an unknown email, so a known and an unknown email both store one row and commit alike. An account with an unused link made less than 2 minutes ago keeps that link, gets no new one and no mail, and the answer is the same 200, so nobody can flood an address with mail or keep killing a link by asking again (settled by the session on 19 December 2026).
+- Rules: the answer is the same for an unknown email. For a known one the server stores a single-use token, deleting any earlier unused token of that account, and sends a link built from the configured web origin and never from the `Host` header. The link is `<web origin>/reset-password#token=<64 hex>` (path and parameter settled by the session on 19 December 2026, so the web back office serves a page at `/reset-password` that reads `token` from the URL fragment and calls `confirmPasswordReset`). The token is in the fragment, which a browser never sends in a request or in a `Referer`, so it never reaches a server log or a link scanner. The link lives 30 minutes. A locked account and an account that cannot sign in are known ones and get a link too. The server also stores an unusable token for an unknown email, so a known and an unknown email both store one row and commit alike. An account with an unused link made less than 2 minutes ago keeps that link, gets no new one and no mail, and the answer is the same 200, so nobody can flood an address with mail or keep killing a link by asking again (settled by the session on 19 December 2026). A send that fails is logged with its cause, never the address or the link, and is not retried. A send still running when the service stops is lost without a log line. A new request after 2 minutes sends a new link.
 - Status: Decided in LUM-A-29 8.5 (story 3).
 
 ### confirmPasswordReset
@@ -274,7 +274,7 @@ Proposal (C88, C114).
 
 ### Error codes for block 11
 
-- `E-110001`: status 400, field `email`. Not one ASCII address of 3 to 254 characters.
+- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
 - `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.
 - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.

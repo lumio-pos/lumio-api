@@ -1,7 +1,7 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config,
+    Config, MailConfig, MailTransport, RESEND_ENDPOINT,
     db::{self, Database},
 };
 use tokio::{
@@ -57,6 +57,12 @@ fn main() -> ExitCode {
 
 async fn serve(config: Config) -> io::Result<()> {
     let database = Database::new(db::pool(&config.database_url, DATABASE_MAX_CONNECTIONS));
+    let mail = match config.mail {
+        MailConfig::Log => MailTransport::log(),
+        MailConfig::Resend { api_key, from } => {
+            MailTransport::resend(RESEND_ENDPOINT, api_key, from).map_err(io::Error::other)?
+        }
+    };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
@@ -69,7 +75,7 @@ async fn serve(config: Config) -> io::Result<()> {
     };
     lumio_api::serve(
         listener,
-        lumio_api::app(database, config.web_origin),
+        lumio_api::app(database, config.web_origin, mail),
         shutdown,
         SHUTDOWN_DRAIN,
     )

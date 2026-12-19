@@ -1,15 +1,21 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::num::NonZeroU32;
+use std::{
+    io,
+    num::NonZeroU32,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
-    Router,
+    Json, Router,
     body::{Body, to_bytes},
+    extract::State,
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use lumio_api::{
-    WebOrigin,
+    MailFrom, MailTransport, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -19,7 +25,9 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy},
     runners::AsyncRunner,
 };
+use tokio::{net::TcpListener, sync::mpsc};
 use tower::ServiceExt;
+use tracing::subscriber::DefaultGuard;
 
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
 pub const START: &str = "/api/auth/sign-up/email";
@@ -30,14 +38,13 @@ pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const CHANGE: &str = "/api/auth/change-password";
 pub const EMAIL: &str = "siti@warungsiti.example";
-pub const CODE: &str = "482913";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
 pub const WRONG_PASSWORD: &str = "not-the-password";
 pub const NEW_PASSWORD: &str = "teh-manis-sore";
-// A token the test knows, put in place of the random one, whose hash is all the database keeps.
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
+pub const API_KEY: &str = "re_test_key_0123456789";
+pub const SENDER: &str = "Lumio <no-reply@lumio.test>";
 const POSTGRES_TAG: &str = "18.7";
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
@@ -46,8 +53,186 @@ pub fn unreachable_database() -> Database {
     Database::new(db::pool(&url, NonZeroU32::MIN))
 }
 
+pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
+    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
+}
+
+// The log transport: for tests that do not read the emails.
 pub fn app(database: Database) -> Router {
-    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap())
+    app_with_transport(database, MailTransport::log())
+}
+
+// What the stand-in for Resend got: the bearer header and the JSON body.
+pub struct Received {
+    pub authorization: String,
+    pub body: Value,
+}
+
+#[derive(Clone)]
+struct StandIn {
+    status: StatusCode,
+    delay: Duration,
+    received: mpsc::UnboundedSender<Received>,
+}
+
+async fn resend_endpoint(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let authorization = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
+    stand_in
+        .received
+        .send(Received {
+            authorization,
+            body,
+        })
+        .unwrap();
+    tokio::time::sleep(stand_in.delay).await;
+    stand_in.status
+}
+
+// A server on a loopback port that answers like Resend's `POST /emails`, so no test reaches the
+// internet. Returns its URL and the requests it gets.
+pub async fn stand_in(
+    status: StatusCode,
+    delay: Duration,
+) -> (String, mpsc::UnboundedReceiver<Received>) {
+    let (received, requests) = mpsc::unbounded_channel();
+    let router = Router::new().fallback(resend_endpoint).with_state(StandIn {
+        status,
+        delay,
+        received,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/emails", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, requests)
+}
+
+pub fn resend_to(endpoint: &str) -> MailTransport {
+    MailTransport::resend(
+        endpoint,
+        ResendApiKey::parse(API_KEY.to_owned()).unwrap(),
+        MailFrom::parse(SENDER).unwrap(),
+    )
+    .unwrap()
+}
+
+// For tests that read the emails: the app sends through the real Resend transport to a stand-in on
+// loopback, and every email it sends arrives in the inbox, as the text Resend would get.
+pub async fn app_with_inbox(database: Database) -> (Router, Inbox) {
+    let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
+    (
+        app_with_transport(database, resend_to(&endpoint)),
+        Inbox(requests),
+    )
+}
+
+// Mail is sent in a task after the answer, so a mail may arrive a moment later and a missing one
+// can only be seen by waiting.
+const MAIL_WAIT: Duration = Duration::from_secs(10);
+const NO_MAIL_WAIT: Duration = Duration::from_millis(300);
+
+// The 6 digits of a sign-up code email.
+pub fn code_in(text: &str) -> String {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|run| run.len() == 6)
+        .expect("no code in the email")
+        .to_owned()
+}
+
+// The reset link of a reset email.
+pub fn link_in(text: &str) -> String {
+    text.lines()
+        .find(|line| line.contains("token="))
+        .expect("no link in the email")
+        .to_owned()
+}
+
+pub struct Mail {
+    pub subject: String,
+    pub text: String,
+}
+
+pub struct Inbox(mpsc::UnboundedReceiver<Received>);
+
+impl Inbox {
+    pub async fn mail(&mut self) -> Mail {
+        let received = tokio::time::timeout(MAIL_WAIT, self.0.recv())
+            .await
+            .expect("no email arrived")
+            .unwrap();
+        Mail {
+            subject: received.body["subject"].as_str().unwrap().to_owned(),
+            text: received.body["text"].as_str().unwrap().to_owned(),
+        }
+    }
+
+    // The code of the next email, which must be a sign-up code.
+    pub async fn code(&mut self) -> String {
+        let mail = self.mail().await;
+        assert_eq!(mail.subject, "Your Lumio sign-up code");
+        code_in(&mail.text)
+    }
+
+    // The link and the token of the next email, which must be a reset link.
+    pub async fn reset_link(&mut self) -> (String, String) {
+        let mail = self.mail().await;
+        assert_eq!(mail.subject, "Reset your Lumio password");
+        let link = link_in(&mail.text);
+        let token = link.split_once("token=").unwrap().1.to_owned();
+        (link, token)
+    }
+
+    pub async fn token(&mut self) -> String {
+        self.reset_link().await.1
+    }
+
+    pub async fn assert_empty(&mut self) {
+        if let Ok(received) = tokio::time::timeout(NO_MAIL_WAIT, self.0.recv()).await {
+            panic!(
+                "an email arrived: {}",
+                received.unwrap().body["subject"].as_str().unwrap()
+            );
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    pub fn mails(&self, kind: &str) -> usize {
+        self.text().matches(&format!(r#""kind":"{kind}""#)).count()
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// Every log line of the test, at every level, until the guard drops.
+pub fn capture_logs() -> (Logs, DefaultGuard) {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
 }
 
 pub struct Reply {
@@ -94,13 +279,13 @@ pub fn post_json_with(
 }
 
 // Signs a business up through the API, as the owner of `email` with `PASSWORD`.
-pub async fn sign_up(app: &Router, superuser: &mut PgConnection, email: &str) {
+pub async fn sign_up(app: &Router, inbox: &mut Inbox, email: &str) {
     assert_eq!(
         post_json(app, START, json!({"email": email})).await.status,
         StatusCode::OK
     );
-    know_the_code(superuser, email, CODE).await;
-    assert_ok(&post_json(app, CONFIRM, confirm_body(email, CODE)).await);
+    let code = inbox.code().await;
+    assert_ok(&post_json(app, CONFIRM, confirm_body(email, &code)).await);
 }
 
 pub fn confirm_body(email: &str, code: &str) -> Value {
@@ -134,35 +319,6 @@ pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["success"], true);
     assert_eq!(reply.body["result"], Value::Null);
-}
-
-// The code is random and only its hash is stored, so a test replaces the hash with the hash of a
-// code it knows.
-pub async fn know_the_code(superuser: &mut PgConnection, email: &str, code: &str) {
-    let changed = sqlx::query(
-        "update pending_registration
-         set code_hash = identity_code_hash($1, $2) where email = $1",
-    )
-    .bind(email)
-    .bind(code)
-    .execute(superuser)
-    .await
-    .unwrap()
-    .rows_affected();
-    assert_eq!(changed, 1, "no pending sign-up for {email}");
-}
-
-// Like `know_the_code`: only the hash of a reset token is stored, so a test replaces the hash of
-// the tokens that match `filter`, a literal of the test, with the hash of a token it knows.
-pub async fn know_the_token(superuser: &mut PgConnection, token: &str, filter: &str) -> u64 {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "update reset_token set token_hash = sha256(convert_to($1, 'UTF8')) where {filter}"
-    )))
-    .bind(token)
-    .execute(superuser)
-    .await
-    .unwrap()
-    .rows_affected()
 }
 
 pub async fn scalar<T>(superuser: &mut PgConnection, sql: &str) -> T

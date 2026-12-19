@@ -7,8 +7,9 @@ use sqlx::PgConnection;
 
 mod common;
 use common::{
-    COOKIE_NAME, EMAIL, GET_SESSION, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, WRONG_PASSWORD,
-    app, assert_error, assert_ok, post_json, request, run, scalar, send, sign_up,
+    COOKIE_NAME, EMAIL, GET_SESSION, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb,
+    WRONG_PASSWORD, app_with_inbox, assert_error, assert_ok, post_json, request, run, scalar, send,
+    sign_up,
 };
 
 const SIGN_OUT: &str = "/api/auth/sign-out";
@@ -18,24 +19,26 @@ struct Fixture {
     // Held so the container lives as long as the test.
     _db: TestDb,
     app: Router,
+    inbox: Inbox,
     superuser: PgConnection,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let db = TestDb::start().await;
-        let app = app(db.database());
+        let (app, inbox) = app_with_inbox(db.database()).await;
         let superuser = db.connect("postgres").await;
         Self {
             _db: db,
             app,
+            inbox,
             superuser,
         }
     }
 
     async fn signed_up() -> Self {
         let mut f = Self::new().await;
-        sign_up(&f.app, &mut f.superuser, EMAIL).await;
+        sign_up(&f.app, &mut f.inbox, EMAIL).await;
         f
     }
 
@@ -401,7 +404,7 @@ async fn a_body_that_is_not_json_is_e_100005() {
 #[tokio::test]
 async fn two_tenants_see_only_their_own_session() {
     let mut f = Fixture::signed_up().await;
-    sign_up(&f.app, &mut f.superuser, OTHER_EMAIL).await;
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
     f.run(
         "insert into outlet (tenant_id, name)
          select t.id, o.name from tenant t

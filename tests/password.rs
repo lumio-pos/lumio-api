@@ -10,24 +10,43 @@ use sqlx::PgConnection;
 
 mod common;
 use common::{
-    CHANGE, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Reply, SIGN_IN,
-    SignedIn, TOKEN, TestDb, WRONG_PASSWORD, app, assert_error, assert_ok, know_the_token,
+    CHANGE, EMAIL, GET_SESSION, Inbox, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Reply,
+    SIGN_IN, SignedIn, TestDb, WEB_ORIGIN, WRONG_PASSWORD, app_with_inbox, assert_error, assert_ok,
     post_json, post_json_with, request, run, scalar, send, sign_up,
 };
+
+// A token the test plants in a row that no email carries a token for, to show the row is unusable.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+// The unusable token that a reset request for an address without an account stores and mails
+// nothing for. The test plants one it knows in every row.
+async fn know_the_token(superuser: &mut PgConnection, token: &str) {
+    sqlx::query("update reset_token set token_hash = sha256(convert_to($1, 'UTF8'))")
+        .bind(token)
+        .execute(superuser)
+        .await
+        .unwrap();
+}
 
 struct Fixture {
     db: TestDb,
     app: Router,
+    inbox: Inbox,
     superuser: PgConnection,
 }
 
 impl Fixture {
     async fn signed_up() -> Self {
         let db = TestDb::start().await;
-        let app = app(db.database());
-        let mut superuser = db.connect("postgres").await;
-        sign_up(&app, &mut superuser, EMAIL).await;
-        Self { db, app, superuser }
+        let (app, mut inbox) = app_with_inbox(db.database()).await;
+        let superuser = db.connect("postgres").await;
+        sign_up(&app, &mut inbox, EMAIL).await;
+        Self {
+            db,
+            app,
+            inbox,
+            superuser,
+        }
     }
 
     async fn sign_in(&self, password: &str) -> Reply {
@@ -58,16 +77,10 @@ impl Fixture {
         post_json(&self.app, REQUEST_RESET, json!({"email": email})).await
     }
 
-    // Asks for a link and swaps the stored token for `TOKEN`.
-    async fn request_reset_and_know_the_token(&mut self) {
+    // Asks for a link and returns the token from the email.
+    async fn request_reset_and_read_token(&mut self) -> String {
         assert_ok(&self.request_reset(EMAIL).await);
-        let changed = know_the_token(
-            &mut self.superuser,
-            TOKEN,
-            "account_id is not null and used_at is null",
-        )
-        .await;
-        assert_eq!(changed, 1, "no live token to know");
+        self.inbox.token().await
     }
 
     // A new request within 2 minutes of the last one is throttled, so tests that ask again move
@@ -132,11 +145,13 @@ async fn a_reset_request_answers_alike_and_writes_alike_for_every_kind_of_email(
 
     let known = f.request_reset(EMAIL).await;
     assert_ok(&known);
+    f.inbox.token().await;
     let tokens: i64 = f.scalar("select count(*) from reset_token").await;
     assert_eq!(tokens, 1);
 
     let unknown = f.request_reset("nobody@example.test").await;
     assert_ok(&unknown);
+    f.inbox.assert_empty().await;
     let tokens: i64 = f.scalar("select count(*) from reset_token").await;
     assert_eq!(tokens, 2, "an unknown email stores a token too");
 
@@ -145,6 +160,7 @@ async fn a_reset_request_answers_alike_and_writes_alike_for_every_kind_of_email(
     f.run("update staff set account_id = null").await;
     let cannot_sign_in = f.request_reset(EMAIL).await;
     assert_ok(&cannot_sign_in);
+    f.inbox.token().await;
     let tokens: i64 = f.scalar("select count(*) from reset_token").await;
     assert_eq!(tokens, 2, "one token replaced one, one was added");
 
@@ -154,6 +170,7 @@ async fn a_reset_request_answers_alike_and_writes_alike_for_every_kind_of_email(
         .await;
     let locked = f.request_reset(EMAIL).await;
     assert_ok(&locked);
+    f.inbox.token().await;
 
     for reply in [&unknown, &cannot_sign_in, &locked] {
         assert_eq!(reply.status, known.status);
@@ -166,15 +183,17 @@ async fn a_reset_request_answers_alike_and_writes_alike_for_every_kind_of_email(
 #[tokio::test]
 async fn only_the_latest_link_of_an_account_works() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
     f.age_the_tokens().await;
     assert_ok(&f.request_reset(EMAIL).await);
+    let latest = f.inbox.token().await;
 
-    assert_bad_link(&f.reset(TOKEN, NEW_PASSWORD).await);
+    assert_bad_link(&f.reset(&token, NEW_PASSWORD).await);
     let live: i64 = f
         .scalar("select count(*) from reset_token where account_id is not null and used_at is null")
         .await;
     assert_eq!(live, 1);
+    assert_ok(&f.reset(&latest, NEW_PASSWORD).await);
 }
 
 #[tokio::test]
@@ -187,8 +206,8 @@ async fn a_reset_sets_the_password_lifts_the_lock_and_ends_every_session() {
     }
     f.assert_sign_in_refused(PASSWORD).await;
 
-    f.request_reset_and_know_the_token().await;
-    assert_ok(&f.reset(TOKEN, NEW_PASSWORD).await);
+    let token = f.request_reset_and_read_token().await;
+    assert_ok(&f.reset(&token, NEW_PASSWORD).await);
 
     assert_eq!(f.session_status(&first).await, StatusCode::UNAUTHORIZED);
     assert_eq!(f.session_status(&second).await, StatusCode::UNAUTHORIZED);
@@ -208,21 +227,21 @@ async fn a_reset_sets_the_password_lifts_the_lock_and_ends_every_session() {
 #[tokio::test]
 async fn a_link_works_once() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
-    assert_ok(&f.reset(TOKEN, NEW_PASSWORD).await);
-    assert_bad_link(&f.reset(TOKEN, "another-password").await);
+    let token = f.request_reset_and_read_token().await;
+    assert_ok(&f.reset(&token, NEW_PASSWORD).await);
+    assert_bad_link(&f.reset(&token, "another-password").await);
     assert_eq!(f.sign_in(NEW_PASSWORD).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn an_expired_malformed_or_unknown_link_is_refused() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
     f.run("update reset_token set expires_at = now() - interval '1 second'")
         .await;
-    assert_bad_link(&f.reset(TOKEN, NEW_PASSWORD).await);
+    assert_bad_link(&f.reset(&token, NEW_PASSWORD).await);
 
-    for token in [TOKEN.to_uppercase(), "abc".to_owned(), "f".repeat(64)] {
+    for token in [token.to_uppercase(), "abc".to_owned(), "f".repeat(64)] {
         assert_bad_link(&f.reset(&token, NEW_PASSWORD).await);
     }
     assert_eq!(f.sign_in(PASSWORD).await.status, StatusCode::OK);
@@ -232,35 +251,36 @@ async fn an_expired_malformed_or_unknown_link_is_refused() {
 async fn a_token_for_an_email_without_an_account_resets_nothing() {
     let mut f = Fixture::signed_up().await;
     assert_ok(&f.request_reset("nobody@example.test").await);
-    know_the_token(&mut f.superuser, TOKEN, "true").await;
+    know_the_token(&mut f.superuser, TOKEN).await;
     assert_bad_link(&f.reset(TOKEN, NEW_PASSWORD).await);
 }
 
 #[tokio::test]
 async fn a_bad_password_is_refused_and_leaves_the_link_working() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
     for password in ["short", &"x".repeat(129)] {
         assert_error(
-            &f.reset(TOKEN, password).await,
+            &f.reset(&token, password).await,
             StatusCode::BAD_REQUEST,
             "E-110002",
             "password",
         );
     }
-    assert_ok(&f.reset(TOKEN, NEW_PASSWORD).await);
+    assert_ok(&f.reset(&token, NEW_PASSWORD).await);
 }
 
 #[tokio::test]
 async fn two_resets_with_one_link_give_one_success() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
     let tasks: Vec<_> = ["first-new-password", "second-new-password"]
         .into_iter()
         .map(|password| {
             let app = f.app.clone();
+            let token = token.clone();
             tokio::spawn(async move {
-                post_json(&app, RESET, json!({"token": TOKEN, "password": password})).await
+                post_json(&app, RESET, json!({"token": token, "password": password})).await
             })
         })
         .collect();
@@ -271,6 +291,26 @@ async fn two_resets_with_one_link_give_one_success() {
     statuses.sort();
     assert_eq!(statuses, [StatusCode::OK, StatusCode::BAD_REQUEST]);
     assert_eq!(f.audit_count("account.password_reset").await, 1);
+}
+
+// The `Host` header is the client's to forge, so a link built from it could send the token to
+// another site.
+#[tokio::test]
+async fn the_link_is_built_from_the_configured_origin_whatever_the_host_header_says() {
+    let mut f = Fixture::signed_up().await;
+    let request = Request::post(REQUEST_RESET)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::HOST, "evil.example")
+        .header("x-forwarded-host", "evil.example")
+        .header("forwarded", "host=evil.example")
+        .body(Body::from(json!({"email": EMAIL}).to_string()))
+        .unwrap();
+    assert_ok(&send(&f.app, request).await);
+
+    let (link, token) = f.inbox.reset_link().await;
+    assert_eq!(link, format!("{WEB_ORIGIN}/reset-password#token={token}"));
+    assert_ok(&f.reset(&token, NEW_PASSWORD).await);
+    assert_eq!(f.sign_in(NEW_PASSWORD).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -383,18 +423,19 @@ async fn a_change_refuses_a_bad_new_password_without_counting_and_needs_a_sessio
 async fn a_change_drops_the_links_asked_for_before_it() {
     let mut f = Fixture::signed_up().await;
     let this = f.signed_in().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
     assert_ok(&f.change(&this, PASSWORD, NEW_PASSWORD).await);
-    assert_bad_link(&f.reset(TOKEN, "reset-after-change").await);
+    assert_bad_link(&f.reset(&token, "reset-after-change").await);
     assert_eq!(f.session_status(&this).await, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn a_second_request_within_two_minutes_keeps_the_first_link() {
     let mut f = Fixture::signed_up().await;
-    f.request_reset_and_know_the_token().await;
+    let token = f.request_reset_and_read_token().await;
 
     assert_ok(&f.request_reset(EMAIL).await);
+    f.inbox.assert_empty().await;
     let live: i64 = f
         .scalar("select count(*) from reset_token where account_id is not null and used_at is null")
         .await;
@@ -405,11 +446,12 @@ async fn a_second_request_within_two_minutes_keeps_the_first_link() {
         "the throttled request stores an unusable token like an unknown email"
     );
 
-    assert_ok(&f.reset(TOKEN, NEW_PASSWORD).await);
+    assert_ok(&f.reset(&token, NEW_PASSWORD).await);
     assert_eq!(f.sign_in(NEW_PASSWORD).await.status, StatusCode::OK);
 
     // A used link is no reason to wait: the next request gets a new one.
     assert_ok(&f.request_reset(EMAIL).await);
+    f.inbox.token().await;
     let live: i64 = f
         .scalar("select count(*) from reset_token where account_id is not null and used_at is null")
         .await;

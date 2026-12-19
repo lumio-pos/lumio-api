@@ -6,11 +6,17 @@ use std::{
 
 use axum::http::Uri;
 
-use crate::db::DatabaseUrl;
+use crate::{
+    db::DatabaseUrl,
+    mail::{MailFrom, ResendApiKey},
+};
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
 const DATABASE_URL: &str = "LUMIO_DATABASE_URL";
 const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
+const ENVIRONMENT: &str = "LUMIO_ENV";
+const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
+const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -20,6 +26,17 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
+    pub mail: MailConfig,
+}
+
+/// How the API sends email. The log transport sends nothing, so only a development setup may use it.
+#[derive(Debug)]
+pub enum MailConfig {
+    Log,
+    Resend {
+        api_key: ResendApiKey,
+        from: MailFrom,
+    },
 }
 
 /// The one origin the web back office is served from, as a browser writes it in the `Origin`
@@ -68,10 +85,26 @@ pub enum ConfigError {
         "LUMIO_WEB_ORIGIN must be an origin such as https://app.example.com, with no path, query or credentials"
     )]
     InvalidWebOrigin,
+    #[error("LUMIO_ENV must be development or production")]
+    InvalidEnvironment,
+    #[error("LUMIO_RESEND_API_KEY is not set, and production has no other way to send email")]
+    MissingResendApiKey,
+    #[error("LUMIO_MAIL_FROM is not set, and sending email needs a sender")]
+    MissingMailFrom,
+    #[error(
+        "LUMIO_MAIL_FROM must be an address such as no-reply@example.com or Lumio <no-reply@example.com>"
+    )]
+    InvalidMailFrom,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
+    InvalidResendApiKey,
+    #[error("LUMIO_WEB_ORIGIN must use https in production")]
+    InsecureWebOrigin,
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
+    // The value is left out: it may hold a password or the key.
     #[error("{name} is not valid UTF-8")]
-    DatabaseUrlNotUtf8 { name: &'static str },
+    NotUtf8 { name: &'static str },
     // The value is left out: it holds the password.
     #[error("{name} is not a valid PostgreSQL URL: {source}")]
     InvalidDatabaseUrl {
@@ -87,9 +120,51 @@ pub fn database_url(
     lookup(name)
         .ok_or(ConfigError::MissingDatabaseUrl { name })?
         .into_string()
-        .map_err(|_| ConfigError::DatabaseUrlNotUtf8 { name })?
+        .map_err(|_| ConfigError::NotUtf8 { name })?
         .parse()
         .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
+}
+
+// A variable that is set but empty counts as unset, as a blank line in an env file is meant.
+fn optional_setting(
+    name: &'static str,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, ConfigError> {
+    lookup(name)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| ConfigError::NotUtf8 { name })
+        })
+        .transpose()
+        .map(|value| value.filter(|value| !value.is_empty()))
+}
+
+// Production is the default, so a deployment that forgets the variable fails to start instead of
+// running with a transport that sends nothing.
+fn development(lookup: &impl Fn(&str) -> Option<OsString>) -> Result<bool, ConfigError> {
+    match optional_setting(ENVIRONMENT, lookup)?.as_deref() {
+        None | Some("production") => Ok(false),
+        Some("development") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidEnvironment),
+    }
+}
+
+fn mail_config(
+    development: bool,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<MailConfig, ConfigError> {
+    match (optional_setting(RESEND_API_KEY, lookup)?, development) {
+        (Some(api_key), _) => {
+            let from = optional_setting(MAIL_FROM, lookup)?.ok_or(ConfigError::MissingMailFrom)?;
+            Ok(MailConfig::Resend {
+                api_key: ResendApiKey::parse(api_key).ok_or(ConfigError::InvalidResendApiKey)?,
+                from: MailFrom::parse(&from).ok_or(ConfigError::InvalidMailFrom)?,
+            })
+        }
+        (None, true) => Ok(MailConfig::Log),
+        (None, false) => Err(ConfigError::MissingResendApiKey),
+    }
 }
 
 impl Config {
@@ -110,10 +185,18 @@ impl Config {
         let value = lookup(WEB_ORIGIN).ok_or(ConfigError::MissingWebOrigin)?;
         let web_origin =
             WebOrigin::parse(&value.to_string_lossy()).ok_or(ConfigError::InvalidWebOrigin)?;
+        // The `__Host-` session cookie and the reset link both need https, so production never
+        // accepts a plain http origin.
+        let development = development(&lookup)?;
+        if !development && !web_origin.as_str().starts_with("https://") {
+            return Err(ConfigError::InsecureWebOrigin);
+        }
+        let mail = mail_config(development, &lookup)?;
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
+            mail,
         })
     }
 }
