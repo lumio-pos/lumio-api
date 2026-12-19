@@ -7,17 +7,19 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::error::{ApiError, database_error};
+use axum::response::Response;
+
+use super::error::{ApiError, database_error, invalid_field};
 use crate::db::TenantTx;
 
 const DAY: i64 = 24 * 60 * 60;
 
-/// The zone an outlet works its business dates in. Indonesia has no daylight saving, so each zone
-/// is a fixed offset from UTC.
+/// The zone an outlet works its business dates in.
 ///
 /// - `Asia/Jakarta`: WIB, UTC+7.
 /// - `Asia/Makassar`: WITA, UTC+8.
 /// - `Asia/Jayapura`: WIT, UTC+9.
+// Indonesia has no daylight saving, so each zone is a fixed offset from UTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(examples("Asia/Makassar"))]
 pub(super) enum OutletTimeZone {
@@ -30,6 +32,8 @@ pub(super) enum OutletTimeZone {
 }
 
 impl OutletTimeZone {
+    pub(super) const ALL: [Self; 3] = [Self::Jakarta, Self::Makassar, Self::Jayapura];
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Jakarta => "Asia/Jakarta",
@@ -39,9 +43,7 @@ impl OutletTimeZone {
     }
 
     pub(super) fn from_name(name: &str) -> Option<Self> {
-        [Self::Jakarta, Self::Makassar, Self::Jayapura]
-            .into_iter()
-            .find(|zone| zone.name() == name)
+        Self::ALL.into_iter().find(|zone| zone.name() == name)
     }
 
     fn offset_seconds(self) -> i64 {
@@ -79,6 +81,11 @@ impl Schedule {
         i64::from(self.cutoff.hour()) * 3600 + i64::from(self.cutoff.minute()) * 60
     }
 
+    // The business date of an instant as a day number, one more each day.
+    fn date(self, instant: i64) -> i64 {
+        (instant + self.zone.offset_seconds() - self.cutoff_seconds()).div_euclid(DAY)
+    }
+
     // A business date starts when the local clock minus the cut-off is a whole number of days.
     // The first start after `from`, or at it when `inclusive`, as unix seconds.
     fn start_from(self, from: i64, inclusive: bool) -> i64 {
@@ -90,6 +97,14 @@ impl Schedule {
             from + wait
         }
     }
+}
+
+/// Whether a move from `in_force` to `new` keeps business dates in order: the date that `new`
+/// starts at T2 is never earlier than the date running just before T2. Both sides move one date a
+/// day, so any start of `new` answers for all of them.
+fn keeps_dates_in_order(in_force: Schedule, new: Schedule) -> bool {
+    let start = new.start_from(0, true);
+    new.date(start) >= in_force.date(start - 1)
 }
 
 /// When a change from `in_force` to `new`, made at `now`, takes effect, as unix seconds. T1 is the
@@ -125,8 +140,9 @@ pub(super) async fn start(
 }
 
 /// Changes the schedule of an outlet. A change that has not started yet is replaced. When the new
-/// values equal the ones in force, the replaced change is only dropped.
-pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Result<(), ApiError> {
+/// values equal the ones in force, the replaced change is only dropped. A change that would start
+/// a business date earlier than the one running just before it is refused.
+pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Result<(), Response> {
     // The database clock for the delete, the lookup and T1 alike, so they agree on what has started.
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -148,7 +164,7 @@ pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Res
         .map_err(database_error)?;
     let Some(row) = row else {
         tracing::error!(%outlet_id, "the outlet has no business day schedule");
-        return Err(ApiError::Internal);
+        return Err(ApiError::Internal.into());
     };
     let zone: String = row.try_get("", "time_zone").map_err(database_error)?;
     let cutoff: TimeTime = row
@@ -157,11 +173,17 @@ pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Res
     let now: TimeDateTimeWithTimeZone = row.try_get("", "now").map_err(database_error)?;
     let Some(zone) = OutletTimeZone::from_name(&zone) else {
         tracing::error!(%outlet_id, zone, "the outlet has an unknown time zone");
-        return Err(ApiError::Internal);
+        return Err(ApiError::Internal.into());
     };
     let in_force = Schedule { zone, cutoff };
     if in_force == new {
         return Ok(());
+    }
+    if !keeps_dates_in_order(in_force, new) {
+        return Err(invalid_field(
+            "businessDayCutoff",
+            "This time zone and cut-off would start a business date that has already run. Change the time zone first, and the cut-off after that change takes effect.".to_owned(),
+        ));
     }
     let effective_from = TimeDateTimeWithTimeZone::from_unix_timestamp(takes_effect(
         now.unix_timestamp(),
@@ -190,17 +212,19 @@ pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Res
     Ok(())
 }
 
-/// The start of the latest change of each outlet that has had one. An outlet whose schedule never
-/// changed is absent.
+/// The start of the latest change of each of the outlets that has had one. An outlet whose
+/// schedule never changed is absent.
 pub(super) async fn latest_changes(
     tx: &TenantTx,
+    outlet_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, TimeDateTimeWithTimeZone>, ApiError> {
     let rows = tx
-        .query_all_raw(Statement::from_string(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "select distinct on (outlet_id) outlet_id, effective_from from outlet_business_day
-             where isfinite(effective_from)
+             where outlet_id = any($1) and isfinite(effective_from)
              order by outlet_id, effective_from desc",
+            [outlet_ids.to_vec().into()],
         ))
         .await
         .map_err(database_error)?;
@@ -230,9 +254,31 @@ mod tests {
         }
     }
 
-    // The business date number of an instant, which counts one per day.
-    fn date(instant: i64, schedule: Schedule) -> i64 {
-        (instant + schedule.zone.offset_seconds() - schedule.cutoff_seconds()).div_euclid(DAY)
+    #[test]
+    fn every_allowed_change_keeps_dates_in_order_across_zones() {
+        for (old_zone, new_zone) in ZONES.into_iter().flat_map(|a| ZONES.map(|b| (a, b))) {
+            for (old_cutoff, new_cutoff) in
+                CUTOFFS.into_iter().flat_map(|a| CUTOFFS.map(|b| (a, b)))
+            {
+                let old = schedule(old_zone, old_cutoff.0, old_cutoff.1);
+                let new = schedule(new_zone, new_cutoff.0, new_cutoff.1);
+                if !keeps_dates_in_order(old, new) {
+                    continue;
+                }
+                for now in changes_at() {
+                    let t2 = takes_effect(now, old, new);
+                    assert!(
+                        new.date(t2) >= old.date(t2 - 1),
+                        "{old:?} to {new:?} at {now}"
+                    );
+                }
+            }
+        }
+        let jayapura = schedule(OutletTimeZone::Jayapura, 0, 0);
+        assert!(!keeps_dates_in_order(
+            jayapura,
+            schedule(OutletTimeZone::Jakarta, 23, 0)
+        ));
     }
 
     #[test]
@@ -263,11 +309,7 @@ mod tests {
         );
     }
 
-    const ZONES: [OutletTimeZone; 3] = [
-        OutletTimeZone::Jakarta,
-        OutletTimeZone::Makassar,
-        OutletTimeZone::Jayapura,
-    ];
+    const ZONES: [OutletTimeZone; 3] = OutletTimeZone::ALL;
     const CUTOFFS: [(u8, u8); 5] = [(0, 0), (4, 0), (6, 30), (12, 0), (23, 59)];
 
     // Every half hour of a day, as the instant a change is made.
@@ -307,10 +349,10 @@ mod tests {
                 for now in changes_at() {
                     let t1 = old.start_from(now, false);
                     let t2 = takes_effect(now, old, new);
-                    let mut previous = date(t1, old);
+                    let mut previous = old.date(t1);
                     for instant in (t1..t2 + 3 * DAY).step_by(600) {
                         let in_force = if instant < t2 { old } else { new };
-                        let current = date(instant, in_force);
+                        let current = in_force.date(instant);
                         assert!(
                             current >= previous,
                             "{old:?} to {new:?} at {now}: {previous} then {current} at {instant}"
@@ -330,14 +372,14 @@ mod tests {
         let four = schedule(OutletTimeZone::Jakarta, 4, 0);
         let t1 = midnight.start_from(NOW, false);
         let t2 = takes_effect(NOW, midnight, four);
-        let date_at_t1 = date(t1, midnight);
-        assert_eq!(date(t1 - 1, midnight), date_at_t1 - 1);
+        let date_at_t1 = midnight.date(t1);
+        assert_eq!(midnight.date(t1 - 1), date_at_t1 - 1);
         for instant in (t1..t2 + 24 * HOUR).step_by(300) {
             let in_force = if instant < t2 { midnight } else { four };
-            assert_eq!(date(instant, in_force), date_at_t1, "{instant}");
+            assert_eq!(in_force.date(instant), date_at_t1, "{instant}");
         }
-        assert_eq!(date(t2 + 24 * HOUR - 1, four), date_at_t1);
-        assert_eq!(date(t2 + 24 * HOUR, four), date_at_t1 + 1);
+        assert_eq!(four.date(t2 + 24 * HOUR - 1), date_at_t1);
+        assert_eq!(four.date(t2 + 24 * HOUR), date_at_t1 + 1);
     }
 
     #[test]

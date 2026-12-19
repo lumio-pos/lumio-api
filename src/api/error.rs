@@ -333,11 +333,7 @@ fn rate_limited_body(retry_after_seconds: u64) -> (StatusCode, ErrorBody) {
 
 // The caller's own text says what is wrong with this body, so it replaces the generic message.
 pub(super) fn invalid_body(message: String) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ApiError::InvalidBody.body(Cow::Owned(message))),
-    )
-        .into_response()
+    invalid_field(ROOT_FIELD, message)
 }
 
 // The caller's own text says what is wrong with this query or path parameter.
@@ -395,6 +391,12 @@ response_type!(
     pub(super) InvalidBodyRequest,
     ApiError::InvalidBody,
     "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`). A field rule names the field."
+);
+
+response_type!(
+    pub(super) IdConflictRefused,
+    ApiError::IdConflict,
+    "The `id` belongs to a record with other values (`E-100009`)."
 );
 
 response_type!(

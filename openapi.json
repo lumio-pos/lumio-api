@@ -1429,23 +1429,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "idConflict": {
-                    "summary": "The id is taken.",
-                    "value": {
-                      "success": false,
-                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-100009",
-                          "field": "_root",
-                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100009",
+                      "field": "_root",
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -1663,23 +1658,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "notFound": {
-                    "summary": "No such legal entity.",
-                    "value": {
-                      "success": false,
-                      "message": "The legal entity is not found.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180005",
-                          "field": "_root",
-                          "message": "The legal entity is not found."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The legal entity is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180005",
+                      "field": "_root",
+                      "message": "The legal entity is not found."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2108,23 +2098,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "idConflict": {
-                    "summary": "The id is taken.",
-                    "value": {
-                      "success": false,
-                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-100009",
-                          "field": "_root",
-                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100009",
+                      "field": "_root",
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2291,23 +2276,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "notFound": {
-                    "summary": "No such outlet.",
-                    "value": {
-                      "success": false,
-                      "message": "The outlet is not found.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180001",
-                          "field": "_root",
-                          "message": "The outlet is not found."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2333,7 +2313,7 @@
           "outlets"
         ],
         "summary": "Change an outlet",
-        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
         "operationId": "updateOutlet",
         "parameters": [
           {
@@ -2539,23 +2519,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "notFound": {
-                    "summary": "No such outlet.",
-                    "value": {
-                      "success": false,
-                      "message": "The outlet is not found.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180001",
-                          "field": "_root",
-                          "message": "The outlet is not found."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2575,23 +2550,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "archived": {
-                    "summary": "The outlet is archived.",
-                    "value": {
-                      "success": false,
-                      "message": "The outlet is archived and cannot be changed.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180004",
-                          "field": "_root",
-                          "message": "The outlet is archived and cannot be changed."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The outlet is archived and cannot be changed.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180004",
+                      "field": "_root",
+                      "message": "The outlet is archived and cannot be changed."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2790,23 +2760,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "notFound": {
-                    "summary": "No such outlet.",
-                    "value": {
-                      "success": false,
-                      "message": "The outlet is not found.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180001",
-                          "field": "_root",
-                          "message": "The outlet is not found."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -2826,23 +2791,18 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "examples": {
-                  "hasDevices": {
-                    "summary": "A device is not revoked.",
-                    "value": {
-                      "success": false,
-                      "message": "The outlet has a device that is not revoked. Revoke its devices first.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-180003",
-                          "field": "_root",
-                          "message": "The outlet has a device that is not revoked. Revoke its devices first."
-                        }
-                      ],
-                      "result": null
+                "example": {
+                  "success": false,
+                  "message": "The outlet has a device that is not revoked. Revoke its devices first.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180003",
+                      "field": "_root",
+                      "message": "The outlet has a device that is not revoked. Revoke its devices first."
                     }
-                  }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -3976,7 +3936,7 @@
           },
           "timeZone": {
             "type": "string",
-            "description": "The zone an outlet works its business dates in. Indonesia has no daylight saving, so each zone\nis a fixed offset from UTC.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
+            "description": "The zone an outlet works its business dates in.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
             "enum": [
               "Asia/Jakarta",
               "Asia/Makassar",
@@ -4180,7 +4140,7 @@
           },
           "timeZone": {
             "type": "string",
-            "description": "The zone an outlet works its business dates in. Indonesia has no daylight saving, so each zone\nis a fixed offset from UTC.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
+            "description": "The zone an outlet works its business dates in.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
             "enum": [
               "Asia/Jakarta",
               "Asia/Makassar",
@@ -4317,10 +4277,7 @@
             "minLength": 1
           },
           "businessDayCutoff": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "description": "New cut-off, in whole minutes. It applies from the instant `businessDayEffectiveFrom` returns, not at once.",
             "examples": [
               "05:00"
@@ -4340,10 +4297,7 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
           "name": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "description": "New name, with the rules of `name` in `createOutlet`.",
             "examples": [
               "Kedai Pusat Baru"
@@ -4364,16 +4318,12 @@
             "minLength": 1
           },
           "timeZone": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "description": "New zone. It applies from the instant `businessDayEffectiveFrom` returns, not at once. One of `Asia/Jakarta` (WIB, UTC+7), `Asia/Makassar` (WITA, UTC+8) and `Asia/Jayapura` (WIT, UTC+9).",
             "enum": [
               "Asia/Jakarta",
               "Asia/Makassar",
-              "Asia/Jayapura",
-              null
+              "Asia/Jayapura"
             ],
             "examples": [
               "Asia/Jayapura"

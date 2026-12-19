@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     Router,
     body::Body,
@@ -26,6 +28,10 @@ fn id(number: u32) -> String {
 
 fn outlet_path(number: u32) -> String {
     format!("{OUTLETS}/{}", id(number))
+}
+
+fn archive_path(number: u32) -> String {
+    format!("{}/archive", outlet_path(number))
 }
 
 fn outlet_body(number: u32, name: &str) -> Value {
@@ -123,6 +129,20 @@ impl Fixture {
         send(&self.app, builder.body(body).unwrap()).await
     }
 
+    async fn run(&mut self, sql: &str) {
+        run(&mut self.superuser, sql).await;
+    }
+
+    // Creates an outlet and checks that it answered 201.
+    async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
+        created(&self.post(OUTLETS, who, &outlet_body(number, name)).await);
+    }
+
+    async fn add_legal_entity(&self, who: &SignedIn, number: u32, name: &str) {
+        let body = json!({"id": id(number), "name": name});
+        created(&self.post(LEGAL_ENTITIES, who, &body).await);
+    }
+
     async fn get(&self, path: &str, who: &SignedIn) -> Reply {
         self.call(Method::GET, path, who, None).await
     }
@@ -140,6 +160,11 @@ impl Fixture {
         T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
     {
         scalar(&mut self.superuser, sql).await
+    }
+
+    // A second superuser connection, for a transaction that another request has to wait for.
+    async fn other_superuser(&self) -> PgConnection {
+        self._db.connect("postgres").await
     }
 
     async fn audit_entries(&mut self, action: &str) -> i64 {
@@ -190,12 +215,7 @@ fn names(reply: &Reply) -> Vec<&str> {
 async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    f.post(
-        LEGAL_ENTITIES,
-        &owner,
-        &json!({"id": id(900), "name": "PT Kopi Nusantara"}),
-    )
-    .await;
+    f.add_legal_entity(&owner, 900, "PT Kopi Nusantara").await;
 
     let body = json!({
         "id": id(1),
@@ -284,14 +304,8 @@ async fn a_manager_sees_only_the_outlets_they_hold() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     for number in 1..=3 {
-        let reply = f
-            .post(
-                OUTLETS,
-                &owner,
-                &outlet_body(number, &format!("Kedai {number}")),
-            )
+        f.add_outlet(&owner, number, &format!("Kedai {number}"))
             .await;
-        created(&reply);
     }
     // The outlet that the manager holds is archived later: archiving keeps the assignment.
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", false, &[1, 2]).await;
@@ -322,16 +336,14 @@ async fn a_manager_sees_only_the_outlets_they_hold() {
     // Another tenant's outlet is unknown, not outside the scope.
     sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
     let other = f.sign_in(OTHER_EMAIL).await;
-    created(&f.post(OUTLETS, &other, &outlet_body(50, "Kopi Budi")).await);
+    f.add_outlet(&other, 50, "Kopi Budi").await;
     for who in [&owner, &manager] {
         let reply = f.get(&outlet_path(50), who).await;
         assert_error(&reply, StatusCode::NOT_FOUND, "E-180001", "_root");
     }
     assert_eq!(names(&f.get(OUTLETS, &other).await), ["Kopi Budi"]);
 
-    let archived = f
-        .post(&format!("{}/archive", outlet_path(1)), &owner, &json!({}))
-        .await;
+    let archived = f.post(&archive_path(1), &owner, &json!({})).await;
     assert_eq!(ok(&archived)["isActive"], false);
     assert_eq!(
         names(&f.get(OUTLETS, &manager).await),
@@ -347,7 +359,7 @@ async fn a_manager_sees_only_the_outlets_they_hold() {
 async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
+    f.add_outlet(&owner, 1, "Kedai 1").await;
     let partial = f.add_staff(MANAGER_EMAIL, "Owner", false, &[1]).await;
 
     let reply = f.post(OUTLETS, &partial, &outlet_body(2, "Kedai 2")).await;
@@ -356,7 +368,7 @@ async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
         .patch(&outlet_path(1), &partial, &json!({"phone": "0541 123456"}))
         .await;
     assert_eq!(ok(&own)["phone"], "0541 123456");
-    created(&f.post(OUTLETS, &owner, &outlet_body(2, "Kedai 2")).await);
+    f.add_outlet(&owner, 2, "Kedai 2").await;
     let outside = f
         .patch(&outlet_path(2), &partial, &json!({"phone": "0541 123456"}))
         .await;
@@ -367,13 +379,8 @@ async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
 async fn a_user_without_the_permission_gets_e_110011_before_anything_else_is_checked() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
-    f.post(
-        LEGAL_ENTITIES,
-        &owner,
-        &json!({"id": id(900), "name": "PT A"}),
-    )
-    .await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", true, &[]).await;
     let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", true, &[]).await;
     let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
@@ -417,20 +424,12 @@ async fn a_user_without_the_permission_gets_e_110011_before_anything_else_is_che
 async fn a_read_only_tenant_lists_but_cannot_write() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
-    f.post(
-        LEGAL_ENTITIES,
-        &owner,
-        &json!({"id": id(900), "name": "PT A"}),
-    )
-    .await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
     let audit_before: i64 = f.scalar("select count(*) from audit_event").await;
     // The trial ended 8 days ago and the grace lasts 7.
-    common::run(
-        &mut f.superuser,
-        "update subscription set trial_ends_at = now() - interval '8 days'",
-    )
-    .await;
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
 
     assert_eq!(names(&f.get(OUTLETS, &owner).await), ["Kedai 1"]);
     assert_eq!(ok(&f.get(&outlet_path(1), &owner).await)["name"], "Kedai 1");
@@ -443,10 +442,7 @@ async fn a_read_only_tenant_lists_but_cannot_write() {
         &f.patch(&outlet_path(1), &owner, &json!({"name": "Baru"}))
             .await,
     );
-    refused(
-        &f.post(&format!("{}/archive", outlet_path(1)), &owner, &json!({}))
-            .await,
-    );
+    refused(&f.post(&archive_path(1), &owner, &json!({})).await);
     refused(&f.patch(TENANT, &owner, &json!({"name": "Baru"})).await);
     refused(
         &f.post(
@@ -471,36 +467,30 @@ async fn a_read_only_tenant_lists_but_cannot_write() {
     assert_eq!(audit_after, audit_before);
 
     // Paying lifts the block at the next write.
-    common::run(
-        &mut f.superuser,
-        "update subscription set trial_ends_at = now() + interval '1 day'",
-    )
-    .await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(2, "Kedai 2")).await);
+    f.run("update subscription set trial_ends_at = now() + interval '1 day'")
+        .await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
 }
 
 #[tokio::test]
 async fn archiving_needs_no_device_and_a_repeat_is_safe() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
-    created(&f.post(OUTLETS, &owner, &outlet_body(2, "Kedai 2")).await);
-    let archive = format!("{}/archive", outlet_path(1));
-    common::run(
-        &mut f.superuser,
-        &format!(
-            "insert into device (tenant_id, outlet_id, name)
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
+    let archive = archive_path(1);
+    f.run(&format!(
+        "insert into device (tenant_id, outlet_id, name)
              select tenant_id, id, 'Kasir 1' from outlet where id = '{}'",
-            id(1)
-        ),
-    )
+        id(1)
+    ))
     .await;
 
     let blocked = f.post(&archive, &owner, &json!({})).await;
     assert_error(&blocked, StatusCode::CONFLICT, "E-180003", "_root");
     assert_eq!(f.audit_entries("outlet.archive").await, 0);
 
-    common::run(&mut f.superuser, "delete from device").await;
+    f.run("delete from device").await;
     let archived = f.post(&archive, &owner, &json!({})).await;
     assert_eq!(ok(&archived)["isActive"], false);
     let again = f.post(&archive, &owner, &json!({})).await;
@@ -525,15 +515,13 @@ async fn archiving_needs_no_device_and_a_repeat_is_safe() {
         names(&f.get(&format!("{OUTLETS}?isActive=false"), &owner).await),
         ["Kedai 1"]
     );
-    let missing = f
-        .post(&format!("{}/archive", outlet_path(77)), &owner, &json!({}))
-        .await;
+    let missing = f.post(&archive_path(77), &owner, &json!({})).await;
     assert_error(&missing, StatusCode::NOT_FOUND, "E-180001", "_root");
 }
 
 #[tokio::test]
 async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
-    let f = Fixture::signed_up().await;
+    let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     let invalid = |reply: Reply, field: &str| {
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
@@ -544,16 +532,22 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
         body
     };
 
-    invalid(
-        f.post(OUTLETS, &owner, &with("timeZone", json!("Asia/Tokyo")))
-            .await,
-        "_root",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &json!({"id": id(1), "name": "X"}))
-            .await,
-        "_root",
-    );
+    let cases = [
+        ("timeZone", json!("Asia/Tokyo"), "_root"),
+        ("name", json!(" Kedai"), "name"),
+        ("name", json!(""), "name"),
+        ("name", json!("K".repeat(101)), "name"),
+        ("name", json!("Ke\u{7}dai"), "name"),
+        ("address", json!("A".repeat(301)), "address"),
+        ("phone", json!("1".repeat(33)), "phone"),
+        ("id", json!("not-a-uuid"), "id"),
+        ("legalEntityId", json!("nope"), "legalEntityId"),
+        // A legal entity that does not exist, or that another tenant owns.
+        ("legalEntityId", json!(id(999)), "legalEntityId"),
+    ];
+    for (key, value, field) in cases {
+        invalid(f.post(OUTLETS, &owner, &with(key, value)).await, field);
+    }
     for cutoff in ["24:00", "4:00", "04:60", "04:00:00", "0400", ""] {
         invalid(
             f.post(OUTLETS, &owner, &with("businessDayCutoff", json!(cutoff)))
@@ -562,49 +556,9 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
         );
     }
     invalid(
-        f.post(OUTLETS, &owner, &with("name", json!(" Kedai")))
+        f.post(OUTLETS, &owner, &json!({"id": id(1), "name": "X"}))
             .await,
-        "name",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("name", json!(""))).await,
-        "name",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("name", json!("K".repeat(101))))
-            .await,
-        "name",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("name", json!("Ke\u{7}dai")))
-            .await,
-        "name",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("address", json!("A".repeat(301))))
-            .await,
-        "address",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("phone", json!("1".repeat(33))))
-            .await,
-        "phone",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("id", json!("not-a-uuid")))
-            .await,
-        "id",
-    );
-    invalid(
-        f.post(OUTLETS, &owner, &with("legalEntityId", json!("nope")))
-            .await,
-        "legalEntityId",
-    );
-    // A legal entity that does not exist, or that another tenant owns.
-    invalid(
-        f.post(OUTLETS, &owner, &with("legalEntityId", json!(id(999))))
-            .await,
-        "legalEntityId",
+        "_root",
     );
     invalid(
         f.patch(&outlet_path(1), &owner, &json!({"timeZone": "UTC"}))
@@ -634,23 +588,15 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
     query(f.get(&format!("{LEGAL_ENTITIES}?page=-1"), &owner).await);
     query(f.patch(&format!("{OUTLETS}/x"), &owner, &json!({})).await);
 
-    let none: i64 = f.superuser_count().await;
-    assert_eq!(none, 0);
-}
-
-impl Fixture {
-    async fn superuser_count(&self) -> i64 {
-        // A second connection, because the fixture's own needs `&mut`.
-        let mut connection = self._db.connect("postgres").await;
-        scalar(&mut connection, "select count(*) from outlet").await
-    }
+    let outlets: i64 = f.scalar("select count(*) from outlet").await;
+    assert_eq!(outlets, 0);
 }
 
 #[tokio::test]
 async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
+    f.add_outlet(&owner, 1, "Kedai 1").await;
 
     let changed = f
         .patch(
@@ -772,12 +718,7 @@ async fn a_cutoff_change_applies_from_t2_and_a_second_change_replaces_it() {
 async fn an_update_changes_only_what_it_names_and_records_changed_fields_only() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    f.post(
-        LEGAL_ENTITIES,
-        &owner,
-        &json!({"id": id(900), "name": "PT A"}),
-    )
-    .await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
     let mut body = outlet_body(1, "Kedai 1");
     body["address"] = json!("Jl. Lama");
     body["phone"] = json!("0541 1");
@@ -960,7 +901,7 @@ async fn outlets_are_listed_by_page_and_sort_with_ties_broken_by_id() {
         (2, "Kedai A"),
         (4, "Kedai C"),
     ] {
-        created(&f.post(OUTLETS, &owner, &outlet_body(number, name)).await);
+        f.add_outlet(&owner, number, name).await;
     }
     let ids = |reply: &Reply| -> Vec<String> {
         ok(reply)
@@ -989,13 +930,8 @@ async fn outlets_are_listed_by_page_and_sort_with_ties_broken_by_id() {
 async fn the_owner_app_reads_with_a_bearer_token_and_writes_nothing() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    created(&f.post(OUTLETS, &owner, &outlet_body(1, "Kedai 1")).await);
-    f.post(
-        LEGAL_ENTITIES,
-        &owner,
-        &json!({"id": id(900), "name": "PT A"}),
-    )
-    .await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
     let tokens = post_json(
         &f.app,
         APP_SIGN_IN,
@@ -1007,28 +943,24 @@ async fn the_owner_app_reads_with_a_bearer_token_and_writes_nothing() {
         .unwrap()
         .to_owned();
 
-    let read = |path: String| send_bearer(&f.app, Method::GET, path, &access);
-    assert_eq!(names(&read(OUTLETS.to_owned()).await), ["Kedai 1"]);
-    assert_eq!(ok(&read(outlet_path(1)).await)["name"], "Kedai 1");
-    assert_eq!(names(&read(LEGAL_ENTITIES.to_owned()).await), ["PT A"]);
-    assert_eq!(ok(&read(TENANT.to_owned()).await)["name"], "Warung Bu Siti");
+    let read = |path: &str| send(&f.app, bearer(Method::GET, path, &access));
+    assert_eq!(names(&read(OUTLETS).await), ["Kedai 1"]);
+    assert_eq!(ok(&read(&outlet_path(1)).await)["name"], "Kedai 1");
+    assert_eq!(names(&read(LEGAL_ENTITIES).await), ["PT A"]);
+    assert_eq!(ok(&read(TENANT).await)["name"], "Warung Bu Siti");
 
     // A write takes the cookie only.
     for (method, path) in [
         (Method::POST, OUTLETS.to_owned()),
         (Method::PATCH, outlet_path(1)),
-        (Method::POST, format!("{}/archive", outlet_path(1))),
+        (Method::POST, archive_path(1)),
         (Method::PATCH, TENANT.to_owned()),
         (Method::POST, LEGAL_ENTITIES.to_owned()),
         (Method::PATCH, format!("{LEGAL_ENTITIES}/{}", id(900))),
     ] {
-        assert_not_signed_in(&send_bearer(&f.app, method, path, &access).await);
+        assert_not_signed_in(&send(&f.app, bearer(method, &path, &access)).await);
     }
     assert_eq!(f.audit_entries("outlet.update").await, 0);
-}
-
-async fn send_bearer(app: &Router, method: Method, path: String, token: &str) -> Reply {
-    send(app, bearer(method, &path, token)).await
 }
 
 #[tokio::test]
@@ -1041,7 +973,7 @@ async fn a_request_without_a_session_gets_e_110006() {
         (Method::POST, OUTLETS.to_owned()),
         (Method::GET, outlet_path(1)),
         (Method::PATCH, outlet_path(1)),
-        (Method::POST, format!("{}/archive", outlet_path(1))),
+        (Method::POST, archive_path(1)),
         (Method::GET, LEGAL_ENTITIES.to_owned()),
         (Method::POST, LEGAL_ENTITIES.to_owned()),
         (Method::PATCH, format!("{LEGAL_ENTITIES}/{}", id(1))),
@@ -1052,5 +984,132 @@ async fn a_request_without_a_session_gets_e_110006() {
             .body(Body::empty())
             .unwrap();
         assert_not_signed_in(&send(&f.app, request).await);
+    }
+}
+
+#[tokio::test]
+async fn an_update_waits_for_an_archive_in_flight_and_then_answers_e_180004() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    // Another transaction archives the outlet and has not committed yet.
+    let mut other = f.other_superuser().await;
+    run(&mut other, "begin").await;
+    run(&mut other, "update outlet set archived_at = now()").await;
+
+    let patch = async {
+        f.patch(&outlet_path(1), &owner, &json!({"name": "Kedai Baru"}))
+            .await
+    };
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        run(&mut other, "commit").await;
+    };
+    let (reply, ()) = tokio::join!(patch, commit);
+    assert_error(&reply, StatusCode::CONFLICT, "E-180004", "_root");
+}
+
+#[tokio::test]
+async fn a_cutoff_change_repeated_while_the_first_is_in_flight_changes_nothing_twice() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    // Another transaction has made the same change to 04:00 and has not committed yet.
+    let mut other = f.other_superuser().await;
+    run(&mut other, "begin").await;
+    run(
+        &mut other,
+        "insert into outlet_business_day
+             (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
+         select tenant_id, id,
+                (date_trunc('day', now() at time zone 'Asia/Jakarta') + interval '28 hours')
+                    at time zone 'Asia/Jakarta',
+                'Asia/Jakarta', '04:00'
+         from outlet",
+    )
+    .await;
+    run(
+        &mut other,
+        "update outlet set business_day_cutoff = '04:00'",
+    )
+    .await;
+
+    let patch = async {
+        f.patch(
+            &outlet_path(1),
+            &owner,
+            &json!({"businessDayCutoff": "04:00"}),
+        )
+        .await
+    };
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        run(&mut other, "commit").await;
+    };
+    let (reply, ()) = tokio::join!(patch, commit);
+    assert_eq!(ok(&reply)["businessDayCutoff"], "04:00");
+    assert_eq!(f.audit_entries("outlet.update").await, 0);
+}
+
+#[tokio::test]
+async fn a_zone_move_west_with_a_late_cutoff_would_repeat_a_business_date_and_is_refused() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut body = outlet_body(1, "Kedai 1");
+    body["timeZone"] = json!("Asia/Jayapura");
+    created(&f.post(OUTLETS, &owner, &body).await);
+
+    let refused = f
+        .patch(
+            &outlet_path(1),
+            &owner,
+            &json!({"timeZone": "Asia/Jakarta", "businessDayCutoff": "23:00"}),
+        )
+        .await;
+    assert_error(
+        &refused,
+        StatusCode::BAD_REQUEST,
+        "E-100005",
+        "businessDayCutoff",
+    );
+    let rows: i64 = f.scalar("select count(*) from outlet_business_day").await;
+    assert_eq!(rows, 1);
+    assert_eq!(f.audit_entries("outlet.update").await, 0);
+
+    // In two steps it works: the zone first, and the cut-off once the zone applies.
+    let zone = f
+        .patch(
+            &outlet_path(1),
+            &owner,
+            &json!({"timeZone": "Asia/Jakarta"}),
+        )
+        .await;
+    assert_eq!(ok(&zone)["timeZone"], "Asia/Jakarta");
+}
+
+#[tokio::test]
+async fn a_bad_body_or_query_is_checked_after_the_permission() {
+    let mut f = Fixture::signed_up().await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", true, &[]).await;
+    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", true, &[]).await;
+    let denied = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
+
+    denied(&f.post(OUTLETS, &manager, &json!({"name": "X"})).await);
+    denied(&f.patch(TENANT, &manager, &json!({})).await);
+    denied(&f.get(&format!("{OUTLETS}?pageSize=0"), &cashier).await);
+    denied(&f.get(&format!("{LEGAL_ENTITIES}?page=0"), &cashier).await);
+}
+
+#[tokio::test]
+async fn an_update_refuses_null_for_a_field_that_cannot_be_cleared() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+
+    for field in ["name", "timeZone", "businessDayCutoff"] {
+        let reply = f
+            .patch(&outlet_path(1), &owner, &json!({ field: null }))
+            .await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
     }
 }

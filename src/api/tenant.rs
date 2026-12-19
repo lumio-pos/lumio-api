@@ -17,7 +17,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{self, Changes},
+    audit::Changes,
     db::{Database, TenantTx, entity::tenant},
     permission::Permission,
 };
@@ -146,9 +146,10 @@ pub(super) async fn get_tenant(
 pub(super) async fn update_tenant(
     principal: Principal,
     State(database): State<Database>,
-    ApiJson(body): ApiJson<TenantUpdate>,
+    body: Result<ApiJson<TenantUpdate>, Response>,
 ) -> Result<Json<TenantBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    let ApiJson(body) = body?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -161,21 +162,19 @@ pub(super) async fn update_tenant(
     } else {
         let mut changes = Changes::default();
         changes.record("name", row.name.clone(), name.clone());
-        let mut active = row.clone().into_active_model();
+        let mut active = row.into_active_model();
         active.name = Set(name);
         let updated = active.update(&tx).await.map_err(database_error)?;
-        let (before, after) = changes.into_values();
-        audit::record(
-            &tx,
-            principal.session.staff_id,
-            "tenant.update",
-            "tenant",
-            tx.tenant_id(),
-            before,
-            after,
-        )
-        .await
-        .map_err(database_error)?;
+        changes
+            .write(
+                &tx,
+                principal.session.staff_id,
+                "tenant.update",
+                "tenant",
+                tx.tenant_id(),
+            )
+            .await
+            .map_err(database_error)?;
         updated
     };
     tx.commit().await.map_err(database_error)?;

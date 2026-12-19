@@ -7,8 +7,10 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, TimeTime, Uuid},
+    sea_query::LockType,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
@@ -22,9 +24,9 @@ use super::{
     create::{self, Created},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
-        ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
-        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused, database_error,
-        invalid_field, response_examples,
+        ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidBodyOrPathRequest,
+        InvalidBodyRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused,
+        database_error, invalid_field, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
@@ -177,20 +179,11 @@ pub(super) struct OutletCreate {
     business_day_cutoff: Option<String>,
 }
 
-// The derive drops the example of an optional inline enum, and a nullable property needs a type
-// of its own, so the schema is built here.
+// The derive drops the example of an optional inline enum, so the schema is built here.
 fn new_time_zone() -> Schema {
-    let zones = [
-        OutletTimeZone::Jakarta,
-        OutletTimeZone::Makassar,
-        OutletTimeZone::Jayapura,
-    ]
-    .map(|zone| Some(zone.name()))
-    .into_iter()
-    .chain([None]);
     ObjectBuilder::new()
-        .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
-        .enum_values(Some(zones))
+        .schema_type(SchemaType::new(Type::String))
+        .enum_values(Some(OutletTimeZone::ALL.map(OutletTimeZone::name)))
         .description(Some(
             "New zone. It applies from the instant `businessDayEffectiveFrom` returns, not at once. One of `Asia/Jakarta` (WIB, UTC+7), `Asia/Makassar` (WITA, UTC+8) and `Asia/Jayapura` (WIT, UTC+9).",
         ))
@@ -203,13 +196,16 @@ fn new_time_zone() -> Schema {
 #[serde(rename_all = "camelCase")]
 pub(super) struct OutletUpdate {
     /// New name, with the rules of `name` in `createOutlet`.
-    #[schema(min_length = 1, max_length = 100, examples("Kedai Pusat Baru"))]
-    name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = String, min_length = 1, max_length = 100, examples("Kedai Pusat Baru"))]
+    name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
     #[schema(schema_with = new_time_zone)]
-    time_zone: Option<OutletTimeZone>,
+    time_zone: Option<Option<OutletTimeZone>>,
     /// New cut-off, in whole minutes. It applies from the instant `businessDayEffectiveFrom` returns, not at once.
-    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples("05:00"))]
-    business_day_cutoff: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples("05:00"))]
+    business_day_cutoff: Option<Option<String>>,
     /// New street address. Null clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, min_length = 1, max_length = 300, examples("Jl. Pahlawan No. 14, Samarinda"))]
@@ -304,46 +300,39 @@ response_examples!(
     ]
 );
 
-response_examples!(
-    CreateOutletConflict,
-    "The `id` belongs to a record with other values (`E-100009`).",
-    [("idConflict", "The id is taken.", ApiError::IdConflict)]
-);
-
-response_examples!(
+response_type!(
     UpdateOutletConflict,
-    "The outlet is archived (`E-180004`).",
-    [(
-        "archived",
-        "The outlet is archived.",
-        ApiError::OutletArchived
-    )]
+    ApiError::OutletArchived,
+    "The outlet is archived (`E-180004`)."
 );
 
-response_examples!(
+response_type!(
     ArchiveOutletConflict,
-    "The outlet has a device that is not revoked (`E-180003`).",
-    [(
-        "hasDevices",
-        "A device is not revoked.",
-        ApiError::OutletHasDevices
-    )]
+    ApiError::OutletHasDevices,
+    "The outlet has a device that is not revoked (`E-180003`)."
 );
 
-response_examples!(
+response_type!(
     OutletMissing,
-    "The outlet does not exist, or belongs to another tenant (`E-180001`).",
-    [("notFound", "No such outlet.", ApiError::OutletNotFound)]
+    ApiError::OutletNotFound,
+    "The outlet does not exist, or belongs to another tenant (`E-180001`)."
 );
 
 /// The outlet `id`, when it exists in the tenant and the caller works in it. Another tenant's
-/// outlet is not found, because row-level security hides it from the transaction.
+/// outlet is not found, because row-level security hides it from the transaction. A write locks
+/// the row until it commits, so two writes of one outlet run one after the other and the second
+/// sees what the first wrote. `NO KEY UPDATE` leaves the inserts that point at the outlet alone.
 async fn find_in_scope(
     tx: &TenantTx,
     session: &identity::Session,
     id: Uuid,
+    lock: bool,
 ) -> Result<outlet::Model, ApiError> {
-    let row = outlet::Entity::find_by_id((tx.tenant_id(), id))
+    let mut select = outlet::Entity::find_by_id((tx.tenant_id(), id));
+    if lock {
+        select = select.lock(LockType::NoKeyUpdate);
+    }
+    let row = select
         .one(tx)
         .await
         .map_err(database_error)?
@@ -386,15 +375,16 @@ fn view(
 }
 
 async fn one(tx: &TenantTx, row: outlet::Model) -> Result<Outlet, ApiError> {
-    view(row, &business_day::latest_changes(tx).await?)
+    let changes = business_day::latest_changes(tx, &[row.id]).await?;
+    view(row, &changes)
 }
 
 async fn ensure_legal_entity(tx: &TenantTx, id: Uuid) -> Result<(), Response> {
     let exists = legal_entity::Entity::find_by_id((tx.tenant_id(), id))
-        .one(tx)
+        .count(tx)
         .await
         .map_err(database_error)?
-        .is_some();
+        > 0;
     if exists {
         Ok(())
     } else {
@@ -488,9 +478,10 @@ impl NewOutlet {
 pub(super) async fn list_outlets(
     principal: AnyPrincipal,
     State(database): State<Database>,
-    ApiQuery(query): ApiQuery<OutletListQuery>,
+    query: Result<ApiQuery<OutletListQuery>, Response>,
 ) -> Result<Json<OutletListBody>, Response> {
     principal.require(Permission::OutletsView)?;
+    let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
     let sort = Sort::parse(query.sort.as_deref())?;
     let legal_entity_id = query
@@ -499,8 +490,11 @@ pub(super) async fn list_outlets(
         .map(|id| path_uuid(id, "legalEntityId"))
         .transpose()?;
 
-    let mut select = outlet::Entity::find()
-        .filter(outlet::Column::Id.is_in(principal.session.outlet_ids.iter().copied()));
+    let mut select = outlet::Entity::find();
+    if !principal.session.has_all_outlets {
+        select =
+            select.filter(outlet::Column::Id.is_in(principal.session.outlet_ids.iter().copied()));
+    }
     match query.is_active {
         Some(true) => select = select.filter(outlet::Column::ArchivedAt.is_null()),
         Some(false) => select = select.filter(outlet::Column::ArchivedAt.is_not_null()),
@@ -520,7 +514,8 @@ pub(super) async fn list_outlets(
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
-    let changes = business_day::latest_changes(&tx).await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let changes = business_day::latest_changes(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
     let outlets = rows
         .into_iter()
@@ -558,7 +553,7 @@ pub(super) async fn get_outlet(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id).await?;
+    let row = find_in_scope(&tx, &principal.session, outlet_id, false).await?;
     let outlet = one(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBody::new(outlet, Meta::default())))
@@ -591,7 +586,7 @@ pub(super) async fn get_outlet(
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = inline(OutletWriteRefused)),
-        (status = CONFLICT, response = inline(CreateOutletConflict)),
+        (status = CONFLICT, response = inline(IdConflictRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -600,9 +595,10 @@ pub(super) async fn get_outlet(
 pub(super) async fn create_outlet(
     principal: Principal,
     State(database): State<Database>,
-    ApiJson(body): ApiJson<OutletCreate>,
+    body: Result<ApiJson<OutletCreate>, Response>,
 ) -> Result<(StatusCode, Json<OutletBody>), Response> {
     principal.require(Permission::OutletsManage)?;
+    let ApiJson(body) = body?;
     if !principal.session.has_all_outlets {
         return Err(ApiError::OutletOutOfScope.into());
     }
@@ -663,16 +659,23 @@ struct OutletChange {
     legal_entity_id: Option<Option<Uuid>>,
 }
 
+// A field that a request may change but not clear.
+fn not_null<T>(value: Option<Option<T>>, field: &'static str) -> Result<Option<T>, Response> {
+    value
+        .map(|value| {
+            value.ok_or_else(|| invalid_field(field, format!("`{field}` cannot be null.")))
+        })
+        .transpose()
+}
+
 impl OutletUpdate {
     fn check(self) -> Result<OutletChange, Response> {
         Ok(OutletChange {
-            name: self
-                .name
+            name: not_null(self.name, "name")?
                 .map(|name| display_text(name, "name", NAME_MAX))
                 .transpose()?,
-            time_zone: self.time_zone,
-            cutoff: self
-                .business_day_cutoff
+            time_zone: not_null(self.time_zone, "timeZone")?,
+            cutoff: not_null(self.business_day_cutoff, "businessDayCutoff")?
                 .as_deref()
                 .map(cutoff)
                 .transpose()?,
@@ -708,7 +711,7 @@ impl OutletUpdate {
     operation_id = "updateOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Change an outlet",
-    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = OutletUpdate,
@@ -732,9 +735,10 @@ pub(super) async fn update_outlet(
     principal: Principal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
-    ApiJson(body): ApiJson<OutletUpdate>,
+    body: Result<ApiJson<OutletUpdate>, Response>,
 ) -> Result<Json<OutletBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    let ApiJson(body) = body?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let change = body.check()?;
 
@@ -742,7 +746,7 @@ pub(super) async fn update_outlet(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id).await?;
+    let row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
     if row.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -800,18 +804,16 @@ pub(super) async fn update_outlet(
             business_day::change(&tx, outlet_id, new).await?;
         }
         let updated = active.update(&tx).await.map_err(database_error)?;
-        let (before, after) = changes.into_values();
-        audit::record(
-            &tx,
-            principal.session.staff_id,
-            "outlet.update",
-            "outlet",
-            outlet_id,
-            before,
-            after,
-        )
-        .await
-        .map_err(database_error)?;
+        changes
+            .write(
+                &tx,
+                principal.session.staff_id,
+                "outlet.update",
+                "outlet",
+                outlet_id,
+            )
+            .await
+            .map_err(database_error)?;
         updated
     };
     let outlet = one(&tx, row).await?;
@@ -851,7 +853,7 @@ pub(super) async fn archive_outlet(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let mut row = find_in_scope(&tx, &principal.session, outlet_id).await?;
+    let mut row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
     if row.archived_at.is_none() {
         // C90: the check is for any device row until the devices area says which states count.
         let devices = device::Entity::find()
@@ -870,21 +872,22 @@ pub(super) async fn archive_outlet(
             .map_err(database_error)?
             .into_iter()
             .next()
-            .ok_or(ApiError::Internal)?;
+            .ok_or_else(|| {
+                tracing::error!(%outlet_id, "an outlet that was archived is not there after its update");
+                ApiError::Internal
+            })?;
         let mut changes = Changes::default();
         changes.record("isActive", true, false);
-        let (before, after) = changes.into_values();
-        audit::record(
-            &tx,
-            principal.session.staff_id,
-            "outlet.archive",
-            "outlet",
-            outlet_id,
-            before,
-            after,
-        )
-        .await
-        .map_err(database_error)?;
+        changes
+            .write(
+                &tx,
+                principal.session.staff_id,
+                "outlet.archive",
+                "outlet",
+                outlet_id,
+            )
+            .await
+            .map_err(database_error)?;
     }
     let outlet = one(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;

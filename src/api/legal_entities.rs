@@ -13,9 +13,9 @@ use super::{
     create::{self, Created},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
-        ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
-        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused, WriteRefused,
-        database_error, response_examples,
+        ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidBodyOrPathRequest,
+        InvalidBodyRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused,
+        WriteRefused, database_error, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
@@ -121,20 +121,10 @@ pub(super) struct LegalEntityListQuery {
     sort: Option<String>,
 }
 
-response_examples!(
-    LegalEntityIdConflict,
-    "The `id` belongs to a record with other values (`E-100009`).",
-    [("idConflict", "The id is taken.", ApiError::IdConflict)]
-);
-
-response_examples!(
+response_type!(
     LegalEntityMissing,
-    "The legal entity does not exist, or belongs to another tenant (`E-180005`).",
-    [(
-        "notFound",
-        "No such legal entity.",
-        ApiError::LegalEntityNotFound
-    )]
+    ApiError::LegalEntityNotFound,
+    "The legal entity does not exist, or belongs to another tenant (`E-180005`)."
 );
 
 impl From<legal_entity::Model> for LegalEntity {
@@ -169,9 +159,10 @@ impl From<legal_entity::Model> for LegalEntity {
 pub(super) async fn list_legal_entities(
     principal: AnyPrincipal,
     State(database): State<Database>,
-    ApiQuery(query): ApiQuery<LegalEntityListQuery>,
+    query: Result<ApiQuery<LegalEntityListQuery>, Response>,
 ) -> Result<Json<LegalEntityListBody>, Response> {
     principal.require(Permission::OutletsView)?;
+    let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
     let sort = Sort::parse(query.sort.as_deref())?;
     let select = sort.apply(
@@ -211,7 +202,7 @@ pub(super) async fn list_legal_entities(
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = inline(WriteRefused)),
-        (status = CONFLICT, response = inline(LegalEntityIdConflict)),
+        (status = CONFLICT, response = inline(IdConflictRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -220,9 +211,10 @@ pub(super) async fn list_legal_entities(
 pub(super) async fn create_legal_entity(
     principal: Principal,
     State(database): State<Database>,
-    ApiJson(body): ApiJson<LegalEntityCreate>,
+    body: Result<ApiJson<LegalEntityCreate>, Response>,
 ) -> Result<(StatusCode, Json<LegalEntityBody>), Response> {
     principal.require(Permission::OutletsManage)?;
+    let ApiJson(body) = body?;
     let id = body_uuid(&body.id, "id")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
@@ -296,9 +288,10 @@ pub(super) async fn update_legal_entity(
     principal: Principal,
     State(database): State<Database>,
     Path(legal_entity_id): Path<String>,
-    ApiJson(body): ApiJson<LegalEntityUpdate>,
+    body: Result<ApiJson<LegalEntityUpdate>, Response>,
 ) -> Result<Json<LegalEntityBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    let ApiJson(body) = body?;
     let id = path_uuid(&legal_entity_id, "legalEntityId")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
@@ -319,18 +312,16 @@ pub(super) async fn update_legal_entity(
         let mut active = row.into_active_model();
         active.name = Set(name);
         let updated = active.update(&tx).await.map_err(database_error)?;
-        let (before, after) = changes.into_values();
-        audit::record(
-            &tx,
-            principal.session.staff_id,
-            "legal_entity.update",
-            "legal_entity",
-            id,
-            before,
-            after,
-        )
-        .await
-        .map_err(database_error)?;
+        changes
+            .write(
+                &tx,
+                principal.session.staff_id,
+                "legal_entity.update",
+                "legal_entity",
+                id,
+            )
+            .await
+            .map_err(database_error)?;
         updated
     };
     tx.commit().await.map_err(database_error)?;

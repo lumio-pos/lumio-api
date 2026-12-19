@@ -49,6 +49,10 @@ create policy tenant_isolation on outlet_business_day
     using (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
+-- A stored business date never changes, so only a change that has not started can be deleted.
+create policy delete_only_pending on outlet_business_day as restrictive for delete
+    using (effective_from > now());
+
 grant select, insert, delete on outlet_business_day to lumio_app;
 
 -- The outlets a staff profile works in when it does not work in all of them. The assignment stays

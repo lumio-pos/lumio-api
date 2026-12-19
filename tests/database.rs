@@ -1000,6 +1000,41 @@ async fn the_app_role_cannot_edit_a_schedule_row_or_an_assignment() {
     }
 }
 
+// A stored business date never changes, so a row that has started is never deleted, even by the
+// code that deletes the rows of a change that has not started.
+#[tokio::test]
+async fn the_app_role_deletes_only_schedule_rows_that_have_not_started() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let started = tx
+        .execute_raw(raw(
+            "delete from outlet_business_day where effective_from = '-infinity'",
+            [],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(started.rows_affected(), 0);
+    tx.execute_raw(raw(
+        "insert into outlet_business_day
+             (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
+         values ($1, $2, now() + interval '1 day', 'Asia/Jakarta', '04:00')",
+        [a.tenant.into(), a.outlet.into()],
+    ))
+    .await
+    .unwrap();
+    let pending = tx
+        .execute_raw(raw(
+            "delete from outlet_business_day where effective_from > now()",
+            [],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pending.rows_affected(), 1);
+}
+
 #[tokio::test]
 async fn an_outlet_keeps_its_create_hash_and_takes_only_known_zones_and_whole_minute_cutoffs() {
     let test_db = TestDb::start().await;

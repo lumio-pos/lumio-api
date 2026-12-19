@@ -43,7 +43,7 @@ The signed-in user. `createSession` and `getSession` return it as `result`. `get
 | `expiresAt` | string, date-time | required | read-only | When the session ends whatever happens: 12 hours after sign-in. For a bearer token it is the end of the access token. |
 | `role` | `SessionRole` | required | read-only | The role of the staff profile. |
 | `permissions` | array of string, enum `Permission` | required | read-only | Every permission of the role. The Owner role lists all of them. |
-| `outletIds` | array of string, uuid | required | read-only | The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. |
+| `outletIds` | array of string, uuid | required | read-only | The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. Archived outlets are included, and a write to one answers `E-180004`. Clients filter them with `isActive` from `listOutlets`. |
 | `subscriptionStatus` | `SubscriptionStatus` | required | read-only | The tenant's subscription state (`billing.md`), so a client needs no second call. |
 
 `SessionRole` has `id` (uuid) and `name` (string). The role, permissions and outlets are read again on every request, so a change applies at the next request (`roles.md`), and a deactivated staff profile ends its sessions at once (`staff.md`).

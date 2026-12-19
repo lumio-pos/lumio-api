@@ -51,11 +51,24 @@ impl Changes {
         self.after.is_empty()
     }
 
-    /// The `before` and `after` of the entry.
-    pub fn into_values(self) -> (Option<Value>, Option<Value>) {
-        (
+    /// Writes the audit entry of an update that made these changes.
+    pub async fn write(
+        self,
+        tx: &TenantTx,
+        staff_id: Uuid,
+        action: &str,
+        entity_type: &str,
+        entity_id: Uuid,
+    ) -> Result<(), DbErr> {
+        record(
+            tx,
+            staff_id,
+            action,
+            entity_type,
+            entity_id,
             Some(Value::Object(self.before)),
             Some(Value::Object(self.after)),
         )
+        .await
     }
 }

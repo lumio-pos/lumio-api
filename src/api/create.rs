@@ -1,4 +1,6 @@
-use sea_orm::{ActiveModelTrait, EntityTrait, PrimaryKeyTrait, TryInsertResult, prelude::Uuid};
+use sea_orm::{
+    ActiveModelTrait, EntityTrait, IntoActiveModel, PrimaryKeyTrait, TryInsertResult, prelude::Uuid,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -58,27 +60,33 @@ pub(super) async fn insert<E>(
 ) -> Result<Created<E::Model>, ApiError>
 where
     E: EntityTrait,
-    E::Model: CreateHash,
+    E::Model: CreateHash + IntoActiveModel<E::ActiveModel>,
     E::ActiveModel: ActiveModelTrait<Entity = E> + Send,
     (Uuid, Uuid): Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
 {
     let inserted = E::insert(row)
         .on_conflict_do_nothing()
-        .exec_without_returning(tx)
+        .exec_with_returning_many(tx)
         .await
         .map_err(database_error)?;
+    if let TryInsertResult::Inserted(rows) = inserted
+        && let Some(stored) = rows.into_iter().next()
+    {
+        return Ok(Created::New(stored));
+    }
+    // The id is taken, so nothing came back: the stored record decides between a repeat and a
+    // conflict. The one-row form of the call fails on a taken id instead of reporting it.
     let stored = E::find_by_id((tx.tenant_id(), id))
         .one(tx)
         .await
         .map_err(database_error)?
         .ok_or_else(|| {
-            tracing::error!(%id, "a created record is not there after its insert");
+            tracing::error!(%id, "a record that blocked an insert is not there");
             ApiError::Internal
         })?;
-    // On a taken id the statement still succeeds, with no row affected.
-    match inserted {
-        TryInsertResult::Inserted(1) => Ok(Created::New(stored)),
-        _ if stored.create_hash() == Some(hash) => Ok(Created::Repeat(stored)),
-        _ => Err(ApiError::IdConflict),
+    if stored.create_hash() == Some(hash) {
+        Ok(Created::Repeat(stored))
+    } else {
+        Err(ApiError::IdConflict)
     }
 }
