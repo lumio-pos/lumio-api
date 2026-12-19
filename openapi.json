@@ -1511,7 +1511,7 @@
           "invitations"
         ],
         "summary": "Invite a staff profile to the back office",
-        "description": "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `invitation.create`, with the profile only.",
+        "description": "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007` with the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
         "operationId": "createInvitation",
         "parameters": [
           {
@@ -1796,6 +1796,9 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/Internal"
           },
@@ -1988,7 +1991,7 @@
           "invitations"
         ],
         "summary": "Cancel a pending invitation",
-        "description": "Ends a pending invitation, so its link stops working at once. It needs `staff.manage`. An invitation that is accepted, cancelled or expired changes nothing and is returned as it is, so a repeat is safe, and only the first cancel is recorded, as `invitation.cancel`. An invitation that does not exist, belongs to another tenant or belongs to a profile the user cannot see answers 404 `E-110015`. A tenant in `read_only` gets 403 `E-100010`: unlike a deactivation, a cancel is not on the list of writes that stay open. To send the link again, cancel the invitation and make a new one.",
+        "description": "Ends a pending invitation, so its link stops working at once. It needs `staff.manage`. An invitation that is accepted, cancelled or expired changes nothing and is returned as it is, so a repeat is safe, and only the first cancel is recorded, as `invitation.cancel`. An invitation that does not exist, belongs to another tenant or belongs to a profile the user cannot see answers 404 `E-110015`. A profile whose role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot cancel the invitation of an owner. It works when the tenant is `read_only`, because it only removes access. To send the link again, cancel the invitation and make a new one.",
         "operationId": "cancelInvitation",
         "parameters": [
           {
@@ -2060,7 +2063,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `staff.manage` (`E-110011`), or a profile whose role holds a permission the user lacks (`E-130005`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -2091,6 +2094,22 @@
                       "result": null
                     }
                   },
+                  "exceedsOwn": {
+                    "summary": "The role of the profile holds a permission the user lacks.",
+                    "value": {
+                      "success": false,
+                      "message": "The change involves a role that holds a permission the caller lacks.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-130005",
+                          "field": "_root",
+                          "message": "The change involves a role that holds a permission the caller lacks."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "permission": {
                     "summary": "The user lacks the permission.",
                     "value": {
@@ -2102,22 +2121,6 @@
                           "code": "E-110011",
                           "field": "_root",
                           "message": "The signed-in user lacks the permission this operation needs."
-                        }
-                      ],
-                      "result": null
-                    }
-                  },
-                  "readOnly": {
-                    "summary": "The tenant is read-only.",
-                    "value": {
-                      "success": false,
-                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-100010",
-                          "field": "_root",
-                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
                         }
                       ],
                       "result": null

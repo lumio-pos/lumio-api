@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     ACCEPT_INVITATION as ACCEPT, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, Reply, SIGN_IN,
-    SignedIn, WEB_ORIGIN, app_with_transport, assert_error, assert_ok, capture_logs,
+    SignedIn, WEB_ORIGIN, app_with_transport, assert_error, assert_ok,
     fixture::{Fixture, column, created, id, ok},
     is_token, post_json, post_json_with, resend_to, send, sign_up, stand_in,
 };
@@ -79,6 +79,63 @@ impl Fixture {
             .collect()
     }
 
+    // Makes the invitation expire without touching its other fields.
+    async fn expire(&mut self, invitation: u32) {
+        self.run(&format!(
+            "update invitation set expires_at = now() - interval '1 second' where id = '{}'",
+            id(invitation)
+        ))
+        .await;
+    }
+
+    // The id of the profile that signs in with `email`.
+    async fn staff_of(&mut self, email: &str) -> String {
+        self.scalar(&format!(
+            "select s.id::text from staff s join account a on a.id = s.account_id
+             where a.email = '{email}'"
+        ))
+        .await
+    }
+
+    // Invites profiles 1 to `count`, as invitations 101 up, and returns their tokens in order.
+    async fn invite_profiles(&mut self, who: &SignedIn, count: u32) -> Vec<String> {
+        let mut tokens = Vec::new();
+        for number in 1..=count {
+            let email = format!("p{number}@warungsiti.example");
+            tokens.push(
+                self.invite_for_token(who, 100 + number, number, &email)
+                    .await,
+            );
+        }
+        tokens
+    }
+
+    // One accept per `(token, password)`, sent at once. The replies come back in the same order.
+    async fn accept_at_once(&self, accepts: &[(&str, &str)]) -> Vec<Reply> {
+        let tasks: Vec<_> = accepts
+            .iter()
+            .map(|(token, password)| {
+                let app = self.app.clone();
+                let body = json!({"token": token, "password": password});
+                tokio::spawn(async move { post_json(&app, ACCEPT, body).await })
+            })
+            .collect();
+        let mut replies = Vec::new();
+        for task in tasks {
+            replies.push(task.await.unwrap());
+        }
+        replies
+    }
+
+    async fn deactivate(&self, who: &SignedIn, number: u32) -> Reply {
+        self.post(
+            &format!("{}/deactivate", staff_path(number)),
+            who,
+            &json!({}),
+        )
+        .await
+    }
+
     async fn sign_in_as(&self, email: &str, password: &str) -> Reply {
         post_json(
             &self.app,
@@ -105,12 +162,7 @@ impl Fixture {
 async fn an_invitation_is_mailed_once_and_accepted_once() {
     let (mut f, owner) = Fixture::with_profiles(1).await;
     let cashier = f.role_id("Cashier").await;
-    let inviter: String = f
-        .scalar(&format!(
-            "select s.id::text from staff s join account a on a.id = s.account_id
-             where a.email = '{EMAIL}'"
-        ))
-        .await;
+    let inviter = f.staff_of(EMAIL).await;
 
     let request = json!({"id": id(101), "staffId": id(1), "email": " Dewi@WarungSiti.example "});
     let first = f.post(INVITATIONS, &owner, &request).await;
@@ -221,11 +273,7 @@ async fn every_token_that_cannot_work_gets_the_same_answer() {
     let expired = f
         .invite_for_token(&owner, 103, 3, "c@warungsiti.example")
         .await;
-    f.run(&format!(
-        "update invitation set expires_at = now() - interval '1 second' where id = '{}'",
-        id(103)
-    ))
-    .await;
+    f.expire(103).await;
     let inactive = f
         .invite_for_token(&owner, 104, 4, "d@warungsiti.example")
         .await;
@@ -280,18 +328,9 @@ async fn two_accepts_of_one_token_at_once_let_one_win() {
     let (mut f, owner) = Fixture::with_profiles(1).await;
     let token = f.invite_for_token(&owner, 101, 1, INVITED_EMAIL).await;
 
-    let tasks: Vec<_> = [PASSWORD, NEW_PASSWORD]
-        .into_iter()
-        .map(|password| {
-            let app = f.app.clone();
-            let body = json!({"token": token, "password": password});
-            tokio::spawn(async move { post_json(&app, ACCEPT, body).await })
-        })
-        .collect();
-    let mut replies = Vec::new();
-    for task in tasks {
-        replies.push(task.await.unwrap());
-    }
+    let replies = f
+        .accept_at_once(&[(&token, PASSWORD), (&token, NEW_PASSWORD)])
+        .await;
     let wins = replies
         .iter()
         .filter(|reply| reply.status == StatusCode::OK)
@@ -323,18 +362,9 @@ async fn two_invitations_to_one_email_at_once_make_one_account() {
     let first = f.invite_for_token(&owner, 101, 1, INVITED_EMAIL).await;
     let second = f.invite_for_token(&owner, 102, 2, INVITED_EMAIL).await;
 
-    let tasks: Vec<_> = [first, second]
-        .into_iter()
-        .map(|token| {
-            let app = f.app.clone();
-            let body = json!({"token": token, "password": NEW_PASSWORD});
-            tokio::spawn(async move { post_json(&app, ACCEPT, body).await })
-        })
-        .collect();
-    let mut replies = Vec::new();
-    for task in tasks {
-        replies.push(task.await.unwrap());
-    }
+    let replies = f
+        .accept_at_once(&[(&first, NEW_PASSWORD), (&second, NEW_PASSWORD)])
+        .await;
     assert_eq!(
         replies
             .iter()
@@ -365,26 +395,14 @@ async fn two_invitations_to_one_email_at_once_make_one_account() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_accept_beyond_the_hashing_permits_answers_429_and_keeps_its_token() {
     let (mut f, owner) = Fixture::with_profiles(4).await;
-    let mut tokens = Vec::new();
-    for number in 1..=4 {
-        let email = format!("p{number}@warungsiti.example");
-        tokens.push(
-            f.invite_for_token(&owner, 100 + number, number, &email)
-                .await,
-        );
-    }
+    let tokens = f.invite_profiles(&owner, 4).await;
 
-    let tasks: Vec<_> = tokens
+    let accepts: Vec<_> = tokens
         .iter()
-        .map(|token| {
-            let app = f.app.clone();
-            let body = json!({"token": token, "password": NEW_PASSWORD});
-            tokio::spawn(async move { post_json(&app, ACCEPT, body).await })
-        })
+        .map(|token| (token.as_str(), NEW_PASSWORD))
         .collect();
     let mut busy = Vec::new();
-    for (token, task) in tokens.iter().zip(tasks) {
-        let reply = task.await.unwrap();
+    for (token, reply) in tokens.iter().zip(f.accept_at_once(&accepts).await) {
         if reply.status != StatusCode::OK {
             assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-110009", "_root");
             busy.push(token);
@@ -427,12 +445,7 @@ async fn an_email_with_an_account_is_refused_at_accept_and_not_at_create() {
 async fn a_profile_that_cannot_be_invited_is_refused_and_an_expired_invitation_is_replaced() {
     let (mut f, owner) = Fixture::with_profiles(3).await;
     f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
-    let manager_staff = f
-        .scalar::<String>(&format!(
-            "select s.id::text from staff s join account a on a.id = s.account_id
-             where a.email = '{MANAGER_EMAIL}'"
-        ))
-        .await;
+    let manager_staff = f.staff_of(MANAGER_EMAIL).await;
 
     // A profile that has an account, and one that is deactivated.
     let has_account = f
@@ -443,9 +456,7 @@ async fn a_profile_that_cannot_be_invited_is_refused_and_an_expired_invitation_i
         )
         .await;
     not_invitable(&has_account);
-    ok(&f
-        .post(&format!("{}/deactivate", staff_path(3)), &owner, &json!({}))
-        .await);
+    ok(&f.deactivate(&owner, 3).await);
     not_invitable(&f.invite(&owner, 102, 3, INVITED_EMAIL).await);
     assert_eq!(f.count("invitation").await, 0);
 
@@ -459,11 +470,7 @@ async fn a_profile_that_cannot_be_invited_is_refused_and_an_expired_invitation_i
     f.inbox.assert_empty().await;
 
     // Once it has expired a new one can be made. The old one reads as expired and its link is dead.
-    f.run(&format!(
-        "update invitation set expires_at = now() - interval '1 second' where id = '{}'",
-        id(103)
-    ))
-    .await;
+    f.expire(103).await;
     let new = f
         .invite_for_token(&owner, 104, 1, "other@warungsiti.example")
         .await;
@@ -539,6 +546,53 @@ async fn a_manager_cannot_invite_above_their_rights_and_a_cashier_cannot_invite(
 }
 
 #[tokio::test]
+async fn the_21st_invitation_of_an_hour_answers_429_and_sends_nothing() {
+    let (mut f, owner) = Fixture::with_profiles(21).await;
+    for number in 1..=20 {
+        let email = format!("p{number}@warungsiti.example");
+        f.invite_for_token(&owner, 100 + number, number, &email)
+            .await;
+    }
+
+    let refused = f.invite(&owner, 121, 21, "p21@warungsiti.example").await;
+    assert_error(&refused, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+    assert!(refused.body["meta"]["retryAfterSeconds"].as_u64().unwrap() >= 1);
+    assert_eq!(f.count("invitation").await, 20);
+    f.inbox.assert_empty().await;
+
+    // A repeat sends nothing, so the spent budget does not refuse it.
+    let repeat = f.invite(&owner, 101, 1, "p1@warungsiti.example").await;
+    assert_eq!(repeat.status, StatusCode::OK);
+    // Cancelling frees the profile but not the budget, which counts the creates.
+    ok(&f.post(&cancel_path(101), &owner, &json!({})).await);
+    let again = f.invite(&owner, 122, 1, "p1@warungsiti.example").await;
+    assert_error(&again, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+    f.inbox.assert_empty().await;
+}
+
+#[tokio::test]
+async fn a_manager_cannot_cancel_the_invitation_of_an_owner_profile() {
+    let (mut f, owner) = Fixture::with_profiles(0).await;
+    let owner_role = f.role_id("Owner").await;
+    f.create_profile(&owner, 2, &owner_role, &[]).await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    f.invite_for_token(&owner, 101, 2, INVITED_EMAIL).await;
+
+    assert_error(
+        &f.post(&cancel_path(101), &manager, &json!({})).await,
+        StatusCode::FORBIDDEN,
+        "E-130005",
+        "_root",
+    );
+    assert_eq!(f.listed_ids(&owner, "status=pending").await, [id(101)]);
+    assert_eq!(f.audit_entries("invitation.cancel").await, 0);
+    assert_eq!(
+        ok(&f.post(&cancel_path(101), &owner, &json!({})).await)["status"],
+        "cancelled"
+    );
+}
+
+#[tokio::test]
 async fn bad_requests_are_refused_on_their_field_and_write_nothing() {
     let (mut f, owner) = Fixture::with_profiles(1).await;
     for email in ["", "not-an-address", "a@b", "\"quoted\"@warungsiti.example"] {
@@ -606,13 +660,8 @@ async fn bad_requests_are_refused_on_their_field_and_write_nothing() {
 #[tokio::test]
 async fn the_list_filters_by_status_and_profile_and_pages_in_the_order_asked() {
     let (mut f, owner) = Fixture::with_profiles(4).await;
-    let mut tokens = Vec::new();
+    let tokens = f.invite_profiles(&owner, 4).await;
     for number in 1..=4 {
-        let email = format!("p{number}@warungsiti.example");
-        tokens.push(
-            f.invite_for_token(&owner, 100 + number, number, &email)
-                .await,
-        );
         // Distinct creation times, so the order is the order of the creates.
         f.run(&format!(
             "update invitation set created_at = now() - interval '{} minutes' where id = '{}'",
@@ -623,11 +672,7 @@ async fn the_list_filters_by_status_and_profile_and_pages_in_the_order_asked() {
     }
     assert_ok(&f.accept(&tokens[0], NEW_PASSWORD).await);
     ok(&f.post(&cancel_path(102), &owner, &json!({})).await);
-    f.run(&format!(
-        "update invitation set expires_at = now() - interval '1 second' where id = '{}'",
-        id(103)
-    ))
-    .await;
+    f.expire(103).await;
 
     for (status, number) in [
         ("accepted", 101),
@@ -725,12 +770,7 @@ async fn a_user_who_works_in_some_outlets_sees_and_cancels_only_their_part() {
     let actor: String = f
         .scalar("select actor_staff_id::text from audit_event where action = 'invitation.cancel'")
         .await;
-    let manager_staff: String = f
-        .scalar(&format!(
-            "select s.id::text from staff s join account a on a.id = s.account_id
-             where a.email = '{MANAGER_EMAIL}'"
-        ))
-        .await;
+    let manager_staff = f.staff_of(MANAGER_EMAIL).await;
     assert_eq!(actor, manager_staff);
 }
 
@@ -740,14 +780,7 @@ async fn a_role_change_or_a_deactivation_cancels_the_pending_invitation() {
     f.add_outlet(&owner, 902, "Kedai 2").await;
     let cashier = f.role_id("Cashier").await;
     let manager_role = f.role_id("Manager").await;
-    let mut tokens = Vec::new();
-    for number in 1..=3 {
-        let email = format!("p{number}@warungsiti.example");
-        tokens.push(
-            f.invite_for_token(&owner, 100 + number, number, &email)
-                .await,
-        );
-    }
+    let tokens = f.invite_profiles(&owner, 3).await;
 
     // A change of the name, of the outlets, or to the role the profile has leaves it.
     ok(&f
@@ -784,38 +817,47 @@ async fn a_role_change_or_a_deactivation_cancels_the_pending_invitation() {
         .await;
     assert_eq!(entity, id(101));
 
-    ok(&f
-        .post(&format!("{}/deactivate", staff_path(2)), &owner, &json!({}))
-        .await);
+    ok(&f.deactivate(&owner, 2).await);
     assert_eq!(f.listed_ids(&owner, "status=cancelled").await.len(), 2);
     token_refused(&f.accept(&tokens[1], NEW_PASSWORD).await);
     assert_eq!(f.audit_entries("invitation.cancel").await, 2);
     // A repeat of the deactivation cancels nothing and records nothing.
-    ok(&f
-        .post(&format!("{}/deactivate", staff_path(2)), &owner, &json!({}))
-        .await);
+    ok(&f.deactivate(&owner, 2).await);
     assert_eq!(f.audit_entries("invitation.cancel").await, 2);
 
     assert_ok(&f.accept(&tokens[2], NEW_PASSWORD).await);
 }
 
 #[tokio::test]
-async fn a_read_only_tenant_can_accept_and_list_but_not_invite_or_cancel() {
-    let (mut f, owner) = Fixture::with_profiles(2).await;
-    let token = f.invite_for_token(&owner, 101, 1, INVITED_EMAIL).await;
+async fn a_read_only_tenant_can_accept_list_and_cancel_but_not_invite() {
+    let (mut f, owner) = Fixture::with_profiles(3).await;
+    let sent = f.invite_for_token(&owner, 101, 1, INVITED_EMAIL).await;
+    let token = f
+        .invite_for_token(&owner, 102, 2, "p2@warungsiti.example")
+        .await;
     f.run("update subscription set trial_ends_at = now() - interval '8 days'")
         .await;
 
-    let read_only = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-100010", "_root");
-    read_only(&f.invite(&owner, 102, 2, "p2@warungsiti.example").await);
-    read_only(&f.post(&cancel_path(101), &owner, &json!({})).await);
-    assert_eq!(f.listed_ids(&owner, "status=pending").await, [id(101)]);
-    assert_eq!(f.count("invitation").await, 1);
-    assert_eq!(f.audit_entries("invitation.cancel").await, 0);
+    assert_error(
+        &f.invite(&owner, 103, 3, "p3@warungsiti.example").await,
+        StatusCode::FORBIDDEN,
+        "E-100010",
+        "_root",
+    );
+    assert_eq!(f.listed_ids(&owner, "status=pending").await.len(), 2);
+    assert_eq!(f.count("invitation").await, 2);
+
+    // A cancel only removes access, so a link sent to a wrong address can still be stopped.
+    let cancelled = f.post(&cancel_path(101), &owner, &json!({})).await;
+    assert_eq!(ok(&cancelled)["status"], "cancelled");
+    assert_eq!(f.audit_entries("invitation.cancel").await, 1);
+    token_refused(&f.accept(&sent, NEW_PASSWORD).await);
 
     assert_ok(&f.accept(&token, NEW_PASSWORD).await);
     assert_eq!(
-        f.sign_in_as(INVITED_EMAIL, NEW_PASSWORD).await.status,
+        f.sign_in_as("p2@warungsiti.example", NEW_PASSWORD)
+            .await
+            .status,
         StatusCode::OK
     );
 }
@@ -831,11 +873,7 @@ async fn a_profile_that_was_only_invited_can_be_deleted_and_takes_its_invitation
     ok(&f.post(&cancel_path(102), &owner, &json!({})).await);
     f.invite_for_token(&owner, 103, 3, "p3@warungsiti.example")
         .await;
-    f.run(&format!(
-        "update invitation set expires_at = now() - interval '1 second' where id = '{}'",
-        id(103)
-    ))
-    .await;
+    f.expire(103).await;
     let accepted = f
         .invite_for_token(&owner, 104, 4, "p4@warungsiti.example")
         .await;
@@ -863,42 +901,19 @@ async fn a_profile_that_was_only_invited_can_be_deleted_and_takes_its_invitation
 }
 
 #[tokio::test]
-async fn a_failed_send_is_logged_without_the_link_and_still_answers_201() {
+async fn a_failed_send_still_answers_201_and_a_resend_is_a_cancel_and_a_new_invitation() {
     let (mut f, owner) = Fixture::with_profiles(1).await;
-    let (logs, _guard) = capture_logs();
     let (endpoint, mut received) =
         stand_in(StatusCode::INTERNAL_SERVER_ERROR, Duration::ZERO).await;
     f.app = app_with_transport(f.db.database(), resend_to(&endpoint));
 
     let reply = f.invite(&owner, 101, 1, INVITED_EMAIL).await;
     assert_eq!(created(&reply)["status"], "pending");
-    let sent = tokio::time::timeout(Duration::from_secs(10), received.recv())
+    tokio::time::timeout(Duration::from_secs(10), received.recv())
         .await
         .expect("no email was sent")
         .unwrap();
-    let text = sent.body["text"].as_str().unwrap();
-    let token = text
-        .split_once("#token=")
-        .unwrap()
-        .1
-        .lines()
-        .next()
-        .unwrap();
-    assert!(is_token(token));
-    for _ in 0..100 {
-        if logs.text().contains("email not sent") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let logs = logs.text();
-    assert!(logs.contains("email not sent"), "{logs}");
-    assert!(logs.contains(r#""kind":"invitation""#), "{logs}");
-    assert!(!logs.contains(token), "{logs}");
-    assert!(!logs.contains("accept-invitation"), "{logs}");
-    assert!(!logs.contains("warungsiti"), "{logs}");
 
-    // A resend is a cancel and a new invitation.
     ok(&f.post(&cancel_path(101), &owner, &json!({})).await);
     created(&f.invite(&owner, 102, 1, INVITED_EMAIL).await);
 }

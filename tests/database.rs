@@ -252,8 +252,11 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                     as permissive_policies,
                 (select count(*) from pg_policy p
                  where p.polrelid = c.oid and p.polroles <> '{0}'
-                   and not (p.polname = 'platform_read' and p.polcmd = 'r'
-                            and p.polroles = array['lumio_owner'::regrole::oid]))
+                   and not (c.relname = 'invitation'
+                            and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
+                            and p.polroles = array['lumio_owner'::regrole::oid]
+                            and pg_get_expr(p.polqual, p.polrelid) = 'true'
+                            and p.polwithcheck is null))
                     as other_policies,
                 exists (
                     select 1 from pg_policy p
@@ -332,14 +335,14 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             "no tenant_id uuid not null column",
         );
         // Permissive policies are OR-ed, so a second one would open the table. The one allowed
-        // exception is the read of the platform role, which the app role never uses.
+        // exception is the read of the platform role on `invitation`, which the app role never uses.
         fail(
             table.get::<i64, _>("permissive_policies") != 1,
             "not exactly one permissive policy",
         );
         fail(
             table.get::<i64, _>("other_policies") != 0,
-            "a policy for a role that is not the platform read",
+            "a policy for a role that is not the platform read of invitation",
         );
         fail(
             !table.get::<bool, _>("has_tenant_policy"),

@@ -11,9 +11,9 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, DbErr, EntityTrait, QueryFilter, QueryOrder, Set,
+    ColumnTrait, Condition, DbErr, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
+    Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
-    sea_query::Order,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,9 +26,9 @@ use crate::{
         envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, InvalidQueryRequest,
-            NotSignedIn, PayloadTooLarge, PermissionRefused, RateLimitedOrBusy, WriteRefused,
-            constraint, database_error, identity_error, invalid_query, response_examples,
-            response_type,
+            NotSignedIn, PayloadTooLarge, PermissionRefused, RateLimited, RateLimitedOrBusy,
+            constraint, database_error, identity_error, invalid_query, rate_limited,
+            response_examples, response_type,
         },
         fields::{body_uuid, path_uuid},
         json::ApiJson,
@@ -39,13 +39,18 @@ use crate::{
         subscription::utc_text,
     },
     audit::{self, Changes},
-    db::{Database, TenantTx, entity::invitation},
+    db::{
+        Database, TenantTx,
+        entity::{audit_event, invitation},
+    },
     identity::{Email, Identity, InvitationToken, Password},
     mail::{INVITATION_DAYS, Mailer, Message},
     permission::Permission,
 };
 
 const VALID_FOR: Duration = Duration::from_secs(INVITATION_DAYS as u64 * 24 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const INVITATIONS_PER_TENANT_PER_HOUR: u64 = 20;
 
 // The partial unique index of the migration: one live invitation per profile.
 const LIVE_KEY: &str = "invitation_staff_live_key";
@@ -234,6 +239,28 @@ response_type!(
 );
 
 response_examples!(
+    CancelInvitationRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `staff.manage` (`E-110011`), or a profile whose role holds a permission the user lacks (`E-130005`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "exceedsOwn",
+            "The role of the profile holds a permission the user lacks.",
+            ApiError::RoleExceedsOwnPermissions
+        ),
+    ]
+);
+
+response_examples!(
     AcceptInvitationInvalid,
     "The body is not valid JSON or does not match the schema (`E-100005`), `token` is malformed, unknown, used, cancelled or expired, or its profile is inactive (`E-110013`), or `password` is not 8 to 128 characters (`E-110002`). The first field to fail is reported.",
     [
@@ -327,20 +354,12 @@ fn is_status(status: InvitationStatus, now: TimeDateTimeWithTimeZone) -> Conditi
         InvitationStatus::Accepted => {
             Condition::all().add(invitation::Column::AcceptedAt.is_not_null())
         }
-        InvitationStatus::Cancelled => Condition::all()
-            .add(invitation::Column::AcceptedAt.is_null())
-            .add(invitation::Column::CancelledAt.is_not_null()),
+        InvitationStatus::Cancelled => {
+            Condition::all().add(invitation::Column::CancelledAt.is_not_null())
+        }
         InvitationStatus::Expired => open().add(invitation::Column::ExpiresAt.lte(now)),
         InvitationStatus::Pending => open().add(invitation::Column::ExpiresAt.gt(now)),
     }
-}
-
-// The rows the unique index of the migration holds one of per profile.
-fn is_live() -> Condition {
-    Condition::all()
-        .add(invitation::Column::AcceptedAt.is_null())
-        .add(invitation::Column::CancelledAt.is_null())
-        .add(invitation::Column::ReplacedAt.is_null())
 }
 
 fn view(row: invitation::Model, now: TimeDateTimeWithTimeZone) -> Invitation {
@@ -360,13 +379,32 @@ fn single(row: invitation::Model, now: TimeDateTimeWithTimeZone) -> Json<Invitat
     Json(InvitationBody::new(view(row, now), Meta::default()))
 }
 
-async fn record_cancel(tx: &TenantTx, actor: Uuid, invitation_id: Uuid) -> Result<(), ApiError> {
-    let mut changes = Changes::default();
-    changes.record("status", "pending", "cancelled");
-    changes
-        .write(tx, actor, "invitation.cancel", "invitation", invitation_id)
+/// Cancels the pending invitation that `which` picks out and records `invitation.cancel`. A profile
+/// has one open invitation, so at most one row changes.
+async fn cancel(
+    tx: &TenantTx,
+    actor: Uuid,
+    which: Condition,
+    now: TimeDateTimeWithTimeZone,
+) -> Result<Option<invitation::Model>, ApiError> {
+    let row = invitation::Entity::update_many()
+        .col_expr(invitation::Column::CancelledAt, Expr::value(now))
+        .filter(which)
+        .filter(is_status(InvitationStatus::Pending, now))
+        .exec_with_returning(tx)
         .await
-        .map_err(database_error)
+        .map_err(database_error)?
+        .into_iter()
+        .next();
+    if let Some(row) = &row {
+        let mut changes = Changes::default();
+        changes.record("status", "pending", "cancelled");
+        changes
+            .write(tx, actor, "invitation.cancel", "invitation", row.id)
+            .await
+            .map_err(database_error)?;
+    }
+    Ok(row)
 }
 
 /// Cancels the pending invitation of a profile and records `invitation.cancel`. The caller holds
@@ -377,17 +415,8 @@ pub(super) async fn cancel_pending(
     actor: Uuid,
     staff_id: Uuid,
 ) -> Result<(), ApiError> {
-    let now = now();
-    let cancelled = invitation::Entity::update_many()
-        .col_expr(invitation::Column::CancelledAt, Expr::value(now))
-        .filter(invitation::Column::StaffId.eq(staff_id))
-        .filter(is_status(InvitationStatus::Pending, now))
-        .exec_with_returning(tx)
-        .await
-        .map_err(database_error)?;
-    for row in cancelled {
-        record_cancel(tx, actor, row.id).await?;
-    }
+    let which = Condition::all().add(invitation::Column::StaffId.eq(staff_id));
+    cancel(tx, actor, which, now()).await?;
     Ok(())
 }
 
@@ -397,7 +426,7 @@ pub(super) async fn cancel_pending(
     operation_id = "createInvitation",
     tag = crate::api::INVITATIONS_TAG,
     summary = "Invite a staff profile to the back office",
-    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `invitation.create`, with the profile only.",
+    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007` with the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
     request_body(
         content = InvitationCreate,
         description = "The profile to invite and where to send the link.",
@@ -417,6 +446,7 @@ pub(super) async fn cancel_pending(
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = CONFLICT, response = inline(CreateInvitationConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
@@ -450,24 +480,28 @@ pub(in crate::api) async fn create_invitation(
         if target.row.deactivated_at.is_some() || target.row.account_id.is_some() {
             return Err(ApiError::StaffNotInvitable.into());
         }
-        // The profile is locked, so no other invitation of it appears between this read and the insert.
-        let live = invitation::Entity::find()
-            .filter(invitation::Column::StaffId.eq(new.staff_id))
-            .filter(is_live())
-            .one(&tx)
+        // A trial tenant costs nothing to make, so one tenant must not spend the invitation mail of
+        // the others. The audit rows count, because invitations go with a deleted profile.
+        let sent = audit_event::Entity::find()
+            .filter(audit_event::Column::Action.eq("invitation.create"))
+            .filter(audit_event::Column::At.gt(now - HOUR))
+            .count(&tx)
             .await
             .map_err(database_error)?;
-        if let Some(live) = live {
-            if live.expires_at > now {
-                return Err(ApiError::StaffNotInvitable.into());
-            }
-            invitation::Entity::update_many()
-                .col_expr(invitation::Column::ReplacedAt, Expr::value(now))
-                .filter(invitation::Column::Id.eq(live.id))
-                .exec(&tx)
-                .await
-                .map_err(database_error)?;
+        if sent >= INVITATIONS_PER_TENANT_PER_HOUR {
+            return Err(rate_limited(HOUR));
         }
+
+        // An expired invitation that was never accepted or cancelled still holds the profile's slot
+        // in `invitation_staff_live_key`. A pending one stays, and the insert below refuses it.
+        invitation::Entity::update_many()
+            .col_expr(invitation::Column::ReplacedAt, Expr::value(now))
+            .filter(invitation::Column::StaffId.eq(new.staff_id))
+            .filter(invitation::Column::ReplacedAt.is_null())
+            .filter(is_status(InvitationStatus::Expired, now))
+            .exec(&tx)
+            .await
+            .map_err(database_error)?;
 
         let token = InvitationToken::generate().map_err(|error| identity_error(error.into()))?;
         let row = invitation::ActiveModel {
@@ -512,11 +546,11 @@ pub(in crate::api) async fn create_invitation(
     Ok((status, response))
 }
 
-// `createdAt` is the one field. Newest first is the default.
-fn newest_first(raw: Option<&str>) -> Result<bool, Response> {
+// `createdAt` is the only field. The default is newest first.
+fn sort_order(raw: Option<&str>) -> Result<Order, Response> {
     match raw {
-        None | Some("-createdAt") => Ok(true),
-        Some("createdAt") => Ok(false),
+        None | Some("-createdAt") => Ok(Order::Desc),
+        Some("createdAt") => Ok(Order::Asc),
         Some(_) => Err(invalid_query(
             "`sort` is `createdAt`, with `-` in front for descending order.".to_owned(),
         )),
@@ -549,7 +583,7 @@ pub(in crate::api) async fn list_invitations(
     principal.require(Permission::StaffManage)?;
     let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
-    let newest_first = newest_first(query.sort.as_deref())?;
+    let order = sort_order(query.sort.as_deref())?;
     let staff_id = query
         .staff_id
         .as_deref()
@@ -558,19 +592,17 @@ pub(in crate::api) async fn list_invitations(
     let session = &principal.session;
     let now = now();
 
-    let mut select = invitation::Entity::find()
-        .filter(invitation::Column::StaffId.in_subquery(scope::visible_ids(session)));
+    let mut select = invitation::Entity::find();
+    if !session.has_all_outlets {
+        select =
+            select.filter(invitation::Column::StaffId.in_subquery(scope::visible_ids(session)));
+    }
     if let Some(status) = query.status {
         select = select.filter(is_status(status, now));
     }
     if let Some(staff_id) = staff_id {
         select = select.filter(invitation::Column::StaffId.eq(staff_id));
     }
-    let order = if newest_first {
-        Order::Desc
-    } else {
-        Order::Asc
-    };
     let select = select
         .order_by(invitation::Column::CreatedAt, order)
         .order_by_asc(invitation::Column::Id);
@@ -593,14 +625,14 @@ pub(in crate::api) async fn list_invitations(
     operation_id = "cancelInvitation",
     tag = crate::api::INVITATIONS_TAG,
     summary = "Cancel a pending invitation",
-    description = "Ends a pending invitation, so its link stops working at once. It needs `staff.manage`. An invitation that is accepted, cancelled or expired changes nothing and is returned as it is, so a repeat is safe, and only the first cancel is recorded, as `invitation.cancel`. An invitation that does not exist, belongs to another tenant or belongs to a profile the user cannot see answers 404 `E-110015`. A tenant in `read_only` gets 403 `E-100010`: unlike a deactivation, a cancel is not on the list of writes that stay open. To send the link again, cancel the invitation and make a new one.",
+    description = "Ends a pending invitation, so its link stops working at once. It needs `staff.manage`. An invitation that is accepted, cancelled or expired changes nothing and is returned as it is, so a repeat is safe, and only the first cancel is recorded, as `invitation.cancel`. An invitation that does not exist, belongs to another tenant or belongs to a profile the user cannot see answers 404 `E-110015`. A profile whose role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot cancel the invitation of an owner. It works when the tenant is `read_only`, because it only removes access. To send the link again, cancel the invitation and make a new one.",
     params(("invitationId" = String, Path, format = "uuid", description = "The invitation.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ce1")),
     security(("session" = [], "csrf" = [])),
     responses(
         (status = OK, description = "The invitation after the call, cancelled when it was pending.", body = InvitationBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(WriteRefused)),
+        (status = FORBIDDEN, response = inline(CancelInvitationRefused)),
         (status = NOT_FOUND, response = inline(InvitationMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -618,7 +650,6 @@ pub(in crate::api) async fn cancel_invitation(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    ensure_writable(&tx).await?;
     let stored = invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))
         .one(&tx)
         .await
@@ -626,30 +657,23 @@ pub(in crate::api) async fn cancel_invitation(
         .ok_or(ApiError::InvitationNotFound)?;
     // The profile first, as every write of an invitation does. A profile the user cannot see hides
     // its invitation too.
-    scope::load(&tx, session, stored.staff_id)
+    let target = scope::load(&tx, session, stored.staff_id)
         .await
         .map_err(|error| match error {
             ApiError::StaffNotFound => ApiError::InvitationNotFound,
             other => other,
         })?;
+    guard::ensure_within_rights(session, &target.role)?;
     let now = now();
-    let cancelled = invitation::Entity::update_many()
-        .col_expr(invitation::Column::CancelledAt, Expr::value(now))
-        .filter(invitation::Column::Id.eq(invitation_id))
-        .filter(is_status(InvitationStatus::Pending, now))
-        .exec_with_returning(&tx)
-        .await
-        .map_err(database_error)?;
-    let row = if let Some(row) = cancelled.into_iter().next() {
-        record_cancel(&tx, session.staff_id, invitation_id).await?;
-        row
-    } else {
+    let which = Condition::all().add(invitation::Column::Id.eq(invitation_id));
+    let row = match cancel(&tx, session.staff_id, which, now).await? {
+        Some(row) => row,
         // Read again under the lock of the profile: the copy above may predate an accept.
-        invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))
+        None => invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))
             .one(&tx)
             .await
             .map_err(database_error)?
-            .ok_or(ApiError::InvitationNotFound)?
+            .ok_or(ApiError::InvitationNotFound)?,
     };
     let response = single(row, now);
     tx.commit().await.map_err(database_error)?;

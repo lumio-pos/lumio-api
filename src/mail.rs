@@ -52,9 +52,8 @@ impl Message {
     fn pool(&self) -> Pool {
         match self {
             Self::RegistrationCode { .. } => Pool::SignUp,
-            Self::AccountExists { .. } | Self::PasswordReset { .. } | Self::Invitation { .. } => {
-                Pool::Account
-            }
+            Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
+            Self::Invitation { .. } => Pool::Invitation,
         }
     }
 
@@ -381,7 +380,7 @@ mod tests {
         let mailer = Mailer {
             transport: MailTransport::log(),
             web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
-            budget: Arc::new(MailBudget::with_limits(8, 1, 1, Instant::now())),
+            budget: Arc::new(MailBudget::with_limits(8, 1, 1, 1, Instant::now())),
         };
         for _ in 0..2 {
             mailer.send(Message::AccountExists {

@@ -81,7 +81,7 @@ An outlet named in the path or the query that is outside the caller's scope answ
 In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back office is refused with `tenant_read_only`, except these operations. The list is a proposal (C1) and lives only here.
 
 - `getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`.
-- `revokeDevice`, `deactivateStaff`, and `createEnrolmentCode` with a `deviceId` (re-enrolment of an existing device).
+- `revokeDevice`, `deactivateStaff`, `cancelInvitation` (settled by the session on 20 December 2026: it only removes access), and `createEnrolmentCode` with a `deviceId` (re-enrolment of an existing device).
 - `createSession`, `deleteSession`, `createAppSession`, `refreshAppSession`, `confirmPasswordReset`, `changePassword` and `acceptInvitation`, which change no business data or finish a write that a manager made before the lapse.
 - `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
 

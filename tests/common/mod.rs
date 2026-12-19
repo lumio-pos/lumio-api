@@ -209,7 +209,7 @@ pub fn code_in(text: &str) -> String {
         .to_owned()
 }
 
-// The reset link of a reset email.
+// The link line of a reset or an invitation email.
 pub fn link_in(text: &str) -> String {
     text.lines()
         .find(|line| line.contains("token="))
