@@ -1,4 +1,5 @@
 mod guard;
+pub(super) mod pin;
 mod scope;
 
 use axum::{
@@ -98,6 +99,27 @@ fn changed_staff_outlets() -> Schema {
     )
 }
 
+/// The lock the server holds on a staff profile. A timed lock lives on the till only.
+///
+/// - `none`: not locked.
+/// - `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("none"))]
+enum StaffLockState {
+    None,
+    Hard,
+}
+
+impl From<staff::LockState> for StaffLockState {
+    fn from(state: staff::LockState) -> Self {
+        match state {
+            staff::LockState::None => Self::None,
+            staff::LockState::Hard => Self::Hard,
+        }
+    }
+}
+
 /// A person who works in the tenant: a name, one role and the outlets they work in.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +152,11 @@ pub(super) struct Staff {
     /// True when the profile is linked to a back-office account.
     #[schema(examples(false))]
     has_back_office_access: bool,
+    /// True when the profile has a PIN. The PIN and its verifier are never returned.
+    #[schema(examples(true))]
+    is_pin_set: bool,
+    #[schema(inline)]
+    lock_state: StaffLockState,
     /// When the profile was created.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
     created_at: String,
@@ -147,6 +174,8 @@ fn staff_example() -> Value {
         "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"],
         "isActive": true,
         "hasBackOfficeAccess": false,
+        "isPinSet": true,
+        "lockState": "none",
         "createdAt": "2026-12-19T09:00:00.000Z",
         "updatedAt": "2026-12-19T09:00:00.000Z",
     })
@@ -471,6 +500,8 @@ fn view(session: &Session, row: staff::Model, outlet_ids: &[Uuid]) -> Staff {
         outlet_ids: texts(&scope::shown(session, outlet_ids)),
         is_active: row.deactivated_at.is_none(),
         has_back_office_access: row.account_id.is_some(),
+        is_pin_set: row.pin_set_at.is_some(),
+        lock_state: row.lock_state.into(),
         created_at: utc_text(row.created_at),
         updated_at: utc_text(row.updated_at),
     }
@@ -1040,7 +1071,7 @@ pub(super) async fn reactivate_staff(
     operation_id = "deleteStaff",
     tag = super::STAFF_TAG,
     summary = "Delete a staff profile that no record names",
-    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account, answers 409 `E-160004`: deactivate it instead. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -1070,8 +1101,9 @@ pub(super) async fn delete_staff(
     let target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
-    // The account does not point back at the profile, so no key refuses this delete.
-    if target.row.account_id.is_some() {
+    // Neither the account nor a PIN that was ever set has a key that points at the profile, so no
+    // key refuses this delete. A PIN means the profile could have acted on a till.
+    if target.row.account_id.is_some() || target.row.pin_set_at.is_some() {
         return Err(ApiError::StaffHasRecords.into());
     }
     staff::Entity::delete_by_id((tx.tenant_id(), staff_id))

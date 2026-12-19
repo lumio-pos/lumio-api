@@ -8,6 +8,7 @@ use axum::http::Uri;
 
 use crate::{
     db::DatabaseUrl,
+    identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
 };
 
@@ -17,6 +18,7 @@ const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
 const ENVIRONMENT: &str = "LUMIO_ENV";
 const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
+const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -27,6 +29,7 @@ pub struct Config {
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
     pub mail: MailConfig,
+    pub pin_iterations: PinIterations,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -98,6 +101,8 @@ pub enum ConfigError {
     // The value is left out: it is the secret.
     #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
     InvalidResendApiKey,
+    #[error("LUMIO_PIN_ITERATIONS must be a whole number from 1 to 2147483647")]
+    InvalidPinIterations,
     #[error("LUMIO_WEB_ORIGIN must use https in production")]
     InsecureWebOrigin,
     #[error("{name} is not set")]
@@ -167,6 +172,18 @@ fn mail_config(
     }
 }
 
+fn pin_iterations(
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<PinIterations, ConfigError> {
+    optional_setting(PIN_ITERATIONS, lookup)?.map_or(Ok(PinIterations::DEFAULT), |value| {
+        value
+            .parse()
+            .ok()
+            .and_then(PinIterations::new)
+            .ok_or(ConfigError::InvalidPinIterations)
+    })
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|name| std::env::var_os(name))
@@ -192,11 +209,13 @@ impl Config {
             return Err(ConfigError::InsecureWebOrigin);
         }
         let mail = mail_config(development, &lookup)?;
+        let pin_iterations = pin_iterations(&lookup)?;
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
             mail,
+            pin_iterations,
         })
     }
 }

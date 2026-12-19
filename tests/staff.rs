@@ -142,6 +142,8 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
             "outletIds": [id(901)],
             "isActive": true,
             "hasBackOfficeAccess": false,
+            "isPinSet": false,
+            "lockState": "none",
             "createdAt": profile["createdAt"],
             "updatedAt": profile["updatedAt"],
         })
@@ -1261,6 +1263,7 @@ async fn the_routes_need_the_session_cookie_the_csrf_token_and_the_permission() 
     let item = staff_path(1);
     let deactivate = action_path(1, "deactivate");
     let reactivate = action_path(1, "reactivate");
+    let pin = action_path(1, "pin");
 
     for (method, uri) in [
         (Method::GET, STAFF),
@@ -1270,6 +1273,7 @@ async fn the_routes_need_the_session_cookie_the_csrf_token_and_the_permission() 
         (Method::DELETE, item.as_str()),
         (Method::POST, deactivate.as_str()),
         (Method::POST, reactivate.as_str()),
+        (Method::PUT, pin.as_str()),
     ] {
         assert_not_signed_in(&send(&f.app, request(method.clone(), uri, None, None)).await);
         // The owner app has no access to the staff.

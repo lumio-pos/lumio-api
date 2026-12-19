@@ -11,6 +11,7 @@ mod window;
 
 pub use api::{ApiJson, app, openapi_json};
 pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};
+pub use identity::PinIterations;
 pub use mail::{
     MailClientError, MailFrom, MailTransport, RESEND_ENDPOINT, ResendApiKey,
     install_crypto_provider,

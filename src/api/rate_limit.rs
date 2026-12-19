@@ -48,6 +48,11 @@ const REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 // shop that resets several staff passwords in one sitting.
 const PASSWORD: Budget = Budget::new(20, HOUR);
 
+// A manager sets the PINs of a shop in one sitting, with a few retries. Every set is a PBKDF2 hash
+// on the one vCPU, and a trial tenant costs nothing to make, so no tenant may spend the CPU of the
+// others. 60 in 10 minutes is far above a shop and is about one set every 10 seconds.
+const STAFF_PIN: Budget = Budget::new(60, Duration::from_secs(10 * 60));
+
 // One mailbox gets at most 3 sign-up emails an hour. 72 starts a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
 // codes in 24 hours that drops sign-ups for someone else's address.
@@ -80,37 +85,55 @@ enum Group {
     SignIn,
     Password,
     Refresh,
+    StaffPin,
 }
 
-const CLIENT_GROUPS: [(Group, Budget, &[&str]); 4] = [
+// The method of a row is the one that reaches a handler on its paths. Any other method gets 405
+// without work, and counting it would let any web page spend an address's budget with an image
+// tag. A request is counted only when both its method and its route match a row.
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 5] = [
     (
         Group::Registration,
         REGISTRATION,
+        Method::POST,
         &["/auth/sign-up/email", "/auth/verify-email"],
     ),
     (
         Group::SignIn,
         SIGN_IN,
+        Method::POST,
         &["/auth/sign-in/email", "/auth/app/sign-in"],
     ),
     (
         Group::Password,
         PASSWORD,
+        Method::POST,
         &[
             "/auth/request-password-reset",
             "/auth/reset-password",
             "/auth/change-password",
         ],
     ),
-    (Group::Refresh, REFRESH, &["/auth/refresh-token"]),
+    (
+        Group::Refresh,
+        REFRESH,
+        Method::POST,
+        &["/auth/refresh-token"],
+    ),
+    (
+        Group::StaffPin,
+        STAFF_PIN,
+        Method::PUT,
+        &["/staff/{staffId}/pin"],
+    ),
 ];
 
 impl Group {
-    fn of(path: &str) -> Option<Self> {
+    fn of(method: &Method, path: &str) -> Option<Self> {
         let path = path.strip_prefix(API_PREFIX)?;
         CLIENT_GROUPS
             .iter()
-            .find(|(_, _, paths)| paths.contains(&path))
+            .find(|(_, _, row_method, paths)| row_method == method && paths.contains(&path))
             .map(|(group, ..)| *group)
     }
 
@@ -183,8 +206,8 @@ struct Tables {
     emails: Table<(EmailGroup, [u8; 32])>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in and password routes, kept in memory in one
-/// process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password and staff PIN routes, kept in memory
+/// in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
@@ -249,15 +272,10 @@ pub(super) async fn limit_clients(
     request: Request,
     next: Next,
 ) -> Response {
-    // Only POST reaches a handler on these paths. Any other method gets 405 without work, and
-    // counting it would let any web page spend an address's budget with an image tag.
-    if request.method() != Method::POST {
-        return next.run(request).await;
-    }
     let group = request
         .extensions()
         .get::<MatchedPath>()
-        .and_then(|path| Group::of(path.as_str()));
+        .and_then(|path| Group::of(request.method(), path.as_str()));
     if let Some(group) = group {
         // The server always adds the peer address, so only a request that bypassed it lacks one.
         let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
@@ -292,13 +310,21 @@ mod tests {
 
     #[test]
     fn a_group_is_found_by_path_and_has_its_own_budget() {
-        for (group, budget, paths) in CLIENT_GROUPS {
+        for (group, budget, method, paths) in CLIENT_GROUPS {
             assert_eq!(group.budget().limit, budget.limit);
             for path in paths {
-                assert_eq!(Group::of(&format!("{API_PREFIX}{path}")), Some(group));
+                let path = format!("{API_PREFIX}{path}");
+                assert_eq!(Group::of(&method, &path), Some(group));
+                // Only the method of the row is counted.
+                for other in [Method::GET, Method::POST, Method::PUT, Method::PATCH] {
+                    if other != method {
+                        assert_eq!(Group::of(&other, &path), None, "{other} {path}");
+                    }
+                }
             }
         }
-        assert_eq!(Group::of("/auth/sign-in/email"), None);
+        assert_eq!(Group::of(&Method::POST, "/auth/sign-in/email"), None);
+        assert_eq!(Group::of(&Method::PUT, "/api/staff/{staffId}"), None);
     }
 
     #[test]

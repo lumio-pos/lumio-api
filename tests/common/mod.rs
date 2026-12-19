@@ -22,7 +22,7 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    MailFrom, MailTransport, ResendApiKey, WebOrigin,
+    MailFrom, MailTransport, PinIterations, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -56,6 +56,8 @@ pub const COOKIE_NAME: &str = "__Host-lumio_session";
 pub const BUSINESS: &str = "Warung Bu Siti";
 pub const API_KEY: &str = "re_test_key_0123456789";
 pub const SENDER: &str = "Lumio <no-reply@lumio.test>";
+// Far below the default of 100,000, which would slow every test that sets a PIN.
+pub const PIN_ITERATIONS: u32 = 1000;
 const POSTGRES_TAG: &str = "18.7";
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
@@ -98,9 +100,27 @@ pub fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+fn app_with_pin_iterations(
+    database: Database,
+    transport: MailTransport,
+    pin_iterations: u32,
+) -> Router {
+    lumio_api::app(
+        database,
+        WebOrigin::parse(WEB_ORIGIN).unwrap(),
+        transport,
+        PinIterations::new(pin_iterations).unwrap(),
+    )
+    .layer(middleware::map_request(assign_peer))
+}
+
 pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
-    lumio_api::app(database, WebOrigin::parse(WEB_ORIGIN).unwrap(), transport)
-        .layer(middleware::map_request(assign_peer))
+    app_with_pin_iterations(database, transport, PIN_ITERATIONS)
+}
+
+// For a test that needs a PIN set to take long: `pin_iterations` is the PBKDF2 count.
+pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
+    app_with_pin_iterations(database, MailTransport::log(), pin_iterations)
 }
 
 // The log transport: for tests that do not read the emails.

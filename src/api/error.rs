@@ -57,7 +57,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
-/// - `E-110009`: status 429. Too many password checks at once. Retry after a few seconds.
+/// - `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.
 /// - `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.
 /// - `E-110011`: status 403. The signed-in user lacks the permission the operation needs.
 /// - `E-110012`: status 401. The refresh token is unknown, expired or reused.
@@ -69,6 +69,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
+/// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
+/// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.
 /// - `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.
@@ -140,6 +142,10 @@ pub enum ApiError {
     RolePermissionForbidden,
     #[serde(rename = "E-160001")]
     StaffNotFound,
+    #[serde(rename = "E-160002")]
+    InvalidPin,
+    #[serde(rename = "E-160003")]
+    PinTooEasy,
     #[serde(rename = "E-160004")]
     StaffHasRecords,
     #[serde(rename = "E-180001")]
@@ -301,6 +307,11 @@ impl ApiError {
                 "`roles.manage` is held by the Owner role only, so no other role can list it.",
             ),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
+            Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
+            Self::PinTooEasy => (
+                StatusCode::BAD_REQUEST,
+                "The PIN is too easy to guess. Choose another one.",
+            ),
             Self::StaffHasRecords => (
                 StatusCode::CONFLICT,
                 "A record names the staff profile, so it cannot be deleted. Deactivate it instead.",
@@ -333,6 +344,7 @@ impl ApiError {
             Self::InvalidResetToken => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",
+            Self::InvalidPin | Self::PinTooEasy => "pin",
             Self::RoleNameTaken => "name",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
@@ -576,7 +588,7 @@ fn rate_limited_or_busy_response() -> ResponseBuilder {
             .build()
     };
     ResponseBuilder::new()
-        .description("Either a request budget of the client is used up (`E-100007`), or two passwords are already being hashed (`E-110009`). In both nothing of the request was done and the code, token or password is unchanged. The first has `Retry-After` and `meta.retryAfterSeconds`. The second says to retry in a few seconds.")
+        .description("Either a request budget of the client is used up (`E-100007`), or two passwords or PINs are already being hashed (`E-110009`). In both nothing of the request was done and the code, token, password or PIN is unchanged. The first has `Retry-After` and `meta.retryAfterSeconds`. The second says to retry in a few seconds.")
         .header(RETRY_AFTER.as_str(), retry_after_header().build())
         .content(
             "application/json",
@@ -590,7 +602,7 @@ fn rate_limited_or_busy_response() -> ResponseBuilder {
                     (
                         "busy",
                         example(
-                            "Two passwords are already being hashed.",
+                            "Two passwords or PINs are already being hashed.",
                             serde_json::to_value(busy).expect("an error body serialises to JSON"),
                         ),
                     ),

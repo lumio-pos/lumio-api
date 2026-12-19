@@ -8,7 +8,11 @@ use rand::{TryRng, rngs::SysRng};
 use thiserror::Error;
 use tokio::{sync::Semaphore, task::JoinError};
 
-use super::{Identity, IdentityError, input::Password};
+use super::{
+    Identity, IdentityError,
+    input::Password,
+    pin::{self, Pin, PinIterations},
+};
 
 // OWASP's Argon2id row of 19 MiB with 2 iterations and 1 lane. A working default until the
 // benchmark on the VM of team item 9.
@@ -23,7 +27,7 @@ const CONCURRENT_HASHES: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum HashError {
-    #[error("the password hashes in flight are at the cap")]
+    #[error("the hashes in flight are at the cap")]
     Busy,
     #[error("the operating system gave no random bytes: {0}")]
     Random(#[from] rand::rngs::SysError),
@@ -58,9 +62,15 @@ impl Identity {
             password_ok,
         })
     }
+
+    /// The verifier of a PIN that a manager sets, with a new salt and the configured count.
+    pub async fn pin_verifier(&self, pin: Pin) -> Result<String, IdentityError> {
+        Ok(self.hasher.pin_verifier(pin, self.pin_iterations).await?)
+    }
 }
 
-/// Hashes and verifies passwords with Argon2id on blocking threads, a few at a time.
+/// Hashes and verifies passwords with Argon2id, and makes PIN verifiers with PBKDF2, on blocking
+/// threads, a few at a time.
 #[derive(Clone)]
 pub struct PasswordHasher {
     permits: Arc<Semaphore>,
@@ -93,6 +103,26 @@ impl PasswordHasher {
             let mut salt = [0; SALT_LEN];
             SysRng.try_fill_bytes(&mut salt)?;
             argon2id_hash(password.as_bytes(), &salt)
+        })
+        .await?
+    }
+
+    /// The verifier of the PIN. It shares the permits of the password hashes, so the two together
+    /// stay inside the blocking pool and the CPU of the VM. Fails with `Busy` like `hash`: the
+    /// semaphore is fair, so while one PIN request waited for a permit no sign-in could get one.
+    pub(super) async fn pin_verifier(
+        &self,
+        pin: Pin,
+        iterations: PinIterations,
+    ) -> Result<String, HashError> {
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| HashError::Busy)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut salt = [0; pin::SALT_LEN];
+            SysRng.try_fill_bytes(&mut salt)?;
+            Ok(pin::verifier(&pin, &salt, iterations))
         })
         .await?
     }
