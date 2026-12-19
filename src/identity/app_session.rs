@@ -1,4 +1,4 @@
-use sea_orm::DbErr;
+use sea_orm::{DbErr, QueryResult};
 
 use super::{AppAccessToken, AppRefreshToken, Email, Identity, IdentityError, Password};
 
@@ -38,12 +38,7 @@ impl Identity {
         else {
             return Ok(None);
         };
-        Ok(Some(AppTokens {
-            access_token,
-            access_expires_at: row.try_get("", "access_expires_at")?,
-            refresh_token,
-            refresh_expires_at: row.try_get("", "refresh_expires_at")?,
-        }))
+        Ok(Some(tokens(&row, access_token, refresh_token)?))
     }
 
     /// Swaps a refresh token for a new pair of its family. One call decides and writes under a
@@ -55,9 +50,9 @@ impl Identity {
     ) -> Result<AppTokens, IdentityError> {
         let access_token = AppAccessToken::generate()?;
         let refresh_token = AppRefreshToken::generate()?;
-        let row = self
+        let Some(row) = self
             .call_row(
-                "select status, access_expires_at, refresh_expires_at
+                "select access_expires_at, refresh_expires_at
                  from identity_refresh_credential($1, $2, $3)",
                 [
                     token.hash().into(),
@@ -66,20 +61,10 @@ impl Identity {
                 ],
             )
             .await?
-            .ok_or_else(|| {
-                DbErr::RecordNotFound("an identity function returned no row".to_owned())
-            })?;
-        let status: String = row.try_get("", "status")?;
-        match status.as_str() {
-            "rotated" => Ok(AppTokens {
-                access_token,
-                access_expires_at: row.try_get("", "access_expires_at")?,
-                refresh_token,
-                refresh_expires_at: row.try_get("", "refresh_expires_at")?,
-            }),
-            "unknown" | "reused" => Err(IdentityError::RefreshTokenRefused),
-            _ => Err(IdentityError::UnknownStatus(status)),
-        }
+        else {
+            return Err(IdentityError::RefreshTokenRefused);
+        };
+        Ok(tokens(&row, access_token, refresh_token)?)
     }
 
     /// Revokes the whole family of an access token. A token that is already gone is not an error.
@@ -89,4 +74,17 @@ impl Identity {
             .await?;
         Ok(())
     }
+}
+
+fn tokens(
+    row: &QueryResult,
+    access_token: AppAccessToken,
+    refresh_token: AppRefreshToken,
+) -> Result<AppTokens, DbErr> {
+    Ok(AppTokens {
+        access_token,
+        access_expires_at: row.try_get("", "access_expires_at")?,
+        refresh_token,
+        refresh_expires_at: row.try_get("", "refresh_expires_at")?,
+    })
 }

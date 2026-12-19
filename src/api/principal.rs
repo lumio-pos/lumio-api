@@ -17,24 +17,24 @@ pub(super) enum Credential {
     Bearer(AppAccessToken),
 }
 
-/// The signed-in user of a request, by the session cookie or by an app access token. The handler
-/// argument is what makes a route need a session, and its type is where a route says which kinds
-/// it takes: `Principal` takes both, `WebPrincipal` only the cookie. Without a live session the
-/// route answers 401 `E-110006`, and with a wrong CSRF token on a cookie 403 `E-110007`. A bearer
-/// token needs no CSRF token. The origin layer has already refused a cross-site request.
-pub(super) struct Principal {
+/// The signed-in user by the session cookie or by an owner-app access token. The owner app is
+/// read-only at launch (`CLAUDE.md`, "Fixed"), so only reads it makes and `deleteSession` take
+/// this, never another write. Without a live session the route answers 401 `E-110006`, and with a
+/// wrong CSRF token on a cookie 403 `E-110007`. A bearer token needs no CSRF token. The origin
+/// layer has already refused a cross-site request.
+pub(super) struct AnyPrincipal {
     pub(super) session: Session,
     pub(super) credential: Credential,
 }
 
-/// The signed-in user of a request that carries the session cookie. A bearer token gets 401
-/// `E-110006`, as the routes that only the web back office may call require.
-pub(super) struct WebPrincipal {
+/// The signed-in back-office user of a request that carries the session cookie. A bearer token
+/// gets 401 `E-110006`. Every route takes this one unless the owner app calls it.
+pub(super) struct Principal {
     pub(super) session: Session,
     pub(super) token: SessionToken,
 }
 
-impl<S> FromRequestParts<S> for Principal
+impl<S> FromRequestParts<S> for AnyPrincipal
 where
     S: Send + Sync,
     Identity: FromRef<S>,
@@ -58,7 +58,7 @@ where
     }
 }
 
-impl<S> FromRequestParts<S> for WebPrincipal
+impl<S> FromRequestParts<S> for Principal
 where
     S: Send + Sync,
     Identity: FromRef<S>,

@@ -478,12 +478,32 @@ pub fn request(
     builder.body(Body::empty()).unwrap()
 }
 
-// A request that carries an app access token in the `Authorization` header and nothing else.
-pub fn bearer(method: Method, path: &str, token: &str) -> Request<Body> {
+// A request that carries this value in the `Authorization` header and nothing else.
+pub fn authorization(method: Method, path: &str, value: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, value)
         .body(Body::empty())
         .unwrap()
+}
+
+// A request that carries an app access token in the `Authorization` header and nothing else.
+pub fn bearer(method: Method, path: &str, token: &str) -> Request<Body> {
+    authorization(method, path, &format!("Bearer {token}"))
+}
+
+pub fn is_token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn assert_not_signed_in(reply: &Reply) {
+    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
+}
+
+pub fn assert_sign_in_refused(reply: &Reply) {
+    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110005", "_root");
 }

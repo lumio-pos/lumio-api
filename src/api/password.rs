@@ -16,7 +16,7 @@ use super::{
         RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
-    principal::WebPrincipal,
+    principal::Principal,
     rate_limit::{EmailGroup, RateLimiter},
 };
 use crate::{
@@ -163,7 +163,7 @@ pub(super) async fn confirm_password_reset(
     ),
 )]
 pub(super) async fn change_password(
-    principal: WebPrincipal,
+    principal: Principal,
     State(identity): State<Identity>,
     ApiJson(body): ApiJson<PasswordChange>,
 ) -> Result<Json<EmptySuccessBody>, Response> {

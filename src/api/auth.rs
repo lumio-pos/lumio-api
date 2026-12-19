@@ -17,7 +17,7 @@ use super::{
         RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
-    principal::{Credential, Principal},
+    principal::{AnyPrincipal, Credential},
     rate_limit::{EmailGroup, RateLimiter},
     session::SessionBody,
 };
@@ -220,7 +220,7 @@ pub(super) async fn create_session(
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
-pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
+pub(super) async fn get_session(principal: AnyPrincipal) -> Json<SessionBody> {
     Json(SessionBody::from(principal.session))
 }
 
@@ -229,7 +229,7 @@ pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
     path = "/auth/sign-out",
     operation_id = "deleteSession",
     tag = super::AUTH_TAG,
-    summary = "Sign out of the back office",
+    summary = "Sign out of the back office or the owner app",
     description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
     security(("session" = [], "csrf" = []), ("bearer" = [])),
     responses(
@@ -247,7 +247,7 @@ pub(super) async fn get_session(principal: Principal) -> Json<SessionBody> {
 )]
 pub(super) async fn delete_session(
     State(identity): State<Identity>,
-    principal: Principal,
+    principal: AnyPrincipal,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut headers = HeaderMap::new();
     match &principal.credential {

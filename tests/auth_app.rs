@@ -9,8 +9,9 @@ mod common;
 use common::{
     APP_SIGN_IN, CHANGE, COOKIE_NAME, EMAIL, GET_SESSION, Inbox, NEW_PASSWORD, PASSWORD, REFRESH,
     REQUEST_RESET, RESET, Reply, SIGN_IN, SIGN_OUT, SignedIn, TestDb, WEB_ORIGIN, WRONG_PASSWORD,
-    app_with_inbox, assert_error, assert_ok, bearer, post_json, post_json_with, request, run,
-    scalar, send, sign_up,
+    app_with_inbox, assert_error, assert_not_signed_in, assert_ok, assert_sign_in_refused,
+    authorization, bearer, is_token, post_json, post_json_with, request, run, scalar, send,
+    sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -37,8 +38,8 @@ impl Tokens {
 }
 
 struct Fixture {
-    // Held so the container lives as long as the test.
-    _db: TestDb,
+    // Held so the container lives as long as the test, and for a second connection.
+    db: TestDb,
     app: Router,
     inbox: Inbox,
     superuser: PgConnection,
@@ -51,7 +52,7 @@ impl Fixture {
         let superuser = db.connect("postgres").await;
         sign_up(&app, &mut inbox, EMAIL).await;
         Self {
-            _db: db,
+            db,
             app,
             inbox,
             superuser,
@@ -107,6 +108,15 @@ impl Fixture {
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     }
 
+    async fn assert_web_live(&self, cookie: &str) {
+        let reply = send(
+            &self.app,
+            request(Method::GET, GET_SESSION, Some(cookie), None),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+
     async fn assert_access_dead(&self, access: &str) {
         assert_not_signed_in(&self.get_session(access).await);
     }
@@ -137,23 +147,8 @@ impl Fixture {
     }
 }
 
-fn is_token(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn assert_not_signed_in(reply: &Reply) {
-    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
-}
-
 fn assert_refresh_refused(reply: &Reply) {
     assert_error(reply, StatusCode::UNAUTHORIZED, "E-110012", "_root");
-}
-
-fn assert_sign_in_refused(reply: &Reply) {
-    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110005", "_root");
 }
 
 #[tokio::test]
@@ -187,7 +182,7 @@ async fn signing_in_returns_a_pair_and_stores_only_hashes_in_one_family() {
     let shape: bool = f
         .scalar(
             "select count(distinct family_id) = 1 and count(*) = 2
-                    and bool_and(csrf_token is null and rotated_at is null and not grace_used)
+                    and bool_and(csrf_token is null and rotated_at is null)
                     and bool_and(idle_expires_at = expires_at)
                     and bool_and(expires_at - created_at between
                         case kind when 'app_access' then interval '14 minutes 59 seconds'
@@ -341,12 +336,7 @@ async fn a_credential_is_never_accepted_as_another_kind() {
     assert_not_signed_in(&f.sign_out(&web.token).await);
 
     f.assert_access_live(&tokens.access).await;
-    let session = send(
-        &f.app,
-        request(Method::GET, GET_SESSION, Some(&web.cookie), None),
-    )
-    .await;
-    assert_eq!(session.status, StatusCode::OK);
+    f.assert_web_live(&web.cookie).await;
     assert_eq!(f.refresh(&tokens.refresh).await.status, StatusCode::OK);
 }
 
@@ -354,26 +344,23 @@ async fn a_credential_is_never_accepted_as_another_kind() {
 async fn a_bearer_token_is_not_found_by_a_malformed_header() {
     let f = Fixture::signed_up().await;
     let tokens = f.tokens().await;
-    for value in [
-        "Bearer".to_owned(),
-        "Bearer ".to_owned(),
-        "Bearer short".to_owned(),
-        format!("Bearer {}", tokens.access.to_uppercase()),
-        format!("Basic {}", tokens.access),
-        tokens.access.clone(),
+    for (value, signed_in) in [
+        ("Bearer".to_owned(), false),
+        ("Bearer ".to_owned(), false),
+        ("Bearer short".to_owned(), false),
+        (format!("Bearer {}", tokens.access.to_uppercase()), false),
+        (format!("Basic {}", tokens.access), false),
+        (tokens.access.clone(), false),
+        // The scheme is case-insensitive.
+        (format!("bearer {}", tokens.access), true),
     ] {
-        let request = axum::http::Request::get(GET_SESSION)
-            .header(header::AUTHORIZATION, value.as_str())
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_not_signed_in(&send(&f.app, request).await);
+        let reply = send(&f.app, authorization(Method::GET, GET_SESSION, &value)).await;
+        if signed_in {
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        } else {
+            assert_not_signed_in(&reply);
+        }
     }
-    // The scheme is case-insensitive.
-    let request = axum::http::Request::get(GET_SESSION)
-        .header(header::AUTHORIZATION, format!("bearer {}", tokens.access))
-        .body(axum::body::Body::empty())
-        .unwrap();
-    assert_eq!(send(&f.app, request).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -417,7 +404,10 @@ async fn a_refresh_returns_a_new_pair_and_ends_the_old_access_token() {
             .await,
         1
     );
-    assert_eq!(f.rows("kind = 'app_access'").await, 1);
+    assert_eq!(
+        f.rows("kind = 'app_access' and expires_at > now()").await,
+        1
+    );
     assert_eq!(
         f.rows("kind = 'app_refresh' and rotated_at is not null and not grace_used")
             .await,
@@ -444,13 +434,12 @@ async fn the_rotated_token_works_once_more_inside_the_grace_and_a_third_time_nev
     let graced = Tokens::of(&f.refresh(&first.refresh).await);
     assert_ne!(graced.refresh, second.refresh);
     assert_ne!(graced.access, second.access);
-    assert_eq!(f.rows("grace_used").await, 1);
-    // One live access token: the newest. Both refresh tokens of the pairs are fresh.
+    // One live access token and one live refresh token: the newest pair.
     f.assert_access_dead(&second.access).await;
     f.assert_access_live(&graced.access).await;
     assert_eq!(
         f.rows("kind = 'app_refresh' and rotated_at is null").await,
-        2
+        1
     );
 
     // The pair made in the grace starts no grace of its own on the old token: a third use is a
@@ -529,10 +518,13 @@ async fn two_refreshes_with_one_token_at_once_make_one_new_pair_and_at_most_one_
             .await,
         1
     );
-    assert_eq!(f.rows("kind = 'app_access'").await, 1);
+    assert_eq!(
+        f.rows("kind = 'app_access' and expires_at > now()").await,
+        1
+    );
     assert_eq!(
         f.rows("kind = 'app_refresh' and rotated_at is null").await,
-        2
+        1
     );
 
     // With more at once the extra ones are reuses: two get a pair, and the third ends the family.
@@ -595,12 +587,7 @@ async fn signing_out_with_a_bearer_token_revokes_the_whole_family_only() {
     f.assert_access_live(&other.access).await;
     assert_eq!(f.rows("kind = 'web_session'").await, 1);
     assert_eq!(f.rows("true").await, 3);
-    let session = send(
-        &f.app,
-        request(Method::GET, GET_SESSION, Some(&web.cookie), None),
-    )
-    .await;
-    assert_eq!(session.status, StatusCode::OK);
+    f.assert_web_live(&web.cookie).await;
 }
 
 #[tokio::test]
@@ -740,12 +727,7 @@ async fn a_password_change_ends_every_app_token_but_keeps_the_calling_session() 
         assert_refresh_refused(&f.refresh(refresh).await);
     }
     assert_eq!(f.rows("kind <> 'web_session'").await, 0);
-    let session = send(
-        &f.app,
-        request(Method::GET, GET_SESSION, Some(&web.cookie), None),
-    )
-    .await;
-    assert_eq!(session.status, StatusCode::OK);
+    f.assert_web_live(&web.cookie).await;
 }
 
 #[tokio::test]
@@ -781,4 +763,120 @@ async fn a_token_reads_only_its_own_tenant() {
     assert_ok(&f.sign_out(&siti_next.access).await);
     f.assert_access_live(&budi.access).await;
     assert_eq!(f.refresh(&budi.refresh).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_pair_made_in_the_grace_spends_the_pair_made_before_it() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.tokens().await;
+    let stolen = Tokens::of(&f.refresh(&first.refresh).await);
+    let owner = Tokens::of(&f.refresh(&first.refresh).await);
+
+    // The pair of the first use is spent, so using it is a reuse that ends the whole family.
+    assert_refresh_refused(&f.refresh(&stolen.refresh).await);
+    assert_eq!(f.rows("true").await, 0);
+    f.assert_access_dead(&owner.access).await;
+
+    // An older ancestor cannot be graced after a later rotation.
+    let mut g = Fixture::signed_up().await;
+    let first = g.tokens().await;
+    let second = Tokens::of(&g.refresh(&first.refresh).await);
+    Tokens::of(&g.refresh(&second.refresh).await);
+    assert_refresh_refused(&g.refresh(&first.refresh).await);
+    assert_eq!(g.rows("true").await, 0);
+}
+
+#[tokio::test]
+async fn a_refresh_waits_for_a_password_change_and_then_finds_nothing() {
+    let mut f = Fixture::signed_up().await;
+    let tokens = f.tokens().await;
+
+    // Holds the account row as a password change does, and deletes the credentials after the
+    // refresh has started.
+    let mut change = f.db.connect("postgres").await;
+    run(&mut change, "begin").await;
+    run(&mut change, "select from account for update").await;
+    let app = f.app.clone();
+    let refresh = tokio::spawn(async move {
+        post_json(&app, REFRESH, json!({"refreshToken": tokens.refresh})).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!refresh.is_finished());
+    run(&mut change, "delete from credential").await;
+    run(&mut change, "commit").await;
+
+    assert_refresh_refused(&refresh.await.unwrap());
+    assert_eq!(f.rows("true").await, 0);
+}
+
+#[tokio::test]
+async fn a_family_ends_ninety_days_after_its_sign_in() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.tokens().await;
+    f.run("update credential set family_id = (select uuidv7(interval '-89 days -23 hours'))")
+        .await;
+
+    let second = Tokens::of(&f.refresh(&first.refresh).await);
+    for field in ["accessExpiresAt", "refreshExpiresAt"] {
+        let within_the_hour: bool = f
+            .scalar(&format!(
+                "select '{}'::timestamptz <= now() + interval '1 hour'",
+                second.result[field].as_str().unwrap()
+            ))
+            .await;
+        assert!(within_the_hour, "{field}");
+    }
+}
+
+#[tokio::test]
+async fn a_rotated_token_used_after_its_expiry_revokes_the_family() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.tokens().await;
+    let second = Tokens::of(&f.refresh(&first.refresh).await);
+    f.run(
+        "update credential set rotated_at = now() - interval '2 minutes',
+             expires_at = now() - interval '1 second', idle_expires_at = now() - interval '1 second'
+         where rotated_at is not null",
+    )
+    .await;
+
+    assert_refresh_refused(&f.refresh(&first.refresh).await);
+    assert_eq!(f.rows("true").await, 0);
+    f.assert_access_dead(&second.access).await;
+}
+
+#[tokio::test]
+async fn a_sign_out_that_runs_with_a_refresh_leaves_no_token_of_the_family() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.tokens().await;
+    let second = Tokens::of(&f.refresh(&first.refresh).await);
+    assert_ok(&f.sign_out(&second.access).await);
+    assert_eq!(f.rows("true").await, 0);
+
+    // The access token a refresh ended is still found by the family, so a sign-out that read it
+    // before the refresh committed ends the new pair too.
+    let first = f.tokens().await;
+    Tokens::of(&f.refresh(&first.refresh).await);
+    let revoked: bool = f
+        .scalar(&format!(
+            "select identity_revoke_family(sha256(convert_to('{}', 'UTF8')))",
+            first.access
+        ))
+        .await;
+    assert!(revoked);
+    assert_eq!(f.rows("true").await, 0);
+}
+
+#[tokio::test]
+async fn the_web_sign_out_cannot_delete_a_credential_of_another_kind() {
+    let mut f = Fixture::signed_up().await;
+    let tokens = f.tokens().await;
+    let deleted: bool = f
+        .scalar(&format!(
+            "select identity_delete_session(sha256(convert_to('{}', 'UTF8')))",
+            tokens.refresh
+        ))
+        .await;
+    assert!(!deleted);
+    assert_eq!(f.refresh(&tokens.refresh).await.status, StatusCode::OK);
 }

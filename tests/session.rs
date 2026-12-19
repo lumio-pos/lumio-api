@@ -8,8 +8,8 @@ use sqlx::PgConnection;
 mod common;
 use common::{
     COOKIE_NAME, EMAIL, GET_SESSION, Inbox, PASSWORD, Reply, SIGN_IN, SIGN_OUT, SignedIn, TestDb,
-    WRONG_PASSWORD, app_with_inbox, assert_error, assert_ok, post_json, request, run, scalar, send,
-    sign_up,
+    WRONG_PASSWORD, app_with_inbox, assert_error, assert_not_signed_in, assert_ok,
+    assert_sign_in_refused, is_token, post_json, request, run, scalar, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -91,21 +91,6 @@ impl Fixture {
     async fn run(&mut self, sql: &str) {
         run(&mut self.superuser, sql).await;
     }
-}
-
-fn is_token(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn assert_not_signed_in(reply: &Reply) {
-    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
-}
-
-fn assert_refused(reply: &Reply) {
-    assert_error(reply, StatusCode::UNAUTHORIZED, "E-110005", "_root");
 }
 
 #[tokio::test]
@@ -328,7 +313,7 @@ async fn signing_out_ends_the_session_and_clears_the_cookie() {
 async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
     let mut f = Fixture::signed_up().await;
     for _ in 0..5 {
-        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+        assert_sign_in_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     let locked = "select locked_until::text from account";
     let until: String = f.scalar(locked).await;
@@ -338,8 +323,8 @@ async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
     assert!(in_15_minutes);
 
     // Even the right password fails, and the lock is not extended.
-    assert_refused(&f.sign_in(EMAIL, PASSWORD).await);
-    assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+    assert_sign_in_refused(&f.sign_in(EMAIL, PASSWORD).await);
+    assert_sign_in_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     assert_eq!(f.scalar::<String>(locked).await, until);
     assert_eq!(f.credentials().await, 0);
 
@@ -347,7 +332,7 @@ async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
     f.run("update account set locked_until = now() - interval '1 second'")
         .await;
     for _ in 0..4 {
-        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+        assert_sign_in_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
 }
@@ -356,11 +341,11 @@ async fn five_wrong_passwords_lock_the_account_for_15_minutes() {
 async fn a_right_password_clears_the_count_of_wrong_ones() {
     let f = Fixture::signed_up().await;
     for _ in 0..4 {
-        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+        assert_sign_in_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
     for _ in 0..4 {
-        assert_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
+        assert_sign_in_refused(&f.sign_in(EMAIL, WRONG_PASSWORD).await);
     }
     assert_eq!(f.sign_in(EMAIL, PASSWORD).await.status, StatusCode::OK);
 }
@@ -369,7 +354,7 @@ async fn a_right_password_clears_the_count_of_wrong_ones() {
 async fn every_refusal_gives_the_same_answer() {
     let mut f = Fixture::signed_up().await;
     let wrong_password = f.sign_in(EMAIL, WRONG_PASSWORD).await;
-    assert_refused(&wrong_password);
+    assert_sign_in_refused(&wrong_password);
 
     let mut refusals = vec![
         f.sign_in("nobody@warungsiti.example", PASSWORD).await,

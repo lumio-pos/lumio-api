@@ -62,7 +62,7 @@ pub(super) struct AppTokens {
         examples("9d1f3a5c7e2b4086a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a79")
     )]
     refresh_token: String,
-    /// When the refresh token ends: 30 days after it was issued.
+    /// When the refresh token ends: 30 days after it was issued, and never more than 90 days after the sign-in of its family.
     #[schema(format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
     refresh_expires_at: String,
 }
@@ -160,7 +160,7 @@ pub(super) async fn create_app_session(
     operation_id = "refreshAppSession",
     tag = super::AUTH_TAG,
     summary = "Swap a refresh token for a new pair of tokens",
-    description = "The refresh token in the body is the credential. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use of the same refresh token within 60 seconds of the first returns one more pair, once only, so a response lost on the way does not end the session. The pair issued then does not start a new grace for the old token. A third use, or a use after the 60 seconds, is a reuse: it revokes every token of the family, access tokens included, answers `E-110012` and the revocation is kept. An unknown, malformed or expired refresh token, and one whose staff profile is gone, answers `E-110012` too. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`.",
+    description = "The refresh token in the body is the credential. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use of the same refresh token within 60 seconds of the first returns one more pair, once only, so a response lost on the way does not end the session. The pair issued then does not start a new grace for the old token. It spends the pair of the first use, so a later use of that refresh token is a reuse. Send one refresh at a time. A third use, or a use after the 60 seconds, is a reuse: it revokes every token of the family, access tokens included, answers `E-110012` and the revocation is kept. An unknown, malformed or expired refresh token, and one whose staff profile is gone, answers `E-110012` too. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`.",
     request_body(
         content = AppSessionRefresh,
         description = "The refresh token.",

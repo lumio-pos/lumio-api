@@ -294,7 +294,7 @@
           "auth"
         ],
         "summary": "Swap a refresh token for a new pair of tokens",
-        "description": "The refresh token in the body is the credential. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use of the same refresh token within 60 seconds of the first returns one more pair, once only, so a response lost on the way does not end the session. The pair issued then does not start a new grace for the old token. A third use, or a use after the 60 seconds, is a reuse: it revokes every token of the family, access tokens included, answers `E-110012` and the revocation is kept. An unknown, malformed or expired refresh token, and one whose staff profile is gone, answers `E-110012` too. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`.",
+        "description": "The refresh token in the body is the credential. A refresh token works once: it returns a new pair of the same family and ends every access token the family had before. A second use of the same refresh token within 60 seconds of the first returns one more pair, once only, so a response lost on the way does not end the session. The pair issued then does not start a new grace for the old token. It spends the pair of the first use, so a later use of that refresh token is a reuse. Send one refresh at a time. A third use, or a use after the 60 seconds, is a reuse: it revokes every token of the family, access tokens included, answers `E-110012` and the revocation is kept. An unknown, malformed or expired refresh token, and one whose staff profile is gone, answers `E-110012` too. A client address gets at most 300 requests in 10 minutes on this route, and the next ones answer 429 `E-100007`.",
         "operationId": "refreshAppSession",
         "parameters": [
           {
@@ -745,7 +745,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Sign out of the back office",
+        "summary": "Sign out of the back office or the owner app",
         "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
         "operationId": "deleteSession",
         "parameters": [
@@ -1205,7 +1205,7 @@
           "refreshExpiresAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the refresh token ends: 30 days after it was issued.",
+            "description": "When the refresh token ends: 30 days after it was issued, and never more than 90 days after the sign-in of its family.",
             "examples": [
               "2027-01-18T09:00:00.000Z"
             ]

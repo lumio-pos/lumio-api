@@ -57,6 +57,10 @@ macro_rules! secret_token {
             pub fn generate() -> Result<Self, rand::rngs::SysError> {
                 random_hex().map(Self)
             }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
         }
 
         impl fmt::Debug for $name {
@@ -73,23 +77,11 @@ secret_token!(
     hashed SessionToken
 );
 
-impl SessionToken {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 secret_token!(
     /// The bearer token of the owner app. Only its hash is stored, and it lives 15 minutes. `Debug`
     /// hides it, so no log line can print it.
     hashed AppAccessToken
 );
-
-impl AppAccessToken {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 secret_token!(
     /// The token the owner app swaps for a new pair, which works once. Only its hash is stored.
@@ -97,24 +89,12 @@ secret_token!(
     hashed AppRefreshToken
 );
 
-impl AppRefreshToken {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 secret_token!(
     /// The secret in a password reset link. Only its hash is stored, and it works once. `Debug`
-    /// hides it, so no log line can print it.
+    /// hides it, so no log line can print it. `as_str` is for the link in the email, the only place
+    /// the raw token leaves the identity layer.
     hashed ResetToken
 );
-
-impl ResetToken {
-    /// For the link in the email, the only place the raw token leaves the identity layer.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 secret_token!(
     /// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
@@ -124,10 +104,6 @@ secret_token!(
 impl CsrfToken {
     pub fn from_stored(stored: String) -> Self {
         Self(stored)
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 
     /// Compares in constant time, so the time taken does not say how much of a guess was right.
