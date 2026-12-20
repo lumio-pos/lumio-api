@@ -36,3 +36,8 @@ tower = { version = "0.5.3", features = ["util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Most tests hash a password with Argon2id, which took two thirds of the
+# test run unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
