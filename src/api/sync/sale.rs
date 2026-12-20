@@ -24,6 +24,7 @@ use utoipa::{
 };
 
 use super::{
+    budget::movements_fit,
     ingest::Effect,
     push::{Reader, Refusal},
     shift::{actor, applied_or_clash, capped, lock_shift, read_staff, same_or_clash, statement},
@@ -1022,13 +1023,16 @@ struct Facts {
 /// Applies a `sale.create`. A sale the server holds already with the same content from the same
 /// till is left as it is, and one with other content or from another till is a clash. A sale of a
 /// shift that is closed, or that the server does not know yet, is stored too, and the cash of its
-/// cash payments counts in the shift (`docs/contract/sync.md`, "pushOperations", Rules).
+/// cash payments counts in the shift (`docs/contract/sync.md`, "pushOperations", Rules). `movements`
+/// is what the request has written so far, and a sale that would pass the budget of the request is
+/// `Deferred`. What it stored by then stays for the caller to roll back with the savepoint.
 pub(super) async fn apply(
     tx: &TenantTx,
     device_id: Uuid,
     outlet_id: Uuid,
     payload_hash: &[u8],
     sale: &SaleCreate,
+    movements: &mut usize,
 ) -> Result<Effect, DbErr> {
     lock_shift(tx, sale.shift_id).await?;
     let shift = read_shift(tx, sale.shift_id).await?;
@@ -1045,6 +1049,9 @@ pub(super) async fn apply(
     // the sale and never at a level. The cost of each line is in the plan, so the lines go in with
     // it, and the movements follow them, because a movement names its line.
     let stock = plan(tx, outlet_id, &sale.sold_lines).await?;
+    if !movements_fit(*movements, stock.movement_count()) {
+        return Ok(Effect::Deferred);
+    }
     insert_parts(tx, sale, &stock).await?;
     stock
         .write(tx, outlet_id, sale.id, staff_known.then_some(sale.staff_id))
@@ -1073,6 +1080,7 @@ pub(super) async fn apply(
         })),
     )
     .await?;
+    *movements += stock.movement_count();
     Ok(Effect::Applied {
         flags: raised.flags.into_iter().map(Into::into).collect(),
         locked: None,

@@ -1,7 +1,7 @@
 // What one device may ask of `pushOperations` (`docs/contract/sync.md`, "pushOperations", Budget).
 //
-// The numbers are the working defaults of open question 5. The 7-day load test of LUM-61 settles
-// them, and each is changed here only.
+// The numbers were settled by the 7-day load test of LUM-61 (`examples/push_backlog`, results in
+// `docs/stack.md`, layer 3). Each is changed here only, and the test is run again after a change.
 
 use std::{
     collections::HashSet,
@@ -30,7 +30,8 @@ use super::contact;
 
 /// Most operations in one request. Each operation that writes holds a savepoint with its own
 /// transaction id until the commit, and PostgreSQL slows every snapshot of the server once one
-/// transaction holds more than 64, so do not raise this past 64 without the load test (LUM-61).
+/// transaction holds more than 64, so do not raise this past 64 without running the load test
+/// again (`examples/push_backlog`).
 pub(super) const MAX_OPERATIONS: usize = 50;
 /// Most bytes in one request body.
 pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
@@ -42,6 +43,19 @@ pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
 const INGEST_CONCURRENCY: usize = 2;
 /// What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
+/// Stock movements that the sales of one request write in all. A push holds the stock lock of the
+/// outlet until it commits, and a sale with a 100-ingredient recipe writes up to 20,000 movements
+/// in about a second on the load-test machine, so a request of such sales held it for 14.6 s and
+/// the owner's stock receipts met the statement timeout. A sale that would pass the budget is not
+/// stored, and it and the operations after it are `not_processed`, so the device sends them in
+/// the next request. A sale is stored whatever it writes when no earlier sale of the request
+/// wrote a movement.
+pub(super) const MAX_BATCH_MOVEMENTS: usize = 20_000;
+
+/// Whether a sale that writes `planned` movements may join a request that has written `written`.
+pub(super) fn movements_fit(written: usize, planned: usize) -> bool {
+    written == 0 || written.saturating_add(planned) <= MAX_BATCH_MOVEMENTS
+}
 
 /// The pushes in progress: one per device, and `INGEST_CONCURRENCY` that parse a body in all.
 #[derive(Clone)]
@@ -187,5 +201,17 @@ mod tests {
         drop(one);
         assert!(Arc::clone(&budget.ingest).try_acquire_owned().is_ok());
         drop(two);
+    }
+
+    #[test]
+    fn a_sale_that_would_pass_the_movement_budget_waits_for_the_next_request() {
+        assert!(movements_fit(0, MAX_BATCH_MOVEMENTS));
+        assert!(
+            movements_fit(0, MAX_BATCH_MOVEMENTS + 1),
+            "a sale alone is never refused"
+        );
+        assert!(movements_fit(15_000, 5_000));
+        assert!(!movements_fit(15_000, 5_001));
+        assert!(!movements_fit(MAX_BATCH_MOVEMENTS, 1));
     }
 }

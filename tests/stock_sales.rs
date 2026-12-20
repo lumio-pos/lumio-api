@@ -10,7 +10,7 @@ use common::{
     Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
-    sync::{Ctx, envelope, flags, statuses, till_shop},
+    sync::{Ctx, envelope, error, flags, results, statuses, till_shop},
 };
 
 const LATTE: u32 = 3001;
@@ -20,6 +20,10 @@ const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
 const SUGAR: u32 = 3103;
 const ICE: u32 = 3104;
+// An item whose recipe has 100 ingredients, so each line of it writes 100 movements.
+const BIG: u32 = 3005;
+const BIG_RECIPE: u32 = 3302;
+const BIG_INGREDIENTS: u32 = 3500;
 // The recipe of the latte: 18 of beans, 200 of milk and 5 of sugar.
 const LATTE_RECIPE: u32 = 3301;
 
@@ -532,4 +536,80 @@ async fn two_tills_that_sell_the_same_items_in_opposite_orders_both_complete() {
     assert_eq!(statuses(&b), ["applied"; 2]);
     assert_eq!(s.on_hand(BREAD).await, "-2000");
     assert_eq!(s.on_hand(PLAIN).await, "-2000");
+}
+
+async fn with_big_item(s: &Shop) {
+    for n in 0..100 {
+        let part = ingredient(BIG_INGREDIENTS + n, "Part");
+        created(&s.f.post(ITEMS, &s.owner, &part).await);
+    }
+    created(&s.f.post(ITEMS, &s.owner, &item(BIG, "Big")).await);
+    let lines: Vec<Value> = (0..100)
+        .map(|n| json!({"ingredientId": id(BIG_INGREDIENTS + n), "quantity": "1"}))
+        .collect();
+    let path = format!("{ITEMS}/{}/recipe-versions", id(BIG));
+    let recipe = json!({"id": id(BIG_RECIPE), "lines": lines});
+    created(&s.f.post(&path, &s.owner, &recipe).await);
+}
+
+// A sale of `count` lines of the big item, with `deltas` on the first line.
+fn big_sale(s: &Shop, n: u32, count: u32, deltas: &[(u32, &str)]) -> Value {
+    let lines = (1..=count)
+        .map(|position| {
+            let changes = if position == 1 { deltas } else { &[] };
+            let line_id = 100_000 * n + position;
+            line(line_id, position as i32, BIG, 1, Some(BIG_RECIPE), changes)
+        })
+        .collect();
+    sale(s, n, lines)
+}
+
+#[tokio::test]
+async fn a_request_stops_before_the_sale_that_would_pass_its_movement_budget() {
+    let mut s = shop().await;
+    with_big_item(&s).await;
+    let device = s.till.device.device.clone();
+    // A sale of an item with no recipe and no stock writes no movement, so it does not use the
+    // budget. Then three sales of 15,000 movements each. The open shift is sequence 1.
+    let nothing = sale(&s, 9, single(9, LATTE, 1, None, &[]));
+    let mut ops = vec![s.ctx.sale(2, nothing)];
+    ops.extend((1..=3).map(|n| s.ctx.sale(2 + i64::from(n), big_sale(&s, n, 150, &[]))));
+
+    let first = s.f.push(&s.till, &ops, 0).await;
+    assert_eq!(
+        statuses(&first),
+        ["applied", "applied", "not_processed", "not_processed"]
+    );
+    assert_eq!(error(&results(&first)[2]), ("E-200005", "_root"));
+    assert_eq!(s.movement_count().await, 15_000);
+    // The two that were skipped are still unsent.
+    let unsent =
+        format!("select last_pending_operation_count::bigint from device where id = '{device}'");
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 2);
+
+    // The device sends everything again. The two it holds are `duplicate` and use no budget, so
+    // the third sale is the first that writes a movement and is stored, and the last one waits.
+    let second = s.f.push(&s.till, &ops, 0).await;
+    assert_eq!(
+        statuses(&second),
+        ["duplicate", "duplicate", "applied", "not_processed"]
+    );
+    assert_eq!(s.movement_count().await, 30_000);
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 1);
+    let third = s.f.push(&s.till, &ops[3..], 0).await;
+    assert_eq!(statuses(&third), ["applied"]);
+    assert_eq!(s.movement_count().await, 45_000);
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 0);
+}
+
+#[tokio::test]
+async fn a_sale_over_the_movement_budget_by_itself_is_stored() {
+    let mut s = shop().await;
+    with_big_item(&s).await;
+    // 200 lines of 100 ingredients and one change of the ice: 20,001 movements.
+    let payload = big_sale(&s, 1, 200, &[(ICE, "1")]);
+    let reply = s.sell(vec![payload]).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(flags(&reply), [[""; 0]]);
+    assert_eq!(s.movement_count().await, 20_001);
 }
