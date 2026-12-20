@@ -14,6 +14,17 @@ Draft for owner review. No code. Paths, envelope, errors, paging, money and quan
 - Transfers between outlets are not in release 1. Proposal (C40): record goods in at one outlet and an adjustment at the other.
 - A lapsed tenant keeps reading stock and its ledger. Its stock writes are refused (`tenant_read_only`, conventions.md, "Read-only tenant"). A sale already made on a device and pushed later is still applied and still deducts stock, because sync never drops a sale (O7).
 - The cashier app does not show on-hand or sold-out, and stock is not pulled to devices. Proposal (C34).
+- Built in LUM-57 (goods in, adjustments, waste, levels, thresholds, alerts and the ledger). The sale, refund and count writes come with their own issues and use the same locks. Settled by the session on 21 December 2026 (LUM-57), as the following points:
+  - A quantity is kept as whole thousandths and a cost as whole ten-thousandths of a rupiah, both in a `bigint`, so no decimal type is needed. A request quantity or change has up to 9 whole digits and 3 decimals, a cost up to 9 whole digits and 4 decimals, and the quantity on hand stays within 12 whole digits and 3 decimals either way. A change that would leave that range is refused with `E-220003` on its quantity field, before anything is written.
+  - The average and every total are worked out in 128-bit integers. A `totalCostAmount` is `quantityDelta` times `unitCostAmount`, rounded half away from zero to 4 decimals.
+  - Every write needs `isStocked`, an ingredient or not. An archived item is accepted, because the leftovers of a delisted item are real. `unavailableOutletIds` of the catalogue is ignored. A write in an archived outlet answers 409 `E-180004`, and a read works.
+  - An item whose `isStocked` is switched off keeps its level and its ledger, which the lists and the get still show. Writes, including the threshold, answer `E-220002` for it, and the alerts leave it out. A recipe that names such an ingredient can only take it down (LUM-60).
+  - One write locks the levels it touches in ascending order of item, whatever the order of its lines, so two writes never wait on each other in a cycle. Goods in, adjustments and waste, and later the sale, the refund and the count, all go through the one helper that does it.
+  - The ids of the `goods_in` movements are made by the server. The `id` of a receipt is only the anchor of a repeat, and its hash covers the outlet, the reference, the note and the lines in ascending order of item. An adjustment and a waste entry keep a hash on the movement, so the same `id` under another type, outlet or value is `id_conflict`, and so is the id of a movement that a receipt wrote.
+  - A repeat of a receipt is told from a new one by the unit costs too, so a user who holds `stock.manage` but not `costs.view` could find a price by resending the same `id` with guesses, 200 for the right one and 409 for the others. The contract wants those two answers, so this is accepted. A caller who knows an `id` made it or can read the ledger already knows the rest of the receipt.
+  - A client that reads the ledger oldest first and keeps a cursor can miss a row that a slower write of another item commits later with an earlier time. The newest-first default is not affected, and a client that tails the ledger should read newest first or re-read the last minutes.
+  - A write is recorded in the audit log with the quantities and never a cost: `stock_receipt.create`, `stock_adjustment.create`, `waste_entry.create` and, when the threshold changes, `stock_level.update`.
+  - An `opening_balance` adjustment costs the average at that time, which is 0 for an item that has none (C59). The next goods receipt then averages its price with that stock at 0, so the average is lower than the price paid. A shop that wants an opening stock with a value records it as goods in.
 
 ## Sale deduction at payment (server effect, no operation)
 
@@ -45,10 +56,10 @@ Stock of one item in one outlet. A row exists once the item has had a movement o
 | `itemId` | string, uuid | required | | Id of the stocked catalogue item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now, not a snapshot. |
 | `unit` | string | required | | Base unit label from the catalogue, such as `pcs`, `g`, `ml`. |
-| `onHand` | string, decimal | required | pattern `^-?\d+(\.\d{1,3})?$` | Quantity on hand in the base unit. Negative is allowed. |
-| `averageCostAmount` | string, decimal | nullable | pattern `^\d+(\.\d{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). |
-| `lowStockThreshold` | string, decimal | nullable | pattern `^\d+(\.\d{1,3})?$` | Alert level. Null means no alert level. |
-| `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it. Includes negative. |
+| `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. Negative is allowed. |
+| `averageCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). Null without `costs.view`. |
+| `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null means no alert level. |
+| `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it, so a negative level with a threshold is low. A negative level with no threshold has `isNegative` true and `isLow` false. |
 | `isNegative` | boolean | required | | True when `onHand` is below zero. |
 | `updatedAt` | string, date-time | required | RFC 3339 with offset | Time of the last movement or threshold change. |
 
@@ -81,15 +92,15 @@ One row of the ledger.
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| `id` | string, uuid | required | | Movement id. For `sale` it is made by the server. For the others it is the client-made `id`. |
+| `id` | string, uuid | required | | Movement id. For `sale` and `goods_in` it is made by the server. For the others it is the client-made `id`. |
 | `outletId` | string, uuid | required | | Outlet. |
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
 | `type` | StockMovementType | required | | Why stock moved. |
-| `quantityDelta` | string, decimal | required | non-zero except on the `waste` row of a refund, where it is `"0"`. Pattern `^-?\d+(\.\d{1,3})?$` | Signed change in the base unit. |
+| `quantityDelta` | string, decimal | required | non-zero except on the `waste` row of a refund, where it is `"0"`. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Signed change in the base unit. |
 | `wastedQuantity` | string, decimal | nullable | greater than 0, up to 3 decimals | Quantity lost by a refund line with `stockAction` `waste`. Set only on that `waste` row, null on every other row. Proposal (C116). |
-| `unitCostAmount` | string, decimal | nullable | pattern `^\d+(\.\d{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid. For `refund_return` and for the `waste` row of a refund it is the cost stored on the sale line. For others it is the average at apply time. |
-| `totalCostAmount` | string, decimal | nullable | | `quantityDelta` times `unitCostAmount`, rupiah, signed. A loss reads negative. On the `waste` row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. |
+| `unitCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid. For `refund_return` and for the `waste` row of a refund it is the cost stored on the sale line. For others it is the average at apply time. |
+| `totalCostAmount` | string, decimal | nullable | pattern `^-?[0-9]+(\.[0-9]{1,4})?$` | `quantityDelta` times `unitCostAmount`, rupiah, signed, rounded half away from zero to 4 decimals. A loss reads negative. On the `waste` row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. |
 | `averageCostAfterAmount` | string, decimal | nullable | | Average cost of the level after this movement. |
 | `isNegativeAfter` | boolean | required | | True when on-hand was below zero after this movement was applied. |
 | `reason` | StockReason | nullable | | Set for `waste` and `adjustment`. Null for other types. `refund` only on a `waste` row written for a refund. |
@@ -103,7 +114,7 @@ One row of the ledger.
 | `refundId` | string, uuid | nullable | | Refund that wrote the row, when one did. |
 | `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened. Server time for back-office writes, the sale time for sales. |
 | `businessDate` | string, date | required | `YYYY-MM-DD` | Business day of the outlet for `occurredAt`. |
-| `createdAt` | string, date-time | required | | When the server wrote the row. |
+| `createdAt` | string, date-time | required | | When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`. |
 
 ### StockReceiptCreate
 
@@ -119,8 +130,8 @@ One row of the ledger.
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `itemId` | string, uuid | required | stocked item or ingredient | Item received. |
-| `quantity` | string, decimal | required | greater than 0, up to 3 decimals | Received quantity in the base unit. |
-| `unitCostAmount` | string, decimal | required | 0 or more, up to 4 decimals | Price paid per base unit, rupiah. |
+| `quantity` | string, decimal | required | greater than 0. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Received quantity in the base unit. |
+| `unitCostAmount` | string, decimal | required | 0 or more. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,4})?$` | Price paid per base unit, rupiah. |
 
 ### StockAdjustmentCreate
 
@@ -128,7 +139,7 @@ One row of the ledger.
 |---|---|---|---|---|
 | `id` | string, uuid | required | | Client-made id. It becomes the movement id. |
 | `itemId` | string, uuid | required | stocked item or ingredient | Item to correct. |
-| `quantityDelta` | string, decimal | required | non-zero, up to 3 decimals | Signed change. |
+| `quantityDelta` | string, decimal | required | non-zero. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Signed change. |
 | `reason` | StockReason | required | `opening_balance`, `correction` or `other` | Why. |
 | `note` | string | nullable | max 500 | Required for `other`. |
 
@@ -138,7 +149,7 @@ One row of the ledger.
 |---|---|---|---|---|
 | `id` | string, uuid | required | | Client-made id. It becomes the movement id. |
 | `itemId` | string, uuid | required | stocked item or ingredient | Item lost. |
-| `quantity` | string, decimal | required | greater than 0, up to 3 decimals | Quantity lost, positive. Stored as a negative delta. |
+| `quantity` | string, decimal | required | greater than 0. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Quantity lost, positive. Stored as a negative delta. |
 | `reason` | StockReason | required | `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`. `refund` is not accepted. | Why. |
 | `note` | string | nullable | max 500 | Required for `other`. |
 
@@ -189,7 +200,7 @@ A stored count. It is final once created.
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| `lowStockThreshold` | string, decimal | nullable | 0 or more, up to 3 decimals | New alert level. Null removes it. |
+| `lowStockThreshold` | string, decimal | nullable | 0 or more. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | New alert level. Null or absent removes it. |
 
 ### StockAlert
 
@@ -198,9 +209,9 @@ A stored count. It is final once created.
 | `outletId` | string, uuid | required | | Outlet. |
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
-| `onHand` | string, decimal | required | pattern `^-?\d+(\.\d{1,3})?$` | Quantity on hand in the base unit. |
-| `lowStockThreshold` | string, decimal | required | | Alert level. |
-| `isLow` | boolean | required | | True. |
+| `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. |
+| `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null for a negative level that has none. |
+| `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it. |
 | `isNegative` | boolean | required | | True when `onHand` is below zero. |
 
 ## Operations
@@ -235,7 +246,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.manage`
 - Request: path `outletId`, `itemId`. Body `LowStockThresholdUpdate`.
 - Response: 200, `result` is the updated `StockLevel`.
-- Errors: 404 `E-220001`, 409 `E-220002` the item is not stocked, 400 `E-220003` the value is negative or has too many decimals.
+- Errors: 404 `E-220001`, 409 `E-220002` the item is not stocked, 400 `E-220003` the value is negative.
 - Rules: creates the level row at zero when it does not exist. Setting a threshold at or above the current on-hand does not raise a push by itself. The push is raised only when a later movement crosses the threshold downward.
 - Status: Proposal (O1.STK).
 
@@ -246,8 +257,8 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.view`. Returns only outlets in the caller's scope.
 - Request: query `outletId` (optional filter), `page`, `pageSize` (default 50, max 200).
 - Response: 200, `result` is an array of `StockAlert`, offset paging with a total. Sorted by outlet name, then item name.
-- Errors: `invalid_query`.
-- Rules: the levels that are `isLow` across the caller's outlets, negative ones included. This is the list the owner opens after a low-stock push.
+- Errors: `invalid_query`, 403 `E-180002` an `outletId` outside the caller's outlets, 404 `E-180001` an unknown `outletId` or one of another tenant.
+- Rules: the levels that are `isLow` or `isNegative` across the caller's outlets, for items that are stocked and active, in outlets that are not archived. This is the list the owner opens after a low-stock push. Sorted by outlet name, item name, then ids.
 - Status: Proposal (O1.STK, team item 24).
 
 ### listStockMovements
@@ -269,7 +280,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Request: path `outletId`. Body `StockReceiptCreate`.
 - Response: 201, `result` is an array of `StockMovement`, one per line, type `goods_in`. 200 with the stored movements on a repeat of the same `id`.
 - Errors: `invalid_body`, `id_conflict`, 404 `E-220001` an item is unknown, 409 `E-220002` an item is not stocked, 400 `E-220003` bad quantity, 400 `E-220004` bad unit cost, 400 `E-220006` lines empty, duplicated or over 200.
-- Rules: one transaction for all lines. Per line, with the level row locked: if on-hand is above zero, new average = (onHand x average + quantity x unitCostAmount) / (onHand + quantity), rounded half up to 4 decimals. If on-hand is zero or below, new average = unitCostAmount. Proposal (C59). Each movement stores `documentId` = the receipt `id`. All errors are field errors with a path such as `lines.0.quantity`.
+- Rules: one transaction for all lines. Per line, with the level row locked: if on-hand is above zero, new average = (onHand x average + quantity x unitCostAmount) / (onHand + quantity), rounded half up to 4 decimals. If on-hand is zero or below, new average = unitCostAmount. Proposal (C59). Each movement stores `documentId` = the receipt `id`, and the `reference` and `note` of the receipt. All errors are field errors with a path such as `lines.0.quantity`. A repeat answers the stored movements in the order of this request's lines, and a repeat with the lines in another order or the numbers written another way (`1.50` for `1.5`) is still a repeat.
 - Status: Proposal (O1.STK, C59).
 
 ### createStockAdjustment
@@ -279,7 +290,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockAdjustmentCreate`.
 - Response: 201, `result` is one `StockMovement` of type `adjustment`. 200 on a repeat.
-- Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003` zero delta or too many decimals, 400 `E-220005` reason not allowed for an adjustment or `other` without a note.
+- Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003` zero delta, 400 `E-220005` reason not allowed for an adjustment or `other` without a note.
 - Rules: the movement uses the current average cost and does not change it. An adjustment of an item that has no average yet gets cost `"0"` (C59).
 - Status: Proposal (O1.STK).
 
@@ -331,8 +342,8 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 |---|---|---|
 | `E-220001` | 404 | The item, ingredient or count does not exist in this tenant and outlet. |
 | `E-220002` | 409 | The item is not stocked: its `isStocked` is false. A recipe does not change the test. |
-| `E-220003` | 400 | A quantity or threshold is zero where non-zero is needed, negative where not allowed, or has more than 3 decimals. |
-| `E-220004` | 400 | A unit cost is negative or has more than 4 decimals. |
+| `E-220003` | 400 | A quantity or threshold is zero where non-zero is needed, negative where not allowed, or the change would take the quantity on hand outside the range the API keeps. A value that is not written in the pattern, such as one with too many decimals, is `E-100005`. |
+| `E-220004` | 400 | A unit cost is negative. A cost that is not written in the pattern is `E-100005`. |
 | `E-220005` | 400 | The reason does not fit the operation, is `refund`, or `other` has no note. |
 | `E-220006` | 400 | Lines are empty, over the limit, or name an item twice. |
 

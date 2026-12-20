@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    EMAIL, Reply, assert_error, denied,
+    EMAIL, Reply, assert_error, bad_body, denied,
     fixture::{
         CATEGORIES, Fixture, ITEMS, archive_path, category_path, column, commit_later, created, id,
         ingredient, item, item_path, ok, replace_of,
@@ -35,10 +35,6 @@ fn names(reply: &Reply) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
-}
-
-fn bad_body(reply: &Reply, field: &str) {
-    assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
 }
 
 #[tokio::test]

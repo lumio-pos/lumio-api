@@ -800,3 +800,67 @@ pub mod cash_movement {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod stock_receipt {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "stock_receipt")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub staff_id: Uuid,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// The quantities are in thousandths of the unit of the item and the costs in ten-thousandths of a
+// rupiah.
+pub mod stock_movement {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "stock_movement")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub item_id: Uuid,
+        #[sea_orm(column_name = "type")]
+        pub kind: String,
+        pub reason: Option<String>,
+        pub quantity_delta_milli: i64,
+        pub wasted_quantity_milli: Option<i64>,
+        pub unit_cost_e4: i64,
+        pub average_cost_after_e4: i64,
+        pub is_negative_after: bool,
+        pub note: Option<String>,
+        pub reference: Option<String>,
+        pub document_id: Option<Uuid>,
+        pub sale_id: Option<Uuid>,
+        pub sale_line_id: Option<Uuid>,
+        pub recipe_version_id: Option<Uuid>,
+        pub refund_id: Option<Uuid>,
+        pub staff_id: Option<Uuid>,
+        pub occurred_at: TimeDateTimeWithTimeZone,
+        pub business_date: TimeDate,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub create_hash: Option<Vec<u8>>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

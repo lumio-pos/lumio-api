@@ -44,7 +44,7 @@ Item 20 of `../open-questions.md` fixes offset paging for bounded lists and a cu
 
 Money, quantities and dates follow `../open-questions.md` items 18 and 21, and field text follows `.claude/rules/openapi.md`, "Schemas and fields". Item 18 leaves the rounding rule open. Proposal (row 18): a percent amount is rounded half up to whole rupiah, per bill. The names below are proposals (C113):
 
-- A money field ends in `Amount`. A cost field is a decimal string with up to 4 places.
+- A money field ends in `Amount`. A cost field is a decimal string with up to 9 whole digits and 4 places, stored as whole ten-thousandths of a rupiah. Settled by the session on 21 December 2026 (LUM-57).
 - A quantity is a decimal string with up to 3 places. The recipe and modifier amounts (`IngredientQuantity`) also have at most 9 whole digits and are stored as whole thousandths, and the API writes them without a trailing zero. Settled by the session on 20 December 2026 (LUM-54). A rate is a percent written as a decimal string, such as `"11"` or `"11.5"`.
 - A boolean starts with `is` or `has`. An enum value is snake_case. A tag is lowercase kebab-case.
 - A date filter is `businessDateFrom` and `businessDateTo`, both inclusive.

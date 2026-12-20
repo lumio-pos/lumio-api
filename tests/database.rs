@@ -34,7 +34,7 @@ const NAMED_TABLES: [&str; 13] = [
     "modifier_group",
     "modifier_option",
 ];
-const TABLES: [&str; 37] = [
+const TABLES: [&str; 40] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -72,6 +72,9 @@ const TABLES: [&str; 37] = [
     "shift",
     "cash_movement",
     "shift_orphan_op",
+    "stock_level",
+    "stock_movement",
+    "stock_receipt",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -138,6 +141,8 @@ struct Hierarchy {
     shift: Uuid,
     cash_movement: Uuid,
     shift_orphan_op: Uuid,
+    stock_movement: Uuid,
+    stock_receipt: Uuid,
 }
 
 impl TestDb {
@@ -263,6 +268,21 @@ impl TestDb {
                           select tenant_id, gen_random_uuid(), id, outlet_id, gen_random_uuid(),
                                  'shift.close', '{}'
                           from d returning tenant_id, id),
+                  sl as (insert into stock_level
+                             (tenant_id, outlet_id, item_id, on_hand_milli, average_cost_e4)
+                         select it.tenant_id, o.id, it.id, 5000, 12000 from it, o
+                         returning tenant_id, outlet_id, item_id),
+                  sr as (insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash)
+                         select o.tenant_id, gen_random_uuid(), o.id, s.id,
+                                decode(repeat('00', 32), 'hex')
+                         from o, s returning tenant_id, id),
+                  sm as (insert into stock_movement
+                             (tenant_id, outlet_id, item_id, type, quantity_delta_milli,
+                              unit_cost_e4, average_cost_after_e4, is_negative_after, document_id,
+                              staff_id, occurred_at, business_date)
+                         select sl.tenant_id, sl.outlet_id, sl.item_id, 'goods_in', 5000, 12000,
+                                12000, false, sr.id, s.id, now(), date '2026-12-20'
+                         from sl, sr, s returning tenant_id, id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -273,9 +293,10 @@ impl TestDb {
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
-                    sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op
+                    sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
+                    sm.id as stock_movement, sr.id as stock_receipt
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sl, sr, sm, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -301,6 +322,8 @@ impl TestDb {
             shift: row.get("shift"),
             cash_movement: row.get("cash_movement"),
             shift_orphan_op: row.get("shift_orphan_op"),
+            stock_movement: row.get("stock_movement"),
+            stock_receipt: row.get("stock_receipt"),
         }
     }
 }
@@ -566,7 +589,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1012,6 +1035,8 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("shift", a.shift),
         ("cash_movement", a.cash_movement),
         ("shift_orphan_op", a.shift_orphan_op),
+        ("stock_movement", a.stock_movement),
+        ("stock_receipt", a.stock_receipt),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1043,6 +1068,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("modifier_option_ingredient", "option_id", a.modifier_option),
         ("item_modifier_group", "item_id", a.item),
         ("recipe_line", "recipe_version_id", a.recipe_version),
+        ("stock_level", "item_id", a.item),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1166,6 +1192,14 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, op_id, device_id, outlet_id, shift_id, op_type, payload)
          values ($1, gen_random_uuid(), gen_random_uuid(), $2, gen_random_uuid(), 'shift.close',
                  '{}')",
+        "insert into stock_level (tenant_id, outlet_id, item_id)
+         values ($1, $2, gen_random_uuid())",
+        "insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash)
+         values ($1, gen_random_uuid(), $2, $3, decode(repeat('00', 32), 'hex'))",
+        "insert into stock_movement
+             (tenant_id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
+              average_cost_after_e4, is_negative_after, occurred_at, business_date)
+         values ($1, $2, gen_random_uuid(), 'goods_in', 1, 0, 0, false, now(), date '2026-12-20')",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1429,6 +1463,37 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update device_printer set created_at = now()",
         "update device_printer set updated_at = now()",
         "truncate device_printer",
+        // A level starts at zero and its writers name the columns they own, a movement is never
+        // changed or deleted, and the server sets the time. The generated columns follow the
+        // level on their own.
+        "update stock_level set updated_at = now()",
+        "update stock_level set tenant_id = tenant_id",
+        "update stock_level set outlet_id = outlet_id",
+        "update stock_level set item_id = item_id",
+        "insert into stock_level (tenant_id, outlet_id, item_id, on_hand_milli)
+         select tenant_id, outlet_id, gen_random_uuid(), 5 from stock_level",
+        "insert into stock_level (tenant_id, outlet_id, item_id, low_stock_threshold_milli)
+         select tenant_id, outlet_id, gen_random_uuid(), 5 from stock_level",
+        "delete from stock_level",
+        "truncate stock_level",
+        "update stock_movement set quantity_delta_milli = 1",
+        "update stock_movement set note = 'x'",
+        "update stock_movement set id = id",
+        "delete from stock_movement",
+        "truncate stock_movement",
+        "insert into stock_movement
+             (tenant_id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
+              average_cost_after_e4, is_negative_after, occurred_at, business_date, created_at)
+         select tenant_id, outlet_id, item_id, 'goods_in', 1, 0, 0, false, now(),
+                date '2026-12-20', now()
+         from stock_level",
+        "update stock_receipt set outlet_id = outlet_id",
+        "update stock_receipt set create_hash = decode(repeat('01', 32), 'hex')",
+        "delete from stock_receipt",
+        "truncate stock_receipt",
+        "insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash, created_at)
+         select tenant_id, gen_random_uuid(), outlet_id, staff_id, create_hash, now()
+         from stock_receipt",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -2296,6 +2361,336 @@ async fn the_schema_holds_the_rules_of_modifier_groups_and_recipes() {
         database_error(&error).constraint(),
         Some("item_current_recipe_version_fkey")
     );
+}
+
+// The stock tables keep their numbers in the ranges the code works in, give a reason only to the
+// two types that take one, and tie a movement to its level and to the people and places of its
+// own tenant.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_stock() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // $1 is tenant A, $2 the outlet, $3 the item and $4 the staff profile of tenant B. The seed
+    // made one level with one receipt and one movement in each tenant.
+    let hash = "decode(repeat('00', 32), 'hex')";
+    // A movement on the level of tenant A. The values are, in order: the type, the reason, the
+    // quantity delta, the wasted quantity, the unit cost, the average after, the note and the
+    // reference.
+    let movement = |values: &str| {
+        format!(
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
+                  average_cost_after_e4, note, reference)
+             select $1, outlet_id, item_id, now(), date '2026-12-20', false, {values}
+             from stock_level where tenant_id = $1"
+        )
+    };
+    let mut cases: Vec<(String, &str, &str)> = Vec::new();
+    for (values, constraint) in [
+        (
+            "'bogus', null, 1, null, 0, 0, null, null",
+            "stock_movement_type_check",
+        ),
+        (
+            "'waste', 'bogus', -1, null, 0, 0, null, null",
+            "stock_movement_reason_check",
+        ),
+        // A reason belongs to an adjustment or a waste entry, and one that does not fit is refused.
+        (
+            "'adjustment', 'expired', 1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'adjustment', null, 1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'adjustment', 'refund', 1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'waste', 'correction', -1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'waste', null, -1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'goods_in', 'other', 1, null, 0, 0, 'x', null",
+            "stock_movement_type_reason_check",
+        ),
+        (
+            "'count', 'correction', 1, null, 0, 0, null, null",
+            "stock_movement_type_reason_check",
+        ),
+        // `other` needs a note that is not blank.
+        (
+            "'adjustment', 'other', 1, null, 0, 0, null, null",
+            "stock_movement_note_check",
+        ),
+        (
+            "'waste', 'other', -1, null, 0, 0, '  ', null",
+            "stock_movement_note_check",
+        ),
+        (
+            "'adjustment', 'correction', 1, null, 0, 0, '', null",
+            "stock_movement_note_length_check",
+        ),
+        (
+            "'adjustment', 'correction', 1, null, 0, 0, repeat('a', 501), null",
+            "stock_movement_note_length_check",
+        ),
+        (
+            "'goods_in', null, 1, null, 0, 0, null, ''",
+            "stock_movement_reference_check",
+        ),
+        (
+            "'goods_in', null, 1, null, 0, 0, null, repeat('a', 101)",
+            "stock_movement_reference_check",
+        ),
+        // The quantity is in 12 digits, and only the waste row of a refund moves nothing.
+        (
+            "'goods_in', null, 1000000000000, null, 0, 0, null, null",
+            "stock_movement_quantity_delta_milli_check",
+        ),
+        (
+            "'adjustment', 'correction', -1000000000000, null, 0, 0, null, null",
+            "stock_movement_quantity_delta_milli_check",
+        ),
+        (
+            "'adjustment', 'correction', 0, null, 0, 0, null, null",
+            "stock_movement_delta_check",
+        ),
+        (
+            "'count', null, 0, null, 0, 0, null, null",
+            "stock_movement_delta_check",
+        ),
+        (
+            "'goods_in', null, -1, null, 0, 0, null, null",
+            "stock_movement_goods_in_check",
+        ),
+        (
+            "'waste', 'expired', 1, null, 0, 0, null, null",
+            "stock_movement_waste_check",
+        ),
+        (
+            "'waste', 'refund', -1, 5, 0, 0, null, null",
+            "stock_movement_waste_check",
+        ),
+        // The wasted quantity is on the waste row of a refund and nowhere else.
+        (
+            "'waste', 'expired', -1, 5, 0, 0, null, null",
+            "stock_movement_wasted_quantity_milli_check",
+        ),
+        (
+            "'waste', 'refund', 0, null, 0, 0, null, null",
+            "stock_movement_wasted_quantity_milli_check",
+        ),
+        (
+            "'waste', 'refund', 0, 0, 0, 0, null, null",
+            "stock_movement_wasted_quantity_milli_check",
+        ),
+        (
+            "'waste', 'refund', 0, 1000000000000, 0, 0, null, null",
+            "stock_movement_wasted_quantity_milli_check",
+        ),
+        // A cost is not negative and has 13 digits at most.
+        (
+            "'goods_in', null, 1, null, -1, 0, null, null",
+            "stock_movement_unit_cost_e4_check",
+        ),
+        (
+            "'goods_in', null, 1, null, 10000000000000, 0, null, null",
+            "stock_movement_unit_cost_e4_check",
+        ),
+        (
+            "'goods_in', null, 1, null, 0, -1, null, null",
+            "stock_movement_average_cost_after_e4_check",
+        ),
+        (
+            "'goods_in', null, 1, null, 0, 10000000000000, null, null",
+            "stock_movement_average_cost_after_e4_check",
+        ),
+    ] {
+        cases.push((movement(values), "23514", constraint));
+    }
+    let level = "insert into stock_level (tenant_id, outlet_id, item_id)";
+    let stamped = "insert into stock_movement
+             (tenant_id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
+              average_cost_after_e4, is_negative_after, occurred_at, business_date";
+    for (sql, state, constraint) in [
+        (
+            "update stock_level set on_hand_milli = 1000000000000000".to_owned(),
+            "23514",
+            "stock_level_on_hand_milli_check",
+        ),
+        (
+            "update stock_level set on_hand_milli = -1000000000000000".to_owned(),
+            "23514",
+            "stock_level_on_hand_milli_check",
+        ),
+        (
+            "update stock_level set average_cost_e4 = -1".to_owned(),
+            "23514",
+            "stock_level_average_cost_e4_check",
+        ),
+        (
+            "update stock_level set average_cost_e4 = 10000000000000".to_owned(),
+            "23514",
+            "stock_level_average_cost_e4_check",
+        ),
+        (
+            "update stock_level set low_stock_threshold_milli = -1".to_owned(),
+            "23514",
+            "stock_level_low_stock_threshold_milli_check",
+        ),
+        (
+            "update stock_level set low_stock_threshold_milli = 1000000000000".to_owned(),
+            "23514",
+            "stock_level_low_stock_threshold_milli_check",
+        ),
+        // A level names an outlet and an item of its own tenant, once.
+        (
+            format!("{level} select $1, $2, id from item where tenant_id = $1"),
+            "23503",
+            "stock_level_tenant_id_outlet_id_fkey",
+        ),
+        (
+            format!("{level} select $1, id, $3 from outlet where tenant_id = $1"),
+            "23503",
+            "stock_level_tenant_id_item_id_fkey",
+        ),
+        (
+            format!("{level} select tenant_id, outlet_id, item_id from stock_level where tenant_id = $1"),
+            "23505",
+            "stock_level_pkey",
+        ),
+        // A movement has its level, and names a staff member of its tenant.
+        (
+            format!("{stamped}) select $1, outlet_id, gen_random_uuid(), 'goods_in', 1, 0, 0, false, now(), date '2026-12-20' from stock_level where tenant_id = $1"),
+            "23503",
+            "stock_movement_tenant_id_outlet_id_item_id_fkey",
+        ),
+        (
+            format!("{stamped}, staff_id) select $1, outlet_id, item_id, 'goods_in', 1, 0, 0, false, now(), date '2026-12-20', $4 from stock_level where tenant_id = $1"),
+            "23503",
+            "stock_movement_tenant_id_staff_id_fkey",
+        ),
+        (
+            format!("{stamped}, create_hash) select $1, outlet_id, item_id, 'goods_in', 1, 0, 0, false, now(), date '2026-12-20', decode('00', 'hex') from stock_level where tenant_id = $1"),
+            "23514",
+            "stock_movement_create_hash_check",
+        ),
+        (
+            "insert into stock_movement (tenant_id, id, outlet_id, item_id, type, quantity_delta_milli,
+                 unit_cost_e4, average_cost_after_e4, is_negative_after, occurred_at, business_date)
+             select tenant_id, id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
+                    average_cost_after_e4, is_negative_after, occurred_at, business_date
+             from stock_movement where tenant_id = $1"
+                .to_owned(),
+            "23505",
+            "stock_movement_pkey",
+        ),
+        // A level that has movements is not deleted.
+        (
+            "delete from stock_level where tenant_id = $1".to_owned(),
+            "23001",
+            "stock_movement_tenant_id_outlet_id_item_id_fkey",
+        ),
+        // A receipt names an outlet and a staff member of its tenant, and keeps a whole hash.
+        (
+            format!("insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash) select $1, gen_random_uuid(), $2, staff_id, {hash} from stock_receipt where tenant_id = $1"),
+            "23503",
+            "stock_receipt_tenant_id_outlet_id_fkey",
+        ),
+        (
+            format!("insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash) select $1, gen_random_uuid(), outlet_id, $4, {hash} from stock_receipt where tenant_id = $1"),
+            "23503",
+            "stock_receipt_tenant_id_staff_id_fkey",
+        ),
+        (
+            "insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash)
+             select $1, gen_random_uuid(), outlet_id, staff_id, decode('00', 'hex')
+             from stock_receipt where tenant_id = $1"
+                .to_owned(),
+            "23514",
+            "stock_receipt_create_hash_check",
+        ),
+        (
+            format!("insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash) select tenant_id, id, outlet_id, staff_id, {hash} from stock_receipt where tenant_id = $1"),
+            "23505",
+            "stock_receipt_pkey",
+        ),
+    ] {
+        cases.push((sql, state, constraint));
+    }
+    for (sql, state, constraint) in &cases {
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .bind(b.outlet)
+            .bind(b.item)
+            .bind(b.staff)
+            .execute(&mut superuser)
+            .await
+            .expect_err(sql);
+        assert_sqlstate(&error, state);
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(*constraint),
+            "{sql}"
+        );
+    }
+
+    // The ends of the ranges are valid, and the waste row of a refund moves nothing and names the
+    // quantity that was lost.
+    for values in [
+        "'goods_in', null, 999999999999, null, 9999999999999, 9999999999999, null, repeat('a', 100)",
+        "'adjustment', 'other', -999999999999, null, 0, 0, repeat('a', 500), null",
+        "'waste', 'refund', 0, 999999999999, 12000, 12000, null, null",
+        "'waste', 'staff_meal', -1, null, 0, 0, null, null",
+        "'count', null, -1, null, 0, 0, null, null",
+        "'sale', null, -1, null, 0, 0, null, null",
+        "'refund_return', null, 1, null, 0, 0, null, null",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(movement(values)))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect(values);
+    }
+
+    // The two flags follow the level: negative below 0, low at or below a threshold that is set.
+    for (on_hand, threshold, negative, low) in [
+        (-1_i64, None, true, false),
+        (0, None, false, false),
+        (0, Some(0_i64), false, true),
+        (5000, Some(4999), false, false),
+        (5000, Some(5000), false, true),
+        (-1, Some(0), true, true),
+        (999_999_999_999_999, Some(999_999_999_999), false, false),
+        (-999_999_999_999_999, Some(0), true, true),
+    ] {
+        let (is_negative, is_low): (bool, bool) = sqlx::query_as(
+            "update stock_level set on_hand_milli = $2, low_stock_threshold_milli = $3
+             where tenant_id = $1 returning is_negative, is_low",
+        )
+        .bind(a.tenant)
+        .bind(on_hand)
+        .bind(threshold)
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+        assert_eq!(
+            (is_negative, is_low),
+            (negative, low),
+            "{on_hand} {threshold:?}"
+        );
+    }
 }
 
 // The change log takes every entity that a till pulls, and refuses a name it does not know.
