@@ -635,6 +635,17 @@ response_examples!(
     ]
 );
 
+response_examples!(
+    pub(super) TenantSettingWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        ("crossSite", "The request comes from another site.", ApiError::CrossSiteRequest),
+        ("permission", "The user lacks the permission.", ApiError::PermissionDenied),
+        ("outOfScope", "The user does not work in all outlets.", ApiError::OutletOutOfScope),
+        ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
+    ]
+);
+
 fn error_details() -> Schema {
     let (_, body) = ApiError::NotFound.parts();
     ArrayBuilder::new()

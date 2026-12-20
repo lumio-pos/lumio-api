@@ -15,7 +15,8 @@ use super::{
     envelope::{Meta, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, database_error, invalid_field, response_examples,
+        PermissionRefused, TenantSettingWriteRefused, database_error, invalid_field,
+        response_examples,
     },
     fields::path_uuid,
     json::ApiJson,
@@ -173,35 +174,8 @@ response_examples!(
     ]
 );
 
-response_examples!(
-    BillSettingsWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
-    [
-        (
-            "crossSite",
-            "The request comes from another site.",
-            ApiError::CrossSiteRequest
-        ),
-        (
-            "permission",
-            "The user lacks the permission.",
-            ApiError::PermissionDenied
-        ),
-        (
-            "outOfScope",
-            "The user does not work in all outlets.",
-            ApiError::OutletOutOfScope
-        ),
-        (
-            "readOnly",
-            "The tenant is read-only.",
-            ApiError::TenantReadOnly
-        ),
-    ]
-);
-
-// The hundredths of a percent that `raw` writes, or none when it is not written as the schema says:
-// no sign, no leading zero, one or two digits before the dot, one or two after it.
+// Parsed by hand, not with a number type, because the pattern of the schema is the contract and
+// this must accept exactly what it matches: a float would take `1e1` and `.5`.
 fn hundredths(raw: &str) -> Option<i16> {
     let (whole, fraction) = match raw.split_once('.') {
         Some((whole, fraction)) => (whole, Some(fraction)),
@@ -368,7 +342,7 @@ pub(super) async fn get_bill_settings(
         (status = OK, description = "The bill settings after the change.", body = BillSettingsBody),
         (status = BAD_REQUEST, response = inline(BillSettingsInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(BillSettingsWriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -381,9 +355,7 @@ pub(super) async fn update_bill_settings(
 ) -> Result<Json<BillSettingsBody>, Response> {
     principal.require(Permission::BillSettingsManage)?;
     let ApiJson(body) = body?;
-    if !principal.session.has_all_outlets {
-        return Err(ApiError::OutletOutOfScope.into());
-    }
+    principal.require_all_outlets()?;
     let rate = body.pbjt_rate.as_deref().map(parse_rate).transpose()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)

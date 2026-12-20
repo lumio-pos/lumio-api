@@ -187,7 +187,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `TenderCreate`: `id` (uuid, client-made), `kind` (not `cash`), `name`, `isActive` (default true), `sortOrder` (default last).
 - Response: 201, `result` is `Tender`. 200 on a repeat of the same `id` and body.
 - Errors: 409 `E-140001` a tender with this name exists. 400 `E-140002` kind `cash` cannot be created, because one exists per tenant.
-- Rules: the tender is not enabled at any outlet until `replaceOutletTenders` adds it. The four non-cash kinds are the only ones. No gateway kinds exist in release 1. Settled by the session on 20 December 2026 (LUM-50): `kind` is read as one of the five values, so `cash` reaches `E-140002` on the field `kind` and an unknown kind is `E-100005`. The checks run in this order: permission, body (`kind`, then `name`, then `sortOrder`), scope, read-only. A user who does not work in all outlets is refused with `E-180002`, because a tender belongs to the tenant. `E-140001` is on the field `name`, and the name is compared ignoring letter case. `isActive` defaults to true. `sortOrder` defaults to the highest value of the tenant plus one (0 when there is none, never above 2147483647). A repeat is the same `id` with the same `kind`, `name`, `isActive` and `sortOrder` as sent, so a repeat still matches after another create moved the default. The cash tender is made at sign-up and has no create hash, so its `id` is always `E-100009`. A new tender writes the audit entry `tender.create` and stamps nothing, because no outlet holds it.
+- Rules: the tender is not enabled at any outlet until `replaceOutletTenders` adds it. The four non-cash kinds are the only ones. No gateway kinds exist in release 1. Settled by the session on 20 December 2026 (LUM-50): `kind` is read as one of the five values, so `cash` reaches `E-140002` on the field `kind` and an unknown kind is `E-100005`. The checks run in this order: permission, body (`id`, then `kind`, then `name`, then `sortOrder`), scope, read-only. A user who does not work in all outlets is refused with `E-180002`, because a tender belongs to the tenant. `E-140001` is on the field `name`, and the name is compared ignoring letter case. `isActive` defaults to true. `sortOrder` defaults to the highest value of the tenant plus one (0 when there is none, never above 2147483647). A repeat is the same `id` with the same `kind`, `name`, `isActive` and `sortOrder` as sent, so a repeat still matches after another create moved the default. The cash tender is made at sign-up and has no create hash, so its `id` is always `E-100009`. A new tender writes the audit entry `tender.create` and stamps nothing, because no outlet holds it.
 - Status: Proposal (O1.SEL). The kinds are decided (10 December 2026).
 
 ### updateTender
@@ -216,7 +216,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `outletId`. Body `OutletTenderSelection`.
 - Response: 200, `result` is an array of `Tender` with the new selection.
 - Errors: 400 `E-140005` the list lacks the `cash` tender or holds an inactive or unknown tender.
-- Rules: replaces the whole list. Order of the array is the cashier order. Settled by the session on 20 December 2026 (LUM-50): the shape is checked first: 1 to 20 items, each a UUID and none twice, else `E-100005` on `tenderIds` or on `tenderIds.<n>`. Then, after the outlet and the tenders are locked, a list with an unknown, inactive or other tenant's tender, or without the `cash` tender, is `E-140005` on `tenderIds`. The tenders are locked `FOR SHARE` in one statement, so a tender that is being turned off at the same moment cannot slip into the list. An archived outlet answers 409 `E-180004`, and an outlet the user does not work in `E-180002`. The same list in the same order changes nothing, writes no audit entry and stamps nothing. A change writes the audit entry `outlet_tenders.replace` on the entity `outlet_tenders`, whose id is the outlet, with the ids before and after as `tenderIds`, and stamps that outlet. The response is an array of `Tender` in the new order, without paging.
+- Rules: replaces the whole list. Order of the array is the cashier order. Settled by the session on 20 December 2026 (LUM-50): the shape is checked first: 1 to 20 items, each a UUID and none twice, else `E-100005` on `tenderIds` or on `tenderIds.<n>`. Then, after the outlet and the tenders are locked, a list with an unknown, inactive or other tenant's tender, or without the `cash` tender, is `E-140005` on `tenderIds`. A tender that is being turned off at the same moment cannot slip into the list: the list either comes first, and the turn-off then removes the tender from the outlet, or comes second and is refused with `E-140005`. An archived outlet answers 409 `E-180004`, and an outlet the user does not work in `E-180002`. The same list in the same order changes nothing, writes no audit entry and stamps nothing. A change writes the audit entry `outlet_tenders.replace` on the entity `outlet_tenders`, whose id is the outlet, with the ids before and after as `tenderIds`, and stamps that outlet. The response is an array of `Tender` in the new order, without paging.
 - Status: Proposal (O1.SEL, C12).
 
 ### getBillSettings
@@ -235,8 +235,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `BillSettingsUpdate` with any of the `BillSettings` fields except `updatedAt`.
 - Response: 200, `result` is `BillSettings`.
 - Errors: 400 `E-140006` `pbjtRate` above 10.
-- Rules: affects bills made after devices sync. Past sales are unchanged, because each sale carries the mode it was billed with. Changing `isTaxInclusive` changes no item price: prices stay as typed and the web back office warns (Proposal, C98).
-- Rules: the body fields are optional, and a field that is absent or null stays as it is. A body that changes nothing writes no audit entry and stamps no outlet. A caller who does not work in all outlets is refused with `E-180002`, because a change reaches every outlet. The write is audited as `bill_settings.update` on the entity `bill_settings`, whose id is the tenant, with the changed fields only. It stamps every outlet that is not archived for the pull (`sync.md`, `DeviceOutletConfig`). Settled by the session on 20 December 2026 (LUM-50).
+- Rules: affects bills made after devices sync. Past sales are unchanged, because each sale carries the mode it was billed with. Changing `isTaxInclusive` changes no item price: prices stay as typed and the web back office warns (Proposal, C98). the body fields are optional, and a field that is absent or null stays as it is. A body that changes nothing writes no audit entry and stamps no outlet. A caller who does not work in all outlets is refused with `E-180002`, because a change reaches every outlet. The write is audited as `bill_settings.update` on the entity `bill_settings`, whose id is the tenant, with the changed fields only. It stamps every outlet that is not archived for the pull (`sync.md`, `DeviceOutletConfig`). Settled by the session on 20 December 2026 (LUM-50).
 - Status: Decided for the PBJT rate and for `isTaxInclusive`. Proposal for the rest (O1.SEL, C96, C97, C98).
 
 ### getOutletBillSettings
@@ -255,8 +254,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `outletId`. Body `OutletBillSettingsUpdate` with `pbjtRate`. Sending null clears the override.
 - Response: 200, `result` is `OutletBillSettings`.
 - Errors: 400 `E-140006` `pbjtRate` above 10.
-- Rules: an outlet in another region can hold another rate. There is no override of `isTaxInclusive`: the tenant switch applies to every outlet (owner decision of 18 December 2026). Past sales are unchanged.
-- Rules: `pbjtRate` must be in the body, and a body without it is `E-100005`, so a client never clears the override by leaving the key out. A JSON null clears it, and the outlet uses the tenant rate again. An override of `0` is a rate and applies no PBJT. An archived outlet answers 409 `E-180004`, as `updateOutlet` does, and a read of it works. The write is audited as `outlet_bill_settings.update` on the entity `outlet_bill_settings`, whose id is the outlet, with `pbjtRate` as it was and as it is. It stamps that outlet for the pull. A body that changes nothing writes no audit entry and stamps nothing. Settled by the session on 20 December 2026 (LUM-50).
+- Rules: an outlet in another region can hold another rate. There is no override of `isTaxInclusive`: the tenant switch applies to every outlet (owner decision of 18 December 2026). Past sales are unchanged. `pbjtRate` must be in the body, and a body without it is `E-100005`, so a client never clears the override by leaving the key out. A JSON null clears it, and the outlet uses the tenant rate again. An override of `0` is a rate and applies no PBJT. An archived outlet answers 409 `E-180004`, as `updateOutlet` does, and a read of it works. The write is audited as `outlet_bill_settings.update` on the entity `outlet_bill_settings`, whose id is the outlet, with `pbjtRate` as it was and as it is. It stamps that outlet for the pull. A body that changes nothing writes no audit entry and stamps nothing. Settled by the session on 20 December 2026 (LUM-50).
 - Status: Decided for the PBJT override.
 
 ### listDiscounts
@@ -360,13 +358,11 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### Error codes for block 14
 
-- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
-- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created.
-- `E-140003`: status 404. Tender not found. A tender of another tenant is not found either.
-- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.
-- `E-140005`: status 400, field `tenderIds`. An outlet tender list lacks `cash` or holds an inactive or unknown tender.
-
-The fields of these five codes are settled by the session on 20 December 2026 (LUM-50).
+- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case. The field is settled by the session on 20 December 2026 (LUM-50).
+- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created. The field is settled by the session on 20 December 2026 (LUM-50).
+- `E-140003`: status 404. Tender not found. A tender of another tenant is not found either. Settled by the session on 20 December 2026 (LUM-50).
+- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive. The field is settled by the session on 20 December 2026 (LUM-50).
+- `E-140005`: status 400, field `tenderIds`. An outlet tender list lacks `cash` or holds an inactive or unknown tender. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140006`: status 400, field `pbjtRate`. `pbjtRate` is above 10. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140007`: status 409. A discount with this name exists.
 - `E-140008`: status 400. A discount `kind` does not match its value fields, or `percent` is outside 0 to 100.

@@ -262,7 +262,7 @@ Every body field is null when `action` is `delete`. Sales are never pulled.
 
 ### DeviceOutletConfig
 
-In the first build of `pullChanges` (LUM-48) the body has only the five fields of `outlets.md`, "DeviceOutletConfig, fields of this area". The fields below join it in the issue of the area that owns each, and each addition bumps the cursor prefix ("Cursor text" under `pullChanges`). Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50), and the cursor prefix is `v2` since then. Settled by the session on 20 December 2026 (LUM-50).
+In the first build of `pullChanges` (LUM-48) the body has only the five fields of `outlets.md`, "DeviceOutletConfig, fields of this area". The fields below join it in the issue of the area that owns each, and each addition bumps the cursor prefix ("Cursor text" under `pullChanges`). Settled by the session on 20 December 2026 (LUM-48). `pbjtRate`, `isTaxInclusive` and `tenders` are built (LUM-50, "Cursor text" under `pullChanges`).
 
 What the till bills and prints with, read from the outlet pull entity. Proposal, built from what the selling settings area says the device needs. The outlets PRD (LUM-A-34) owns the outlet itself. Its other fields that the till needs, such as the outlet name, time zone and the device code letter, are added by the outlets area and are not defined here. This is the one outlet pull entity. Tenders have no separate pull record.
 

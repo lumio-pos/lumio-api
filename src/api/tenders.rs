@@ -24,8 +24,8 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, database_error, invalid_field, invalid_query, response_examples,
-        response_type,
+        PermissionRefused, TenantSettingWriteRefused, database_error, invalid_field, invalid_query,
+        response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, uuid},
     json::ApiJson,
@@ -91,7 +91,7 @@ impl TenderKind {
         }
     }
 
-    pub(super) fn from_name(name: &str) -> Option<Self> {
+    fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
@@ -224,6 +224,9 @@ fn tender_ids_schema() -> Schema {
             ObjectBuilder::new()
                 .schema_type(Type::String)
                 .format(Some(SchemaFormat::Custom("uuid".to_owned())))
+                .pattern(Some(
+                    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                ))
                 .description(Some("Id of one tender."))
                 .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"]),
         )
@@ -263,9 +266,9 @@ pub(super) struct TenderListQuery {
     /// `true` lists tenders that are on and `false` those that are off. Absent lists both.
     #[param(example = true)]
     is_active: Option<bool>,
-    /// Only the tenders of this kind: `cash`, `edc_card`, `edc_qris`, `static_qris` or `bank_transfer`.
-    #[param(example = "edc_card")]
-    kind: Option<String>,
+    /// Only the tenders of this kind. Absent lists every kind.
+    #[param(inline, example = "edc_card")]
+    kind: Option<TenderKind>,
 }
 
 /// Query of `listOutletTenders`.
@@ -307,33 +310,6 @@ response_examples!(
             "idConflict",
             "The `id` belongs to another tender.",
             ApiError::IdConflict
-        ),
-    ]
-);
-
-response_examples!(
-    TenderWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
-    [
-        (
-            "crossSite",
-            "The request comes from another site.",
-            ApiError::CrossSiteRequest
-        ),
-        (
-            "permission",
-            "The user lacks the permission.",
-            ApiError::PermissionDenied
-        ),
-        (
-            "outOfScope",
-            "The user does not work in all outlets.",
-            ApiError::OutletOutOfScope
-        ),
-        (
-            "readOnly",
-            "The tenant is read-only.",
-            ApiError::TenantReadOnly
         ),
     ]
 );
@@ -416,13 +392,9 @@ impl TryFrom<tender::Model> for Tender {
     type Error = ApiError;
 
     fn try_from(row: tender::Model) -> Result<Self, ApiError> {
-        let kind = TenderKind::from_name(&row.kind).ok_or_else(|| {
-            tracing::error!(tender_id = %row.id, "the tender has an unknown kind");
-            ApiError::Internal
-        })?;
         Ok(Self {
             id: row.id.to_string(),
-            kind,
+            kind: kind_of(&row)?,
             name: row.name,
             is_active: row.is_active,
             sort_order: row.sort_order,
@@ -430,6 +402,14 @@ impl TryFrom<tender::Model> for Tender {
             updated_at: utc_text(row.updated_at),
         })
     }
+}
+
+/// The kind of a stored tender. The table allows no other value, so an unknown one is a bug.
+pub(super) fn kind_of(row: &tender::Model) -> Result<TenderKind, ApiError> {
+    TenderKind::from_name(&row.kind).ok_or_else(|| {
+        tracing::error!(tender_id = %row.id, "the tender has an unknown kind");
+        ApiError::Internal
+    })
 }
 
 fn views(rows: Vec<tender::Model>) -> Result<Vec<Tender>, ApiError> {
@@ -451,7 +431,6 @@ async fn find(tx: &TenantTx, id: Uuid, lock: bool) -> Result<tender::Model, ApiE
         .ok_or(ApiError::TenderNotFound)
 }
 
-// A `sortOrder` of a body is 0 or more, as the column says.
 fn sort_order_field(value: i32) -> Result<i32, Response> {
     if value < 0 {
         return Err(invalid_field(
@@ -462,7 +441,6 @@ fn sort_order_field(value: i32) -> Result<i32, Response> {
     Ok(value)
 }
 
-// The column and the direction of `sort` in `listTenders`.
 fn parse_sort(raw: Option<&str>) -> Result<(tender::Column, Order), Response> {
     let raw = raw.unwrap_or("sortOrder");
     let (order, name) = raw
@@ -492,7 +470,6 @@ fn in_order(ids: &[Uuid], mut rows: Vec<tender::Model>) -> Vec<tender::Model> {
         .collect()
 }
 
-// The ids of the tenders an outlet accepts, in cashier order.
 async fn selection(tx: &TenantTx, outlet_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
     Ok(outlet_tender::Entity::find()
         .filter(outlet_tender::Column::OutletId.eq(outlet_id))
@@ -503,6 +480,27 @@ async fn selection(tx: &TenantTx, outlet_id: Uuid) -> Result<Vec<Uuid>, ApiError
         .into_iter()
         .map(|row| row.tender_id)
         .collect())
+}
+
+/// The active tenders an outlet accepts, in cashier order. One statement reads them, so a list
+/// that is replaced at the same moment is seen whole or not at all.
+pub(super) async fn outlet_tenders(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+) -> Result<Vec<tender::Model>, ApiError> {
+    tender::Entity::find()
+        .from_raw_sql(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select t.*
+             from outlet_tender o
+             join tender t on t.tenant_id = o.tenant_id and t.id = o.tender_id
+             where o.outlet_id = $1 and t.is_active
+             order by o.position",
+            [outlet_id.into()],
+        ))
+        .all(tx)
+        .await
+        .map_err(database_error)
 }
 
 // The outlets that still exist and accept the tender, which is who must hear of a change to it.
@@ -550,23 +548,11 @@ pub(super) async fn list_tenders(
     let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
     let (column, order) = parse_sort(query.sort.as_deref())?;
-    let kind = query
-        .kind
-        .as_deref()
-        .map(|raw| {
-            TenderKind::from_name(raw).ok_or_else(|| {
-                invalid_query(
-                    "`kind` is `cash`, `edc_card`, `edc_qris`, `static_qris` or `bank_transfer`."
-                        .to_owned(),
-                )
-            })
-        })
-        .transpose()?;
     let mut select = tender::Entity::find();
     if let Some(is_active) = query.is_active {
         select = select.filter(tender::Column::IsActive.eq(is_active));
     }
-    if let Some(kind) = kind {
+    if let Some(kind) = query.kind {
         select = select.filter(tender::Column::Kind.eq(kind.name()));
     }
     let select = select
@@ -603,7 +589,7 @@ pub(super) async fn list_tenders(
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored tender is returned and nothing changed.", body = TenderBody),
         (status = BAD_REQUEST, response = inline(CreateTenderInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenderWriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = CONFLICT, response = inline(CreateTenderConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -623,9 +609,7 @@ pub(super) async fn create_tender(
     }
     let name = display_text(body.name, "name", NAME_MAX)?;
     let sent_sort_order = body.sort_order.map(sort_order_field).transpose()?;
-    if !principal.session.has_all_outlets {
-        return Err(ApiError::OutletOutOfScope.into());
-    }
+    principal.require_all_outlets()?;
     let is_active = body.is_active.unwrap_or(true);
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -714,7 +698,7 @@ pub(super) async fn create_tender(
         (status = OK, description = "The tender after the change.", body = TenderBody),
         (status = BAD_REQUEST, response = inline(UpdateTenderInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenderWriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = NOT_FOUND, response = inline(TenderMissing)),
         (status = CONFLICT, response = inline(UpdateTenderConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -736,9 +720,7 @@ pub(super) async fn update_tender(
         .map(|name| display_text(name, "name", NAME_MAX))
         .transpose()?;
     let sort_order = body.sort_order.map(sort_order_field).transpose()?;
-    if !principal.session.has_all_outlets {
-        return Err(ApiError::OutletOutOfScope.into());
-    }
+    principal.require_all_outlets()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
@@ -840,23 +822,15 @@ pub(super) async fn list_outlet_tenders(
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, &principal.session, outlet_id, false).await?;
-    let ids = selection(&tx, outlet_id).await?;
-    let rows = tender::Entity::find()
-        .filter(tender::Column::Id.is_in(ids.iter().copied()))
-        .filter(tender::Column::IsActive.eq(true))
-        .all(&tx)
-        .await
-        .map_err(database_error)?;
+    let tenders = outlet_tenders(&tx, outlet_id).await?;
     tx.commit().await.map_err(database_error)?;
-    let ordered = in_order(&ids, rows);
-    let (page, total) = paging.slice(&ordered);
+    let (page, total) = paging.slice(&tenders);
     Ok(Json(TenderListBody::new(
         views(page.to_vec())?,
         paging.meta(total),
     )))
 }
 
-// The ids of a `tenderIds` list: 1 to 20, each a UUID, none twice.
 fn selected_ids(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     if !(1..=MAX_SELECTED).contains(&raw.len()) {
         return Err(invalid_field(

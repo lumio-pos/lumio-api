@@ -20,7 +20,7 @@ use crate::{
         roles::Role,
         staff::StaffLockState,
         subscription::utc_text,
-        tenders::TenderKind,
+        tenders::{self, TenderKind},
     },
     db::{
         TenantTx,
@@ -195,33 +195,17 @@ async fn outlet_config(
     )])
 }
 
-// The active tenders of the outlet in cashier order. A deactivation also removes the selection, and
-// the filter keeps a tender that is off from reaching a till whatever the selection says.
+// A deactivation also removes the selection, and the active filter of `outlet_tenders` keeps a
+// tender that is off from reaching a till whatever the selection says.
 async fn device_tenders(tx: &TenantTx, outlet_id: Uuid) -> Result<Vec<DeviceTender>, ApiError> {
-    let rows = tx
-        .query_all_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "select t.id, t.kind, t.name
-             from outlet_tender o
-             join tender t on t.tenant_id = o.tenant_id and t.id = o.tender_id
-             where o.outlet_id = $1 and t.is_active
-             order by o.position",
-            [outlet_id.into()],
-        ))
-        .await
-        .map_err(database_error)?;
-    rows.iter()
+    tenders::outlet_tenders(tx, outlet_id)
+        .await?
+        .into_iter()
         .map(|row| {
-            let id: Uuid = row.try_get("", "id").map_err(database_error)?;
-            let kind: String = row.try_get("", "kind").map_err(database_error)?;
-            let kind = TenderKind::from_name(&kind).ok_or_else(|| {
-                tracing::error!(tender_id = %id, "the tender has an unknown kind");
-                ApiError::Internal
-            })?;
             Ok(DeviceTender {
-                id: id.to_string(),
-                kind,
-                name: row.try_get("", "name").map_err(database_error)?,
+                id: row.id.to_string(),
+                kind: tenders::kind_of(&row)?,
+                name: row.name,
             })
         })
         .collect()

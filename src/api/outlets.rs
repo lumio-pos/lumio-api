@@ -277,7 +277,7 @@ response_examples!(
 );
 
 response_examples!(
-    pub(super) OutletWriteRefused,
+    OutletWriteRefused,
     "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or a user who does not work in all outlets creating one (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
     [
         (
@@ -629,9 +629,7 @@ pub(super) async fn create_outlet(
 ) -> Result<(StatusCode, Json<OutletBody>), Response> {
     principal.require(Permission::OutletsManage)?;
     let ApiJson(body) = body?;
-    if !principal.session.has_all_outlets {
-        return Err(ApiError::OutletOutOfScope.into());
-    }
+    principal.require_all_outlets()?;
     let new = body.check()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)

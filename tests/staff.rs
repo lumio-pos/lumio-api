@@ -9,7 +9,7 @@ use common::{
     WRONG_PASSWORD, assert_error, assert_not_signed_in, assert_sign_in_refused, bearer,
     device::{Enrolled, KEY_A, KEY_B, invalid_code},
     fixture::{Fixture, column, commit_later, created, id, ok},
-    post_json, request, send, sign_up,
+    out_of_scope, post_json, request, send, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -49,10 +49,6 @@ fn invalid(reply: &Reply, field: &str) {
 
 fn exceeds(reply: &Reply) {
     assert_error(reply, StatusCode::FORBIDDEN, "E-130005", "_root");
-}
-
-fn out_of_scope(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-180002", "_root");
 }
 
 fn not_found(reply: &Reply) {

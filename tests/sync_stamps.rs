@@ -649,42 +649,12 @@ async fn bill_settings_stamp_the_outlets_they_reach_and_only_when_a_value_change
         .await);
     assert!(log.next(&mut f).await.is_empty());
 
-    // A refusal leaves nothing: an archived outlet, a bad rate, a scoped caller, a read-only tenant.
+    // A refusal takes no version. `selling_settings.rs` has the other refusals.
     assert_error(
         &f.patch(&override_of(4), &owner, &json!({"pbjtRate": "8"}))
             .await,
         StatusCode::CONFLICT,
         "E-180004",
-        "_root",
-    );
-    assert_error(
-        &f.patch(bill, &owner, &json!({"pbjtRate": "11"})).await,
-        StatusCode::BAD_REQUEST,
-        "E-140006",
-        "pbjtRate",
-    );
-    let manager = f
-        .add_staff("dewi@warungsiti.example", "Manager", &[id(1).as_str()])
-        .await;
-    assert_error(
-        &f.patch(bill, &manager, &json!({"pbjtRate": "6"})).await,
-        StatusCode::FORBIDDEN,
-        "E-180002",
-        "_root",
-    );
-    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
-        .await;
-    assert_error(
-        &f.patch(bill, &owner, &json!({"pbjtRate": "6"})).await,
-        StatusCode::FORBIDDEN,
-        "E-100010",
-        "_root",
-    );
-    assert_error(
-        &f.patch(&override_of(1), &owner, &json!({"pbjtRate": "6"}))
-            .await,
-        StatusCode::FORBIDDEN,
-        "E-100010",
         "_root",
     );
     assert!(log.next(&mut f).await.is_empty());

@@ -50,6 +50,16 @@ impl Principal {
     pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
         require(&self.session, permission)
     }
+
+    /// Refuses with 403 `E-180002` a caller who does not work in all outlets. A write that reaches
+    /// every outlet of the tenant needs it.
+    pub(super) fn require_all_outlets(&self) -> Result<(), ApiError> {
+        if self.session.has_all_outlets {
+            Ok(())
+        } else {
+            Err(ApiError::OutletOutOfScope)
+        }
+    }
 }
 
 // The Owner role holds every permission in its session, even one added after its list was stored.

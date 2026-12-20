@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    EMAIL, Reply, assert_error,
+    EMAIL, Reply, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, commit_later, created, id, ok},
-    sign_up,
+    out_of_scope, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -35,14 +35,6 @@ fn outlet_tenders(number: u32) -> String {
 
 fn archive(number: u32) -> String {
     format!("{OUTLETS}/{}/archive", id(number))
-}
-
-fn denied(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
-}
-
-fn out_of_scope(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-180002", "_root");
 }
 
 // What the outlet body of a full pull holds, for the till.
@@ -526,26 +518,6 @@ async fn an_outlet_rate_wins_over_the_tenant_rate_in_its_own_pull_only() {
     let (changes, _) = outlet_changes(f, &s.second, &two).await;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["outlet"]["pbjtRate"], "5");
-}
-
-#[tokio::test]
-async fn a_change_that_changes_nothing_sends_nothing_to_the_tills() {
-    let s = shop().await;
-    let (f, owner) = (&s.f, &s.owner);
-    ok(&f.patch(BILL, owner, &json!({"pbjtRate": "5"})).await);
-    ok(&f
-        .patch(&outlet_bill(2), owner, &json!({"pbjtRate": "8"}))
-        .await);
-    let one = first_cursor(f, &s.first).await;
-    let two = first_cursor(f, &s.second).await;
-
-    ok(&f.patch(BILL, owner, &json!({"pbjtRate": "5.00"})).await);
-    ok(&f.patch(BILL, owner, &json!({})).await);
-    ok(&f
-        .patch(&outlet_bill(2), owner, &json!({"pbjtRate": "8.0"}))
-        .await);
-    assert!(outlet_changes(f, &s.first, &one).await.0.is_empty());
-    assert!(outlet_changes(f, &s.second, &two).await.0.is_empty());
 }
 
 #[tokio::test]

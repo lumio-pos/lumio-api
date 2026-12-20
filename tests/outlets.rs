@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
+    denied,
     device::revoke_path,
     fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, run, send, sign_up,
@@ -218,7 +219,6 @@ async fn a_user_without_the_permission_gets_e_110011_before_anything_else_is_che
     let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     let audit_before = f.count("audit_event").await;
 
-    let denied = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
     // A manager reads but does not manage. The ids need not exist, and the body need not make
     // sense to the service, so no answer says which ones do.
     let unknown = outlet_path(77);

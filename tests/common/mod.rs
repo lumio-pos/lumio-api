@@ -417,6 +417,16 @@ pub fn assert_error(reply: &Reply, status: StatusCode, code: &str, field: &str) 
     assert_eq!(reply.body["errors"][0]["field"], field, "{}", reply.body);
 }
 
+// 403 `E-110011`: the role of the caller lacks the permission.
+pub fn denied(reply: &Reply) {
+    assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
+}
+
+// 403 `E-180002`: the outlet is outside the outlets the caller works in.
+pub fn out_of_scope(reply: &Reply) {
+    assert_error(reply, StatusCode::FORBIDDEN, "E-180002", "_root");
+}
+
 pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["success"], true);
