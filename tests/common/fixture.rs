@@ -267,6 +267,29 @@ pub fn item(number: u32, name: &str) -> Value {
     })
 }
 
+// An ingredient: an item that is not sold, so it has no price.
+pub fn ingredient(number: u32, name: &str) -> Value {
+    let mut body = item(number, name);
+    body["isIngredient"] = json!(true);
+    body["price"] = Value::Null;
+    body
+}
+
+pub const GROUPS: &str = "/api/modifier-groups";
+
+pub fn group_path(number: u32) -> String {
+    format!("{GROUPS}/{}", id(number))
+}
+
+pub fn recipes_path(number: u32) -> String {
+    format!("{ITEMS}/{}/recipe-versions", id(number))
+}
+
+// An option of a modifier group body, on and with the amounts given.
+pub fn option(name: &str, price_delta: i64, deltas: Vec<Value>) -> Value {
+    json!({"name": name, "priceDelta": price_delta, "isActive": true, "ingredientDeltas": deltas})
+}
+
 // The body of a replace: the same fields without the `id`.
 pub fn replace_of(body: &Value) -> Value {
     let mut body = body.clone();

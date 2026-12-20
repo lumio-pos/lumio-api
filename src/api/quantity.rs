@@ -7,10 +7,13 @@ use std::borrow::Cow;
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::{envelope::array_result, error::invalid_field};
+use super::{
+    envelope::{array_result, capped_array_result},
+    error::invalid_field,
+};
 
 const WHOLE_DIGITS_MAX: usize = 9;
 const FRACTION_DIGITS_MAX: usize = 3;
@@ -31,22 +34,45 @@ pub(super) struct IngredientQuantity {
     pub(super) quantity: String,
 }
 
-impl IngredientQuantity {
-    pub(super) fn new(ingredient_id: Uuid, milli: i64) -> Self {
-        Self {
+/// The quantities as the API returns them.
+pub(super) fn lines(lines: &[(Uuid, i64)]) -> Vec<IngredientQuantity> {
+    lines
+        .iter()
+        .map(|&(ingredient_id, milli)| IngredientQuantity {
             ingredient_id: ingredient_id.to_string(),
             quantity: text(milli),
-        }
-    }
+        })
+        .collect()
 }
 
-pub(super) fn example() -> serde_json::Value {
+/// The quantities as the hash and the audit entry of a write keep them, which is the form of the
+/// response, so a repeat and a read back agree.
+pub(super) fn lines_json(lines: &[(Uuid, i64)]) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|&(ingredient_id, milli)| {
+            json!({"ingredientId": ingredient_id.to_string(), "quantity": text(milli)})
+        })
+        .collect()
+}
+
+pub(super) fn example() -> Value {
     json!({"ingredientId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11", "quantity": "1.5"})
 }
 
 /// The schema of a list of ingredient quantities, which says what the list is in its description.
 pub(super) fn quantities_schema(description: &str) -> Schema {
     array_result(IngredientQuantity::name(), description, json!([example()]))
+}
+
+/// As `quantities_schema`, for a list of a request that holds at most `max_items`.
+pub(super) fn capped_quantities_schema(description: &str, max_items: usize) -> Schema {
+    capped_array_result(
+        IngredientQuantity::name(),
+        description,
+        json!([example()]),
+        max_items,
+    )
 }
 
 /// The thousandths of a quantity text, or none when the text is not one. It takes exactly what the
@@ -72,7 +98,7 @@ pub(super) fn thousandths(raw: &str) -> Option<i64> {
 }
 
 /// A quantity as the API writes it: no trailing zero, so 1500 is `1.5`, -250 is `-0.25` and 0 is `0`.
-pub(super) fn text(milli: i64) -> String {
+fn text(milli: i64) -> String {
     let sign = if milli < 0 { "-" } else { "" };
     let magnitude = milli.unsigned_abs();
     let (whole, fraction) = (magnitude / 1000, magnitude % 1000);

@@ -9,7 +9,7 @@ use common::{
     EMAIL, Reply, assert_error, denied,
     fixture::{
         CATEGORIES, Fixture, ITEMS, archive_path, category_path, column, commit_later, created, id,
-        item, item_path, ok, replace_of,
+        ingredient, item, item_path, ok, replace_of,
     },
     out_of_scope, run, sign_up,
 };
@@ -285,10 +285,8 @@ async fn a_category_with_an_active_item_is_not_archived_and_an_archived_one_take
         "E-210005",
         "isActive",
     );
-    let mut sugar = item(202, "Sugar");
+    let mut sugar = ingredient(202, "Sugar");
     sugar["categoryId"] = json!(id(101));
-    sugar["isIngredient"] = json!(true);
-    sugar["price"] = Value::Null;
     add_item(&f, &owner, &sugar).await;
     tea["isActive"] = json!(false);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -57,7 +57,12 @@ const CATEGORY_KEY: &str = "item_tenant_id_category_id_fkey";
 const GROUPS_MAX: usize = 20;
 
 // The derive gives an array of strings no example and no `uuid` format on its items.
-fn ids_schema(of: &str, example: &str, description: &str) -> Schema {
+pub(super) fn ids_schema(
+    of: &str,
+    example: &str,
+    description: &str,
+    max_items: Option<usize>,
+) -> Schema {
     ArrayBuilder::new()
         .items(
             ObjectBuilder::new()
@@ -69,6 +74,7 @@ fn ids_schema(of: &str, example: &str, description: &str) -> Schema {
                 .description(Some(format!("Id of one {of}.")))
                 .examples([example]),
         )
+        .max_items(max_items)
         .unique_items(true)
         .description(Some(description))
         .examples([json!([])])
@@ -80,14 +86,16 @@ fn outlet_ids_schema(description: &str) -> Schema {
         "outlet",
         "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01",
         description,
+        None,
     )
 }
 
-fn group_ids_schema(description: &str) -> Schema {
+pub(super) fn group_ids_schema(description: &str) -> Schema {
     ids_schema(
         "modifier group",
         "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
         description,
+        Some(GROUPS_MAX),
     )
 }
 
@@ -664,14 +672,8 @@ async fn check_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) -> Result<(), Respons
     if outlet_ids.is_empty() {
         return Ok(());
     }
-    let found: Vec<Uuid> = outlet::Entity::find()
-        .select_only()
-        .column(outlet::Column::Id)
-        .filter(outlet::Column::Id.is_in(outlet_ids.iter().copied()))
-        .into_tuple()
-        .all(tx)
-        .await
-        .map_err(database_error)?;
+    let found =
+        create::existing_ids(tx, outlet::Entity::find(), outlet::Column::Id, outlet_ids).await?;
     match outlet_ids.iter().position(|id| !found.contains(id)) {
         None => Ok(()),
         Some(position) => Err(ApiError::CatalogueReferenceMissing
@@ -686,19 +688,33 @@ async fn check_groups(tx: &TenantTx, group_ids: &[Uuid]) -> Result<(), Response>
     if group_ids.is_empty() {
         return Ok(());
     }
-    let found: Vec<Uuid> = modifier_group::Entity::find()
-        .select_only()
-        .column(modifier_group::Column::Id)
-        .filter(modifier_group::Column::Id.is_in(group_ids.iter().copied()))
-        .into_tuple()
-        .all(tx)
-        .await
-        .map_err(database_error)?;
+    let found = create::existing_ids(
+        tx,
+        modifier_group::Entity::find(),
+        modifier_group::Column::Id,
+        group_ids,
+    )
+    .await?;
     match group_ids.iter().position(|id| !found.contains(id)) {
         None => Ok(()),
         Some(position) => Err(ApiError::CatalogueReferenceMissing
             .into_response_in_field(format!("modifierGroupIds.{position}"))),
     }
+}
+
+/// The ids among `ingredient_ids` that are items of the tenant with `isIngredient` true. An
+/// archived ingredient counts, so a body that a client read back does not fail on it.
+pub(super) async fn ingredients_among(
+    tx: &TenantTx,
+    ingredient_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, ApiError> {
+    create::existing_ids(
+        tx,
+        item::Entity::find().filter(item::Column::IsIngredient.eq(true)),
+        item::Column::Id,
+        ingredient_ids,
+    )
+    .await
 }
 
 /// The modifier groups of each of the items, in display order.

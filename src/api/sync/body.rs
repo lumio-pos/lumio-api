@@ -2,21 +2,13 @@
 // "DeviceOutletConfig, fields of this area", `docs/contract/staff.md`, "DeviceStaffProfile", and
 // `docs/contract/catalogue.md`, "What the sync pull carries for the catalogue").
 
-use std::collections::HashMap;
-
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
     QuerySelect, Select, Statement, prelude::Uuid, sea_query::Query,
 };
 use serde::Serialize;
 use serde_json::json;
-use utoipa::{
-    ToSchema,
-    openapi::{
-        ObjectBuilder, Schema, Type,
-        schema::{ArrayBuilder, SchemaFormat},
-    },
-};
+use utoipa::{ToSchema, openapi::Schema};
 
 use super::change::SyncEntityType;
 use crate::{
@@ -27,9 +19,10 @@ use crate::{
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
-        items::groups_of_items,
+        items::{group_ids_schema, groups_of_items},
+        modifier_groups::deltas_of,
         outlets, printers,
-        quantity::{IngredientQuantity, quantities_schema},
+        quantity::{self, IngredientQuantity, quantities_schema},
         receipt_settings::{self, PaperWidth},
         roles::Role,
         staff::StaffLockState,
@@ -40,7 +33,7 @@ use crate::{
         TenantTx,
         entity::{
             category, discount, item, item_unavailable_outlet, modifier_group, modifier_option,
-            modifier_option_ingredient, outlet, role, staff,
+            outlet, role, staff,
         },
     },
 };
@@ -212,22 +205,9 @@ pub(in crate::api) struct DeviceItem {
 }
 
 fn item_groups_schema() -> Schema {
-    ArrayBuilder::new()
-        .items(
-            ObjectBuilder::new()
-                .schema_type(Type::String)
-                .format(Some(SchemaFormat::Custom("uuid".to_owned())))
-                .pattern(Some(
-                    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                ))
-                .description(Some("Id of one modifier group."))
-                .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"]),
-        )
-        .description(Some(
-            "The modifier groups the item offers, in display order, an archived group included. The till finds each in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item.",
-        ))
-        .examples([json!(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"])])
-        .into()
+    group_ids_schema(
+        "The modifier groups the item offers, in display order, an archived group included. The till finds each in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item.",
+    )
 }
 
 /// A modifier group that is on, which the till offers on the items that list it.
@@ -535,23 +515,7 @@ async fn modifiers(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>,
         .all(tx)
         .await
         .map_err(database_error)?;
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let mut deltas: HashMap<Uuid, Vec<IngredientQuantity>> = HashMap::new();
-    for row in modifier_option_ingredient::Entity::find()
-        .filter(modifier_option_ingredient::Column::OptionId.is_in(ids))
-        .order_by_asc(modifier_option_ingredient::Column::IngredientId)
-        .all(tx)
-        .await
-        .map_err(database_error)?
-    {
-        deltas
-            .entry(row.option_id)
-            .or_default()
-            .push(IngredientQuantity::new(
-                row.ingredient_id,
-                row.quantity_milli,
-            ));
-    }
+    let mut deltas = deltas_of(tx, rows.iter().map(|row| row.id).collect()).await?;
     Ok(rows
         .into_iter()
         .map(|row| {
@@ -564,7 +528,7 @@ async fn modifiers(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>,
                     price_delta: row.price_delta,
                     is_active: row.is_active,
                     position: row.position,
-                    ingredient_deltas: deltas.remove(&row.id).unwrap_or_default(),
+                    ingredient_deltas: quantity::lines(&deltas.remove(&row.id).unwrap_or_default()),
                 }),
             )
         })

@@ -8,7 +8,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, QuerySelect, Set, prelude::Uuid,
+    QueryFilter, QueryOrder, Set, prelude::Uuid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,17 +16,18 @@ use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
     create::{self, CreateHash, Created},
-    envelope::{Meta, array_result, object_result, success_body},
+    envelope::{Meta, array_result, capped_array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidQueryRequest,
         NotSignedIn, PayloadTooLarge, PermissionRefused, TenantSettingWriteRefused, database_error,
         invalid_field, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
+    items::ingredients_among,
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::Principal,
-    quantity::{self, IngredientQuantity, quantities_schema},
+    quantity::{self, IngredientQuantity, capped_quantities_schema, quantities_schema},
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -36,7 +37,7 @@ use crate::{
     audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
-        entity::{item, modifier_group, modifier_option, modifier_option_ingredient},
+        entity::{modifier_group, modifier_option, modifier_option_ingredient},
     },
     permission::Permission,
 };
@@ -52,8 +53,9 @@ fn option_deltas_of_group() -> Schema {
 }
 
 fn option_deltas_of_input() -> Schema {
-    quantities_schema(
+    capped_quantities_schema(
         "What picking the option adds to the recipe, as in `ModifierOption`. Every `ingredientId` must be an ingredient of the tenant and appear once, at most 20 in all. An archived ingredient is accepted. An amount may be 0 or negative.",
+        DELTAS_MAX,
     )
 }
 
@@ -66,18 +68,20 @@ fn options_of_group() -> Schema {
 }
 
 fn options_of_create() -> Schema {
-    array_result(
+    capped_array_result(
         ModifierOptionInput::name(),
         "The options of the new group, in display order, at most 50. Every `id` is null. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
         json!([option_input_example()]),
+        OPTIONS_MAX,
     )
 }
 
 fn options_of_update() -> Schema {
-    array_result(
+    capped_array_result(
         ModifierOptionInput::name(),
-        "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+        "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
         json!([option_input_example()]),
+        OPTIONS_MAX,
     )
 }
 
@@ -414,11 +418,7 @@ impl From<&OptionState> for ModifierOption {
             name: state.name.clone(),
             price_delta: state.price_delta,
             is_active: state.is_active,
-            ingredient_deltas: state
-                .deltas
-                .iter()
-                .map(|&(ingredient_id, milli)| IngredientQuantity::new(ingredient_id, milli))
-                .collect(),
+            ingredient_deltas: quantity::lines(&state.deltas),
         }
     }
 }
@@ -451,7 +451,27 @@ async fn options_of(
         .all(tx)
         .await
         .map_err(database_error)?;
-    let option_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let mut deltas = deltas_of(tx, rows.iter().map(|row| row.id).collect()).await?;
+    let mut by_group: HashMap<Uuid, Vec<OptionState>> = HashMap::new();
+    for row in rows {
+        by_group.entry(row.group_id).or_default().push(OptionState {
+            id: row.id,
+            name: row.name,
+            price_delta: row.price_delta,
+            is_active: row.is_active,
+            position: row.position,
+            deltas: deltas.remove(&row.id).unwrap_or_default(),
+        });
+    }
+    Ok(by_group)
+}
+
+/// The ingredient amounts of each option, in ascending order of ingredient. An option with none has
+/// no entry.
+pub(super) async fn deltas_of(
+    tx: &TenantTx,
+    option_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, Vec<(Uuid, i64)>>, ApiError> {
     let mut deltas: HashMap<Uuid, Vec<(Uuid, i64)>> = HashMap::new();
     for row in modifier_option_ingredient::Entity::find()
         .filter(modifier_option_ingredient::Column::OptionId.is_in(option_ids))
@@ -465,18 +485,7 @@ async fn options_of(
             .or_default()
             .push((row.ingredient_id, row.quantity_milli));
     }
-    let mut by_group: HashMap<Uuid, Vec<OptionState>> = HashMap::new();
-    for row in rows {
-        by_group.entry(row.group_id).or_default().push(OptionState {
-            id: row.id,
-            name: row.name,
-            price_delta: row.price_delta,
-            is_active: row.is_active,
-            position: row.position,
-            deltas: deltas.remove(&row.id).unwrap_or_default(),
-        });
-    }
-    Ok(by_group)
+    Ok(deltas)
 }
 
 async fn options_of_group_id(tx: &TenantTx, group_id: Uuid) -> Result<Vec<OptionState>, ApiError> {
@@ -616,15 +625,6 @@ impl ModifierGroupInput {
     }
 }
 
-fn deltas_json(deltas: &[(Uuid, i64)]) -> Vec<Value> {
-    deltas
-        .iter()
-        .map(|&(ingredient_id, milli)| {
-            json!({"ingredientId": ingredient_id.to_string(), "quantity": quantity::text(milli)})
-        })
-        .collect()
-}
-
 fn states_json(states: &[OptionState]) -> Vec<Value> {
     states
         .iter()
@@ -634,7 +634,7 @@ fn states_json(states: &[OptionState]) -> Vec<Value> {
                 "name": state.name,
                 "priceDelta": state.price_delta,
                 "isActive": state.is_active,
-                "ingredientDeltas": deltas_json(&state.deltas),
+                "ingredientDeltas": quantity::lines_json(&state.deltas),
             })
         })
         .collect()
@@ -652,7 +652,7 @@ impl Fields {
                     "name": option.name,
                     "priceDelta": option.price_delta,
                     "isActive": option.is_active,
-                    "ingredientDeltas": deltas_json(&option.deltas),
+                    "ingredientDeltas": quantity::lines_json(&option.deltas),
                 })
             })
             .collect();
@@ -714,34 +714,13 @@ impl Fields {
     }
 }
 
-/// The ids among `ingredient_ids` that are items of the tenant with `isIngredient` true. An
-/// archived ingredient counts, so a body that a client read back does not fail on it.
-pub(super) async fn ingredients_among(
-    tx: &TenantTx,
-    ingredient_ids: Vec<Uuid>,
-) -> Result<HashSet<Uuid>, ApiError> {
-    if ingredient_ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let found: Vec<Uuid> = item::Entity::find()
-        .select_only()
-        .column(item::Column::Id)
-        .filter(item::Column::Id.is_in(ingredient_ids))
-        .filter(item::Column::IsIngredient.eq(true))
-        .into_tuple()
-        .all(tx)
-        .await
-        .map_err(database_error)?;
-    Ok(found.into_iter().collect())
-}
-
 // Names the first ingredient that is not one, by its position in the body.
 async fn check_ingredients(tx: &TenantTx, options: &[OptionFields]) -> Result<(), Response> {
-    let wanted = options
+    let wanted: Vec<Uuid> = options
         .iter()
         .flat_map(|option| option.deltas_as_sent.iter().map(|(id, _)| *id))
         .collect();
-    let found = ingredients_among(tx, wanted).await?;
+    let found = ingredients_among(tx, &wanted).await?;
     for (position, option) in options.iter().enumerate() {
         for (index, (ingredient_id, _)) in option.deltas_as_sent.iter().enumerate() {
             if !found.contains(ingredient_id) {
@@ -1166,6 +1145,7 @@ pub(super) async fn update_modifier_group(
         let old = draft.existing.and_then(|id| stored.get(&id));
         old.is_none_or(|old| !draft.is_the_row_of(old) || draft.deltas != old.deltas)
     });
+    let was_on = row.is_active;
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
     if fields.name != row.name {
@@ -1192,7 +1172,7 @@ pub(super) async fn update_modifier_group(
         let updated = if group_changed {
             active.update(&tx).await.map_err(database_error)?
         } else {
-            row.clone()
+            row
         };
         let states = write_options(&tx, group_id, drafts, &stored).await?;
         if options_changed {
@@ -1215,7 +1195,7 @@ pub(super) async fn update_modifier_group(
         // The stamp is the last statement.
         let records = stamps(
             group_id,
-            row.is_active,
+            was_on,
             updated.is_active,
             group_changed,
             &stored,

@@ -7539,7 +7539,7 @@
           "catalogue"
         ],
         "summary": "Create a recipe version for an item",
-        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an item that does not exist or is not an ingredient answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
+        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
         "operationId": "createRecipeVersion",
         "parameters": [
           {
@@ -18611,10 +18611,10 @@
             },
             "description": "The modifier groups the item offers, in display order, an archived group included. The till finds each in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item.",
             "examples": [
-              [
-                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
-              ]
-            ]
+              []
+            ],
+            "maxItems": 20,
+            "uniqueItems": true
           },
           "name": {
             "type": "string",
@@ -21457,6 +21457,7 @@
             "examples": [
               []
             ],
+            "maxItems": 20,
             "uniqueItems": true
           },
           "name": {
@@ -21740,6 +21741,7 @@
             "examples": [
               []
             ],
+            "maxItems": 20,
             "uniqueItems": true
           },
           "name": {
@@ -21873,6 +21875,7 @@
             "examples": [
               []
             ],
+            "maxItems": 20,
             "uniqueItems": true
           },
           "name": {
@@ -22684,7 +22687,8 @@
                   ]
                 }
               ]
-            ]
+            ],
+            "maxItems": 50
           }
         }
       },
@@ -22738,7 +22742,7 @@
             "items": {
               "$ref": "#/components/schemas/ModifierOptionInput"
             },
-            "description": "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+            "description": "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
             "examples": [
               [
                 {
@@ -22754,7 +22758,8 @@
                   ]
                 }
               ]
-            ]
+            ],
+            "maxItems": 50
           }
         }
       },
@@ -22987,7 +22992,8 @@
                   "quantity": "1.5"
                 }
               ]
-            ]
+            ],
+            "maxItems": 20
           },
           "isActive": {
             "type": "boolean",
@@ -24484,7 +24490,8 @@
                   "quantity": "1.5"
                 }
               ]
-            ]
+            ],
+            "maxItems": 100
           }
         }
       },

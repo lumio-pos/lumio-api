@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+
 use sea_orm::{
-    ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait, QuerySelect, SqlErr,
-    TryInsertResult, prelude::Uuid, sea_query::LockType,
+    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait,
+    QueryFilter, QuerySelect, Select, SqlErr, TryInsertResult, prelude::Uuid, sea_query::LockType,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -68,6 +70,32 @@ where
         select = select.lock(LockType::NoKeyUpdate);
     }
     select.one(tx).await.map_err(database_error)?.ok_or(missing)
+}
+
+/// The ids among `ids` that name a row of `select` in the tenant. `select` narrows the rows that
+/// count, such as the items that are ingredients, and a caller finds the first id that is not in
+/// the answer to name its position in the body.
+pub(super) async fn existing_ids<E>(
+    tx: &TenantTx,
+    select: Select<E>,
+    id_column: E::Column,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, ApiError>
+where
+    E: EntityTrait,
+{
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let found: Vec<Uuid> = select
+        .select_only()
+        .column(id_column)
+        .filter(id_column.is_in(ids.iter().copied()))
+        .into_tuple()
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(found.into_iter().collect())
 }
 
 /// A write that a unique index besides the primary key refused is `taken`. The primary key is

@@ -7,21 +7,15 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     EMAIL, Reply, assert_error, denied,
-    fixture::{Fixture, ITEMS, column, created, id, item, item_path, ok, replace_of},
+    fixture::{
+        Fixture, GROUPS, ITEMS, column, created, group_path, id, ingredient, item, item_path, ok,
+        option, recipes_path, replace_of,
+    },
     out_of_scope,
 };
 
-const GROUPS: &str = "/api/modifier-groups";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-
-fn group_path(number: u32) -> String {
-    format!("{GROUPS}/{}", id(number))
-}
-
-fn recipes_path(number: u32) -> String {
-    format!("{ITEMS}/{}/recipe-versions", id(number))
-}
 
 fn bad_body(reply: &Reply, field: &str) {
     assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
@@ -29,10 +23,6 @@ fn bad_body(reply: &Reply, field: &str) {
 
 fn delta(ingredient: u32, quantity: &str) -> Value {
     json!({"ingredientId": id(ingredient), "quantity": quantity})
-}
-
-fn option(name: &str, price_delta: i64, deltas: Vec<Value>) -> Value {
-    json!({"name": name, "priceDelta": price_delta, "isActive": true, "ingredientDeltas": deltas})
 }
 
 fn group(number: u32, name: &str, options: Vec<Value>) -> Value {
@@ -52,20 +42,13 @@ fn replace_group(read: &Value) -> Value {
     body
 }
 
-async fn add_ingredient(f: &Fixture, who: &common::SignedIn, number: u32, name: &str) {
-    let mut body = item(number, name);
-    body["isIngredient"] = json!(true);
-    body["price"] = Value::Null;
-    created(&f.post(ITEMS, who, &body).await);
-}
-
 async fn shop() -> (Fixture, common::SignedIn) {
     let f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_outlet(&owner, 2, "Kedai 2").await;
-    add_ingredient(&f, &owner, 301, "Sugar").await;
-    add_ingredient(&f, &owner, 302, "Milk").await;
+    created(&f.post(ITEMS, &owner, &ingredient(301, "Sugar")).await);
+    created(&f.post(ITEMS, &owner, &ingredient(302, "Milk")).await);
     created(&f.post(ITEMS, &owner, &item(201, "Tea")).await);
     (f, owner)
 }

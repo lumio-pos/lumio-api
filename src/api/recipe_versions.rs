@@ -8,7 +8,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, EntityTrait, QueryFilter, QueryOrder,
-    Set, prelude::Uuid,
+    QuerySelect, Set, prelude::Uuid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,12 +23,11 @@ use super::{
         invalid_field, response_examples,
     },
     fields::{body_uuid, path_uuid},
-    items::{ItemMissing, is_sellable},
+    items::{ItemMissing, ingredients_among, is_sellable},
     json::ApiJson,
-    modifier_groups::ingredients_among,
     paging::{Paging, SortBy},
     principal::Principal,
-    quantity::{self, IngredientQuantity, quantities_schema},
+    quantity::{self, IngredientQuantity, capped_quantities_schema, quantities_schema},
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -45,15 +44,16 @@ use crate::{
 
 const LINES_MAX: usize = 100;
 
-fn lines_of_version() -> Schema {
+fn version_lines() -> Schema {
     quantities_schema(
         "The ingredients mixed for one unit of the item, in ascending order of `ingredientId`. Empty means the item has no recipe.",
     )
 }
 
-fn lines_of_create() -> Schema {
-    quantities_schema(
+fn create_lines() -> Schema {
+    capped_quantities_schema(
         "The ingredients of the new version, at most 100. Every `ingredientId` must be an ingredient of the tenant and appear once, and every amount is above 0. An archived ingredient is accepted. Empty means the item has no recipe.",
+        LINES_MAX,
     )
 }
 
@@ -81,7 +81,7 @@ pub(super) struct RecipeVersion {
     /// The server time when the version was created.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     valid_from: String,
-    #[schema(schema_with = lines_of_version)]
+    #[schema(schema_with = version_lines)]
     lines: Vec<IngredientQuantity>,
 }
 
@@ -128,7 +128,7 @@ pub(super) struct RecipeVersionCreate {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01")
     )]
     id: String,
-    #[schema(schema_with = lines_of_create)]
+    #[schema(schema_with = create_lines)]
     lines: Vec<IngredientQuantity>,
 }
 
@@ -190,10 +190,7 @@ impl RecipeVersion {
             item_id: row.item_id.to_string(),
             version_number: row.version_number,
             valid_from: utc_text(row.valid_from),
-            lines: lines
-                .iter()
-                .map(|&(ingredient_id, milli)| IngredientQuantity::new(ingredient_id, milli))
-                .collect(),
+            lines: quantity::lines(lines),
         }
     }
 }
@@ -312,7 +309,7 @@ pub(super) async fn list_recipe_versions(
     operation_id = "createRecipeVersion",
     tag = super::CATALOGUE_TAG,
     summary = "Create a recipe version for an item",
-    description = "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an item that does not exist or is not an ingredient answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
+    description = "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = RecipeVersionCreate,
@@ -358,103 +355,14 @@ pub(super) async fn create_recipe_version(
     ensure_writable(&tx).await?;
     // The item lock serialises the writers of one item, so the next number is free.
     create::find_locked::<item::Entity>(&tx, item_id, true, ApiError::ItemNotFound).await?;
-    let values = json!({
-        "itemId": item_id.to_string(),
-        "lines": lines
-            .iter()
-            .map(|&(ingredient_id, milli)| {
-                json!({"ingredientId": ingredient_id.to_string(), "quantity": quantity::text(milli)})
-            })
-            .collect::<Vec<_>>(),
-    });
-    let hash = create::hash(&values);
+    let hash = create::hash(&values_of(item_id, &lines));
     // A repeat is answered before the ingredients are read, so it stays a repeat when an
     // ingredient has changed since.
     let (status, version, stored_lines) =
         match create::find::<recipe_version::Entity>(&tx, id, &hash).await? {
-            Some(stored) => {
-                let stored_lines = lines_of(&tx, vec![id])
-                    .await?
-                    .remove(&id)
-                    .unwrap_or_default();
-                (StatusCode::OK, stored, stored_lines)
-            }
+            Some(stored) => (StatusCode::OK, stored, lines_of_version(&tx, id).await?),
             None => {
-                let found = ingredients_among(
-                    &tx,
-                    lines_as_sent
-                        .iter()
-                        .map(|(ingredient_id, _)| *ingredient_id)
-                        .collect(),
-                )
-                .await?;
-                if let Some(index) = lines_as_sent
-                    .iter()
-                    .position(|(ingredient_id, _)| !found.contains(ingredient_id))
-                {
-                    return Err(ApiError::CatalogueReferenceMissing
-                        .into_response_in_field(format!("lines.{index}.ingredientId")));
-                }
-                let last = recipe_version::Entity::find()
-                    .filter(recipe_version::Column::ItemId.eq(item_id))
-                    .order_by_desc(recipe_version::Column::VersionNumber)
-                    .one(&tx)
-                    .await
-                    .map_err(database_error)?;
-                let new_row = recipe_version::ActiveModel {
-                    tenant_id: Set(tx.tenant_id()),
-                    id: Set(id),
-                    item_id: Set(item_id),
-                    version_number: Set(last.map_or(1, |last| last.version_number + 1)),
-                    create_hash: Set(hash.clone()),
-                    ..Default::default()
-                };
-                match create::insert::<recipe_version::Entity>(&tx, id, new_row, &hash).await? {
-                    Created::New(version) => {
-                        write_lines(&tx, id, &lines).await?;
-                        let updated = item::ActiveModel {
-                            tenant_id: Unchanged(tx.tenant_id()),
-                            id: Unchanged(item_id),
-                            current_recipe_version_id: Set(Some(id)),
-                            ..Default::default()
-                        }
-                        .update(&tx)
-                        .await
-                        .map_err(database_error)?;
-                        audit::record(
-                            &tx,
-                            Actor::Staff(principal.session.staff_id),
-                            "recipe_version.create",
-                            "recipe_version",
-                            id,
-                            None,
-                            Some(values),
-                        )
-                        .await
-                        .map_err(database_error)?;
-                        // The item names a new version, so a till that holds it must pull it
-                        // again. An ingredient or an archived item is in no copy of a device. The
-                        // stamp is the last statement.
-                        if is_sellable(&updated) {
-                            stamp_tenant_wide(
-                                &tx,
-                                SyncEntityType::Item,
-                                item_id,
-                                SyncChangeAction::Upsert,
-                            )
-                            .await
-                            .map_err(database_error)?;
-                        }
-                        (StatusCode::CREATED, version, lines)
-                    }
-                    Created::Repeat(stored) => {
-                        let stored_lines = lines_of(&tx, vec![id])
-                            .await?
-                            .remove(&id)
-                            .unwrap_or_default();
-                        (StatusCode::OK, stored, stored_lines)
-                    }
-                }
+                insert_version(&tx, &principal, item_id, id, &lines_as_sent, &lines, &hash).await?
             }
         };
     tx.commit().await.map_err(database_error)?;
@@ -465,6 +373,93 @@ pub(super) async fn create_recipe_version(
             Meta::default(),
         )),
     ))
+}
+
+// The values of a create, in one form for the hash and for the `after` of the audit entry.
+fn values_of(item_id: Uuid, lines: &[(Uuid, i64)]) -> Value {
+    json!({"itemId": item_id.to_string(), "lines": quantity::lines_json(lines)})
+}
+
+async fn lines_of_version(tx: &TenantTx, id: Uuid) -> Result<Vec<(Uuid, i64)>, ApiError> {
+    Ok(lines_of(tx, vec![id])
+        .await?
+        .remove(&id)
+        .unwrap_or_default())
+}
+
+// The next version of the item, made and made current in the transaction of the caller. The
+// caller holds the lock of the item. `lines` is the same set as `lines_as_sent`, in ascending
+// order of ingredient.
+async fn insert_version(
+    tx: &TenantTx,
+    principal: &Principal,
+    item_id: Uuid,
+    id: Uuid,
+    lines_as_sent: &[(Uuid, i64)],
+    lines: &[(Uuid, i64)],
+    hash: &[u8],
+) -> Result<(StatusCode, recipe_version::Model, Vec<(Uuid, i64)>), Response> {
+    let ingredient_ids: Vec<Uuid> = lines_as_sent
+        .iter()
+        .map(|(ingredient_id, _)| *ingredient_id)
+        .collect();
+    let found = ingredients_among(tx, &ingredient_ids).await?;
+    if let Some(index) = ingredient_ids.iter().position(|id| !found.contains(id)) {
+        return Err(ApiError::CatalogueReferenceMissing
+            .into_response_in_field(format!("lines.{index}.ingredientId")));
+    }
+    let last: Option<i32> = recipe_version::Entity::find()
+        .select_only()
+        .column(recipe_version::Column::VersionNumber)
+        .filter(recipe_version::Column::ItemId.eq(item_id))
+        .order_by_desc(recipe_version::Column::VersionNumber)
+        .into_tuple()
+        .one(tx)
+        .await
+        .map_err(database_error)?;
+    let row = recipe_version::ActiveModel {
+        tenant_id: Set(tx.tenant_id()),
+        id: Set(id),
+        item_id: Set(item_id),
+        version_number: Set(last.map_or(1, |last| last + 1)),
+        create_hash: Set(hash.to_vec()),
+        ..Default::default()
+    };
+    match create::insert::<recipe_version::Entity>(tx, id, row, hash).await? {
+        Created::New(version) => {
+            write_lines(tx, id, lines).await?;
+            let updated = item::ActiveModel {
+                tenant_id: Unchanged(tx.tenant_id()),
+                id: Unchanged(item_id),
+                current_recipe_version_id: Set(Some(id)),
+                ..Default::default()
+            }
+            .update(tx)
+            .await
+            .map_err(database_error)?;
+            audit::record(
+                tx,
+                Actor::Staff(principal.session.staff_id),
+                "recipe_version.create",
+                "recipe_version",
+                id,
+                None,
+                Some(values_of(item_id, lines)),
+            )
+            .await
+            .map_err(database_error)?;
+            // The item names a new version, so a till that holds it must pull it again. An
+            // ingredient or an archived item is in no copy of a device. The stamp is the last
+            // statement.
+            if is_sellable(&updated) {
+                stamp_tenant_wide(tx, SyncEntityType::Item, item_id, SyncChangeAction::Upsert)
+                    .await
+                    .map_err(database_error)?;
+            }
+            Ok((StatusCode::CREATED, version, lines.to_vec()))
+        }
+        Created::Repeat(stored) => Ok((StatusCode::OK, stored, lines_of_version(tx, id).await?)),
+    }
 }
 
 async fn write_lines(

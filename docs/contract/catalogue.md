@@ -56,8 +56,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `isActive` | `boolean` | required | | `false` means archived: not sold, kept for history and reports. |
 | `modifierGroupIds` | `array` of `uuid` | required | unique values, at most 20 | Modifier groups offered on this item, in display order. An archived group stays on the list. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique values | Outlets where this item is not sold. Empty means it is sold in every outlet. |
-| `currentRecipeVersionId` | `uuid` | nullable | | The recipe version that new sales use. `null` means the item has no recipe. It is set by `createRecipeVersion` and is not in `ItemInput`. |
-| `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). |
+| `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). Set by `createRecipeVersion`, not in `ItemInput`. |
 | `photo` | `ItemPhoto` | nullable | read-only | The photo, or `null` when the item has none. Set by `uploadItemPhoto`. |
 | `createdAt` | `date-time` | required | | |
 | `updatedAt` | `date-time` | required | | |
@@ -112,7 +111,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 | `minChoices` | `integer`, `int32` | required | min 0 | Fewest options the cashier must pick. 0 means the group is optional. |
 | `maxChoices` | `integer`, `int32` | required | min 1, at least `minChoices` | Most options the cashier may pick. 1 means pick one. |
 | `isActive` | `boolean` | required | | `false` archives the group. It disappears from the grid and stays on past sales. |
-| `options` | `array` of `ModifierOption` | required | in display order | The options of the group. |
+| `options` | `array` of `ModifierOption` | required | in display order | The options of the group, archived ones included. A read after many replaces can hold more than the 50 that a write takes, so a client leaves the archived ones out of a replace (see `updateModifierGroup`). |
 | `createdAt` | `date-time` | required | | |
 | `updatedAt` | `date-time` | required | | |
 
@@ -134,7 +133,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 | `minChoices` | `integer`, `int32` | required | min 0 | |
 | `maxChoices` | `integer`, `int32` | required | min 1, at least `minChoices` | |
 | `isActive` | `boolean` | required | | |
-| `options` | `array` of `ModifierOptionInput` | required | at least `max(minChoices, 1)` active options when the group is active | The full list of options. See the rules of `updateModifierGroup`. |
+| `options` | `array` of `ModifierOptionInput` | required | at most 50. At least `max(minChoices, 1)` active options when the group is active | The full list of options. Archived options may be left out and stay archived. See the rules of `updateModifierGroup`. |
 
 ### ModifierOptionInput
 
@@ -335,7 +334,7 @@ Every operation below:
 - Request: path `modifierGroupId`, body `ModifierGroupInput`.
 - Response: `200`, `result` is `ModifierGroup`.
 - Errors: `404` `E-210015`. `400` `E-210012`, `E-210013`, `E-210007`, `E-210014` as in `createModifierGroup`. `400` `E-210016` an option `id` does not belong to this group.
-- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62). Built as follows. An option that the body repeats is `E-100005` on `options.<i>.id`, and an `id` that is not an option of the group is `E-210016` on `options.<i>.id`. The options of the body come first in its order and the ones it leaves out follow in their old order, archived, so the positions stay dense. A group reads back with every option it ever had. The `ingredientDeltas` of an option are replaced as a whole. A zero or negative delta is allowed. The group `updatedAt` moves when a column of the group changes and does not move when only an option changes. A write that changes nothing writes nothing and records no audit entry. A user who works in some outlets only gets `E-180002`. Audit entry `modifier_group.update` with the changed fields and, when the options changed, the options before and after. The checks run in this order: the shape of the body, the scope, the group (`E-210015`), the option ids (`E-210016`), then the ingredients (`E-210007`). Settled by the session on 20 December 2026 (LUM-54).
+- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. So a client may leave the archived options out of a replace, and they stay archived, which keeps a body under the cap of 50 options when the read-back holds more. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62). Built as follows. An option that the body repeats is `E-100005` on `options.<i>.id`, and an `id` that is not an option of the group is `E-210016` on `options.<i>.id`. The options of the body come first in its order and the ones it leaves out follow in their old order, archived, so the positions stay dense. A group reads back with every option it ever had. The `ingredientDeltas` of an option are replaced as a whole. A zero or negative delta is allowed. The group `updatedAt` moves when a column of the group changes and does not move when only an option changes. A write that changes nothing writes nothing and records no audit entry. A user who works in some outlets only gets `E-180002`. Audit entry `modifier_group.update` with the changed fields and, when the options changed, the options before and after. The checks run in this order: the shape of the body, the scope, the group (`E-210015`), the option ids (`E-210016`), then the ingredients (`E-210007`). Settled by the session on 20 December 2026 (LUM-54).
 - Status: Built (LUM-54).
 
 ### listRecipeVersions
