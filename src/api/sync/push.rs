@@ -451,7 +451,7 @@ response_type!(
     operation_id = "pushOperations",
     tag = crate::api::SYNC_TAG,
     summary = "Push the queued operations of the device",
-    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPushRequest,
@@ -525,15 +525,21 @@ pub(in crate::api) async fn push_operations(
         &checked.operations,
     )
     .await?;
+    let not_processed = ingested
+        .results
+        .iter()
+        .filter(|result| result.status == SyncOperationStatus::NotProcessed)
+        .count();
     // Nothing is left unsent when the device says so and no operation was skipped.
-    let synced = checked.pending_operation_count == 0
-        && !ingested
-            .results
-            .iter()
-            .any(|result| result.status == SyncOperationStatus::NotProcessed);
+    let synced = checked.pending_operation_count == 0 && not_processed == 0;
     // A revoked device that sends nothing and holds nothing has handed over all it had.
     let confirms_drain = device.revoked_at.is_some() && checked.operations.is_empty() && synced;
-    write_sync(&tx, session.device_id, synced, confirms_drain)
+    // The device counted its outbox before it saw the results, so an operation that was skipped
+    // stays unsent and is added to what it said.
+    let still_unsent = checked
+        .pending_operation_count
+        .saturating_add(i32::try_from(not_processed).unwrap_or(i32::MAX));
+    write_sync(&tx, session.device_id, synced, confirms_drain, still_unsent)
         .await
         .map_err(database_error)?;
     let state = SyncDeviceState::new(
@@ -753,26 +759,30 @@ async fn lock_device(
     Ok(device)
 }
 
+// The one write of device state besides contact: when the device last synced and drained, and how
+// many operations it still held. A push that changes none of them writes nothing, so a ping of an
+// idle till does not move `updatedAt` or grow the log.
 async fn write_sync(
     tx: &TenantTx,
     device_id: Uuid,
     synced: bool,
     drained: bool,
+    still_unsent: i32,
 ) -> Result<(), sea_orm::DbErr> {
-    if !synced && !drained {
-        return Ok(());
-    }
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update device
-         set last_sync_at = case when $3 then now() else last_sync_at end,
+         set last_pending_operation_count = $5,
+             last_sync_at = case when $3 then now() else last_sync_at end,
              drained_at = case when $4 then now() else drained_at end
-         where tenant_id = $1 and id = $2",
+         where tenant_id = $1 and id = $2
+           and ($3 or $4 or last_pending_operation_count <> $5)",
         [
             tx.tenant_id().into(),
             device_id.into(),
             synced.into(),
             drained.into(),
+            still_unsent.into(),
         ],
     ))
     .await?;

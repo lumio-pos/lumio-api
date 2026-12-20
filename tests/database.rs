@@ -19,7 +19,7 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 13] = [
+const NAMED_TABLES: [&str; 14] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -33,8 +33,9 @@ const NAMED_TABLES: [&str; 13] = [
     "item",
     "modifier_group",
     "modifier_option",
+    "stock_count",
 ];
-const TABLES: [&str; 40] = [
+const TABLES: [&str; 42] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -75,6 +76,8 @@ const TABLES: [&str; 40] = [
     "stock_level",
     "stock_movement",
     "stock_receipt",
+    "stock_count",
+    "stock_count_line",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -143,6 +146,7 @@ struct Hierarchy {
     shift_orphan_op: Uuid,
     stock_movement: Uuid,
     stock_receipt: Uuid,
+    stock_count: Uuid,
 }
 
 impl TestDb {
@@ -283,6 +287,17 @@ impl TestDb {
                          select sl.tenant_id, sl.outlet_id, sl.item_id, 'goods_in', 5000, 12000,
                                 12000, false, sr.id, s.id, now(), date '2026-12-20'
                          from sl, sr, s returning tenant_id, id),
+                  cnt as (insert into stock_count
+                             (tenant_id, id, outlet_id, counted_by, counted_at, business_date,
+                              total_difference_cost_e4, pending_device_count, create_hash)
+                         select o.tenant_id, gen_random_uuid(), o.id, s.id, now(),
+                                date '2026-12-20', 0, 0, decode(repeat('00', 32), 'hex')
+                         from o, s returning tenant_id, id),
+                  cntl as (insert into stock_count_line
+                              (tenant_id, stock_count_id, item_id, item_name, expected_milli,
+                               counted_milli, difference_milli, difference_cost_e4)
+                          select cnt.tenant_id, cnt.id, sl.item_id, 'Item', 5000, 5000, 0, 0
+                          from cnt, sl returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -294,9 +309,9 @@ impl TestDb {
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
-                    sm.id as stock_movement, sr.id as stock_receipt
+                    sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sl, sr, sm, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sl, sr, sm, cnt, cntl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -324,6 +339,7 @@ impl TestDb {
             shift_orphan_op: row.get("shift_orphan_op"),
             stock_movement: row.get("stock_movement"),
             stock_receipt: row.get("stock_receipt"),
+            stock_count: row.get("stock_count"),
         }
     }
 }
@@ -589,7 +605,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1037,6 +1053,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("shift_orphan_op", a.shift_orphan_op),
         ("stock_movement", a.stock_movement),
         ("stock_receipt", a.stock_receipt),
+        ("stock_count", a.stock_count),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1069,6 +1086,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("item_modifier_group", "item_id", a.item),
         ("recipe_line", "recipe_version_id", a.recipe_version),
         ("stock_level", "item_id", a.item),
+        ("stock_count_line", "stock_count_id", a.stock_count),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1200,6 +1218,15 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
               average_cost_after_e4, is_negative_after, occurred_at, business_date)
          values ($1, $2, gen_random_uuid(), 'goods_in', 1, 0, 0, false, now(), date '2026-12-20')",
+        "insert into stock_count
+             (tenant_id, id, outlet_id, counted_by, counted_at, business_date,
+              total_difference_cost_e4, pending_device_count, create_hash)
+         values ($1, gen_random_uuid(), $2, $3, now(), date '2026-12-20', 0, 0,
+                 decode(repeat('00', 32), 'hex'))",
+        "insert into stock_count_line
+             (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli,
+              difference_milli, difference_cost_e4)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 'Item', 0, 0, 0, 0)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1494,6 +1521,24 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash, created_at)
          select tenant_id, gen_random_uuid(), outlet_id, staff_id, create_hash, now()
          from stock_receipt",
+        // A count and its lines are final: they are never changed or deleted, and the server sets
+        // the time of the header.
+        "update stock_count set name = 'x'",
+        "update stock_count set total_difference_cost_e4 = 1",
+        "update stock_count set pending_device_count = 1",
+        "update stock_count set create_hash = decode(repeat('01', 32), 'hex')",
+        "delete from stock_count",
+        "truncate stock_count",
+        "insert into stock_count
+             (tenant_id, id, outlet_id, counted_by, counted_at, business_date,
+              total_difference_cost_e4, pending_device_count, create_hash, created_at)
+         select tenant_id, gen_random_uuid(), outlet_id, counted_by, counted_at, business_date, 0, 0,
+                create_hash, now()
+         from stock_count",
+        "update stock_count_line set counted_milli = 1",
+        "update stock_count_line set item_name = 'x'",
+        "delete from stock_count_line",
+        "truncate stock_count_line",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -2384,8 +2429,9 @@ async fn the_schema_holds_the_rules_of_stock() {
             "insert into stock_movement
                  (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
                   type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
-                  average_cost_after_e4, note, reference)
-             select $1, outlet_id, item_id, now(), date '2026-12-20', false, {values}
+                  average_cost_after_e4, note, reference, document_id)
+             select $1, outlet_id, item_id, now(), date '2026-12-20', false, {values},
+                    gen_random_uuid()
              from stock_level where tenant_id = $1"
         )
     };
@@ -2570,6 +2616,12 @@ async fn the_schema_holds_the_rules_of_stock() {
             "23505",
             "stock_level_pkey",
         ),
+        // A count movement names its count.
+        (
+            format!("{stamped}) select $1, outlet_id, item_id, 'count', 1, 0, 0, false, now(), date '2026-12-20' from stock_level where tenant_id = $1"),
+            "23514",
+            "stock_movement_count_check",
+        ),
         // A movement has its level, and names a staff member of its tenant.
         (
             format!("{stamped}) select $1, outlet_id, gen_random_uuid(), 'goods_in', 1, 0, 0, false, now(), date '2026-12-20' from stock_level where tenant_id = $1"),
@@ -2625,6 +2677,106 @@ async fn the_schema_holds_the_rules_of_stock() {
             format!("insert into stock_receipt (tenant_id, id, outlet_id, staff_id, create_hash) select tenant_id, id, outlet_id, staff_id, {hash} from stock_receipt where tenant_id = $1"),
             "23505",
             "stock_receipt_pkey",
+        ),
+        // A count names an outlet and a staff member of its tenant, has a whole hash, a name of 1 to
+        // 100 characters and no negative number of devices.
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), $2, counted_by, now(), business_date, 0, 0, create_hash, null from stock_count where tenant_id = $1".to_owned(),
+            "23503",
+            "stock_count_tenant_id_outlet_id_fkey",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), outlet_id, $4, now(), business_date, 0, 0, create_hash, null from stock_count where tenant_id = $1".to_owned(),
+            "23503",
+            "stock_count_tenant_id_counted_by_fkey",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), outlet_id, counted_by, now(), business_date, 0, 0, create_hash, '' from stock_count where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_name_check",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), outlet_id, counted_by, now(), business_date, 0, 0, create_hash, repeat('a', 101) from stock_count where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_name_check",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), outlet_id, counted_by, now(), business_date, 0, -1, create_hash, null from stock_count where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_pending_device_count_check",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select $1, gen_random_uuid(), outlet_id, counted_by, now(), business_date, 0, 0, decode('00', 'hex'), null from stock_count where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_create_hash_check",
+        ),
+        (
+            "insert into stock_count (tenant_id, id, outlet_id, counted_by, counted_at, business_date, total_difference_cost_e4, pending_device_count, create_hash, name) select tenant_id, id, outlet_id, counted_by, now(), business_date, 0, 0, create_hash, null from stock_count where tenant_id = $1".to_owned(),
+            "23505",
+            "stock_count_pkey",
+        ),
+        // A line names a count and an item of its tenant, once. Its numbers agree and a movement
+        // belongs to a difference.
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, gen_random_uuid(), item_id, 'Item', 5000, 5000, 0, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23503",
+            "stock_count_line_tenant_id_stock_count_id_fkey",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, $3, 'Item', 5000, 5000, 0, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23503",
+            "stock_count_line_tenant_id_item_id_fkey",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, item_id, 'Item', 5000, 5000, 0, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23505",
+            "stock_count_line_pkey",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), '', 5000, 5000, 0, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_item_name_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), repeat('a', 121), 5000, 5000, 0, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_item_name_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 0, -1, -1, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_counted_milli_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 1000000000000, 1000000000001, 1, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_counted_milli_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 5000, 1, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_difference_milli_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 1000000000001, 0, -1000000000001, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_difference_milli_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 6000, 1000, 0, null from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_movement_id_check",
+        ),
+        (
+            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 5000, 0, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
+            "23514",
+            "stock_count_line_movement_id_check",
+        ),
+        // The count of a till is never negative.
+        (
+            "update device set last_pending_operation_count = -1 where tenant_id = $1".to_owned(),
+            "23514",
+            "device_last_pending_operation_count_check",
         ),
     ] {
         cases.push((sql, state, constraint));

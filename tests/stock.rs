@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     EMAIL, SignedIn, assert_error, bad_body, denied,
+    device::{KEY_A, revoke_path},
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope,
 };
@@ -53,6 +54,29 @@ fn movements(outlet: u32) -> String {
 }
 
 const ALERTS: &str = "/api/stock-alerts";
+
+fn counts(outlet: u32) -> String {
+    format!("/api/outlets/{}/stock-counts", id(outlet))
+}
+
+fn count_path(outlet: u32, number: u32) -> String {
+    format!("{}/{}", counts(outlet), id(number))
+}
+
+// A count body. A line is the item number and the counted quantity.
+fn count(number: u32, lines: &[(u32, &str)]) -> Value {
+    json!({
+        "id": id(number),
+        "name": null,
+        "lines": lines
+            .iter()
+            .map(|(item, quantity)| json!({
+                "itemId": id(*item),
+                "countedQuantity": quantity,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
 
 // A receipt body. A line is the item number, the quantity and the unit cost.
 fn receipt(number: u32, lines: &[(u32, &str, &str)]) -> Value {
@@ -1676,4 +1700,909 @@ async fn a_twin_that_finds_the_room_used_up_still_gets_the_repeat() {
     assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
     assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "999999999999.999");
     assert_eq!(f.count("stock_movement").await, 1);
+}
+
+// ---- Counts --------------------------------------------------------------------------------
+
+// Counts and receipts of these numbers are far from the items and outlets above.
+const COUNT_1: u32 = 301;
+const COUNT_2: u32 = 302;
+const COUNT_3: u32 = 303;
+
+async fn stocked(f: &Fixture, owner: &SignedIn) {
+    created(
+        &f.post(
+            &receipts(1),
+            owner,
+            &receipt(
+                1,
+                &[
+                    (SUGAR, "10", "1000"),
+                    (MILK, "5", "2000"),
+                    (BEANS, "3", "100"),
+                ],
+            ),
+        )
+        .await,
+    );
+}
+
+fn line_of(result: &Value, item: u32) -> &Value {
+    result["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["itemId"] == id(item))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_count_sets_the_quantity_on_hand_and_writes_the_difference() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let staff: String = f
+        .scalar("select id::text from staff order by created_at limit 1")
+        .await;
+    let mut body = count(COUNT_1, &[(SUGAR, "8.5"), (MILK, "5")]);
+    body["name"] = json!("Weekly count");
+
+    let reply = f.post(&counts(1), &owner, &body).await;
+    let result = created(&reply);
+    assert_eq!(result["id"], id(COUNT_1));
+    assert_eq!(result["outletId"], id(1));
+    assert_eq!(result["name"], "Weekly count");
+    assert_eq!(result["countedBy"], staff);
+    assert_eq!(result["pendingDeviceCount"], 0);
+    assert_eq!(result["totalDifferenceCostAmount"], "-1500");
+    // The lines are in the order of the item names.
+    assert_eq!(column(&result["lines"], "itemName"), ["Milk", "Sugar"]);
+    let sugar = line_of(result, SUGAR);
+    assert_eq!(sugar["expectedQuantity"], "10");
+    assert_eq!(sugar["countedQuantity"], "8.5");
+    assert_eq!(sugar["difference"], "-1.5");
+    assert_eq!(sugar["differenceCostAmount"], "-1500");
+    let movement = sugar["movementId"].as_str().unwrap().to_owned();
+    // No difference: no movement.
+    let milk = line_of(result, MILK);
+    assert_eq!(milk["difference"], "0");
+    assert_eq!(milk["differenceCostAmount"], "0");
+    assert_eq!(milk["movementId"], Value::Null);
+
+    // The quantity is the counted one and the average did not move. The items that were not
+    // listed are untouched.
+    assert_eq!(
+        on_hand(&f, &owner, 1, SUGAR).await,
+        ("8.5".into(), "1000".into())
+    );
+    assert_eq!(
+        on_hand(&f, &owner, 1, MILK).await,
+        ("5".into(), "2000".into())
+    );
+    assert_eq!(
+        on_hand(&f, &owner, 1, BEANS).await,
+        ("3".into(), "100".into())
+    );
+
+    // One count movement, of the difference, at the average, under the id of the count.
+    let ledger = f.get(&format!("{}?type=count", movements(1)), &owner).await;
+    let rows = ok(&ledger).as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["id"], movement);
+    assert_eq!(row["itemId"], id(SUGAR));
+    assert_eq!(row["quantityDelta"], "-1.5");
+    assert_eq!(row["unitCostAmount"], "1000");
+    assert_eq!(row["totalCostAmount"], "-1500");
+    assert_eq!(row["averageCostAfterAmount"], "1000");
+    assert_eq!(row["isNegativeAfter"], false);
+    assert_eq!(row["reason"], Value::Null);
+    assert_eq!(row["documentId"], id(COUNT_1));
+    assert_eq!(row["staffId"], staff);
+    assert_eq!(row["businessDate"], result["businessDate"]);
+    assert_eq!(row["occurredAt"], result["countedAt"]);
+
+    // Read back, the same count. A later movement does not change the stored difference.
+    assert_read_back(&f, &owner, COUNT_1, result).await;
+    created(
+        &f.post(&waste(1), &owner, &wasted(40, SUGAR, "2", "expired"))
+            .await,
+    );
+    created(
+        &f.post(&receipts(1), &owner, &receipt(41, &[(SUGAR, "4", "3000")]))
+            .await,
+    );
+    assert_read_back(&f, &owner, COUNT_1, result).await;
+
+    assert_eq!(f.count("stock_count").await, 1);
+    assert_eq!(f.count("stock_count_line").await, 2);
+    assert_eq!(f.audit_entries("stock_count.create").await, 1);
+    let (before, after) = f.audit_values("stock_count.create").await;
+    assert_eq!(before, None);
+    let after = after.unwrap();
+    assert_eq!(after["outletId"], id(1));
+    assert_eq!(after["name"], "Weekly count");
+    assert_eq!(after["pendingDeviceCount"], 0);
+    assert_eq!(
+        after["lines"],
+        json!([
+            {"itemId": id(SUGAR), "countedQuantity": "8.5", "difference": "-1.5"},
+            {"itemId": id(MILK), "countedQuantity": "5", "difference": "0"},
+        ])
+    );
+    assert!(
+        !after.to_string().to_lowercase().contains("cost"),
+        "{after}"
+    );
+}
+
+// The get answers what the create answered.
+async fn assert_read_back(f: &Fixture, who: &SignedIn, number: u32, made: &Value) {
+    let read = f.get(&count_path(1, number), who).await;
+    assert_eq!(ok(&read), made);
+}
+
+#[tokio::test]
+async fn a_count_with_no_difference_writes_no_movement() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let before = f.count("stock_movement").await;
+    let reply = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(MILK, "5.000")]))
+        .await;
+    let result = created(&reply);
+    assert_eq!(result["totalDifferenceCostAmount"], "0");
+    assert_eq!(result["lines"][0]["movementId"], Value::Null);
+    assert_eq!(f.count("stock_movement").await, before);
+    assert_eq!(
+        on_hand(&f, &owner, 1, MILK).await,
+        ("5".into(), "2000".into())
+    );
+    assert_eq!(f.count("stock_count_line").await, 1);
+}
+
+#[tokio::test]
+async fn a_count_of_zero_or_of_a_level_below_zero_gets_the_quantity_right() {
+    let (f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    // Sugar goes to -5, which a sale can do and a count must be able to fix.
+    created(
+        &f.post(
+            &adjustments(1),
+            &owner,
+            &adjustment(20, SUGAR, "-15", "correction"),
+        )
+        .await,
+    );
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "-5");
+    let reply = f
+        .post(
+            &counts(1),
+            &owner,
+            &count(COUNT_1, &[(SUGAR, "2"), (MILK, "0")]),
+        )
+        .await;
+    let result = created(&reply);
+    let sugar = line_of(result, SUGAR);
+    assert_eq!(sugar["expectedQuantity"], "-5");
+    assert_eq!(sugar["difference"], "7");
+    assert_eq!(sugar["differenceCostAmount"], "7000");
+    let milk = line_of(result, MILK);
+    assert_eq!(milk["countedQuantity"], "0");
+    assert_eq!(milk["difference"], "-5");
+    assert_eq!(milk["differenceCostAmount"], "-10000");
+    assert_eq!(result["totalDifferenceCostAmount"], "-3000");
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "2");
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.0, "0");
+    // The movement does not say the level is negative after, and the average stays.
+    let ledger = f
+        .get(
+            &format!("{}?type=count&itemId={}", movements(1), id(SUGAR)),
+            &owner,
+        )
+        .await;
+    assert_eq!(ok(&ledger)[0]["isNegativeAfter"], false);
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.1, "2000");
+}
+
+#[tokio::test]
+async fn an_item_with_no_level_yet_is_counted_from_zero() {
+    let (f, owner) = shop().await;
+    let reply = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "4")]))
+        .await;
+    let line = &created(&reply)["lines"][0];
+    assert_eq!(line["expectedQuantity"], "0");
+    assert_eq!(line["difference"], "4");
+    // The average of an item with no receipt is 0, so the difference costs nothing.
+    assert_eq!(line["differenceCostAmount"], "0");
+    assert_eq!(
+        on_hand(&f, &owner, 1, SUGAR).await,
+        ("4".into(), "0".into())
+    );
+}
+
+#[tokio::test]
+async fn the_cost_of_a_difference_rounds_per_line_and_the_total_is_the_sum() {
+    let (f, owner) = shop().await;
+    created(
+        &f.post(
+            &receipts(1),
+            &owner,
+            &receipt(
+                1,
+                &[
+                    (SUGAR, "1", "0.0001"),
+                    (MILK, "1", "0.0001"),
+                    (BEANS, "1", "0.0001"),
+                ],
+            ),
+        )
+        .await,
+    );
+    // Half of 0.0001 rounds away from zero, so each line is 0.0001 and the total is 0.0003, not
+    // the 0.0002 of the exact sum.
+    let reply = f
+        .post(
+            &counts(1),
+            &owner,
+            &count(COUNT_1, &[(SUGAR, "1.5"), (MILK, "1.5"), (BEANS, "1.5")]),
+        )
+        .await;
+    let result = created(&reply);
+    for line in result["lines"].as_array().unwrap() {
+        assert_eq!(line["differenceCostAmount"], "0.0001");
+    }
+    assert_eq!(result["totalDifferenceCostAmount"], "0.0003");
+    let reply = f
+        .post(
+            &counts(1),
+            &owner,
+            &count(COUNT_2, &[(SUGAR, "1"), (MILK, "1"), (BEANS, "1")]),
+        )
+        .await;
+    let result = created(&reply);
+    for line in result["lines"].as_array().unwrap() {
+        assert_eq!(line["differenceCostAmount"], "-0.0001");
+    }
+    assert_eq!(result["totalDifferenceCostAmount"], "-0.0003");
+}
+
+#[tokio::test]
+async fn the_rules_of_a_count_name_the_field_and_the_code() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let post = |body: Value| {
+        let (f, owner) = (&f, &owner);
+        async move { f.post(&counts(1), owner, &body).await }
+    };
+
+    // The lines.
+    let mut empty = count(COUNT_1, &[]);
+    assert_error(
+        &post(empty.clone()).await,
+        StatusCode::BAD_REQUEST,
+        "E-220006",
+        "lines",
+    );
+    let many: Vec<Value> = (0..501)
+        .map(|_| json!({"itemId": id(SUGAR), "countedQuantity": "1"}))
+        .collect();
+    empty["lines"] = json!(many);
+    assert_error(
+        &post(empty).await,
+        StatusCode::BAD_REQUEST,
+        "E-220006",
+        "lines",
+    );
+    assert_error(
+        &post(count(COUNT_1, &[(SUGAR, "1"), (MILK, "1"), (SUGAR, "2")])).await,
+        StatusCode::BAD_REQUEST,
+        "E-220006",
+        "lines.2.itemId",
+    );
+    // 500 lines is the most. They name 500 items, so the unknown ones answer first.
+    let five_hundred: Vec<Value> = (0..500)
+        .map(|n| json!({"itemId": id(5000 + n), "countedQuantity": "1"}))
+        .collect();
+    let mut body = count(COUNT_1, &[]);
+    body["lines"] = json!(five_hundred);
+    assert_error(
+        &post(body).await,
+        StatusCode::NOT_FOUND,
+        "E-220001",
+        "lines.0.itemId",
+    );
+
+    // The quantity.
+    assert_error(
+        &post(count(COUNT_1, &[(SUGAR, "1"), (MILK, "-1")])).await,
+        StatusCode::BAD_REQUEST,
+        "E-220003",
+        "lines.1.countedQuantity",
+    );
+    assert_error(
+        &post(count(COUNT_1, &[(SUGAR, "-0.001")])).await,
+        StatusCode::BAD_REQUEST,
+        "E-220003",
+        "lines.0.countedQuantity",
+    );
+    for quantity in ["", "1e1", ".5", "1.2345", "1,5", "1234567890", " 1", "abc"] {
+        bad_body(
+            &post(count(COUNT_1, &[(SUGAR, quantity)])).await,
+            "lines.0.countedQuantity",
+        );
+    }
+    // A zero is a quantity, written however many ways.
+    for (offset, zero) in ["0", "0.0", "-0", "000"].into_iter().enumerate() {
+        created(
+            &f.post(
+                &counts(1),
+                &owner,
+                &count(COUNT_3 + 1 + offset as u32, &[(MILK, zero)]),
+            )
+            .await,
+        );
+    }
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.0, "0");
+
+    // The items: unknown before not stocked, each on its line, and the first in body order.
+    assert_error(
+        &post(count(COUNT_1, &[(CUP, "1"), (900, "1"), (999, "1")])).await,
+        StatusCode::NOT_FOUND,
+        "E-220001",
+        "lines.1.itemId",
+    );
+    assert_error(
+        &post(count(COUNT_1, &[(SUGAR, "1"), (CUP, "1")])).await,
+        StatusCode::CONFLICT,
+        "E-220002",
+        "lines.1.itemId",
+    );
+
+    // The name and the ids.
+    for name in ["", " x", "x ", "a\nb", &"a".repeat(101)] {
+        let mut body = count(COUNT_1, &[(SUGAR, "1")]);
+        body["name"] = json!(name);
+        bad_body(&post(body).await, "name");
+    }
+    let mut body = count(COUNT_1, &[(SUGAR, "1")]);
+    body["id"] = json!("nope");
+    bad_body(&post(body).await, "id");
+    let mut body = count(COUNT_1, &[(SUGAR, "1")]);
+    body["lines"][0]["itemId"] = json!("nope");
+    bad_body(&post(body).await, "lines.0.itemId");
+    let mut body = count(COUNT_1, &[(SUGAR, "1")]);
+    body.as_object_mut().unwrap().remove("lines");
+    assert_eq!(post(body).await.status, StatusCode::BAD_REQUEST);
+    let bad_path = f
+        .post(
+            "/api/outlets/nope/stock-counts",
+            &owner,
+            &count(COUNT_1, &[(SUGAR, "1")]),
+        )
+        .await;
+    invalid_query(&bad_path);
+
+    // Nothing of a refused count was written: only the four zero counts stand.
+    assert_eq!(f.count("stock_count").await, 4);
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "10");
+    assert_eq!(f.count("stock_movement").await, 3 + 1);
+}
+
+#[tokio::test]
+async fn a_difference_a_movement_cannot_hold_is_refused_before_any_write() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    // 5 000 000 000 units on hand: a count of 1 unit would need a movement of -5 billion.
+    f.run(&format!(
+        "update stock_level set on_hand_milli = 5000000000000 where item_id = '{}'",
+        id(SUGAR)
+    ))
+    .await;
+    let before = f.count("stock_movement").await;
+    let reply = f
+        .post(
+            &counts(1),
+            &owner,
+            &count(COUNT_1, &[(MILK, "1"), (SUGAR, "1")]),
+        )
+        .await;
+    assert_error(
+        &reply,
+        StatusCode::BAD_REQUEST,
+        "E-220003",
+        "lines.1.countedQuantity",
+    );
+    assert_eq!(f.count("stock_count").await, 0);
+    assert_eq!(f.count("stock_movement").await, before);
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.0, "5");
+    // The largest difference a movement holds is accepted, and one thousandth more is not.
+    f.run(&format!(
+        "update stock_level set on_hand_milli = 1999999999999 where item_id = '{}'",
+        id(SUGAR)
+    ))
+    .await;
+    let edge = count(COUNT_1, &[(SUGAR, "999999999.999")]);
+    assert_error(
+        &f.post(&counts(1), &owner, &edge).await,
+        StatusCode::BAD_REQUEST,
+        "E-220003",
+        "lines.0.countedQuantity",
+    );
+    f.run(&format!(
+        "update stock_level set on_hand_milli = 1999999999998 where item_id = '{}'",
+        id(SUGAR)
+    ))
+    .await;
+    let reply = f.post(&counts(1), &owner, &edge).await;
+    assert_eq!(created(&reply)["lines"][0]["difference"], "-999999999.999");
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "999999999.999");
+}
+
+#[tokio::test]
+async fn a_repeat_returns_the_stored_count_and_another_body_conflicts() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let body = count(COUNT_1, &[(SUGAR, "8.5"), (MILK, "5"), (BEANS, "2")]);
+    let first = f.post(&counts(1), &owner, &body).await;
+    created(&first);
+    let movements_before = f.count("stock_movement").await;
+
+    // The same lines in another order and written another way are the same count.
+    let again = f
+        .post(
+            &counts(1),
+            &owner,
+            &count(COUNT_1, &[(BEANS, "2.00"), (SUGAR, "8.50"), (MILK, "5.0")]),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.body["result"], first.body["result"]);
+    // Later movements and a later rename change nothing of what a repeat answers, nor does an item
+    // that is not stocked any more.
+    created(
+        &f.post(&waste(1), &owner, &wasted(40, SUGAR, "1", "expired"))
+            .await,
+    );
+    f.run(&format!(
+        "update item set name = 'Gula', is_stocked = false where id = '{}'",
+        id(SUGAR)
+    ))
+    .await;
+    let later = f.post(&counts(1), &owner, &body).await;
+    assert_eq!(later.status, StatusCode::OK, "{}", later.body);
+    assert_eq!(later.body["result"], first.body["result"]);
+    assert_eq!(line_of(ok(&later), SUGAR)["itemName"], "Sugar");
+    assert_eq!(f.count("stock_movement").await, movements_before + 1);
+    assert_eq!(f.count("stock_count").await, 1);
+    assert_eq!(f.audit_entries("stock_count.create").await, 1);
+
+    // Another quantity, line, name or outlet is another count under a taken id.
+    id_conflict(
+        &f.post(
+            &counts(1),
+            &owner,
+            &count(COUNT_1, &[(SUGAR, "8"), (MILK, "5"), (BEANS, "2")]),
+        )
+        .await,
+    );
+    id_conflict(
+        &f.post(&counts(1), &owner, &count(COUNT_1, &[(MILK, "5")]))
+            .await,
+    );
+    let mut named = body.clone();
+    named["name"] = json!("Other");
+    id_conflict(&f.post(&counts(1), &owner, &named).await);
+    id_conflict(&f.post(&counts(2), &owner, &body).await);
+    assert_eq!(f.count("stock_count").await, 1);
+    assert_eq!(f.count("stock_movement").await, movements_before + 1);
+}
+
+#[tokio::test]
+async fn a_twin_count_waits_for_the_levels_and_is_applied_once() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    // Both requests find no count, then wait for the level of sugar, so the second one reaches the
+    // insert of the count after the first one has committed.
+    let mut held = f.hold(&level_lock(SUGAR)).await;
+    let path = counts(1);
+    let body = count(COUNT_1, &[(SUGAR, "8"), (MILK, "5"), (BEANS, "1")]);
+    let (a, b, ()) = tokio::join!(
+        f.post(&path, &owner, &body),
+        f.post(&path, &owner, &body),
+        commit_later(&mut held),
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    assert_eq!(a.body["result"], b.body["result"]);
+    assert_eq!(f.count("stock_count").await, 1);
+    assert_eq!(f.count("stock_count_line").await, 3);
+    // One movement for each line that has a difference.
+    let count_movements: i64 = f
+        .scalar("select count(*) from stock_movement where type = 'count'")
+        .await;
+    assert_eq!(count_movements, 2);
+    assert_eq!(f.audit_entries("stock_count.create").await, 1);
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "8");
+    assert_eq!(on_hand(&f, &owner, 1, BEANS).await.0, "1");
+    // The stored lines point at the movements that are there.
+    let linked: i64 = f
+        .scalar(
+            "select count(*) from stock_count_line l
+             join stock_movement m on m.tenant_id = l.tenant_id and m.id = l.movement_id
+             where m.type = 'count' and m.quantity_delta_milli = l.difference_milli",
+        )
+        .await;
+    assert_eq!(linked, 2);
+}
+
+#[tokio::test]
+async fn a_count_and_a_receipt_at_once_do_not_lose_an_update() {
+    let (f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let mut held = f.hold(&level_lock(SUGAR)).await;
+    let (counted, received) = (
+        count(COUNT_1, &[(SUGAR, "4"), (MILK, "5")]),
+        receipt(2, &[(SUGAR, "6", "1000")]),
+    );
+    let (count_path, receipt_path) = (counts(1), receipts(1));
+    let (a, b, ()) = tokio::join!(
+        f.post(&count_path, &owner, &counted),
+        f.post(&receipt_path, &owner, &received),
+        commit_later(&mut held),
+    );
+    created(&a);
+    created(&b);
+    // Whichever went first, the second one worked from its result. A count first takes 10 to 4
+    // and the receipt makes 10, and a receipt first makes 16 and the count takes it to 4.
+    let expected = &line_of(created(&a), SUGAR)["expectedQuantity"];
+    let after = on_hand(&f, &owner, 1, SUGAR).await.0;
+    match expected.as_str().unwrap() {
+        "10" => assert_eq!(after, "10"),
+        "16" => assert_eq!(after, "4"),
+        other => panic!("the count expected {other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_still_holds_operations_makes_the_count_warn() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let till = f.till(&owner, 1, &KEY_A).await;
+    let device = till.device.device.clone();
+
+    // A till that has never pushed holds nothing as far as the server knows.
+    let reply = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "9")]))
+        .await;
+    assert_eq!(created(&reply)["pendingDeviceCount"], 0);
+
+    ok(&f.push(&till, &[], 3).await);
+    let reply = f
+        .post(&counts(1), &owner, &count(COUNT_2, &[(SUGAR, "8")]))
+        .await;
+    assert_eq!(created(&reply)["pendingDeviceCount"], 1);
+    // The number is stored with the count, so a read shows what it was then.
+    ok(&f.push(&till, &[], 0).await);
+    let reply = f
+        .post(&counts(1), &owner, &count(COUNT_3, &[(SUGAR, "7")]))
+        .await;
+    assert_eq!(created(&reply)["pendingDeviceCount"], 0);
+    assert_eq!(
+        ok(&f.get(&count_path(1, COUNT_2), &owner).await)["pendingDeviceCount"],
+        1
+    );
+    let listed = f.get(&counts(1), &owner).await;
+    let numbers: Vec<i64> = ok(&listed)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|count| count["pendingDeviceCount"].as_i64().unwrap())
+        .collect();
+    assert_eq!(numbers, [0, 1, 0]);
+
+    // A till that holds operations counts for the outlet it was enrolled in, also after it moved,
+    // and not for another one.
+    ok(&f.push(&till, &[], 2).await);
+    f.run(&format!(
+        "update device set outlet_id = '{}' where id = '{device}'",
+        id(2)
+    ))
+    .await;
+    let other = f
+        .post(&counts(2), &owner, &count(COUNT_1 + 10, &[(SUGAR, "1")]))
+        .await;
+    assert_eq!(created(&other)["pendingDeviceCount"], 0);
+    let own = f
+        .post(&counts(1), &owner, &count(COUNT_1 + 11, &[(SUGAR, "6")]))
+        .await;
+    assert_eq!(created(&own)["pendingDeviceCount"], 1);
+    f.run(&format!(
+        "update device set outlet_id = '{}' where id = '{device}'",
+        id(1)
+    ))
+    .await;
+
+    // A revoked till counts while it may still push, and not after it drained or the window ended.
+    ok(&f.revoke(&device, &owner).await);
+    let open = f
+        .post(&counts(1), &owner, &count(COUNT_1 + 12, &[(SUGAR, "5")]))
+        .await;
+    assert_eq!(created(&open)["pendingDeviceCount"], 1);
+    f.run(&format!(
+        "update device set drained_at = now() where id = '{device}'"
+    ))
+    .await;
+    let drained = f
+        .post(&counts(1), &owner, &count(COUNT_1 + 13, &[(SUGAR, "4")]))
+        .await;
+    assert_eq!(created(&drained)["pendingDeviceCount"], 0);
+    f.run(&format!(
+        "update device set drained_at = null, revoked_at = now() - interval '8 days'
+         where id = '{device}'"
+    ))
+    .await;
+    let late = f
+        .post(&counts(1), &owner, &count(COUNT_1 + 14, &[(SUGAR, "3")]))
+        .await;
+    assert_eq!(created(&late)["pendingDeviceCount"], 0);
+}
+
+impl Fixture {
+    async fn revoke(&self, device: &str, who: &SignedIn) -> common::Reply {
+        self.post(&revoke_path(device), who, &json!({})).await
+    }
+}
+
+#[tokio::test]
+async fn counts_are_listed_newest_first_with_no_lines_and_paged() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    for (number, quantity) in [(COUNT_1, "9"), (COUNT_2, "8"), (COUNT_3, "7")] {
+        created(
+            &f.post(&counts(1), &owner, &count(number, &[(SUGAR, quantity)]))
+                .await,
+        );
+    }
+    created(
+        &f.post(&receipts(2), &owner, &receipt(5, &[(SUGAR, "1", "100")]))
+            .await,
+    );
+    created(
+        &f.post(&counts(2), &owner, &count(COUNT_1 + 20, &[(SUGAR, "2")]))
+            .await,
+    );
+
+    let all = f.get(&counts(1), &owner).await;
+    assert_eq!(
+        column(ok(&all), "id"),
+        [id(COUNT_3), id(COUNT_2), id(COUNT_1)]
+    );
+    assert_eq!(all.body["meta"]["hasMore"], false);
+    assert_eq!(all.body["meta"]["nextCursor"], Value::Null);
+    for count in ok(&all).as_array().unwrap() {
+        assert_eq!(count["lines"], json!([]));
+        assert_eq!(count["outletId"], id(1));
+    }
+
+    let mut seen = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let page = f
+            .get(&format!("{}?limit=2{cursor}", counts(1)), &owner)
+            .await;
+        seen.extend(column(ok(&page), "id").into_iter().map(str::to_owned));
+        if page.body["meta"]["hasMore"] != true {
+            break;
+        }
+        cursor = format!(
+            "&cursor={}",
+            page.body["meta"]["nextCursor"].as_str().unwrap()
+        );
+    }
+    assert_eq!(seen, [id(COUNT_3), id(COUNT_2), id(COUNT_1)]);
+
+    // The business date is the outlet's day, whatever today is.
+    f.run(&format!(
+        "update stock_count set business_date = date '2020-01-10' where id = '{}'",
+        id(COUNT_1)
+    ))
+    .await;
+    let before = f
+        .get(&format!("{}?businessDateTo=2020-01-10", counts(1)), &owner)
+        .await;
+    assert_eq!(column(ok(&before), "id"), [id(COUNT_1)]);
+    let after = f
+        .get(
+            &format!("{}?businessDateFrom=2020-01-11", counts(1)),
+            &owner,
+        )
+        .await;
+    assert_eq!(column(ok(&after), "id"), [id(COUNT_3), id(COUNT_2)]);
+    let on_day = f
+        .get(
+            &format!(
+                "{}?businessDateFrom=2020-01-10&businessDateTo=2020-01-10",
+                counts(1)
+            ),
+            &owner,
+        )
+        .await;
+    assert_eq!(column(ok(&on_day), "id"), [id(COUNT_1)]);
+
+    for query in [
+        "businessDateFrom=2026-02-01&businessDateTo=2026-01-01",
+        "businessDateFrom=2026-02-30",
+        "businessDateTo=today",
+        "businessDateFrom=2026-1-1",
+        "limit=0",
+        "limit=201",
+    ] {
+        invalid_query(&f.get(&format!("{}?{query}", counts(1)), &owner).await);
+    }
+    assert_error(
+        &f.get(&format!("{}?cursor=garbage", counts(1)), &owner)
+            .await,
+        StatusCode::BAD_REQUEST,
+        "E-100011",
+        "cursor",
+    );
+}
+
+#[tokio::test]
+async fn one_count_is_read_with_its_lines_only_in_its_own_outlet() {
+    let (f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    created(
+        &f.post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "9")]))
+            .await,
+    );
+    ok(&f.get(&count_path(1, COUNT_1), &owner).await);
+    // Another outlet, an id that no count has and a malformed id.
+    for path in [count_path(2, COUNT_1), count_path(1, COUNT_2)] {
+        assert_error(
+            &f.get(&path, &owner).await,
+            StatusCode::NOT_FOUND,
+            "E-220001",
+            "stockCountId",
+        );
+    }
+    assert_error(
+        &f.get(&count_path(9, COUNT_1), &owner).await,
+        StatusCode::NOT_FOUND,
+        "E-180001",
+        "_root",
+    );
+    invalid_query(&f.get(&format!("{}/nope", counts(1)), &owner).await);
+}
+
+#[tokio::test]
+async fn the_cost_fields_of_a_count_are_null_without_the_cost_permission() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    f.run(
+        "update role set permissions = array_remove(permissions, 'costs.view')
+           where name = 'Manager'",
+    )
+    .await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let body = count(COUNT_1, &[(SUGAR, "8"), (MILK, "4")]);
+    let replies = [
+        f.post(&counts(1), &manager, &body).await,
+        f.post(&counts(1), &manager, &body).await,
+        f.get(&count_path(1, COUNT_1), &manager).await,
+        f.get(&counts(1), &manager).await,
+    ];
+    let mut seen = 0;
+    for reply in &replies {
+        assert!(
+            matches!(reply.status, StatusCode::OK | StatusCode::CREATED),
+            "{}",
+            reply.body
+        );
+        let mut found = Vec::new();
+        cost_fields(&reply.body, &mut found);
+        for (key, value) in &found {
+            assert_eq!(**value, Value::Null, "{key} in {}", reply.body);
+        }
+        seen += found.len();
+    }
+    // The total of each reply and a cost for each of the two lines of three of them.
+    assert_eq!(seen, 4 + 3 * 2);
+    // The quantities are there.
+    assert_eq!(line_of(created(&replies[0]), SUGAR)["difference"], "-2");
+
+    // The owner sees the costs of the same count.
+    let read = f.get(&count_path(1, COUNT_1), &owner).await;
+    let mut found = Vec::new();
+    cost_fields(&read.body, &mut found);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|(_, value)| !value.is_null()));
+    assert_eq!(ok(&read)["totalDifferenceCostAmount"], "-4000");
+    // The audit entry holds no cost either way.
+    let (_, after) = f.audit_values("stock_count.create").await;
+    assert!(!after.unwrap().to_string().to_lowercase().contains("cost"));
+}
+
+#[tokio::test]
+async fn who_may_count_where_and_when() {
+    let (mut f, owner) = shop().await;
+    stocked(&f, &owner).await;
+    let manager = f
+        .add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str()])
+        .await;
+    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
+    created(
+        &f.post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "9")]))
+            .await,
+    );
+
+    // The manager works in outlet 1 only.
+    created(
+        &f.post(&counts(1), &manager, &count(COUNT_2, &[(SUGAR, "8")]))
+            .await,
+    );
+    ok(&f.get(&counts(1), &manager).await);
+    ok(&f.get(&count_path(1, COUNT_1), &manager).await);
+    out_of_scope(
+        &f.post(&counts(2), &manager, &count(COUNT_3, &[(SUGAR, "1")]))
+            .await,
+    );
+    out_of_scope(&f.get(&counts(2), &manager).await);
+    out_of_scope(&f.get(&count_path(2, COUNT_1), &manager).await);
+    assert_error(
+        &f.post(&counts(9), &owner, &count(COUNT_3, &[(SUGAR, "1")]))
+            .await,
+        StatusCode::NOT_FOUND,
+        "E-180001",
+        "_root",
+    );
+    assert_error(
+        &f.get(&counts(9), &manager).await,
+        StatusCode::NOT_FOUND,
+        "E-180001",
+        "_root",
+    );
+
+    // A cashier holds no stock permission.
+    denied(
+        &f.post(&counts(1), &cashier, &count(COUNT_3, &[(SUGAR, "1")]))
+            .await,
+    );
+    denied(&f.get(&counts(1), &cashier).await);
+    denied(&f.get(&count_path(1, COUNT_1), &cashier).await);
+
+    // An archived outlet reads and refuses the write.
+    f.run(&format!(
+        "update outlet set archived_at = now() where id = '{}'",
+        id(2)
+    ))
+    .await;
+    assert_error(
+        &f.post(&counts(2), &owner, &count(COUNT_3, &[(SUGAR, "1")]))
+            .await,
+        StatusCode::CONFLICT,
+        "E-180004",
+        "_root",
+    );
+    ok(&f.get(&counts(2), &owner).await);
+
+    // A lapsed tenant reads and cannot write, and a repeat is not a write it lets through.
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    for body in [
+        count(COUNT_3, &[(SUGAR, "1")]),
+        count(COUNT_1, &[(SUGAR, "9")]),
+    ] {
+        assert_error(
+            &f.post(&counts(1), &owner, &body).await,
+            StatusCode::FORBIDDEN,
+            "E-100010",
+            "_root",
+        );
+    }
+    ok(&f.get(&counts(1), &owner).await);
+    ok(&f.get(&count_path(1, COUNT_1), &owner).await);
+    assert_eq!(f.count("stock_count").await, 2);
 }

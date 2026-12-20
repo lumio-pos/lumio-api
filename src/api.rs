@@ -391,6 +391,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(stock::writes::create_stock_receipt))
         .routes(routes!(stock::writes::create_stock_adjustment))
         .routes(routes!(stock::writes::create_waste_entry))
+        .routes(routes!(stock::counts::create_stock_count))
+        .routes(routes!(stock::counts::list_stock_counts))
+        .routes(routes!(stock::counts::get_stock_count))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -469,7 +472,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(STOCK_TAG)
-                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments and waste written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
+                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments, waste and counts written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
                 .build(),
             TagBuilder::new()
                 .name(SYNC_TAG)
@@ -530,6 +533,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<stock::StockMovement>()
                 .schema_from::<stock::StockReason>()
                 .schema_from::<stock::writes::StockReceiptLineCreate>()
+                .schema_from::<stock::counts::StockCountLineCreate>()
+                .schema_from::<stock::counts::StockCount>()
+                .schema_from::<stock::counts::StockCountLine>()
                 .schema_from::<stock::levels::StockLevel>()
                 .schema_from::<stock::levels::StockAlert>()
                 .schema_from::<audit_events::AuditEvent>()

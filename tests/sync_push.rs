@@ -48,6 +48,20 @@ impl Fixture {
         .await
     }
 
+    async fn unsent(&mut self, device: &str) -> i64 {
+        self.scalar(&format!(
+            "select last_pending_operation_count::bigint from device where id = '{device}'"
+        ))
+        .await
+    }
+
+    async fn device_updated_at(&mut self, device: &str) -> String {
+        self.scalar(&format!(
+            "select updated_at::text from device where id = '{device}'"
+        ))
+        .await
+    }
+
     async fn stored(&mut self, table: &str, epoch: &str) -> i64 {
         self.scalar(&format!(
             "select count(*) from {table} where created_epoch::text = '{epoch}'"
@@ -674,6 +688,51 @@ async fn a_gap_stops_the_batch_and_nothing_after_it_is_stored() {
     assert_eq!(statuses(&reply), ["applied", "applied", "applied"]);
     assert_eq!(acked(&reply), 5);
     assert!(s.f.last_sync_at(&device).await.is_some());
+}
+
+#[tokio::test]
+async fn a_push_keeps_how_many_operations_the_device_has_not_sent() {
+    let mut s = shop().await;
+    let device = s.till.device.device.clone();
+    let epoch = s.till.device.epoch.clone();
+    assert_eq!(s.f.unsent(&device).await, 0);
+
+    ok(&s.f.push(&s.till, &[], 3).await);
+    assert_eq!(s.f.unsent(&device).await, 3);
+    // A push with the same number and nothing else to write leaves the row as it is.
+    let written = s.f.device_updated_at(&device).await;
+    ok(&s.f.push(&s.till, &[], 3).await);
+    assert_eq!(s.f.device_updated_at(&device).await, written);
+
+    ok(&s.f.push(&s.till, &[op(&epoch, 1, 1)], 2).await);
+    assert_eq!(s.f.unsent(&device).await, 2);
+
+    // The device counted its outbox before the results, so the skipped operations stay in it. Three
+    // of them at a gap, with nothing else unsent, are three.
+    let gap = [op(&epoch, 3, 3), op(&epoch, 4, 4), op(&epoch, 5, 5)];
+    let reply = s.f.push(&s.till, &gap, 0).await;
+    assert_eq!(statuses(&reply), ["not_processed"; 3]);
+    assert_eq!(s.f.unsent(&device).await, 3);
+    ok(&s.f.push(&s.till, &gap[..1], 1).await);
+    assert_eq!(s.f.unsent(&device).await, 2);
+
+    // A refused push writes nothing.
+    let refused = s.f.push(&s.till, &[], -1).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(s.f.unsent(&device).await, 2);
+
+    // The gap is filled and the outbox is empty.
+    let all = [
+        op(&epoch, 2, 2),
+        op(&epoch, 3, 3),
+        op(&epoch, 4, 4),
+        op(&epoch, 5, 5),
+    ];
+    assert_eq!(
+        statuses(&s.f.push(&s.till, &all, 0).await),
+        ["applied", "applied", "applied", "applied"]
+    );
+    assert_eq!(s.f.unsent(&device).await, 0);
 }
 
 #[tokio::test]

@@ -86,6 +86,7 @@ pub mod device {
         pub revoked_at: Option<TimeDateTimeWithTimeZone>,
         pub drained_at: Option<TimeDateTimeWithTimeZone>,
         pub last_sync_at: Option<TimeDateTimeWithTimeZone>,
+        pub last_pending_operation_count: i32,
         pub device_letter: String,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
@@ -857,6 +858,62 @@ pub mod stock_movement {
         pub business_date: TimeDate,
         pub created_at: TimeDateTimeWithTimeZone,
         pub create_hash: Option<Vec<u8>>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// The total is in ten-thousandths of a rupiah.
+pub mod stock_count {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "stock_count")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub name: Option<String>,
+        pub counted_by: Uuid,
+        pub counted_at: TimeDateTimeWithTimeZone,
+        pub business_date: TimeDate,
+        pub total_difference_cost_e4: i64,
+        pub pending_device_count: i32,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// The quantities are in thousandths of the unit of the item and the cost in ten-thousandths of a
+// rupiah.
+pub mod stock_count_line {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "stock_count_line")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub stock_count_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub item_id: Uuid,
+        pub item_name: String,
+        pub expected_milli: i64,
+        pub counted_milli: i64,
+        pub difference_milli: i64,
+        pub difference_cost_e4: i64,
+        pub movement_id: Option<Uuid>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
