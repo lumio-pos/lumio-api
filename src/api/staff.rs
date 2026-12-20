@@ -11,7 +11,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Set,
-    prelude::{Expr, Uuid},
+    prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use utoipa::{
 
 use super::{
     create::{self, CreateHash, Created},
+    devices::enrolment_code,
     envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
@@ -952,7 +953,7 @@ pub(super) async fn update_staff(
     operation_id = "deactivateStaff",
     tag = super::STAFF_TAG,
     summary = "Deactivate a staff profile",
-    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile, recorded as `invitation.cancel`. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
+    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile, recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -974,6 +975,7 @@ pub(super) async fn deactivate_staff(
     principal.require(Permission::StaffManage)?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
     let session = &principal.session;
+    let now = TimeDateTimeWithTimeZone::now_utc();
 
     // No `ensure_writable`: a lapsed tenant may still lock people out (`docs/contract/conventions.md`,
     // "Read-only tenant").
@@ -1000,6 +1002,7 @@ pub(super) async fn deactivate_staff(
             .await
             .map_err(database_error)?;
         invitations::cancel_pending(&tx, session.staff_id, staff_id).await?;
+        enrolment_code::end_codes_made_by(&tx, staff_id, now).await?;
         record_activity(&tx, session, staff_id, false).await?;
     }
     let Target {

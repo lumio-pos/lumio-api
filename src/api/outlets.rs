@@ -855,9 +855,10 @@ pub(super) async fn archive_outlet(
     ensure_writable(&tx).await?;
     let mut row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
     if row.archived_at.is_none() {
-        // C90: the check is for any device row until the devices area says which states count.
+        // A revoked device does not block the archive (C90): it only has its last pushes left.
         let devices = device::Entity::find()
             .filter(device::Column::OutletId.eq(outlet_id))
+            .filter(device::Column::RevokedAt.is_null())
             .count(&tx)
             .await
             .map_err(database_error)?;

@@ -242,6 +242,12 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(staff::invitations::accept_invitation))
         .routes(routes!(staff::invitations::cancel_invitation))
         .routes(routes!(devices::enrolment_code::create_enrolment_code))
+        .routes(routes!(devices::manage::list_devices))
+        .routes(routes!(
+            devices::manage::get_device,
+            devices::manage::update_device
+        ))
+        .routes(routes!(devices::manage::revoke_device))
         .routes(routes!(devices::enrol::enrol_device))
         .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(audit_events::list_audit_events))

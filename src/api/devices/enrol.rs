@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::{Device, DeviceState, DeviceTokens, device_example, letter, tokens_example};
+use super::{Device, DeviceTokens, device_example, letter, tokens_example};
 use crate::{
     api::{
         envelope::{Meta, object_result, success_body},
@@ -347,10 +347,9 @@ pub(in crate::api) async fn enrol_device(
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
 
-    let state = DeviceState::of(row.revoked_at, row.last_contact_at, now);
     let epoch = row.epoch;
     let result = DeviceEnrolment {
-        device: Device::new(row, state),
+        device: Device::new(row, now),
         outlet_name: outlet.name,
         device_epoch: epoch.to_string(),
         tokens: tokens.into(),

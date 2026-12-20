@@ -1,8 +1,10 @@
 use std::time::Duration;
 
-use sea_orm::prelude::TimeDateTimeWithTimeZone;
-use serde::Serialize;
+use sea_orm::{ColumnTrait, Condition, prelude::TimeDateTimeWithTimeZone};
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::db::entity::device;
 
 // A device that has not called a sync route for longer than this sells no more until it does.
 const OFFLINE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -12,7 +14,7 @@ const OFFLINE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// - `active`: the device may sync and sell.
 /// - `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.
 /// - `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("active"))]
 pub enum DeviceState {
@@ -34,6 +36,21 @@ impl DeviceState {
             Self::Locked
         } else {
             Self::Active
+        }
+    }
+
+    /// The devices that are in this state at `now`, as a condition of a query. It gives the same
+    /// answer as `of`, so a filter by state can run before paging.
+    pub fn holds(self, now: TimeDateTimeWithTimeZone) -> Condition {
+        let cutoff = now - OFFLINE_LIMIT;
+        match self {
+            Self::Revoked => Condition::all().add(device::Column::RevokedAt.is_not_null()),
+            Self::Locked => Condition::all()
+                .add(device::Column::RevokedAt.is_null())
+                .add(device::Column::LastContactAt.lt(cutoff)),
+            Self::Active => Condition::all()
+                .add(device::Column::RevokedAt.is_null())
+                .add(device::Column::LastContactAt.gte(cutoff)),
         }
     }
 }

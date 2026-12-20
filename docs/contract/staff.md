@@ -214,7 +214,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` false.
 - Errors: 403 `E-130005`. 404 `E-160001`. 409 `E-130007`.
-- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation. The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1).
+- Rules: it ends every back-office session and app token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005` (`auth.md`). It cancels the pending invitation. It also ends the enrolment codes the profile made that are still live (`devices.md`), so a code made before the deactivation enrols no till. Settled by the session on 20 December 2026 (LUM-46). The PIN, the role and the outlets stay. On a profile that is deactivated already it changes nothing and returns the record. Only the first call is audited. It works when the tenant is `read_only` (`conventions.md`, "Read-only tenant", C1).
 - Status: Proposal (PRD LUM-A-33 story 7, C46).
 
 ### reactivateStaff

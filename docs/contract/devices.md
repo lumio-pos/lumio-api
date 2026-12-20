@@ -121,6 +121,7 @@ Format (Proposal, C122, assessment):
 - The till and the server read a code case-insensitively, drop hyphens and spaces, and read `I` and `L` as `1` and `O` as `0` (Crockford base32 decoding). The server works with the upper-case form.
 - The handle is unique among the live codes, which are the ones not used and not expired. The server stores the handle, the expiry, the outlet, the optional device and the SHA-256 of the handle and the secret together. It stores no plain secret, and the code is in no log, no audit entry and no error.
 - A code is found by its handle. Each wrong secret for a live handle adds 1 to its count, and the count is stored even though the request fails. The fifth wrong secret ends the code: from then on even the right secret fails. Two enrolments with the same code at the same moment cannot both succeed.
+- A code also ends when the device it was made for is revoked and when the profile that made it is deactivated. Settled by the session on 20 December 2026 (LUM-46).
 - An unknown handle, a wrong secret, an expired code, a used code and an ended code all answer the same `E-170002` with the same text. For an unknown handle the server hashes a dummy secret, so the hashing costs the same. A wrong secret also writes the count, so its time can differ a little. That tells a caller at most that a handle is live, and the secret behind it still has 5 tries in about a thousand million (settled by the session on 20 December 2026).
 - A caller who does not know a live handle must guess one of at most a few live handles among 2^20, and then guess a secret of 2^30 within 5 tries. With the per-address limit (`rate_limited`) this is not feasible. A caller who knows a handle can use up its 5 tries, and the manager then makes a new code.
 
@@ -214,7 +215,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `deviceId`. Body `DeviceUpdate`.
 - Response: 200, `result` is `Device`.
 - Errors: 403 `tenant_read_only`. 404 `E-170001`.
-- Rules: only the name changes. The outlet changes by enrolment only. A name equal to the current one changes nothing.
+- Rules: only the name changes. The outlet changes by enrolment only. A name equal to the current one changes nothing and writes no audit entry. Settled by the session on 20 December 2026 (LUM-46).
 - Status: Proposal (PRD LUM-A-33 story 9).
 
 ### revokeDevice
@@ -225,7 +226,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `deviceId`. No body.
 - Response: 200, `result` is `Device` with `state` `revoked`.
 - Errors: 404 `E-170001`.
-- Rules: it sets `revokedAt` in one transaction with its audit entry. From the next request, every route except `pushOperations` answers 403 `E-170005` for this device, and a code made for it cannot enrol it. The credential is kept, so the device can push its unsent operations and then wipe itself (`sync.md`, C69). A repeat returns the same record with the first `revokedAt` and writes no second entry. It frees the letter of the device for a later enrolment in the outlet, and the outlet can be archived (`outlets.md`).
+- Rules: it sets `revokedAt` in one transaction with its audit entry. From the next request, every route except `pushOperations` answers 403 `E-170005` for this device, and a code made for it cannot enrol it, because the live codes of the device end in the same transaction (settled by the session on 20 December 2026, LUM-46). The credential is kept, so the device can push its unsent operations and then wipe itself (`sync.md`, C69). A repeat returns the same record with the first `revokedAt` and writes no second entry. It frees the letter of the device for a later enrolment in the outlet, and the outlet can be archived (`outlets.md`).
 - Status: Decided that a lost till can be revoked and that a revoked till may still push (`CLAUDE.md` "Fixed", offline selling, C69). Proposal for the rest (C90, C109).
 
 ### Audit actions
