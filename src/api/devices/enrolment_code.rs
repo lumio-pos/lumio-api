@@ -35,7 +35,7 @@ use crate::{
     audit::{self, Actor},
     db::{
         Database, TenantTx,
-        entity::{device, device_enrolment_code, outlet},
+        entity::{device, device_enrolment_code, outlet, staff},
     },
     identity::{EnrolmentCode as NewCode, claim_enrolment_handle},
     permission::Permission,
@@ -293,6 +293,16 @@ pub(in crate::api) async fn create_enrolment_code(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
+    // `FOR SHARE` waits for the `FOR NO KEY UPDATE` of `deactivateStaff`, which the foreign key
+    // on `created_by` (`FOR KEY SHARE`) does not, so no live code outlives a deactivation.
+    let maker = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
+        .lock(LockType::Share)
+        .one(&tx)
+        .await
+        .map_err(database_error)?;
+    if maker.is_none_or(|row| row.deactivated_at.is_some()) {
+        return Err(ApiError::NotSignedIn.into());
+    }
     // A device that exists may be enrolled again, whatever the subscription, so a till of a lapsed
     // tenant can still sell what it has queued.
     if device_id.is_none() {
