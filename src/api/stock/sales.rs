@@ -172,6 +172,11 @@ impl Plan {
         }
     }
 
+    /// How many movements the sale writes.
+    pub(in crate::api) fn movement_count(&self) -> usize {
+        self.movements.len()
+    }
+
     /// The cost of the line, or none when it moved no stock or the sale is `too_big`.
     pub(in crate::api) fn line_cost(&self, line_id: Uuid) -> Option<i64> {
         self.line_costs.get(&line_id).copied()

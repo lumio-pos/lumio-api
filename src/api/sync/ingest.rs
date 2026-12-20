@@ -12,6 +12,11 @@
 // sequence that is already held with other content, which for a sale, a shift or a cash movement
 // is the id of the sale, of the shift or of the movement. An operation from an epoch that is no
 // enrolment of the device has no place in any sequence, so it is quarantined and not acknowledged.
+//
+// A request stops at the first sale that would take its stock movements past
+// `budget::MAX_BATCH_MOVEMENTS`, and that sale and every later operation are `not_processed`, as
+// they are after a gap. The device sends them again, and the transaction that held the stock lock
+// of the outlet ends sooner.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -58,8 +63,9 @@ pub(super) struct Ingested {
     pub(super) locked_staff: BTreeSet<Uuid>,
 }
 
-/// Processes the operations in the order of the request. The first gap stops the processing, and
-/// that operation and every later one is `not_processed`. A database error that no operation caused
+/// Processes the operations in the order of the request. The first gap, or the first sale that
+/// would pass the movement budget of the request, stops the processing, and that operation and
+/// every later one is `not_processed`. A database error that no operation caused
 /// is returned and ends the batch, so nothing of it is stored.
 pub(super) async fn run(
     tx: &TenantTx,
@@ -74,6 +80,7 @@ pub(super) async fn run(
         device_revoked,
         epochs: HashMap::new(),
         locked_staff: BTreeSet::new(),
+        movements: 0,
     };
     let mut results = Vec::with_capacity(operations.len());
     let mut stopped = false;
@@ -122,10 +129,13 @@ struct Ingest<'a> {
     // None for an epoch that is no enrolment of the device.
     epochs: HashMap<Uuid, Option<Epoch>>,
     locked_staff: BTreeSet<Uuid>,
+    // The stock movements that the sales of this request have written.
+    movements: usize,
 }
 
 impl Ingest<'_> {
-    // None means the operation is past a gap and must be told so.
+    // None means the operation is past a gap, or would pass the movement budget, and must be told
+    // so.
     async fn process(&mut self, op: &PushedOp) -> Result<Option<SyncOperationResult>, ApiError> {
         let epoch = match op.epoch {
             Some(id) => self.epoch(id).await?,
@@ -155,6 +165,7 @@ impl Ingest<'_> {
                         flags,
                     )));
                 }
+                Verdict::Deferred => return Ok(None),
                 Verdict::Refused(refusal) => refusal,
             },
             Err(refusal) => refusal,
@@ -275,11 +286,12 @@ impl Ingest<'_> {
             Ok(Effect::Clash) => {
                 Verdict::Refused(Refusal::root(SyncOperationErrorCode::ContentClash))
             }
+            Ok(Effect::Deferred) => Verdict::Deferred,
             Err(error) => {
                 Verdict::Refused(refusal_of(&error).ok_or_else(|| database_error(error))?)
             }
         };
-        if matches!(verdict, Verdict::Refused(_)) {
+        if matches!(verdict, Verdict::Refused(_) | Verdict::Deferred) {
             self.tx
                 .execute_unprepared("rollback to savepoint op")
                 .await
@@ -295,7 +307,12 @@ impl Ingest<'_> {
 
     // The row that acknowledges the operation goes in first, so an id that is applied already
     // fails here, before the effect takes a lock or changes anything, and that is a clash.
-    async fn write(&self, op: &PushedOp, epoch: Epoch, action: &Action) -> Result<Effect, DbErr> {
+    async fn write(
+        &mut self,
+        op: &PushedOp,
+        epoch: Epoch,
+        action: &Action,
+    ) -> Result<Effect, DbErr> {
         self.store(op, epoch, "applied", None).await?;
         match action {
             Action::StaffLockReport(report) => {
@@ -309,7 +326,15 @@ impl Ingest<'_> {
                 .await
             }
             Action::SaleCreate(sale) => {
-                sale::apply(self.tx, self.device_id, epoch.outlet_id, &op.hash, sale).await
+                sale::apply(
+                    self.tx,
+                    self.device_id,
+                    epoch.outlet_id,
+                    &op.hash,
+                    sale,
+                    &mut self.movements,
+                )
+                .await
             }
             Action::ShiftOpen(open) => {
                 shift::open(self.tx, self.device_id, epoch.outlet_id, open).await
@@ -491,11 +516,14 @@ pub(super) enum Effect {
     },
     // The id of a sale, a shift or a movement is held with other values.
     Clash,
+    // A sale that would take the request past its movement budget, left for the next request.
+    Deferred,
 }
 
 // How an operation ended, once its savepoint is closed.
 enum Verdict {
     Applied(Vec<SyncOperationFlag>),
+    Deferred,
     Refused(Refusal),
 }
 
