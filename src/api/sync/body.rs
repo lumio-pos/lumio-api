@@ -1,9 +1,10 @@
 // The records a till pulls, as the till gets them (`docs/contract/outlets.md`,
-// "DeviceOutletConfig, fields of this area", and `docs/contract/staff.md`, "DeviceStaffProfile").
+// "DeviceOutletConfig, fields of this area", `docs/contract/staff.md`, "DeviceStaffProfile", and
+// `docs/contract/catalogue.md`, "What the sync pull carries for the catalogue").
 
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, Statement, prelude::Uuid,
+    QuerySelect, Select, Statement, prelude::Uuid, sea_query::Query,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -14,6 +15,7 @@ use crate::{
     api::{
         bill_settings::{self, rate_text},
         business_day::{self, OutletTimeZone},
+        categories::Category,
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
@@ -26,7 +28,7 @@ use crate::{
     },
     db::{
         TenantTx,
-        entity::{discount, outlet, role, staff},
+        entity::{category, discount, item, item_unavailable_outlet, outlet, role, staff},
     },
 };
 
@@ -138,12 +140,62 @@ pub(in crate::api) struct DeviceStaffProfile {
     lock_state: StaffLockState,
 }
 
+/// An item that the outlet of the till sells.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceItem {
+    /// Item id. A sale line names it.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")
+    )]
+    id: String,
+    /// Name on the grid and the receipt.
+    #[schema(min_length = 1, max_length = 120, examples("Iced tea"))]
+    name: String,
+    /// Category of the item, which the till finds in its copy of the `category` records. Null means uncategorised.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
+    )]
+    category_id: Option<String>,
+    /// The one barcode of the item. Null means none.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 64,
+        pattern = "^[!-~]{1,64}$",
+        examples("8991234567890")
+    )]
+    barcode: Option<String>,
+    /// List price in whole rupiah. Whether it includes PBJT is `isTaxInclusive` of the outlet.
+    #[schema(format = Int64, minimum = 0, examples(8000))]
+    price: i64,
+    /// The unit the item is sold in.
+    #[schema(min_length = 1, max_length = 16, examples("glass"))]
+    unit: String,
+    /// True when the item keeps its own stock level.
+    #[schema(examples(false))]
+    is_stocked: bool,
+    /// True when PBJT applies to the item.
+    #[schema(examples(true))]
+    is_taxed: bool,
+    /// Always true: an archived item is sent as a delete.
+    #[schema(examples(true))]
+    is_active: bool,
+}
+
 /// The body of one pulled record.
 pub(super) enum Body {
     Outlet(DeviceOutletConfig),
     Role(Role),
     StaffProfile(DeviceStaffProfile),
     Discount(Discount),
+    Category(Category),
+    Item(DeviceItem),
 }
 
 /// The device that pulls, which decides what it may see.
@@ -175,6 +227,8 @@ pub(super) async fn load(
         SyncEntityType::Role => roles(tx, which).await,
         SyncEntityType::StaffProfile => staff_profiles(tx, puller, which).await,
         SyncEntityType::Discount => discounts(tx, which).await,
+        SyncEntityType::Category => categories(tx, which).await,
+        SyncEntityType::Item => items(tx, puller, which).await,
     }
 }
 
@@ -285,6 +339,68 @@ async fn discounts(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>,
         .into_iter()
         .map(|row| Ok((row.id, Body::Discount(Discount::try_from(row)?))))
         .collect()
+}
+
+// Every active category goes to every device. One that is archived is not loaded, so the pull
+// sends it as a delete.
+async fn categories(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let select = category::Entity::find().filter(category::Column::IsActive.eq(true));
+    Ok(pick(select, category::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| (row.id, Body::Category(row.into())))
+        .collect())
+}
+
+// An item that is on sale goes to the devices of every outlet that does not turn it off, and an
+// ingredient goes to none. The stamp of an item is in the scope of every device, so an outlet that
+// turned it off gets a delete from the same row.
+async fn items(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let turned_off = Query::select()
+        .column(item_unavailable_outlet::Column::ItemId)
+        .from(item_unavailable_outlet::Entity)
+        .and_where(item_unavailable_outlet::Column::OutletId.eq(puller.outlet_id))
+        .to_owned();
+    let select = item::Entity::find()
+        .filter(item::Column::IsActive.eq(true))
+        .filter(item::Column::IsIngredient.eq(false))
+        .filter(item::Column::Id.not_in_subquery(turned_off));
+    pick(select, item::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| Ok((row.id, Body::Item(DeviceItem::try_from(row)?))))
+        .collect()
+}
+
+impl TryFrom<item::Model> for DeviceItem {
+    type Error = ApiError;
+
+    fn try_from(row: item::Model) -> Result<Self, ApiError> {
+        // The table holds a price for every item that is not an ingredient.
+        let price = row.price.ok_or_else(|| {
+            tracing::error!(item_id = %row.id, "an item on sale has no price");
+            ApiError::Internal
+        })?;
+        Ok(Self {
+            id: row.id.to_string(),
+            name: row.name,
+            category_id: row.category_id.map(|id| id.to_string()),
+            barcode: row.barcode,
+            price,
+            unit: row.unit,
+            is_stocked: row.is_stocked,
+            is_taxed: row.is_taxed,
+            is_active: row.is_active,
+        })
+    }
 }
 
 // Raw SQL: the verifier is in no entity, so that no `Debug` line can print it. It is read into the

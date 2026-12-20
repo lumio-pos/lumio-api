@@ -13,7 +13,7 @@ pub(super) mod push;
 mod staff_lock;
 mod state;
 
-pub(super) use body::{DeviceOutletConfig, DeviceStaffProfile, DeviceTender};
+pub(super) use body::{DeviceItem, DeviceOutletConfig, DeviceStaffProfile, DeviceTender};
 pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
 pub(super) use push::{
     SyncOperation, SyncOperationError, SyncOperationErrorCode, SyncOperationResult,

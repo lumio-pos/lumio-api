@@ -1,0 +1,401 @@
+// What a write of a category or an item leaves in the change log, and what a till pulls of them.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+mod common;
+use common::{
+    EMAIL,
+    device::{KEY_A, KEY_B, Till},
+    fixture::{Fixture, created, id, ok},
+    sync::{first_cursor, outlet_changes},
+};
+
+const CATEGORIES: &str = "/api/categories";
+const ITEMS: &str = "/api/items";
+const NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+fn category_path(number: u32) -> String {
+    format!("{CATEGORIES}/{}", id(number))
+}
+
+fn item_path(number: u32) -> String {
+    format!("{ITEMS}/{}", id(number))
+}
+
+fn category(number: u32, name: &str) -> Value {
+    json!({"id": id(number), "name": name, "sortOrder": 1, "isActive": true})
+}
+
+fn item(number: u32, name: &str) -> Value {
+    json!({
+        "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
+        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
+        "isActive": true, "unavailableOutletIds": [],
+    })
+}
+
+fn replace_of(body: &Value) -> Value {
+    let mut body = body.clone();
+    body.as_object_mut().unwrap().remove("id");
+    body
+}
+
+// The number of a test id, `nil` for the tenant-wide scope.
+fn label(uuid: &str) -> String {
+    if uuid == NIL {
+        "nil".to_owned()
+    } else {
+        u64::from_str_radix(&uuid[24..], 16).unwrap().to_string()
+    }
+}
+
+// The change log of one tenant as the tests read it: the lines that its writes added since the last
+// read, each as `entity record scope action` with the test numbers of the ids.
+struct Log {
+    tenant: String,
+    seen: i64,
+}
+
+impl Log {
+    async fn of(f: &mut Fixture) -> Self {
+        let tenant = f.tenant().await;
+        let seen = f.version(&tenant).await;
+        Self { tenant, seen }
+    }
+
+    async fn next(&mut self, f: &mut Fixture) -> Vec<String> {
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+            "select entity, record_id::text, scope_outlet_id::text, action, version
+             from sync_change where tenant_id = $1::uuid and version > $2 order by version",
+        )
+        .bind(&self.tenant)
+        .bind(self.seen)
+        .fetch_all(&mut f.superuser)
+        .await
+        .unwrap();
+        // One version for each line and no other, so a write stamps each record once.
+        let versions: Vec<i64> = rows.iter().map(|row| row.4).collect();
+        let expected: Vec<i64> = (self.seen + 1..).take(rows.len()).collect();
+        assert_eq!(versions, expected, "{rows:?}");
+        self.seen = f.version(&self.tenant).await;
+        assert_eq!(self.seen, expected.last().copied().unwrap_or(self.seen));
+        rows.iter()
+            .map(|(entity, record, scope, action, _)| {
+                format!("{entity} {} {} {action}", label(record), label(scope))
+            })
+            .collect()
+    }
+}
+
+fn lines(expected: &[&str]) -> Vec<String> {
+    expected.iter().map(|line| (*line).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_when_a_copy_can_change()
+ {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
+    let mut log = Log::of(&mut f).await;
+
+    // A category that is on is stamped, and one that is made archived is in no copy.
+    created(&f.post(CATEGORIES, &owner, &category(101, "Drinks")).await);
+    assert_eq!(log.next(&mut f).await, lines(&["category 101 nil upsert"]));
+    let mut off = category(102, "Food");
+    off["isActive"] = json!(false);
+    created(&f.post(CATEGORIES, &owner, &off).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // An item that is on sale is stamped once, however many outlets turn it off.
+    let mut tea = item(201, "Tea");
+    tea["categoryId"] = json!(id(101));
+    tea["unavailableOutletIds"] = json!([id(1), id(2)]);
+    created(&f.post(ITEMS, &owner, &tea).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    // A repeat of the create, and a replace that changes nothing, stamp nothing.
+    assert_eq!(f.post(ITEMS, &owner, &tea).await.status, 200);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert!(log.next(&mut f).await.is_empty());
+    // Neither does a refused write.
+    let mut twin = item(202, "Twin");
+    twin["barcode"] = json!("111");
+    created(&f.post(ITEMS, &owner, &twin).await);
+    log.next(&mut f).await;
+    twin["id"] = json!(id(203));
+    assert_eq!(f.post(ITEMS, &owner, &twin).await.status, 409);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // A change of the price, and a change of the outlets alone, are one stamp each.
+    tea["price"] = json!(9000);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["unavailableOutletIds"] = json!([id(2)]);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["unavailableOutletIds"] = json!([]);
+    tea["price"] = json!(9500);
+    tea["name"] = json!("Iced tea");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+
+    // An archived item is a delete, and what changes while it is archived is stamped by nothing.
+    tea["isActive"] = json!(false);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil delete"]));
+    tea["price"] = json!(10000);
+    tea["unavailableOutletIds"] = json!([id(1)]);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert!(log.next(&mut f).await.is_empty());
+    tea["isActive"] = json!(true);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+
+    // An ingredient is never on sale: made one it is a delete, and while it is one nothing is
+    // stamped. An item that is made an ingredient and archived at once is one delete.
+    tea["isIngredient"] = json!(true);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil delete"]));
+    tea["name"] = json!("Tea leaf");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert!(log.next(&mut f).await.is_empty());
+    let mut sugar = item(204, "Sugar");
+    sugar["isIngredient"] = json!(true);
+    sugar["price"] = Value::Null;
+    created(&f.post(ITEMS, &owner, &sugar).await);
+    sugar["name"] = json!("Brown sugar");
+    ok(&f.put(&item_path(204), &owner, &replace_of(&sugar)).await);
+    assert!(log.next(&mut f).await.is_empty());
+    tea["isIngredient"] = json!(false);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["isIngredient"] = json!(true);
+    tea["isActive"] = json!(false);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil delete"]));
+
+    // A category is stamped while it is on or was, as a discount is.
+    let renamed = json!({"name": "Beverages", "sortOrder": 1, "isActive": true});
+    ok(&f.put(&category_path(101), &owner, &renamed).await);
+    assert_eq!(log.next(&mut f).await, lines(&["category 101 nil upsert"]));
+    ok(&f.put(&category_path(101), &owner, &renamed).await);
+    assert!(log.next(&mut f).await.is_empty());
+    // The category now holds only an archived item, so it can be archived.
+    tea["categoryId"] = json!(id(101));
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    log.next(&mut f).await;
+    let archive = json!({"name": "Beverages", "sortOrder": 1, "isActive": false});
+    ok(&f.put(&category_path(101), &owner, &archive).await);
+    assert_eq!(log.next(&mut f).await, lines(&["category 101 nil delete"]));
+    let archived_edit = json!({"name": "Beverages 2", "sortOrder": 7, "isActive": false});
+    ok(&f.put(&category_path(101), &owner, &archived_edit).await);
+    assert!(log.next(&mut f).await.is_empty());
+    let on = json!({"name": "Beverages 2", "sortOrder": 7, "isActive": true});
+    ok(&f.put(&category_path(101), &owner, &on).await);
+    assert_eq!(log.next(&mut f).await, lines(&["category 101 nil upsert"]));
+}
+
+fn of_entity<'a>(changes: &'a [Value], entity: &str) -> Vec<&'a Value> {
+    changes
+        .iter()
+        .filter(|change| change["entity"] == entity)
+        .collect()
+}
+
+fn ids_of(changes: &[Value], entity: &str) -> BTreeSet<String> {
+    of_entity(changes, entity)
+        .into_iter()
+        .map(|change| change["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn set(numbers: &[u32]) -> BTreeSet<String> {
+    numbers.iter().map(|number| id(*number)).collect()
+}
+
+struct Shop {
+    f: Fixture,
+    owner: common::SignedIn,
+    first: Till,
+    second: Till,
+}
+
+async fn shop() -> Shop {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
+    let first = f.till(&owner, 1, &KEY_A).await;
+    let second = f.till(&owner, 2, &KEY_B).await;
+    Shop {
+        f,
+        owner,
+        first,
+        second,
+    }
+}
+
+async fn download(f: &Fixture, till: &Till) -> Vec<Value> {
+    ok(&f.pull(till, None, 500).await)["changes"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+// The changes since the cursor, for each of the two tills, and the two new cursors.
+struct Since {
+    first: Vec<Value>,
+    second: Vec<Value>,
+}
+
+async fn since(s: &Shop, cursors: &mut [String; 2]) -> Since {
+    let (first, one) = outlet_changes(&s.f, &s.first, &cursors[0]).await;
+    let (second, two) = outlet_changes(&s.f, &s.second, &cursors[1]).await;
+    *cursors = [one, two];
+    Since { first, second }
+}
+
+#[tokio::test]
+async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are_on_sale() {
+    let s = shop().await;
+    let f = &s.f;
+    created(&f.post(CATEGORIES, &s.owner, &category(101, "Drinks")).await);
+    let mut off = category(102, "Food");
+    off["isActive"] = json!(false);
+    created(&f.post(CATEGORIES, &s.owner, &off).await);
+    let mut tea = item(201, "Tea");
+    tea["categoryId"] = json!(id(101));
+    tea["barcode"] = json!("8991234567890");
+    created(&f.post(ITEMS, &s.owner, &tea).await);
+    let mut sugar = item(202, "Sugar");
+    sugar["isIngredient"] = json!(true);
+    sugar["price"] = Value::Null;
+    created(&f.post(ITEMS, &s.owner, &sugar).await);
+    let mut old = item(203, "Old");
+    old["isActive"] = json!(false);
+    created(&f.post(ITEMS, &s.owner, &old).await);
+    let mut coffee = item(204, "Coffee");
+    coffee["unavailableOutletIds"] = json!([id(1)]);
+    created(&f.post(ITEMS, &s.owner, &coffee).await);
+
+    // The outlet that turned the coffee off does not get it, and the other one does. No ingredient
+    // and no archived record is sent.
+    let first = download(f, &s.first).await;
+    let second = download(f, &s.second).await;
+    assert_eq!(ids_of(&first, "category"), set(&[101]));
+    assert_eq!(ids_of(&first, "item"), set(&[201]));
+    assert_eq!(ids_of(&second, "category"), set(&[101]));
+    assert_eq!(ids_of(&second, "item"), set(&[201, 204]));
+
+    // The body of an item is what a till sells with, and nothing of the other outlets.
+    let body = &of_entity(&first, "item")[0]["item"];
+    assert_eq!(
+        body,
+        &json!({
+            "id": id(201), "name": "Tea", "categoryId": id(101), "barcode": "8991234567890",
+            "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "isActive": true,
+        })
+    );
+    let change = of_entity(&first, "item")[0];
+    assert_eq!(change["action"], "upsert");
+    assert_eq!(change["category"], Value::Null);
+    assert_eq!(change["discount"], Value::Null);
+    let category_change = of_entity(&first, "category")[0];
+    assert_eq!(category_change["item"], Value::Null);
+    assert_eq!(category_change["category"]["name"], "Drinks");
+    assert_eq!(category_change["category"]["sortOrder"], 1);
+    assert_eq!(category_change["category"]["isActive"], true);
+    // The entities come in the order of a snapshot: the category before the items that name it.
+    let order: Vec<&str> = first
+        .iter()
+        .map(|change| change["entity"].as_str().unwrap())
+        .collect();
+    let position = |entity: &str| order.iter().rposition(|kind| *kind == entity).unwrap();
+    assert!(position("role") < position("category"));
+    assert!(position("category") < position("item"));
+
+    // After the download, each change reaches each till as what that till may see.
+    let mut cursors = [
+        first_cursor(f, &s.first).await,
+        first_cursor(f, &s.second).await,
+    ];
+    let write = |number: u32, body: Value| {
+        let path = item_path(number);
+        let owner = &s.owner;
+        async move { ok(&f.put(&path, owner, &replace_of(&body)).await).clone() }
+    };
+    // The coffee is turned on in the first outlet and off in the second.
+    coffee["unavailableOutletIds"] = json!([id(2)]);
+    write(204, coffee.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(
+        seen.first
+            .iter()
+            .map(|c| (c["entity"].as_str().unwrap(), c["action"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [("item", "upsert")]
+    );
+    assert_eq!(seen.first[0]["item"]["name"], "Coffee");
+    assert_eq!(seen.second[0]["action"], "delete");
+    assert_eq!(seen.second[0]["item"], Value::Null);
+    assert_eq!(seen.second[0]["id"], id(204));
+
+    // An item that one outlet turns off is a delete there and an upsert in the other.
+    tea["unavailableOutletIds"] = json!([id(1)]);
+    tea["price"] = json!(9000);
+    write(201, tea.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first.len(), 1);
+    assert_eq!(seen.first[0]["action"], "delete");
+    assert_eq!(seen.first[0]["item"], Value::Null);
+    assert_eq!(seen.second.len(), 1);
+    assert_eq!(seen.second[0]["action"], "upsert");
+    assert_eq!(seen.second[0]["item"]["price"], 9000);
+    assert_eq!(ids_of(&download(f, &s.first).await, "item"), set(&[204]));
+
+    // Archived is a delete in both, and a reactivated item returns where it is not turned off.
+    tea["isActive"] = json!(false);
+    write(201, tea.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first[0]["action"], "delete");
+    assert_eq!(seen.second[0]["action"], "delete");
+    tea["isActive"] = json!(true);
+    write(201, tea.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first[0]["action"], "delete");
+    assert_eq!(seen.second[0]["action"], "upsert");
+
+    // An ingredient is a delete, and an item that was made one comes back when it is not.
+    tea["isIngredient"] = json!(true);
+    write(201, tea.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.second[0]["action"], "delete");
+    assert_eq!(ids_of(&download(f, &s.second).await, "item"), set(&[]));
+    tea["isIngredient"] = json!(false);
+    write(201, tea.clone()).await;
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.second[0]["action"], "upsert");
+    assert_eq!(ids_of(&download(f, &s.second).await, "item"), set(&[201]));
+
+    // A category is pulled, renamed and archived like any record, and the other outlet sees the same.
+    let renamed = json!({"name": "Beverages", "sortOrder": 3, "isActive": true});
+    ok(&f.put(&category_path(101), &s.owner, &renamed).await);
+    let seen = since(&s, &mut cursors).await;
+    for changes in [&seen.first, &seen.second] {
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["category"]["name"], "Beverages");
+    }
+    let food_on = json!({"name": "Food", "sortOrder": 1, "isActive": true});
+    ok(&f.put(&category_path(102), &s.owner, &food_on).await);
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first[0]["id"], id(102));
+    assert_eq!(seen.first[0]["action"], "upsert");
+    let food_off = json!({"name": "Food", "sortOrder": 1, "isActive": false});
+    ok(&f.put(&category_path(102), &s.owner, &food_off).await);
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first[0]["action"], "delete");
+    assert_eq!(seen.first[0]["category"], Value::Null);
+}

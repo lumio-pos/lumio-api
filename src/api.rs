@@ -4,6 +4,7 @@ mod auth;
 mod bearer;
 mod bill_settings;
 mod business_day;
+mod categories;
 mod client_key;
 mod cookie;
 mod create;
@@ -14,6 +15,7 @@ mod envelope;
 mod error;
 mod fields;
 mod health;
+mod items;
 mod json;
 mod legal_entities;
 mod origin;
@@ -83,6 +85,7 @@ const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
 const BILL_SETTINGS_TAG: &str = "bill-settings";
 const BILLING_TAG: &str = "billing";
+const CATALOGUE_TAG: &str = "catalogue";
 const DEVICES_TAG: &str = "devices";
 const DISCOUNTS_TAG: &str = "discounts";
 const HEALTH_TAG: &str = "health";
@@ -272,6 +275,16 @@ fn api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(discounts::get_discount, discounts::update_discount))
         .routes(routes!(
+            categories::list_categories,
+            categories::create_category
+        ))
+        .routes(routes!(
+            categories::get_category,
+            categories::update_category
+        ))
+        .routes(routes!(items::list_items, items::create_item))
+        .routes(routes!(items::get_item, items::update_item))
+        .routes(routes!(
             receipt_settings::get_outlet_receipt_settings,
             receipt_settings::update_outlet_receipt_settings
         ))
@@ -356,6 +369,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
                 .build(),
             TagBuilder::new()
+                .name(CATALOGUE_TAG)
+                .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. A manager edits them in the back office, and the tills get them in their pull."))
+                .build(),
+            TagBuilder::new()
                 .name(DEVICES_TAG)
                 .description(Some("The cashier devices of a tenant: a manager makes an enrolment code for an outlet, the till exchanges it for its credential with a key of its own, and keeps the credential fresh with a signed proof."))
                 .build(),
@@ -418,6 +435,8 @@ fn base_document() -> OpenApi {
                 .schema_from::<bill_settings::OutletBillSettings>()
                 .schema_from::<tenders::Tender>()
                 .schema_from::<discounts::Discount>()
+                .schema_from::<categories::Category>()
+                .schema_from::<items::Item>()
                 .schema_from::<receipt_settings::ReceiptSettings>()
                 .schema_from::<printers::DevicePrinter>()
                 .schema_from::<permission::Permission>()
@@ -438,6 +457,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::DeviceOutletConfig>()
                 .schema_from::<sync::DeviceTender>()
                 .schema_from::<sync::DeviceStaffProfile>()
+                .schema_from::<sync::DeviceItem>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()
                 .schema_from::<sync::SyncOperationType>()
