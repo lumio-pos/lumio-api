@@ -6,17 +6,21 @@ use sea_orm::{
     QuerySelect, Statement, prelude::Uuid,
 };
 use serde::Serialize;
-use utoipa::ToSchema;
+use serde_json::json;
+use utoipa::{ToSchema, openapi::Schema};
 
 use super::change::SyncEntityType;
 use crate::{
     api::{
+        bill_settings::{self, rate_text},
         business_day::{self, OutletTimeZone},
+        envelope::array_result,
         error::{ApiError, database_error},
         outlets,
         roles::Role,
         staff::StaffLockState,
         subscription::utc_text,
+        tenders::TenderKind,
     },
     db::{
         TenantTx,
@@ -42,6 +46,43 @@ pub(in crate::api) struct DeviceOutletConfig {
     /// The letter of the pulling device, which starts its order numbers. It does not change inside one `deviceEpoch`.
     #[schema(pattern = "^[A-Z]$", examples("A"))]
     device_letter: String,
+    /// PBJT percent that applies to the outlet: its own rate when it has one, else the rate of the tenant. Up to two decimals and no trailing zero.
+    #[schema(pattern = "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$", examples("10"))]
+    pbjt_rate: String,
+    /// True when item prices already contain PBJT, false when PBJT is added on top of them. The switch of the tenant: no outlet overrides it.
+    #[schema(examples(false))]
+    is_tax_inclusive: bool,
+    #[schema(schema_with = device_tenders_schema)]
+    tenders: Vec<DeviceTender>,
+}
+
+fn device_tenders_schema() -> Schema {
+    array_result(
+        DeviceTender::name(),
+        "The tenders the outlet accepts, in cashier order. A tender that is turned off leaves the list.",
+        json!([{
+            "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
+            "kind": "cash",
+            "name": "Cash",
+        }]),
+    )
+}
+
+/// A tender that the outlet of the till accepts.
+#[derive(Serialize, ToSchema)]
+pub(in crate::api) struct DeviceTender {
+    /// Tender id. A sale names it.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
+    )]
+    id: String,
+    #[schema(inline)]
+    kind: TenderKind,
+    /// Label the cashier sees.
+    #[schema(min_length = 1, max_length = 40, examples("BCA EDC"))]
+    name: String,
 }
 
 /// A staff profile that works in the outlet of the till, with what the till needs to check its PIN offline.
@@ -132,6 +173,9 @@ async fn outlet_config(
     };
     let schedule = outlets::schedule_of(&row)?;
     let changes = business_day::latest_changes(tx, &[row.id]).await?;
+    let tenant_settings = bill_settings::tenant_row(tx, None).await?;
+    let outlet_settings = bill_settings::outlet_row(tx, row.id).await?;
+    let tenders = device_tenders(tx, row.id).await?;
     Ok(vec![(
         row.id,
         Body::Outlet(DeviceOutletConfig {
@@ -140,8 +184,47 @@ async fn outlet_config(
             business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
             business_day_effective_from: changes.get(&row.id).copied().map(utc_text),
             device_letter: puller.device_letter.clone(),
+            pbjt_rate: rate_text(
+                outlet_settings
+                    .pbjt_rate_bp
+                    .unwrap_or(tenant_settings.pbjt_rate_bp),
+            ),
+            is_tax_inclusive: tenant_settings.is_tax_inclusive,
+            tenders,
         }),
     )])
+}
+
+// The active tenders of the outlet in cashier order. A deactivation also removes the selection, and
+// the filter keeps a tender that is off from reaching a till whatever the selection says.
+async fn device_tenders(tx: &TenantTx, outlet_id: Uuid) -> Result<Vec<DeviceTender>, ApiError> {
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select t.id, t.kind, t.name
+             from outlet_tender o
+             join tender t on t.tenant_id = o.tenant_id and t.id = o.tender_id
+             where o.outlet_id = $1 and t.is_active
+             order by o.position",
+            [outlet_id.into()],
+        ))
+        .await
+        .map_err(database_error)?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("", "id").map_err(database_error)?;
+            let kind: String = row.try_get("", "kind").map_err(database_error)?;
+            let kind = TenderKind::from_name(&kind).ok_or_else(|| {
+                tracing::error!(tender_id = %id, "the tender has an unknown kind");
+                ApiError::Internal
+            })?;
+            Ok(DeviceTender {
+                id: id.to_string(),
+                kind,
+                name: row.try_get("", "name").map_err(database_error)?,
+            })
+        })
+        .collect()
 }
 
 // Every role of the tenant goes to every device, because a till checks the permissions of any

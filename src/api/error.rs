@@ -72,6 +72,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
 /// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
+/// - `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
@@ -159,6 +160,8 @@ pub enum ApiError {
     LastOwner,
     #[serde(rename = "E-130008")]
     RolePermissionForbidden,
+    #[serde(rename = "E-140006")]
+    PbjtRateTooHigh,
     #[serde(rename = "E-160001")]
     StaffNotFound,
     #[serde(rename = "E-160002")]
@@ -352,6 +355,10 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "`roles.manage` is held by the Owner role only, so no other role can list it.",
             ),
+            Self::PbjtRateTooHigh => (
+                StatusCode::BAD_REQUEST,
+                "The PBJT rate is above 10 percent, the statutory maximum.",
+            ),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
             Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
             Self::PinTooEasy => (
@@ -415,6 +422,7 @@ impl ApiError {
             Self::InvalidCursor => "cursor",
             Self::InvalidPin | Self::PinTooEasy => "pin",
             Self::RoleNameTaken => "name",
+            Self::PbjtRateTooHigh => "pbjtRate",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
             _ => ROOT_FIELD,

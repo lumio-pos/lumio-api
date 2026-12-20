@@ -20,6 +20,7 @@ use utoipa::{
 };
 
 use super::{
+    bill_settings,
     business_day::{self, OutletTimeZone, Schedule},
     create::{self, Created},
     envelope::{Meta, array_result, object_result, success_body},
@@ -36,6 +37,7 @@ use super::{
     read_only::ensure_writable,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet},
+    tenders,
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -258,7 +260,7 @@ pub(super) struct OutletListQuery {
 }
 
 response_examples!(
-    OutletReadRefused,
+    pub(super) OutletReadRefused,
     "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
     [
         (
@@ -275,7 +277,7 @@ response_examples!(
 );
 
 response_examples!(
-    OutletWriteRefused,
+    pub(super) OutletWriteRefused,
     "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or a user who does not work in all outlets creating one (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
     [
         (
@@ -302,7 +304,7 @@ response_examples!(
 );
 
 response_type!(
-    UpdateOutletConflict,
+    pub(super) UpdateOutletConflict,
     ApiError::OutletArchived,
     "The outlet is archived (`E-180004`)."
 );
@@ -314,7 +316,7 @@ response_type!(
 );
 
 response_type!(
-    OutletMissing,
+    pub(super) OutletMissing,
     ApiError::OutletNotFound,
     "The outlet does not exist, or belongs to another tenant (`E-180001`)."
 );
@@ -323,7 +325,7 @@ response_type!(
 /// outlet is not found, because row-level security hides it from the transaction. A write locks
 /// the row until it commits, so two writes of one outlet run one after the other and the second
 /// sees what the first wrote. `NO KEY UPDATE` leaves the inserts that point at the outlet alone.
-async fn find_in_scope(
+pub(super) async fn find_in_scope(
     tx: &TenantTx,
     session: &identity::Session,
     id: Uuid,
@@ -566,7 +568,7 @@ pub(super) async fn get_outlet(
     operation_id = "createOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Create an outlet",
-    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
+    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff, accepts the cash tender only, and has no PBJT rate of its own. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
     request_body(
         content = OutletCreate,
         description = "The new outlet.",
@@ -630,6 +632,8 @@ pub(super) async fn create_outlet(
     let (status, outlet) = match created {
         Created::New(row) => {
             business_day::start(&tx, new.id, new.schedule).await?;
+            tenders::start_outlet(&tx, new.id).await?;
+            bill_settings::start_outlet(&tx, new.id).await?;
             audit::record(
                 &tx,
                 Actor::Staff(principal.session.staff_id),

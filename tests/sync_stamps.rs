@@ -19,17 +19,23 @@ const ROLES: &str = "/api/roles";
 const STAFF: &str = "/api/staff";
 const NIL: &str = "00000000-0000-0000-0000-000000000000";
 
-// What `stamp` in `src/api/sync/change.rs` runs for one change. Copied here because an integration
-// test cannot reach the function, and this test is about what the statement does between two
-// transactions of one tenant.
-const STAMP: &str = "with next as (
-         insert into tenant_change_seq (tenant_id, v) values ($1::uuid, 1)
-         on conflict (tenant_id) do update set v = tenant_change_seq.v + 1
+// What `stamp` in `src/api/sync/change.rs` runs, for one change of a role. Copied here because an
+// integration test cannot reach the function, and this test is about what the statement does
+// between two transactions of one tenant.
+const STAMP: &str = "with c as (
+         select * from unnest(
+             array['role'], array[$2::uuid], array['00000000-0000-0000-0000-000000000000'::uuid],
+             array['upsert'])
+             with ordinality as c (entity, record_id, scope_outlet_id, action, n)
+     ),
+     next as (
+         insert into tenant_change_seq (tenant_id, v) values ($1::uuid, 1::bigint)
+         on conflict (tenant_id) do update set v = tenant_change_seq.v + 1::bigint
          returning v
      )
      insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
-     select $1::uuid, 'role', $2::uuid, '00000000-0000-0000-0000-000000000000', 'upsert', next.v
-     from next
+     select $1::uuid, c.entity, c.record_id, c.scope_outlet_id, c.action, next.v - 1::bigint + c.n
+     from c, next
      on conflict (tenant_id, entity, record_id, scope_outlet_id)
      do update set action = excluded.action, version = excluded.version, changed_at = now()";
 
@@ -585,4 +591,116 @@ async fn a_refused_delete_of_a_profile_with_a_pin_takes_no_version() {
         "_root",
     );
     assert!(log.next(&mut f).await.is_empty());
+}
+
+// The tenant values are in the body of every outlet, so a change of them stamps each outlet that
+// still exists, in one run of consecutive versions. An override stamps its outlet only.
+#[tokio::test]
+async fn bill_settings_stamp_the_outlets_they_reach_and_only_when_a_value_changes() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    for number in 1..=4 {
+        f.add_outlet(&owner, number, &format!("Kedai {number}"))
+            .await;
+    }
+    ok(&f
+        .post(&format!("{}/archive", outlet_path(4)), &owner, &json!({}))
+        .await);
+    let mut log = Log::of(&mut f, &tenant).await;
+    let bill = "/api/bill-settings";
+    let override_of = |number: u32| format!("{}/bill-settings", outlet_path(number));
+    let all = lines(&[
+        "outlet 1 1 upsert",
+        "outlet 2 2 upsert",
+        "outlet 3 3 upsert",
+    ]);
+
+    ok(&f.patch(bill, &owner, &json!({"pbjtRate": "5"})).await);
+    assert_eq!(log.next(&mut f).await, all);
+    ok(&f
+        .patch(bill, &owner, &json!({"isTaxInclusive": true}))
+        .await);
+    assert_eq!(log.next(&mut f).await, all);
+    ok(&f
+        .patch(
+            bill,
+            &owner,
+            &json!({"pbjtRate": "5.0", "isTaxInclusive": true}),
+        )
+        .await);
+    ok(&f.patch(bill, &owner, &json!({})).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    ok(&f
+        .patch(&override_of(2), &owner, &json!({"pbjtRate": "8"}))
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["outlet 2 2 upsert"]));
+    ok(&f
+        .patch(&override_of(2), &owner, &json!({"pbjtRate": "8.00"}))
+        .await);
+    assert!(log.next(&mut f).await.is_empty());
+    ok(&f
+        .patch(&override_of(2), &owner, &json!({"pbjtRate": null}))
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["outlet 2 2 upsert"]));
+    ok(&f
+        .patch(&override_of(2), &owner, &json!({"pbjtRate": null}))
+        .await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // A refusal leaves nothing: an archived outlet, a bad rate, a scoped caller, a read-only tenant.
+    assert_error(
+        &f.patch(&override_of(4), &owner, &json!({"pbjtRate": "8"}))
+            .await,
+        StatusCode::CONFLICT,
+        "E-180004",
+        "_root",
+    );
+    assert_error(
+        &f.patch(bill, &owner, &json!({"pbjtRate": "11"})).await,
+        StatusCode::BAD_REQUEST,
+        "E-140006",
+        "pbjtRate",
+    );
+    let manager = f
+        .add_staff("dewi@warungsiti.example", "Manager", &[id(1).as_str()])
+        .await;
+    assert_error(
+        &f.patch(bill, &manager, &json!({"pbjtRate": "6"})).await,
+        StatusCode::FORBIDDEN,
+        "E-180002",
+        "_root",
+    );
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    assert_error(
+        &f.patch(bill, &owner, &json!({"pbjtRate": "6"})).await,
+        StatusCode::FORBIDDEN,
+        "E-100010",
+        "_root",
+    );
+    assert_error(
+        &f.patch(&override_of(1), &owner, &json!({"pbjtRate": "6"}))
+            .await,
+        StatusCode::FORBIDDEN,
+        "E-100010",
+        "_root",
+    );
+    assert!(log.next(&mut f).await.is_empty());
+}
+
+// A tenant whose outlets are all archived has nobody to tell, and the change takes no version.
+#[tokio::test]
+async fn a_tenant_rate_change_with_no_outlet_takes_no_version() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    let mut log = Log::of(&mut f, &tenant).await;
+
+    ok(&f
+        .patch("/api/bill-settings", &owner, &json!({"pbjtRate": "5"}))
+        .await);
+    assert!(log.next(&mut f).await.is_empty());
+    assert_eq!(log.seen, 0);
 }
