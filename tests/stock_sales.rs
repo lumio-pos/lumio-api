@@ -568,25 +568,38 @@ fn big_sale(s: &Shop, n: u32, count: u32, deltas: &[(u32, &str)]) -> Value {
 async fn a_request_stops_before_the_sale_that_would_pass_its_movement_budget() {
     let mut s = shop().await;
     with_big_item(&s).await;
-    // Three sales of 15,000 movements each, after the open shift, which is sequence 1.
-    let ops: Vec<Value> = (1..=3)
-        .map(|n| s.ctx.sale(1 + i64::from(n), big_sale(&s, n, 150, &[])))
-        .collect();
+    let device = s.till.device.device.clone();
+    // A sale of an item with no recipe and no stock writes no movement, so it does not use the
+    // budget. Then three sales of 15,000 movements each. The open shift is sequence 1.
+    let nothing = sale(&s, 9, single(9, LATTE, 1, None, &[]));
+    let mut ops = vec![s.ctx.sale(2, nothing)];
+    ops.extend((1..=3).map(|n| s.ctx.sale(2 + i64::from(n), big_sale(&s, n, 150, &[]))));
 
     let first = s.f.push(&s.till, &ops, 0).await;
     assert_eq!(
         statuses(&first),
-        ["applied", "not_processed", "not_processed"]
+        ["applied", "applied", "not_processed", "not_processed"]
     );
-    assert_eq!(error(&results(&first)[1]), ("E-200005", "_root"));
+    assert_eq!(error(&results(&first)[2]), ("E-200005", "_root"));
     assert_eq!(s.movement_count().await, 15_000);
+    // The two that were skipped are still unsent.
+    let unsent =
+        format!("select last_pending_operation_count::bigint from device where id = '{device}'");
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 2);
 
-    // The device sends the rest again, and each request takes one more sale.
-    let second = s.f.push(&s.till, &ops[1..], 0).await;
-    assert_eq!(statuses(&second), ["applied", "not_processed"]);
-    let third = s.f.push(&s.till, &ops[2..], 0).await;
+    // The device sends everything again. The two it holds are `duplicate` and use no budget, so
+    // the third sale is the first that writes a movement and is stored, and the last one waits.
+    let second = s.f.push(&s.till, &ops, 0).await;
+    assert_eq!(
+        statuses(&second),
+        ["duplicate", "duplicate", "applied", "not_processed"]
+    );
+    assert_eq!(s.movement_count().await, 30_000);
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 1);
+    let third = s.f.push(&s.till, &ops[3..], 0).await;
     assert_eq!(statuses(&third), ["applied"]);
     assert_eq!(s.movement_count().await, 45_000);
+    assert_eq!(s.f.scalar::<i64>(&unsent).await, 0);
 }
 
 #[tokio::test]

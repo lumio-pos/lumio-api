@@ -18,6 +18,8 @@ use crate::db::TenantTx;
 
 /// A whole unit in thousandths, for an item that is sold as itself.
 const UNIT_MILLI: i128 = 1000;
+// Rows of one insert of the movements of a sale.
+const MOVEMENT_CHUNK: usize = 2000;
 
 /// A line of a sale as stock reads it: what was sold and the copy of the changes that the options
 /// chosen on the line make to its recipe, which the till held at the sale.
@@ -202,13 +204,38 @@ impl Plan {
         if self.movements.is_empty() {
             return Ok(());
         }
-        let rows = serde_json::to_string(&self.movements)
+        // The rows go in chunks, so no statement grows with the size of the sale: the sale that
+        // writes 31,000 movements is alone in its request whatever the budget says, and one
+        // statement of that size could pass the statement timeout on a slow vCPU. The chunks keep
+        // the order of the plan, and the count of the rows that went in is summed over them.
+        let mut written = 0;
+        for chunk in self.movements.chunks(MOVEMENT_CHUNK) {
+            written += self.write_chunk(tx, sale_id, staff_id, chunk).await?;
+        }
+        // The levels change next, so a sale row that the join did not find must not pass silently.
+        if usize::try_from(written).ok() != Some(self.movements.len()) {
+            return Err(DbErr::Custom(format!(
+                "the sale {sale_id} wrote {written} of {} planned movements",
+                self.movements.len()
+            )));
+        }
+        ledger::write_levels(tx, outlet_id, &self.levels).await
+    }
+
+    async fn write_chunk(
+        &self,
+        tx: &TenantTx,
+        sale_id: Uuid,
+        staff_id: Option<Uuid>,
+        chunk: &[Value],
+    ) -> Result<u64, DbErr> {
+        let rows = serde_json::to_string(chunk)
             .map_err(|error| DbErr::Custom(format!("the movements of a sale: {error}")))?;
         // The time and the business day are those of the sale, and the cost is the average at the
         // time of this write. The rows go in as one JSON text, so a sale of many lines does not
         // reach the limit of parameters of a statement, and `n` makes the ids, which are the order
         // of the ledger within one instant, follow the order the plan ran in.
-        let written = tx
+        let result = tx
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "insert into stock_movement
@@ -232,16 +259,8 @@ impl Plan {
                     staff_id.into(),
                 ],
             ))
-            .await?
-            .rows_affected();
-        // The levels change next, so a sale row that the join did not find must not pass silently.
-        if usize::try_from(written).ok() != Some(self.movements.len()) {
-            return Err(DbErr::Custom(format!(
-                "the sale {sale_id} wrote {written} of {} planned movements",
-                self.movements.len()
-            )));
-        }
-        ledger::write_levels(tx, outlet_id, &self.levels).await
+            .await?;
+        Ok(result.rows_affected())
     }
 }
 
