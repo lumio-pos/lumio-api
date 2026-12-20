@@ -1,6 +1,6 @@
 # Catalogue contract draft
 
-Design draft for the owner. Categories and items are built (LUM-53). The modifier groups, recipes and photos are not. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
+Design draft for the owner. Categories and items are built (LUM-53), and so are the modifier groups and recipes (LUM-54). Photos are not. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
 
 ## Scope
 
@@ -54,8 +54,9 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `isIngredient` | `boolean` | required | default `false` | `true` when the item is an ingredient that recipes and modifier options point to. It is hidden from the cashier grid and is not in the sync pull. Proposal (C52). |
 | `isTaxed` | `boolean` | required | default `true` | `true` when PBJT applies to the item, `false` for goods that PBJT does not cover. Decided: owner, 18 December 2026. The bill applies PBJT only to taxed lines (selling settings). The sale line keeps its own answer, so a later change of the flag does not change a sale that exists (sync area). |
 | `isActive` | `boolean` | required | | `false` means archived: not sold, kept for history and reports. |
-| `modifierGroupIds` | `array` of `uuid` | required | unique values | Modifier groups offered on this item, in display order. |
+| `modifierGroupIds` | `array` of `uuid` | required | unique values, at most 20 | Modifier groups offered on this item, in display order. An archived group stays on the list. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique values | Outlets where this item is not sold. Empty means it is sold in every outlet. |
+| `currentRecipeVersionId` | `uuid` | nullable | | The recipe version that new sales use. `null` means the item has no recipe. It is set by `createRecipeVersion` and is not in `ItemInput`. |
 | `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). |
 | `photo` | `ItemPhoto` | nullable | read-only | The photo, or `null` when the item has none. Set by `uploadItemPhoto`. |
 | `createdAt` | `date-time` | required | | |
@@ -74,12 +75,14 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `isIngredient` | `boolean` | required on update, optional on create | default `false` | See `Item.isIngredient`. |
 | `isTaxed` | `boolean` | required on update, optional on create | default `true` | See `Item.isTaxed`. |
 | `isActive` | `boolean` | required | | |
-| `modifierGroupIds` | `array` of `uuid` | required | unique, each must exist | Modifier groups offered on this item, in display order. |
+| `modifierGroupIds` | `array` of `uuid` | required on update, optional on create | unique, at most 20, each must exist | Modifier groups offered on this item, in display order. Left out of a create it means no group. An archived group is accepted, so a body that a client read back can be sent again. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique, each must exist | |
 
 A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient` and `isTaxed`, and the defaults apply. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
 
-`Item` and `ItemInput` have no `modifierGroupIds`, `currentRecipeVersionId` or `photo` yet, and there is no `item_modifier_group` table. LUM-54 adds `modifierGroupIds`, the `item_modifier_group` table and `currentRecipeVersionId` with the modifier groups and recipes. LUM-55 adds `photo`. Until then an `Item` has the other fields of the table above, and `unavailableOutletIds` is sorted by id. `Item.updatedAt` moves when a field of the item changes and does not move when only `unavailableOutletIds` changes. Settled by the session on 20 December 2026 (LUM-53).
+`Item` and `ItemInput` have no `photo` yet. LUM-55 adds it. `unavailableOutletIds` is sorted by id. `modifierGroupIds` keeps the order of the body. `Item.updatedAt` moves when a column of the item changes and does not move when only `unavailableOutletIds` or `modifierGroupIds` changes, and a new recipe version moves it, because the item then names another version. Settled by the session on 20 December 2026 (LUM-53 and LUM-54).
+
+A replace without `modifierGroupIds` is refused as `E-100005` on `_root`, so a client that does not know the field cannot remove the groups of an item by leaving it out. A group id that does not exist is `E-210007` on `modifierGroupIds.<n>`, a malformed id is `E-100005` on `modifierGroupIds.<n>`, and a repeated id or more than 20 is `E-100005` on `modifierGroupIds`. Settled by the session on 20 December 2026 (LUM-54).
 
 ### ItemPhoto
 
@@ -121,7 +124,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 | `name` | `string` | required | 1 to 80 chars | Name of the option, such as `Extra shot` or `Large`. |
 | `priceDelta` | `integer`, `int64` | required | may be negative | Whole rupiah added to the line price for each unit sold. 0 means free. A negative value lowers the price, as sync and sales allow. |
 | `isActive` | `boolean` | required | | `false` archives the option. |
-| `ingredientDeltas` | `array` of `IngredientQuantity` | required | | Change to the recipe when the option is picked. A negative quantity removes an ingredient, such as `No sugar`. Empty means no stock effect. Proposal (O1.CAT, C62). |
+| `ingredientDeltas` | `array` of `IngredientQuantity` | required | | Change to the recipe when the option is picked, in ascending order of `ingredientId`. A negative quantity removes an ingredient, such as `No sugar`. Empty means no stock effect. Proposal (O1.CAT, C62). |
 
 ### ModifierGroupInput
 
@@ -148,7 +151,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `ingredientId` | `uuid` | required | must be the id of an `Item` of the tenant with `isIngredient` true | The ingredient. Proposal (C52): an ingredient is an `Item`, so stock keeps one `itemId` for goods and ingredients. |
-| `quantity` | `string`, decimal | required | pattern `^-?\d+(\.\d{1,3})?$`. In a recipe it must be above 0 | Amount in the `unit` of the ingredient item. A decimal string, never a float. |
+| `quantity` | `string`, decimal | required | pattern `^-?\d{1,9}(\.\d{1,3})?$`. In a recipe it must be above 0 | Amount in the `unit` of the ingredient item. A decimal string, never a float. It has at most 9 whole digits and 3 decimals and is kept as whole thousandths, so the API writes it back without a trailing zero (`1.5`, `-0.25`, `0`). Settled by the session on 20 December 2026 (LUM-54). |
 
 ### RecipeVersion
 
@@ -175,8 +178,8 @@ A create body is the Input schema plus a required `id` (`uuid`), made by the cli
 Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
 
 - Category: `id`, `name`, `sortOrder`, `isActive`, `createdAt`, `updatedAt` (the full `Category`).
-- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far (LUM-53), as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`. The other fields come with the issues of their area. Settled by the session on 20 December 2026 (LUM-53).
-- ModifierGroup: `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record: `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `ingredientDeltas`.
+- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far, as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds` (in display order, an archived group included) and `currentRecipeVersionId`. `photo` comes with LUM-55. Settled by the session on 20 December 2026 (LUM-53 and LUM-54).
+- ModifierGroup (`DeviceModifierGroup`): `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record (`DeviceModifier`): `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `position` (an integer from 0 that gives the display order, new in the pull) and `ingredientDeltas` in ascending order of `ingredientId`. `isActive` is always true in a body, because an archived record is a delete. A till finds the groups of an item in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item. Settled by the session on 20 December 2026 (LUM-54).
 
 The device does not need recipe lines. The sale line carries the version as `recipeVersionId` and the server works out stock from it. The sale line also copies the `ingredientDeltas` of each option picked, so a late sync never uses changed deltas. Proposal (C62).
 
@@ -185,6 +188,7 @@ How a change reaches the device:
 - Archived categories, items, modifier groups and modifier options (`isActive` false) travel as a `delete`, as sync's `SyncChangeAction.delete` covers archived rows. They are never deleted from the database (C53). An archived row that is made active again travels as an `upsert`.
 - An item that becomes unavailable at an outlet arrives as a `delete` change for the devices of that outlet, because losing access is a delete in sync. When it is made available again it arrives as an `upsert`. A new item that is unavailable at an outlet is simply not sent to it.
 - The log holds one row for each item and each category, for every outlet (the nil scope), never one for each outlet. The pull decides for each device what the row means: an `upsert` when the item is active, is not an ingredient and is not unavailable in the outlet of the device, and a `delete` otherwise. A write stamps the record once, and last, when the record was or is on sale (active and not an ingredient) and something about it changed, `unavailableOutletIds` included. An item that is made as an ingredient or as archived is not stamped, and an item that stops being on sale is stamped once, which each device reads as a delete. A category is stamped when it was or is active. A write that changes nothing stamps nothing. The cursor prefix does not change for the new entities. Settled by the session on 20 December 2026 (LUM-53).
+- Modifier groups and options are stamped in the nil scope too, in one statement after the writes, the group first and then the options in display order. A group is stamped when it was or is active and one of its own columns changed, an `upsert` when it is active after the write and a `delete` when it is not. An option is visible to a till when it and its group are active. It is stamped when it was or is visible and it changed or its visibility changed, an `upsert` when it is visible after the write and a `delete` when it is not. So archiving a group sends a delete for the group and for each option that was on, a change of one option stamps that option only, a moved option stamps the options whose position changed, and a write that changes nothing stamps nothing. A new recipe version stamps its item, an `upsert` when the item is on sale, because the body of the item names the version. An item whose list of groups changed is stamped by the rule of the item above. Archiving a group stamps no item, because the item still lists the group. The cursor prefix moved to `v4` because the item body gained two fields and the pull gained two entities. Settled by the session on 20 December 2026 (LUM-54).
 - A device whose cursor is older than the tombstone horizon gets a reset and a full download, as sync describes.
 
 ## Operations
@@ -253,8 +257,8 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: body `ItemCreate`.
 - Response: `201`, `result` is `Item`. `photo` and `currentRecipeVersionId` are `null`.
-- Errors: `409` `E-210006` the barcode is used by another active item. `400` `E-210007` a referenced category, modifier group or outlet does not exist (the `field` names which: `categoryId`, or `unavailableOutletIds.<n>` with the position). `409` `E-210005` on `categoryId`: the category is archived and the item is active. `price` that is `null` while `isIngredient` is `false` is `invalid_body`.
-- Rules: the barcode rule applies only while the item is active. A new item can reuse the barcode of an archived one. The database holds the rule with a unique index on the active items, so two writes at once cannot both win. An archived outlet is still an outlet, so it is accepted in `unavailableOutletIds`. An outlet of another tenant is `E-210007`. Audit entry `item.create`. A user who works in some outlets only is refused with `E-180002`, because an item applies in every outlet.
+- Errors: `409` `E-210006` the barcode is used by another active item. `400` `E-210007` a referenced category, modifier group or outlet does not exist (the `field` names which: `categoryId`, `unavailableOutletIds.<n>` or `modifierGroupIds.<n>`, with the position in the body). `409` `E-210005` on `categoryId`: the category is archived and the item is active. `price` that is `null` while `isIngredient` is `false` is `invalid_body`.
+- Rules: the barcode rule applies only while the item is active. A new item can reuse the barcode of an archived one. The database holds the rule with a unique index on the active items, so two writes at once cannot both win. An archived outlet is still an outlet, so it is accepted in `unavailableOutletIds`. An outlet of another tenant is `E-210007`. The groups are checked after the outlets. A repeat of the same `id` reads the stored groups back. Audit entry `item.create`. A user who works in some outlets only is refused with `E-180002`, because an item applies in every outlet.
 - Status: Built (LUM-53). Scope fixed by Q22 (11 December 2026). `isTaxed` decided: owner, 18 December 2026. Settled by the session on 20 December 2026 (LUM-53).
 
 ### getItem
@@ -273,7 +277,7 @@ Every operation below:
 - Request: path `itemId`, body `ItemInput`. The whole resource is replaced. `photo` and `currentRecipeVersionId` are not touched.
 - Response: `200`, `result` is `Item`.
 - Errors: `404` `E-210009`. `409` `E-210006` and `400` `E-210007` as in `createItem`.
-- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets alone does not move `updatedAt`. The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active. Because of that order the category is checked before the item is looked up, so an unknown item sent with a category that does not exist or is archived answers `E-210007` or `E-210005`, not `E-210009`. `E-210007` on `unavailableOutletIds.<n>` counts `n` in the order of the body, not in the sorted order.
+- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets or of `modifierGroupIds` alone does not move `updatedAt`, and a changed list is audited as `modifierGroupIds` with the old and the new list. A list that differs, in content or in order, is replaced whole. The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active. Because of that order the category is checked before the item is looked up, so an unknown item sent with a category that does not exist or is archived answers `E-210007` or `E-210005`, not `E-210009`. `E-210007` on `unavailableOutletIds.<n>` and `modifierGroupIds.<n>` counts `n` in the order of the body, not in the sorted order. Settled by the session on 20 December 2026 (LUM-54).
 - Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### uploadItemPhoto
@@ -302,18 +306,18 @@ Every operation below:
 - Permission: `catalogue.view`
 - Request: query `page`, `pageSize`, `sort` (`name` default, `-name`), `isActive`.
 - Response: `200`, `result` is an array of `ModifierGroup`, each with its options.
-- Rules: archived groups are listed unless `isActive=true`.
-- Status: Proposal (O1.CAT).
+- Rules: archived groups are listed unless `isActive=true`. Each group lists all its options, archived ones included, in display order, and the order of the groups is the name, then the `id`.
+- Status: Built (LUM-54). Settled by the session on 20 December 2026 (LUM-54).
 
 ### createModifierGroup
 
 - Method and path: `POST /api/modifier-groups`
 - Permission: `catalogue.manage`
-- Request: body `ModifierGroupCreate`. Every option `id` is `null`.
+- Request: body `ModifierGroupCreate`. Every option `id` is `null` or left out. At most 50 options and 20 `ingredientDeltas` for each option.
 - Response: `201`, `result` is `ModifierGroup`.
-- Errors: `400` `E-210012` `minChoices` is above `maxChoices`. `400` `E-210013` the group has fewer active options than `max(minChoices, 1)`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` an option repeats an `ingredientId`.
-- Rules: the group is attached to items by `ItemInput.modifierGroupIds`. A group on no item is allowed. A drink size is a group such as `Size` with `minChoices` 1, `maxChoices` 1 and options that carry a `priceDelta` and `ingredientDeltas`. Proposal (O4): no link field between items, no size grouping in reports, and no size recipes per item are needed. A tenant that makes one item per size has its own recipe and price per item.
-- Status: Proposal (O1.CAT, O4).
+- Errors: `400` `E-210012` `minChoices` is above `maxChoices`. `400` `E-210013` the group has fewer active options than `max(minChoices, 1)`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` an option repeats an `ingredientId`, named on the second one. `400` `E-210016` an option has an `id`, because a new group has none.
+- Rules: the group names are not unique. A user who works in some outlets only gets `E-180002`, because a group applies in every outlet. A repeat of the same `id` and body answers 200 and makes nothing. Audit entry `modifier_group.create`. Settled by the session on 20 December 2026 (LUM-54). The group is attached to items by `ItemInput.modifierGroupIds`. A group on no item is allowed. A drink size is a group such as `Size` with `minChoices` 1, `maxChoices` 1 and options that carry a `priceDelta` and `ingredientDeltas`. Proposal (O4): no link field between items, no size grouping in reports, and no size recipes per item are needed. A tenant that makes one item per size has its own recipe and price per item.
+- Status: Built (LUM-54). Proposal (O4).
 
 ### getModifierGroup
 
@@ -322,7 +326,7 @@ Every operation below:
 - Request: path `modifierGroupId`.
 - Response: `200`, `result` is `ModifierGroup`.
 - Errors: `404` `E-210015` no modifier group with this id in the tenant.
-- Status: Proposal (O1.CAT).
+- Status: Built (LUM-54).
 
 ### updateModifierGroup
 
@@ -331,8 +335,8 @@ Every operation below:
 - Request: path `modifierGroupId`, body `ModifierGroupInput`.
 - Response: `200`, `result` is `ModifierGroup`.
 - Errors: `404` `E-210015`. `400` `E-210012`, `E-210013`, `E-210007`, `E-210014` as in `createModifierGroup`. `400` `E-210016` an option `id` does not belong to this group.
-- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62).
-- Status: Proposal (O1.CAT, C62).
+- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62). Built as follows. An option that the body repeats is `E-100005` on `options.<i>.id`, and an `id` that is not an option of the group is `E-210016` on `options.<i>.id`. The options of the body come first in its order and the ones it leaves out follow in their old order, archived, so the positions stay dense. A group reads back with every option it ever had. The `ingredientDeltas` of an option are replaced as a whole. A zero or negative delta is allowed. The group `updatedAt` moves when a column of the group changes and does not move when only an option changes. A write that changes nothing writes nothing and records no audit entry. A user who works in some outlets only gets `E-180002`. Audit entry `modifier_group.update` with the changed fields and, when the options changed, the options before and after. The checks run in this order: the shape of the body, the scope, the group (`E-210015`), the option ids (`E-210016`), then the ingredients (`E-210007`). Settled by the session on 20 December 2026 (LUM-54).
+- Status: Built (LUM-54).
 
 ### listRecipeVersions
 
@@ -341,18 +345,18 @@ Every operation below:
 - Request: path `itemId`. Query `page`, `pageSize`, `sort` (`-versionNumber` default, `versionNumber`).
 - Response: `200`, `result` is an array of `RecipeVersion`, newest first by default, so the first row of page 1 is the current recipe.
 - Errors: `404` `E-210009`.
-- Rules: every version ever made is kept and listed. An item with no recipe returns an empty list.
-- Status: Proposal (O1.CAT). Versioned recipes are decided (Q20, 10 December 2026).
+- Rules: every version ever made is kept and listed. An item with no recipe returns an empty list. The lines are in ascending order of `ingredientId`.
+- Status: Built (LUM-54). Versioned recipes are decided (Q20, 10 December 2026).
 
 ### createRecipeVersion
 
 - Method and path: `POST /api/items/{itemId}/recipe-versions`
 - Permission: `recipes.manage`
-- Request: path `itemId`, body `RecipeVersionCreate`. Its `id` is the new version id.
+- Request: path `itemId`, body `RecipeVersionCreate`. Its `id` is the new version id. At most 100 lines.
 - Response: `201`, `result` is `RecipeVersion`. A repeat of the same `id` and body makes no new version.
 - Errors: `404` `E-210009`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` a line repeats an `ingredientId`. `400` `E-210017` a quantity is zero or negative.
-- Rules: this is how a recipe is edited. A version is never changed after it is created. The new version gets `versionNumber` one above the last, `validFrom` is the server time, and `Item.currentRecipeVersionId` points to it in the same transaction. A sale line stores the version its device had when the sale happened, so a sale that syncs late still uses the version of its time. The server keeps every version for as long as the item exists. A version with no lines is allowed and means the item has no recipe: it deducts its own stock when `isStocked` is true (stock area). This is how a recipe is removed from an item. Proposal (C119). A new version is live at once, with no draft state (proposal). Each line points to an ingredient item, and its quantity is in that item's `unit`. Proposal (C52).
-- Status: Proposal (O1.CAT, C52). The versioning rule is decided (Q20).
+- Rules: this is how a recipe is edited. A version is never changed after it is created. The new version gets `versionNumber` one above the last, `validFrom` is the server time, and `Item.currentRecipeVersionId` points to it in the same transaction. A sale line stores the version its device had when the sale happened, so a sale that syncs late still uses the version of its time. The server keeps every version for as long as the item exists. A version with no lines is allowed and means the item has no recipe: it deducts its own stock when `isStocked` is true (stock area). This is how a recipe is removed from an item. Proposal (C119). A new version is live at once, with no draft state (proposal). Each line points to an ingredient item, and its quantity is in that item's `unit`. Proposal (C52). Built as follows. The item may be archived. A user who works in some outlets only gets `E-180002`. A quantity that does not match the pattern is `E-100005` on `lines.<j>.quantity`, and a zero or negative one is `E-210017` on the same field. At most 100 lines. A repeated ingredient is `E-210014` on the second `lines.<j>.ingredientId`. A repeat of the same `id`, item and lines answers 200 before the ingredients are read, and the same `id` with other lines or another item answers `E-100009`. Audit entry `recipe_version.create` with the lines. The version number is taken under a lock on the item, so two writers never make the same number. Turning an ingredient into a plain item or archiving it does not touch the recipes that use it. Settled by the session on 20 December 2026 (LUM-54).
+- Status: Built (LUM-54). The versioning rule is decided (Q20).
 
 ## Open questions
 

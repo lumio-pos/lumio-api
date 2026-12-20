@@ -18,16 +18,19 @@ mod health;
 mod items;
 mod json;
 mod legal_entities;
+mod modifier_groups;
 mod origin;
 mod outlets;
 mod paging;
 mod password;
 mod principal;
 mod printers;
+mod quantity;
 mod query;
 mod rate_limit;
 mod read_only;
 mod receipt_settings;
+mod recipe_versions;
 mod roles;
 mod session;
 mod staff;
@@ -285,6 +288,18 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(items::list_items, items::create_item))
         .routes(routes!(items::get_item, items::update_item))
         .routes(routes!(
+            modifier_groups::list_modifier_groups,
+            modifier_groups::create_modifier_group
+        ))
+        .routes(routes!(
+            modifier_groups::get_modifier_group,
+            modifier_groups::update_modifier_group
+        ))
+        .routes(routes!(
+            recipe_versions::list_recipe_versions,
+            recipe_versions::create_recipe_version
+        ))
+        .routes(routes!(
             receipt_settings::get_outlet_receipt_settings,
             receipt_settings::update_outlet_receipt_settings
         ))
@@ -370,7 +385,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(CATALOGUE_TAG)
-                .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. A manager edits them in the back office, and the tills get them in their pull."))
+                .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office, and the tills get them in their pull."))
                 .build(),
             TagBuilder::new()
                 .name(DEVICES_TAG)
@@ -437,6 +452,11 @@ fn base_document() -> OpenApi {
                 .schema_from::<discounts::Discount>()
                 .schema_from::<categories::Category>()
                 .schema_from::<items::Item>()
+                .schema_from::<modifier_groups::ModifierGroup>()
+                .schema_from::<modifier_groups::ModifierOption>()
+                .schema_from::<modifier_groups::ModifierOptionInput>()
+                .schema_from::<quantity::IngredientQuantity>()
+                .schema_from::<recipe_versions::RecipeVersion>()
                 .schema_from::<receipt_settings::ReceiptSettings>()
                 .schema_from::<printers::DevicePrinter>()
                 .schema_from::<permission::Permission>()
@@ -458,6 +478,8 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::DeviceTender>()
                 .schema_from::<sync::DeviceStaffProfile>()
                 .schema_from::<sync::DeviceItem>()
+                .schema_from::<sync::DeviceModifierGroup>()
+                .schema_from::<sync::DeviceModifier>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()
                 .schema_from::<sync::SyncOperationType>()

@@ -19,7 +19,7 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 11] = [
+const NAMED_TABLES: [&str; 13] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -31,8 +31,10 @@ const NAMED_TABLES: [&str; 11] = [
     "device_printer",
     "category",
     "item",
+    "modifier_group",
+    "modifier_option",
 ];
-const TABLES: [&str; 26] = [
+const TABLES: [&str; 32] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -59,6 +61,12 @@ const TABLES: [&str; 26] = [
     "category",
     "item",
     "item_unavailable_outlet",
+    "modifier_group",
+    "modifier_option",
+    "modifier_option_ingredient",
+    "item_modifier_group",
+    "recipe_version",
+    "recipe_line",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -116,6 +124,9 @@ struct Hierarchy {
     printer: Uuid,
     category: Uuid,
     item: Uuid,
+    modifier_group: Uuid,
+    modifier_option: Uuid,
+    recipe_version: Uuid,
 }
 
 impl TestDb {
@@ -196,6 +207,30 @@ impl TestDb {
                          from ca returning tenant_id, id),
                   iuo as (insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
                           select it.tenant_id, it.id, o.id from it, o returning tenant_id),
+                  mg as (insert into modifier_group
+                             (tenant_id, id, name, min_choices, max_choices, is_active, create_hash)
+                         select tenant_id, gen_random_uuid(), 'Ukuran', 1, 1, true,
+                                decode(repeat('00', 32), 'hex')
+                         from it returning tenant_id, id),
+                  mo as (insert into modifier_option
+                             (tenant_id, group_id, name, price_delta, is_active, position)
+                         select tenant_id, id, 'Besar', 2000, true, 0
+                         from mg returning tenant_id, id),
+                  -- No rule of the schema says an ingredient is an ingredient, so the item stands in.
+                  moi as (insert into modifier_option_ingredient
+                              (tenant_id, option_id, ingredient_id, quantity_milli)
+                          select mo.tenant_id, mo.id, it.id, 5000 from mo, it
+                          returning tenant_id),
+                  img as (insert into item_modifier_group
+                              (tenant_id, item_id, modifier_group_id, position)
+                          select it.tenant_id, it.id, mg.id, 0 from it, mg returning tenant_id),
+                  rv as (insert into recipe_version
+                             (tenant_id, id, item_id, version_number, create_hash)
+                         select tenant_id, gen_random_uuid(), id, 1, decode(repeat('00', 32), 'hex')
+                         from it returning tenant_id, id),
+                  rl as (insert into recipe_line
+                             (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+                         select rv.tenant_id, rv.id, it.id, 250 from rv, it returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -204,9 +239,10 @@ impl TestDb {
                          from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
-                    di.id as discount, dp.id as printer, ca.id as category, it.id as item
+                    di.id as discount, dp.id as printer, ca.id as category, it.id as item,
+                    mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -226,6 +262,9 @@ impl TestDb {
             printer: row.get("printer"),
             category: row.get("category"),
             item: row.get("item"),
+            modifier_group: row.get("modifier_group"),
+            modifier_option: row.get("modifier_option"),
+            recipe_version: row.get("recipe_version"),
         }
     }
 }
@@ -487,7 +526,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -923,6 +962,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("device_printer", a.printer),
         ("category", a.category),
         ("item", a.item),
+        ("modifier_group", a.modifier_group),
+        ("modifier_option", a.modifier_option),
+        ("recipe_version", a.recipe_version),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -951,6 +993,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("outlet_bill_settings", "outlet_id", a.outlet),
         ("receipt_settings", "outlet_id", a.outlet),
         ("item_unavailable_outlet", "item_id", a.item),
+        ("modifier_option_ingredient", "option_id", a.modifier_option),
+        ("item_modifier_group", "item_id", a.item),
+        ("recipe_line", "recipe_version_id", a.recipe_version),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1052,6 +1097,19 @@ async fn inserts_for_another_tenant_are_rejected() {
                  decode(repeat('00', 32), 'hex'))",
         "insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
          values ($1, gen_random_uuid(), $2)",
+        "insert into modifier_group
+             (tenant_id, id, name, min_choices, max_choices, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Gula', 0, 1, true, decode(repeat('00', 32), 'hex'))",
+        "insert into modifier_option (tenant_id, group_id, name, price_delta, is_active, position)
+         values ($1, gen_random_uuid(), 'Kecil', 0, true, 0)",
+        "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 1)",
+        "insert into item_modifier_group (tenant_id, item_id, modifier_group_id, position)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 0)",
+        "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 1, decode(repeat('00', 32), 'hex'))",
+        "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 1)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1190,6 +1248,46 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "truncate item",
         "update item_unavailable_outlet set outlet_id = outlet_id",
         "truncate item_unavailable_outlet",
+        // A group keeps its key and its hash and is never deleted, and an option keeps its id and
+        // its group and is archived and never deleted, because an old sale names them. The server
+        // makes the id of an option. The deltas of an option and the groups of an item are replaced
+        // by delete and insert.
+        "update modifier_group set id = gen_random_uuid()",
+        "update modifier_group set tenant_id = tenant_id",
+        "update modifier_group set create_hash = decode(repeat('01', 32), 'hex')",
+        "update modifier_group set created_at = now()",
+        "delete from modifier_group",
+        "truncate modifier_group",
+        "insert into modifier_option (tenant_id, id, group_id, name, price_delta, is_active, position)
+         select tenant_id, gen_random_uuid(), group_id, 'Id', 0, true, 1 from modifier_option",
+        "update modifier_option set id = gen_random_uuid()",
+        "update modifier_option set tenant_id = tenant_id",
+        "update modifier_option set group_id = group_id",
+        "delete from modifier_option",
+        "truncate modifier_option",
+        "update modifier_option_ingredient set quantity_milli = 1",
+        "update modifier_option_ingredient set ingredient_id = ingredient_id",
+        "truncate modifier_option_ingredient",
+        "update item_modifier_group set position = 1",
+        "update item_modifier_group set modifier_group_id = modifier_group_id",
+        "truncate item_modifier_group",
+        // A recipe version and its lines are never changed or deleted, because a sale line names the
+        // version of its time. The time of the version is the server's.
+        "update recipe_version set version_number = 9",
+        "update recipe_version set valid_from = now()",
+        "update recipe_version set item_id = item_id",
+        "update recipe_version set id = gen_random_uuid()",
+        "update recipe_version set tenant_id = tenant_id",
+        "update recipe_version set create_hash = decode(repeat('01', 32), 'hex')",
+        "delete from recipe_version",
+        "truncate recipe_version",
+        "insert into recipe_version
+             (tenant_id, id, item_id, version_number, valid_from, create_hash)
+         select tenant_id, gen_random_uuid(), item_id, 5, now(), create_hash from recipe_version",
+        "update recipe_line set quantity_milli = 1",
+        "update recipe_line set ingredient_id = ingredient_id",
+        "delete from recipe_line",
+        "truncate recipe_line",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",
@@ -1788,6 +1886,303 @@ async fn the_schema_holds_the_rules_of_categories_and_items() {
     );
 }
 
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_modifier_groups_and_recipes() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // $1 is tenant A, $2 the modifier group, $3 the item and $4 the recipe version of tenant B. The
+    // seed made the group `Ukuran` with the option `Besar`, a link of the item to the group, and
+    // the version 1 of the item with one line, in each tenant.
+    let group = "insert into modifier_group
+             (tenant_id, id, name, min_choices, max_choices, is_active, create_hash)";
+    let hash = "decode(repeat('00', 32), 'hex')";
+    let mut cases: Vec<(String, &str, &str)> = Vec::new();
+    for (values, constraint) in [
+        (
+            "'', 0, 1, true, ".to_owned() + hash,
+            "modifier_group_name_check",
+        ),
+        (
+            "repeat('a', 81), 0, 1, true, ".to_owned() + hash,
+            "modifier_group_name_check",
+        ),
+        (
+            "'Ok', -1, 1, true, ".to_owned() + hash,
+            "modifier_group_min_choices_check",
+        ),
+        (
+            "'Ok', 0, 0, true, ".to_owned() + hash,
+            "modifier_group_max_choices_check",
+        ),
+        (
+            "'Ok', 3, 2, true, ".to_owned() + hash,
+            "modifier_group_choices_check",
+        ),
+        (
+            "'Ok', 0, 1, true, decode('00', 'hex')".to_owned(),
+            "modifier_group_create_hash_check",
+        ),
+    ] {
+        cases.push((
+            format!("{group} values ($1, gen_random_uuid(), {values})"),
+            "23514",
+            constraint,
+        ));
+    }
+    let option =
+        "insert into modifier_option (tenant_id, group_id, name, price_delta, is_active, position)";
+    for (sql, state, constraint) in [
+        (
+            format!(
+                "{option} select $1, id, '', 0, true, 0 from modifier_group where tenant_id = $1"
+            ),
+            "23514",
+            "modifier_option_name_check",
+        ),
+        (
+            format!(
+                "{option} select $1, id, repeat('a', 81), 0, true, 0 from modifier_group where tenant_id = $1"
+            ),
+            "23514",
+            "modifier_option_name_check",
+        ),
+        (
+            format!(
+                "{option} select $1, id, 'Ok', 0, true, -1 from modifier_group where tenant_id = $1"
+            ),
+            "23514",
+            "modifier_option_position_check",
+        ),
+        // An option is not put in the group of another tenant.
+        (
+            format!("{option} values ($1, $2, 'Ok', 0, true, 0)"),
+            "23503",
+            "modifier_option_tenant_id_group_id_fkey",
+        ),
+    ] {
+        cases.push((sql, state, constraint));
+    }
+    for (sql, state, constraint) in [
+        (
+            "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+             select $1, id, (select id from item where tenant_id = $1), 1000000000000
+             from modifier_option where tenant_id = $1",
+            "23514",
+            "modifier_option_ingredient_quantity_milli_check",
+        ),
+        (
+            "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+             select $1, id, (select id from item where tenant_id = $1), -1000000000000
+             from modifier_option where tenant_id = $1",
+            "23514",
+            "modifier_option_ingredient_quantity_milli_check",
+        ),
+        // The ingredient is an item of the tenant, and an ingredient is named once by an option.
+        (
+            "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+             select $1, id, $3, 1 from modifier_option where tenant_id = $1",
+            "23503",
+            "modifier_option_ingredient_tenant_id_ingredient_id_fkey",
+        ),
+        (
+            "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+             select tenant_id, option_id, ingredient_id, 1 from modifier_option_ingredient
+             where tenant_id = $1",
+            "23505",
+            "modifier_option_ingredient_pkey",
+        ),
+        // An item is not linked to the group of another tenant, a position is used once, and the
+        // list holds at most 20 groups.
+        (
+            "insert into item_modifier_group (tenant_id, item_id, modifier_group_id, position)
+             select $1, id, $2, 1 from item where tenant_id = $1",
+            "23503",
+            "item_modifier_group_tenant_id_modifier_group_id_fkey",
+        ),
+        (
+            "with g as (insert into modifier_group
+                            (tenant_id, id, name, min_choices, max_choices, is_active, create_hash)
+                        values ($1, gen_random_uuid(), 'Es', 0, 1, true, decode(repeat('00', 32), 'hex'))
+                        returning id)
+             insert into item_modifier_group (tenant_id, item_id, modifier_group_id, position)
+             select $1, (select id from item where tenant_id = $1), g.id, 0 from g",
+            "23505",
+            "item_modifier_group_tenant_id_item_id_position_key",
+        ),
+        (
+            "insert into item_modifier_group (tenant_id, item_id, modifier_group_id, position)
+             select $1, item_id, gen_random_uuid(), 1 from item_modifier_group where tenant_id = $1",
+            "23503",
+            "item_modifier_group_tenant_id_modifier_group_id_fkey",
+        ),
+        (
+            "update item_modifier_group set position = 20 where tenant_id = $1",
+            "23514",
+            "item_modifier_group_position_check",
+        ),
+        // A version names an item of its tenant, numbers an item once and counts from 1.
+        (
+            "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+             values ($1, gen_random_uuid(), $3, 1, decode(repeat('00', 32), 'hex'))",
+            "23503",
+            "recipe_version_tenant_id_item_id_fkey",
+        ),
+        (
+            "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+             select $1, gen_random_uuid(), item_id, 1, decode(repeat('00', 32), 'hex')
+             from recipe_version where tenant_id = $1",
+            "23505",
+            "recipe_version_tenant_id_item_id_version_number_key",
+        ),
+        (
+            "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+             select $1, gen_random_uuid(), item_id, 0, decode(repeat('00', 32), 'hex')
+             from recipe_version where tenant_id = $1",
+            "23514",
+            "recipe_version_version_number_check",
+        ),
+        (
+            "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+             select $1, gen_random_uuid(), item_id, 2, decode('00', 'hex')
+             from recipe_version where tenant_id = $1",
+            "23514",
+            "recipe_version_create_hash_check",
+        ),
+        // A line has a quantity above 0, names an ingredient and a version of its tenant, and an
+        // ingredient once.
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select $1, id, (select id from item where tenant_id = $1), 0
+             from recipe_version where tenant_id = $1",
+            "23514",
+            "recipe_line_quantity_milli_check",
+        ),
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select $1, id, (select id from item where tenant_id = $1), -1
+             from recipe_version where tenant_id = $1",
+            "23514",
+            "recipe_line_quantity_milli_check",
+        ),
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select $1, id, (select id from item where tenant_id = $1), 1000000000000
+             from recipe_version where tenant_id = $1",
+            "23514",
+            "recipe_line_quantity_milli_check",
+        ),
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select $1, id, $3, 1 from recipe_version where tenant_id = $1",
+            "23503",
+            "recipe_line_tenant_id_ingredient_id_fkey",
+        ),
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select $1, $4, id, 1 from item where tenant_id = $1",
+            "23503",
+            "recipe_line_tenant_id_recipe_version_id_fkey",
+        ),
+        (
+            "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+             select tenant_id, recipe_version_id, ingredient_id, 1 from recipe_line
+             where tenant_id = $1",
+            "23505",
+            "recipe_line_pkey",
+        ),
+        // An item points at a version of its own and of its tenant only.
+        (
+            "update item set current_recipe_version_id = $4 where tenant_id = $1",
+            "23503",
+            "item_current_recipe_version_fkey",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active,
+                               current_recipe_version_id, create_hash)
+             select $1, gen_random_uuid(), 'Roti', 8000, 'pcs', true, true, id,
+                    decode(repeat('00', 32), 'hex')
+             from recipe_version where tenant_id = $1",
+            "23503",
+            "item_current_recipe_version_fkey",
+        ),
+        // A version with a line is not deleted.
+        (
+            "delete from recipe_version where tenant_id = $1",
+            "23001",
+            "recipe_line_tenant_id_recipe_version_id_fkey",
+        ),
+    ] {
+        cases.push((sql.to_owned(), state, constraint));
+    }
+    for (sql, state, constraint) in &cases {
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .bind(b.modifier_group)
+            .bind(b.item)
+            .bind(b.recipe_version)
+            .execute(&mut superuser)
+            .await
+            .expect_err(sql);
+        assert_sqlstate(&error, state);
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(*constraint),
+            "{sql}"
+        );
+    }
+
+    // The ends of the ranges are valid, a name is not unique, two options of a group may share a
+    // position, and an item that points at a version of its own is valid and keeps it.
+    for sql in [
+        "insert into modifier_group
+             (tenant_id, id, name, min_choices, max_choices, is_active, create_hash)
+         values ($1, gen_random_uuid(), repeat('a', 80), 0, 2147483647, false, decode(repeat('00', 32), 'hex')),
+                ($1, gen_random_uuid(), 'Ukuran', 2, 2, true, decode(repeat('00', 32), 'hex'))",
+        "insert into modifier_option (tenant_id, group_id, name, price_delta, is_active, position)
+         select $1, id, repeat('a', 80), -9223372036854775808, false, 0
+         from modifier_group where tenant_id = $1 and name = 'Ukuran' and min_choices = 1",
+        "insert into item (tenant_id, id, name, price, unit, is_stocked, is_ingredient, is_active, create_hash)
+         select $1, gen_random_uuid(), n, null, 'kg', true, true, true, decode(repeat('00', 32), 'hex')
+         from unnest(array['Gula', 'Susu']) n",
+        "insert into modifier_option_ingredient (tenant_id, option_id, ingredient_id, quantity_milli)
+         select $1, (select id from modifier_option where tenant_id = $1 order by position, name limit 1),
+                i.id, case i.name when 'Gula' then 999999999999 else -999999999999 end
+         from item i where i.tenant_id = $1 and i.name in ('Gula', 'Susu')",
+        "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
+         select $1, v.id, i.id, case i.name when 'Gula' then 999999999999 else 1 end
+         from recipe_version v, item i where v.tenant_id = $1 and i.tenant_id = $1 and i.name in ('Gula', 'Susu')",
+        "insert into recipe_version (tenant_id, id, item_id, version_number, create_hash)
+         select $1, gen_random_uuid(), item_id, 2, decode(repeat('00', 32), 'hex')
+         from recipe_version where tenant_id = $1",
+        "update item set current_recipe_version_id =
+             (select id from recipe_version where tenant_id = $1 and version_number = 2)
+         where tenant_id = $1 and name = 'Es teh'",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect(sql);
+    }
+
+    // A version that an item points at is not deleted, and neither is one that has lines.
+    let error =
+        sqlx::query("delete from recipe_version where tenant_id = $1 and version_number = 2")
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+    assert_sqlstate(&error, "23001");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("item_current_recipe_version_fkey")
+    );
+}
+
 // The change log takes every entity that a till pulls, and refuses a name it does not know.
 #[tokio::test]
 async fn the_change_log_takes_each_pulled_entity_and_refuses_another() {
@@ -1804,6 +2199,8 @@ async fn the_change_log_takes_each_pulled_entity_and_refuses_another() {
         "discount",
         "category",
         "item",
+        "modifier_group",
+        "modifier",
     ]
     .into_iter()
     .enumerate()

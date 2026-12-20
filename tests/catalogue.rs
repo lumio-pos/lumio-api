@@ -410,7 +410,9 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     assert_eq!(made["isActive"], true);
     assert_eq!(made["unavailableOutletIds"], json!([id(1), id(2)]));
     assert_eq!(made["createdAt"], made["updatedAt"]);
-    assert_eq!(made.as_object().unwrap().len(), 13, "{made}");
+    assert_eq!(made.as_object().unwrap().len(), 15, "{made}");
+    assert_eq!(made["modifierGroupIds"], json!([]));
+    assert_eq!(made["currentRecipeVersionId"], Value::Null);
     assert_eq!(ok(&f.get(&item_path(201), &owner).await), &made);
     let (before, after) = f.audit_values("item.create").await;
     assert_eq!(before, None);
@@ -419,7 +421,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
         Some(json!({
             "name": "Iced tea", "categoryId": id(101), "barcode": "8991234567890", "price": 8000,
             "unit": "glass", "isStocked": false, "isIngredient": false, "isTaxed": true,
-            "isActive": true, "unavailableOutletIds": [id(1), id(2)],
+            "isActive": true, "modifierGroupIds": [], "unavailableOutletIds": [id(1), id(2)],
         }))
     );
 
@@ -683,7 +685,7 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
     let all = json!({
         "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "unavailableOutletIds": [id(3), id(2)],
+        "modifierGroupIds": [], "unavailableOutletIds": [id(3), id(2)],
     });
     let result = ok(&f.put(&item_path(201), &owner, &all).await).clone();
     assert_eq!(result["barcode"], Value::Null);
@@ -712,7 +714,7 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
     let outlets_only = json!({
         "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "unavailableOutletIds": [id(3)],
+        "modifierGroupIds": [], "unavailableOutletIds": [id(3)],
     });
     let audits = f.audit_entries("item.update").await;
     let result_after = ok(&f.put(&item_path(201), &owner, &outlets_only).await).clone();

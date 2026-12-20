@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
 
@@ -8,24 +10,27 @@ use crate::display_name;
 /// character, which is what the `display_name` domain accepts.
 pub(super) fn display_text(
     raw: String,
-    field: &'static str,
+    field: impl Into<Cow<'static, str>>,
     max: usize,
 ) -> Result<String, Response> {
     if display_name::is_valid(&raw, 1..=max) {
         Ok(raw)
     } else {
-        Err(invalid_field(
-            field,
-            format!(
-                "`{field}` is 1 to {max} characters, with no blank at either end and no control character."
-            ),
-        ))
+        let field = field.into();
+        let message = format!(
+            "`{field}` is 1 to {max} characters, with no blank at either end and no control character."
+        );
+        Err(invalid_field(field, message))
     }
 }
 
 /// An id field of a body, which is a UUID in its 36-character form.
-pub(super) fn body_uuid(raw: &str, field: &'static str) -> Result<Uuid, Response> {
-    uuid(raw).ok_or_else(|| invalid_field(field, format!("`{field}` is not a UUID.")))
+pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Result<Uuid, Response> {
+    uuid(raw).ok_or_else(|| {
+        let field = field.into();
+        let message = format!("`{field}` is not a UUID.");
+        invalid_field(field, message)
+    })
 }
 
 /// An id in the path.

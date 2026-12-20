@@ -103,8 +103,14 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
 /// - `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
 /// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
-/// - `E-210007`: status 400, the field names which. A category or outlet that the body refers to does not exist.
+/// - `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.
 /// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
+/// - `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.
+/// - `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.
+/// - `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.
+/// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
+/// - `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.
+/// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -242,6 +248,18 @@ pub enum ApiError {
     CatalogueReferenceMissing,
     #[serde(rename = "E-210009")]
     ItemNotFound,
+    #[serde(rename = "E-210012")]
+    MinChoicesAboveMax,
+    #[serde(rename = "E-210013")]
+    TooFewActiveOptions,
+    #[serde(rename = "E-210014")]
+    IngredientRepeated,
+    #[serde(rename = "E-210015")]
+    ModifierGroupNotFound,
+    #[serde(rename = "E-210016")]
+    OptionNotInGroup,
+    #[serde(rename = "E-210017")]
+    RecipeQuantityNotPositive,
 }
 
 /// One reason the request failed.
@@ -499,9 +517,32 @@ impl ApiError {
             ),
             Self::CatalogueReferenceMissing => (
                 StatusCode::BAD_REQUEST,
-                "A category or outlet that the body names does not exist.",
+                "A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.",
             ),
             Self::ItemNotFound => (StatusCode::NOT_FOUND, "The item is not found."),
+            Self::MinChoicesAboveMax => (
+                StatusCode::BAD_REQUEST,
+                "`minChoices` is above `maxChoices`.",
+            ),
+            Self::TooFewActiveOptions => (
+                StatusCode::BAD_REQUEST,
+                "An active group needs at least as many active options as the larger of `minChoices` and 1.",
+            ),
+            Self::IngredientRepeated => (
+                StatusCode::BAD_REQUEST,
+                "An option or a recipe names an ingredient more than once.",
+            ),
+            Self::ModifierGroupNotFound => {
+                (StatusCode::NOT_FOUND, "The modifier group is not found.")
+            }
+            Self::OptionNotInGroup => (
+                StatusCode::BAD_REQUEST,
+                "The option id is not an option of this modifier group.",
+            ),
+            Self::RecipeQuantityNotPositive => (
+                StatusCode::BAD_REQUEST,
+                "A recipe quantity must be above 0.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -529,6 +570,8 @@ impl ApiError {
             Self::CategoryNameTaken => "name",
             Self::CategoryHoldsActiveItem => "isActive",
             Self::BarcodeTaken => "barcode",
+            Self::MinChoicesAboveMax => "minChoices",
+            Self::TooFewActiveOptions => "options",
             // The handler names an outlet by its position, as `unavailableOutletIds.2`.
             Self::CatalogueReferenceMissing => "categoryId",
             // The handler names the position, as `permissions.2`.

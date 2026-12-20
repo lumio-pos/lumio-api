@@ -25,7 +25,10 @@ use utoipa::{
 };
 
 use super::{
-    body::{self, Body, DeviceItem, DeviceOutletConfig, DeviceStaffProfile, Puller, Which},
+    body::{
+        self, Body, DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig,
+        DeviceStaffProfile, Puller, Which,
+    },
     change::{SyncChangeAction, SyncEntityType},
     contact,
     cursor::{self, Cursor},
@@ -205,6 +208,10 @@ pub(in crate::api) struct SyncPullChange {
     category: Option<Category>,
     #[schema(schema_with = item_body)]
     item: Option<DeviceItem>,
+    #[schema(schema_with = modifier_group_body)]
+    modifier_group: Option<DeviceModifierGroup>,
+    #[schema(schema_with = modifier_body)]
+    modifier: Option<DeviceModifier>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -286,6 +293,20 @@ fn item_body() -> Schema {
     )
 }
 
+fn modifier_group_body() -> Schema {
+    nullable_body(
+        "DeviceModifierGroup",
+        "Filled when `entity` is `modifier_group` and `action` is `upsert`, else null.",
+    )
+}
+
+fn modifier_body() -> Schema {
+    nullable_body(
+        "DeviceModifier",
+        "Filled when `entity` is `modifier` and `action` is `upsert`, else null.",
+    )
+}
+
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
         let action = if body.is_some() {
@@ -304,6 +325,8 @@ impl SyncPullChange {
             discount: None,
             category: None,
             item: None,
+            modifier_group: None,
+            modifier: None,
         };
         match body {
             Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
@@ -312,6 +335,8 @@ impl SyncPullChange {
             Some(Body::Discount(discount)) => change.discount = Some(discount),
             Some(Body::Category(category)) => change.category = Some(category),
             Some(Body::Item(item)) => change.item = Some(item),
+            Some(Body::ModifierGroup(group)) => change.modifier_group = Some(group),
+            Some(Body::Modifier(modifier)) => change.modifier = Some(modifier),
             None => {}
         }
         change
@@ -331,7 +356,7 @@ pub(in crate::api) struct SyncPullResult {
     #[schema(
         min_length = 1,
         max_length = 512,
-        examples("v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
+        examples("v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
     )]
     next_cursor: String,
     /// True when another page follows. Keep pulling until it is false.
@@ -372,8 +397,10 @@ success_body!(
                 "discount": null,
                 "category": null,
                 "item": null,
+                "modifierGroup": null,
+                "modifier": null,
             }],
-            "nextCursor": "v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+            "nextCursor": "v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
             "serverTime": "2026-12-20T09:00:00.000Z",
             "deviceState": device_state_example(),
@@ -412,7 +439,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant, every active discount and category of the tenant, the active items that the outlet sells and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,

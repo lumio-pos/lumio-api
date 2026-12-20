@@ -263,7 +263,7 @@ pub fn item(number: u32, name: &str) -> Value {
     json!({
         "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
         "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
-        "isActive": true, "unavailableOutletIds": [],
+        "isActive": true, "modifierGroupIds": [], "unavailableOutletIds": [],
     })
 }
 
