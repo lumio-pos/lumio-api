@@ -83,6 +83,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.
 /// - `E-140010`: status 409. The device already holds the most printers it may, which is 5.
 /// - `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.
+/// - `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
+/// - `E-150003`: status 409. The shift is closed already, so it cannot be closed again.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
@@ -208,6 +210,10 @@ pub enum ApiError {
     PrinterLimitReached,
     #[serde(rename = "E-140011")]
     PrinterNotFound,
+    #[serde(rename = "E-150001")]
+    ShiftNotFound,
+    #[serde(rename = "E-150003")]
+    ShiftClosed,
     #[serde(rename = "E-160001")]
     StaffNotFound,
     #[serde(rename = "E-160002")]
@@ -468,6 +474,11 @@ impl ApiError {
                 "The device holds 5 printers already. Delete one before adding another.",
             ),
             Self::PrinterNotFound => (StatusCode::NOT_FOUND, "The printer is not found."),
+            Self::ShiftNotFound => (StatusCode::NOT_FOUND, "The shift is not found."),
+            Self::ShiftClosed => (
+                StatusCode::CONFLICT,
+                "The shift is closed already, so it cannot be closed again.",
+            ),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
             Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
             Self::PinTooEasy => (

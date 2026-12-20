@@ -20,6 +20,28 @@ pub const APP_HEADER: &str = "x-lumio-app";
 // The device clock of every operation the tests make.
 pub const NOW: &str = "2026-12-20T09:00:00.000Z";
 
+// The results of a push, which must have answered 200.
+pub fn results(reply: &Reply) -> &Vec<Value> {
+    ok(reply)["results"].as_array().unwrap()
+}
+
+pub fn statuses(reply: &Reply) -> Vec<&str> {
+    results(reply)
+        .iter()
+        .map(|result| result["status"].as_str().unwrap())
+        .collect()
+}
+
+// The code and the field of the one error of a result.
+pub fn error(result: &Value) -> (&str, &str) {
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{result}");
+    (
+        errors[0]["code"].as_str().unwrap(),
+        errors[0]["field"].as_str().unwrap(),
+    )
+}
+
 // A sync request with the device credential, and the app header when there is one.
 pub fn sync_post(path: &str, access: &str, app: Option<&str>, body: String) -> Request<Body> {
     let mut builder = Request::post(path)

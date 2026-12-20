@@ -20,7 +20,7 @@ use common::{
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, commit_later, id, ok},
     send, sign_up,
-    sync::{APP_HEADER, NOW, PUSH, op, push_body, sync_post},
+    sync::{APP_HEADER, NOW, PUSH, error, op, push_body, results, statuses, sync_post},
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -56,29 +56,8 @@ impl Fixture {
     }
 }
 
-fn results(reply: &Reply) -> &Vec<Value> {
-    ok(reply)["results"].as_array().unwrap()
-}
-
-fn statuses(reply: &Reply) -> Vec<&str> {
-    results(reply)
-        .iter()
-        .map(|result| result["status"].as_str().unwrap())
-        .collect()
-}
-
 fn acked(reply: &Reply) -> i64 {
     ok(reply)["lastAckedSequence"].as_i64().unwrap()
-}
-
-// The code and the field of the one error of a result.
-fn error(result: &Value) -> (&str, &str) {
-    let errors = result["errors"].as_array().unwrap();
-    assert_eq!(errors.len(), 1, "{result}");
-    (
-        errors[0]["code"].as_str().unwrap(),
-        errors[0]["field"].as_str().unwrap(),
-    )
 }
 
 struct Shop {

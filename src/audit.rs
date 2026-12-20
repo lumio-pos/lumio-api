@@ -3,12 +3,13 @@ use serde_json::{Map, Value};
 
 use crate::db::TenantTx;
 
-/// Who made a write: a staff member in the back office, or a cashier device. An entry names exactly
-/// one of the two.
+/// Who made a write: a staff member in the back office, a cashier device, or a staff member signed
+/// in on a cashier device. An entry names at least one of the two.
 #[derive(Clone, Copy)]
 pub enum Actor {
     Staff(Uuid),
     Device(Uuid),
+    StaffOnDevice { staff_id: Uuid, device_id: Uuid },
 }
 
 impl Actor {
@@ -16,6 +17,10 @@ impl Actor {
         match self {
             Self::Staff(id) => (Some(id), None),
             Self::Device(id) => (None, Some(id)),
+            Self::StaffOnDevice {
+                staff_id,
+                device_id,
+            } => (Some(staff_id), Some(device_id)),
         }
     }
 }

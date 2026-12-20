@@ -13,8 +13,8 @@ use utoipa::ToSchema;
 
 use super::{
     change::{Reach, stamp_staff},
-    instant::is_utc_instant,
-    push::{Refusal, SyncOperationErrorCode, parse_uuid},
+    ingest::Effect,
+    push::{Reader, Refusal},
 };
 use crate::{
     api::{
@@ -82,41 +82,23 @@ impl StaffLockReportPayload {
     // The payload as the type of the operation promises it. The field in a refusal is the first
     // that breaks a rule, in the order of the schema.
     pub(super) fn parse(value: &Value) -> Result<StaffLockReport, Refusal> {
-        // None is the payload as a whole.
-        let refuse = |field: Option<&str>| {
-            Refusal::new(
-                SyncOperationErrorCode::InvalidPayload,
-                field.map_or_else(
-                    || PAYLOAD_FIELD.to_owned(),
-                    |field| format!("{PAYLOAD_FIELD}.{field}"),
-                ),
-            )
-        };
-        // An array would also deserialise, by position, and is not the schema.
-        if !value.is_object() {
-            return Err(refuse(None));
-        }
-        let payload = Self::deserialize(value).map_err(|_| refuse(None))?;
-        if parse_uuid(&payload.id).is_none() {
-            return Err(refuse(Some("id")));
-        }
-        let staff_id = parse_uuid(&payload.staff_id).ok_or_else(|| refuse(Some("staffId")))?;
+        let reader = Reader::new(PAYLOAD_FIELD);
+        let payload: Self = reader.read(value)?;
+        reader.uuid(&payload.id, "id")?;
+        let staff_id = reader.uuid(&payload.staff_id, "staffId")?;
         if !(1..=MAX_FAILED_ATTEMPTS).contains(&payload.failed_attempts) {
-            return Err(refuse(Some("failedAttempts")));
-        }
-        if !is_utc_instant(&payload.occurred_at) {
-            return Err(refuse(Some("occurredAt")));
+            return Err(reader.refuse(Some("failedAttempts")));
         }
         Ok(StaffLockReport {
             staff_id,
             event: payload.event,
-            occurred_at: payload.occurred_at,
+            occurred_at: reader.instant(payload.occurred_at, "occurredAt")?,
         })
     }
 }
 
-/// Applies a report in the savepoint of its operation and returns the profile it locked, if it did.
-/// Only a `hard_lock` changes anything, and only when all of these hold: the pushing device is not
+/// Applies a report in the savepoint of its operation. The effect holds the profile it locked, if
+/// it did. Only a `hard_lock` changes anything, and only when all of these hold: the pushing device is not
 /// revoked, the profile is pulled by the outlet of the operation's epoch, it has a PIN that was set
 /// no later than the device says the lock began, and it is not locked already. A PIN set after the
 /// lock wins, because setting a PIN is how a manager releases the lock. The audit entry is written
@@ -127,7 +109,7 @@ pub(super) async fn apply(
     device_revoked: bool,
     outlet_id: Uuid,
     report: &StaffLockReport,
-) -> Result<Option<Uuid>, DbErr> {
+) -> Result<Effect, DbErr> {
     // One conditional statement, so there is no read of the profile to go stale, and the row that
     // is locked is the row that was checked. It is the scope of the pull: a profile that is
     // deactivated, or that does not work in the outlet, is not there.
@@ -164,7 +146,10 @@ pub(super) async fn apply(
         Some(json!({"event": report.event, "applied": locked})),
     )
     .await?;
-    Ok(locked.then_some(report.staff_id))
+    Ok(Effect::Applied {
+        flags: Vec::new(),
+        locked: locked.then_some(report.staff_id),
+    })
 }
 
 /// Stamps the profiles a batch locked, in the order of their ids. The counter row of the tenant

@@ -735,3 +735,68 @@ pub mod audit_event {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+// Without `flag_reasons` and the force-close columns, which no response shows. The two sums that
+// are generated columns are read only.
+pub mod shift {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "shift")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub device_id: Uuid,
+        pub status: String,
+        pub business_date: TimeDate,
+        pub opened_at: TimeDateTimeWithTimeZone,
+        pub open_received_at: TimeDateTimeWithTimeZone,
+        pub opened_by: Uuid,
+        pub opening_float: i64,
+        pub cash_sales: i64,
+        pub cash_refunds: i64,
+        pub pay_ins: i64,
+        pub pay_outs: i64,
+        pub expected_cash: i64,
+        pub closed_at: Option<TimeDateTimeWithTimeZone>,
+        pub close_received_at: Option<TimeDateTimeWithTimeZone>,
+        pub closed_by: Option<Uuid>,
+        pub close_source: Option<String>,
+        pub counted_cash: Option<i64>,
+        pub cash_difference: Option<i64>,
+        pub flags: Vec<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod cash_movement {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "cash_movement")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub shift_id: Uuid,
+        pub kind: String,
+        pub amount: i64,
+        pub note: Option<String>,
+        pub created_by: Uuid,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub received_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

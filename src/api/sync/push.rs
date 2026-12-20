@@ -15,7 +15,7 @@ use sea_orm::{
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::LockType,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use utoipa::{
     ToSchema,
@@ -25,6 +25,7 @@ use utoipa::{
 use super::{
     budget::{MAX_OPERATIONS, PushSlot},
     canonical, contact, ingest,
+    instant::is_utc_instant,
     pull::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
         nullable_body,
@@ -41,6 +42,7 @@ use crate::{
             database_error, invalid_field, response_examples, response_type,
         },
         json::JsonBytes,
+        shifts::ShiftFlag,
         subscription::{self, utc_text},
     },
     client_version::{ClientVersion, MinVersions},
@@ -50,17 +52,29 @@ use crate::{
 /// The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.
 ///
 /// - `staff_lock.report`: a staff PIN profile was locked on the device.
+/// - `shift.open`: the device opened a shift.
+/// - `shift.close`: the device closed a shift.
+/// - `cash_movement.create`: cash was put in or taken out of the drawer of a shift.
 #[derive(Clone, Copy, ToSchema)]
 #[schema(examples("staff_lock.report"))]
 pub(in crate::api) enum SyncOperationType {
     #[schema(rename = "staff_lock.report")]
     StaffLockReport,
+    #[schema(rename = "shift.open")]
+    ShiftOpen,
+    #[schema(rename = "shift.close")]
+    ShiftClose,
+    #[schema(rename = "cash_movement.create")]
+    CashMovementCreate,
 }
 
 impl SyncOperationType {
     pub(super) fn parse(text: &str) -> Option<Self> {
         match text {
             "staff_lock.report" => Some(Self::StaffLockReport),
+            "shift.open" => Some(Self::ShiftOpen),
+            "shift.close" => Some(Self::ShiftClose),
+            "cash_movement.create" => Some(Self::CashMovementCreate),
             _ => None,
         }
     }
@@ -103,6 +117,15 @@ pub(in crate::api) struct SyncOperation {
     #[serde(default)]
     #[schema(schema_with = staff_lock_report_body)]
     pub(super) staff_lock_report: Value,
+    #[serde(default)]
+    #[schema(schema_with = shift_open_body)]
+    pub(super) shift_open: Value,
+    #[serde(default)]
+    #[schema(schema_with = shift_close_body)]
+    pub(super) shift_close: Value,
+    #[serde(default)]
+    #[schema(schema_with = cash_movement_create_body)]
+    pub(super) cash_movement_create: Value,
 }
 
 fn operations_schema() -> Schema {
@@ -120,6 +143,27 @@ fn staff_lock_report_body() -> Schema {
     nullable_body(
         "StaffLockReportPayload",
         "Filled when `type` is `staff_lock.report`, else null.",
+    )
+}
+
+fn shift_open_body() -> Schema {
+    nullable_body(
+        "ShiftOpenPayload",
+        "Filled when `type` is `shift.open`, else null.",
+    )
+}
+
+fn shift_close_body() -> Schema {
+    nullable_body(
+        "ShiftClosePayload",
+        "Filled when `type` is `shift.close`, else null.",
+    )
+}
+
+fn cash_movement_create_body() -> Schema {
+    nullable_body(
+        "CashMovementCreatePayload",
+        "Filled when `type` is `cash_movement.create`, else null.",
     )
 }
 
@@ -146,7 +190,7 @@ pub(in crate::api) struct SyncPushRequest {
 
 /// What happened to one operation.
 ///
-/// - `applied`: stored now.
+/// - `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.
 /// - `duplicate`: stored by an earlier push, nothing changed.
 /// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.
 /// - `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.
@@ -284,6 +328,16 @@ pub(in crate::api) struct SyncOperationResult {
     pub(super) status: SyncOperationStatus,
     #[schema(schema_with = errors_schema)]
     errors: Vec<SyncOperationError>,
+    #[schema(schema_with = flags_schema)]
+    flags: Vec<ShiftFlag>,
+}
+
+fn flags_schema() -> Schema {
+    array_result(
+        "ShiftFlag",
+        "What the server found odd about this operation and flagged on the shift: a shift operation can set one, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+        json!([]),
+    )
 }
 
 fn errors_schema() -> Schema {
@@ -306,6 +360,14 @@ impl SyncOperationResult {
             sequence,
             status,
             errors: refusal.into_iter().map(Refusal::into_error).collect(),
+            flags: Vec::new(),
+        }
+    }
+
+    pub(super) fn applied(id: Uuid, sequence: i64, flags: Vec<ShiftFlag>) -> Self {
+        Self {
+            flags,
+            ..Self::new(id, sequence, SyncOperationStatus::Applied, None)
         }
     }
 }
@@ -355,6 +417,7 @@ success_body!(
                 "sequence": 7,
                 "status": "applied",
                 "errors": [],
+                "flags": [],
             }],
             "lastAckedSequence": 7,
             "serverTime": "2026-12-20T09:00:00.000Z",
@@ -612,6 +675,50 @@ pub(super) fn parse_uuid(text: &str) -> Option<Uuid> {
         .filter(|uuid| uuid.to_string() == text)
 }
 
+// The checks every payload parser shares, so the refusals of all operation types read alike. The
+// field of a refusal is the first that breaks a rule, in the order of the schema, written
+// `<payload>.<field>`. A payload that is no object, or has a missing field or a field of the wrong
+// type, is refused as a whole, under the name of the payload alone.
+pub(super) struct Reader {
+    payload: &'static str,
+}
+
+impl Reader {
+    pub(super) fn new(payload: &'static str) -> Self {
+        Self { payload }
+    }
+
+    pub(super) fn refuse(&self, field: Option<&str>) -> Refusal {
+        Refusal::new(
+            SyncOperationErrorCode::InvalidPayload,
+            field.map_or_else(
+                || self.payload.to_owned(),
+                |field| format!("{}.{field}", self.payload),
+            ),
+        )
+    }
+
+    pub(super) fn read<T: DeserializeOwned>(&self, value: &Value) -> Result<T, Refusal> {
+        // An array would also deserialise, by position, and is not the schema.
+        if !value.is_object() {
+            return Err(self.refuse(None));
+        }
+        T::deserialize(value).map_err(|_| self.refuse(None))
+    }
+
+    pub(super) fn uuid(&self, text: &str, field: &str) -> Result<Uuid, Refusal> {
+        parse_uuid(text).ok_or_else(|| self.refuse(Some(field)))
+    }
+
+    pub(super) fn instant(&self, text: String, field: &str) -> Result<String, Refusal> {
+        if is_utc_instant(&text) {
+            Ok(text)
+        } else {
+            Err(self.refuse(Some(field)))
+        }
+    }
+}
+
 // The device row, locked until the commit, so two pushes of one device run one after the other.
 // `NO KEY UPDATE` is what every other writer of the device takes (`FOR UPDATE` would also block the
 // inserts that point at it). A push holds it while it locks a staff profile, and a manager who
@@ -676,7 +783,7 @@ async fn write_sync(
 mod tests {
     use utoipa::PartialSchema;
 
-    use super::*;
+    use super::{super::shift, *};
 
     #[test]
     fn the_schema_states_the_limits_of_the_check() {
@@ -729,14 +836,29 @@ mod tests {
     #[test]
     fn the_payload_field_of_the_schema_is_the_field_that_is_read() {
         let schema = serde_json::to_value(SyncOperation::schema()).unwrap();
-        assert!(schema["properties"][staff_lock::PAYLOAD_FIELD].is_object());
+        for field in [
+            staff_lock::PAYLOAD_FIELD,
+            shift::OPEN_FIELD,
+            shift::CLOSE_FIELD,
+            shift::MOVEMENT_FIELD,
+        ] {
+            assert!(schema["properties"][field].is_object(), "{field}");
+        }
     }
 
     #[test]
     fn the_type_of_the_schema_is_the_type_that_is_read() {
         let schema = serde_json::to_value(SyncOperationType::schema()).unwrap();
-        assert_eq!(schema["enum"], json!(["staff_lock.report"]));
-        assert!(SyncOperationType::parse("staff_lock.report").is_some());
+        let types = [
+            "staff_lock.report",
+            "shift.open",
+            "shift.close",
+            "cash_movement.create",
+        ];
+        assert_eq!(schema["enum"], json!(types));
+        for text in types {
+            assert!(SyncOperationType::parse(text).is_some(), "{text}");
+        }
         assert!(SyncOperationType::parse("sale.create").is_none());
     }
 }
