@@ -138,6 +138,8 @@ Enum `PaperWidth` (values are a proposal, O1.SEL):
 - `mm58`: 58 mm roll.
 - `mm80`: 80 mm roll.
 
+Settled by the session on 20 December 2026 (LUM-52): `headerText` and `footerText` are null or 1 to 300 characters, and the only control character they may hold is the line break `\n`. An empty text is `invalid_body` on that field, because null is how to print nothing, and the database keeps the same limit. A new outlet gets its `ReceiptSettings` in `createOutlet`, so `getOutletReceiptSettings` always finds one.
+
 ### DevicePrinter
 
 A printer a cashier device prints to. Proposal (O1.SEL).
@@ -161,6 +163,10 @@ Enum `PrinterConnection`:
 - `network`: printer on the local network by IP address.
 
 Cable printing on Windows comes with the desktop cashier after release 1, so `usb` is for Android only in release 1.
+
+Settled by the session on 20 December 2026 (LUM-52): the database keeps at most one default printer per device. That one exists while any printer does is a rule the code keeps, under the lock of the device row that every printer write takes, and the database does not check it. `name` and `address` have the rules of a name (no blank at either end, no control character), and neither is unique. The pulled `DevicePrinter` is this schema with its raw `paperWidth`.
+
+Settled by the session on 20 December 2026 (LUM-52): a user with the permission can still list, add, change and delete the printers of a revoked device. The device cannot pull them, so the write only keeps the record in order, and it is audited and stamped like any other.
 
 ## Operations
 
@@ -317,7 +323,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Permission: `selling-settings.view`.
 - Request: path `outletId`.
 - Response: 200, `result` is `ReceiptSettings`.
-- Rules: always exists, with `orderTicketEnabled` true, null header and footer, and `paperWidth` `mm58` for a new outlet (the default width is a proposal).
+- Rules: always exists, with `orderTicketEnabled` true, null header and footer, and `paperWidth` `mm58` for a new outlet (the default width is a proposal). Settled by the session on 20 December 2026 (LUM-52): `createOutlet` makes the record, so a missing one is an internal error and not a default made on the fly. The outlet must be one the user works in (`E-180002`, and an unknown outlet is `E-180001`). An archived outlet is read as well.
 - Status: Decided for the order ticket switch (11 December 2026). Proposal for header, footer and paper width (O1.SEL).
 
 ### updateOutletReceiptSettings
@@ -326,7 +332,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Permission: `receipt-settings.manage`.
 - Request: path `outletId`. Body `ReceiptSettingsUpdate`: `headerText`, `footerText`, `paperWidth`, `orderTicketEnabled`, all required. The body replaces the whole record.
 - Response: 200, `result` is `ReceiptSettings`.
-- Rules: devices apply the new text and the ticket switch from their next sync. A switch off stops the second slip. The switch does not touch the daily order number that each order gets (owner decision 11 December 2026).
+- Rules: devices apply the new text and the ticket switch from their next sync. A switch off stops the second slip. The switch does not touch the daily order number that each order gets (owner decision 11 December 2026). Settled by the session on 20 December 2026 (LUM-52): the record exists from `createOutlet`, so the update changes it and creates nothing. The checks run in this order: permission, body and path, read-only, the outlet (`E-180001`, `E-180002`), then `E-180004` for an archived outlet. A change stamps the outlet for the pull as the last statement. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `receipt_settings.update`, with the changed fields as `headerText`, `footerText`, `paperWidth` and `orderTicketEnabled`, and no other field of the outlet is written.
 - Status: Decided for `orderTicketEnabled`. Proposal for the rest (O1.SEL).
 
 ### listDevicePrinters
@@ -336,7 +342,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Permission: `selling-settings.view`, or the device token of that device. A device may only read its own records. An unknown device answers 404 `E-170001`.
 - Request: path `deviceId` (uuid). Query `page`, `pageSize`.
 - Response: 200, `result` is an array of `DevicePrinter`, offset paging.
-- Rules: the device states that may call it are in `conventions.md`, "Credentials and permissions".
+- Rules: the device states that may call it are in `conventions.md`, "Credentials and permissions". Settled by the session on 20 December 2026 (LUM-52): the caller is a user of the back office with the session cookie, or a cashier device with its access token as a bearer. The owner-app token is not a user here, because the owner app is read-only at launch, so it is refused as any token that is no device's. A request with a cookie and a bearer token is 401. The permission is checked first, then the path. A device whose id is not the one in the path gets 404 `E-170001`, like an unknown device. A user sees the devices of the outlets the user works in, and another device is 404 `E-170001` too. The order is oldest first, then `id`. A printer call is not a sync contact, so a locked device stays locked.
 - Status: Proposal (O1.SEL, C58).
 
 ### createDevicePrinter
@@ -347,7 +353,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Request: path `deviceId`. Body `DevicePrinterCreate`: `id` (uuid, client-made), `name`, `connection`, `address`, `paperWidth`, `isDefault`.
 - Response: 201, `result` is `DevicePrinter`. 200 on a repeat of the same `id` and body.
 - Errors: 409 `E-140010` a device holds at most 5 printer records.
-- Rules: a cashier device stores a new printer record on itself first and sends this call when it is online, so a new printer prints while the device is offline (Proposal, C58). The client-made `id` makes the retry safe. The first record of a device becomes the default. Setting `isDefault` true clears it on the others in the same transaction. Printing happens on the device, never on the server.
+- Rules: a cashier device stores a new printer record on itself first and sends this call when it is online, so a new printer prints while the device is offline (Proposal, C58). The client-made `id` makes the retry safe. The first record of a device becomes the default. Setting `isDefault` true clears it on the others in the same transaction. Printing happens on the device, never on the server. Settled by the session on 20 December 2026 (LUM-52): the write locks the device row, so two creates of one device cannot both pass the limit. A device's credential is read again under that lock, and a re-enrolment or a revoke that committed in between answers 401 `E-110006` or 403 `E-170005`. A repeat is told by what was sent: `deviceId` of the path, `name`, `connection`, `address`, `paperWidth` (absent as null) and `isDefault` (absent as false). It is not told by the stored record, so a first printer that was made the default still repeats a body that left `isDefault` out, and a printer id of another device is `E-100009`. A repeat is answered before the limit is checked, so a retry of the fifth create is 200. `E-140010` has no field. A create that changes the default writes `device_printer.create` and, for the printer that lost the default, `device_printer.update` with `isDefault` from true to false. The caller of the write is the actor of the audit entry: the staff member, or the device. The write stamps the outlet of the device as the last statement.
 - Status: Proposal (O1.SEL, C58). The limit of 5 is a proposal.
 
 ### updateDevicePrinter
@@ -358,7 +364,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Request: path `deviceId`, `printerId` (uuid). Body `DevicePrinterUpdate`: any of `name`, `connection`, `address`, `paperWidth`, `isDefault`.
 - Response: 200, `result` is `DevicePrinter`.
 - Errors: 404 `E-140011` printer not found.
-- Rules: setting `isDefault` false on the only default is refused with `invalid_body` (400), so a default always exists while records do.
+- Rules: setting `isDefault` false on the only default is refused with `invalid_body` (400), so a default always exists while records do. Settled by the session on 20 December 2026 (LUM-52): the refusal names the field `isDefault`, and it holds for any printer that is the default, because there is one default only. `isDefault` false on a printer that is not the default changes nothing. `isDefault` true on a printer that is not the default takes the default from the printer that has it, as two writes in the transaction, and each printer gets its own `device_printer.update` entry. In the body a null `paperWidth` clears the override and an absent key leaves it. A null `name`, `connection`, `address` or `isDefault` is `invalid_body` on that field. A body that changes nothing writes no audit entry and stamps nothing.
 - Status: Proposal (O1.SEL, C58).
 
 ### deleteDevicePrinter
@@ -369,7 +375,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Request: path `deviceId`, `printerId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
 - Errors: 404 `E-140011` printer not found.
-- Rules: when the default is deleted, the oldest remaining record becomes the default. A printer record is referenced by no sale, so a real delete is safe.
+- Rules: when the default is deleted, the oldest remaining record becomes the default. A printer record is referenced by no sale, so a real delete is safe. Settled by the session on 20 December 2026 (LUM-52): oldest is by `createdAt`, then `id`. The delete writes `device_printer.delete` with the record as `before`, and the printer that becomes the default gets `device_printer.update`. The write stamps the outlet of the device as the last statement.
 - Status: Proposal (O1.SEL, C58).
 
 ### Error codes for block 14
@@ -383,8 +389,8 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case. The field is settled by the session on 20 December 2026 (LUM-51).
 - `E-140008`: status 400, field `percent` or `amount`. A discount `kind` does not match its value fields, or `percent` is 0. A `percent` above 100 is `E-100005`, because it cannot match the pattern. The field is settled by the session on 20 December 2026 (LUM-51).
 - `E-140009`: status 404. Discount not found. A discount of another tenant is not found either. Settled by the session on 20 December 2026 (LUM-51).
-- `E-140010`: status 409. A device already holds the maximum of printer records.
-- `E-140011`: status 404. Printer not found.
+- `E-140010`: status 409. A device already holds the maximum of printer records. No field. Settled by the session on 20 December 2026 (LUM-52).
+- `E-140011`: status 404. Printer not found. A printer of another device or another tenant is not found either. No field. Settled by the session on 20 December 2026 (LUM-52).
 
 ## Open questions
 

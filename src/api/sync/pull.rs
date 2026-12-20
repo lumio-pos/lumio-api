@@ -308,7 +308,7 @@ pub(in crate::api) struct SyncPullResult {
     #[schema(
         min_length = 1,
         max_length = 512,
-        examples("v2.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
+        examples("v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
     )]
     next_cursor: String,
     /// True when another page follows. Keep pulling until it is false.
@@ -348,7 +348,7 @@ success_body!(
                 "staffProfile": null,
                 "discount": null,
             }],
-            "nextCursor": "v2.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+            "nextCursor": "v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
             "serverTime": "2026-12-20T09:00:00.000Z",
             "deviceState": device_state_example(),
@@ -434,6 +434,7 @@ pub(in crate::api) async fn pull_changes(
     let device = touch(&tx, session.device_id, session.epoch).await?;
     let cursor = cursor::parse(checked.cursor.as_deref(), session.epoch);
     let puller = Puller {
+        device_id: session.device_id,
         outlet_id: session.outlet_id,
         device_letter: device.device_letter.clone(),
     };

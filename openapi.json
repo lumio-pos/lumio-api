@@ -2445,6 +2445,1057 @@
         ]
       }
     },
+    "/api/devices/{deviceId}/printers": {
+      "get": {
+        "tags": [
+          "printers"
+        ],
+        "summary": "List the printers of a cashier device",
+        "description": "Returns one page of the printers of one device, the oldest first. It needs `selling-settings.view` for a user, and the device must be in an outlet the user works in. A cashier device calls it with its own access token and no other permission, and only for itself. A cashier device that is locked can call it, and the call is not a contact that unlocks it. A device that does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the device that calls answers 404 `E-170001`. A revoked device answers 403 `E-170005`.",
+        "operationId": "listDevicePrinters",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "The device.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many printers a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of printers.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePrinterListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `selling-settings.view` (`E-110011`), or the caller is a cashier device that is revoked (`E-170005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The cashier device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the cashier device that calls (`E-170001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The device is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-170001",
+                      "field": "_root",
+                      "message": "The device is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "printers"
+        ],
+        "summary": "Add a printer to a cashier device",
+        "description": "Adds a printer with the `id` the client made. It needs `printers.manage` for a user, and the device must be in an outlet the user works in. A cashier device calls it with its own access token and no other permission, and only for itself. A cashier device that is locked can call it, and the call is not a contact that unlocks it. A device holds at most 5 printers, and a sixth answers 409 `E-140010`. The first printer of a device is the default whatever `isDefault` says, and `isDefault` true on a later one takes the default from the printer that has it. A repeat of the same `id` with the same values answers 200 with the stored printer and changes nothing, and the same `id` with other values, or on another device, answers 409 `E-100009`. A repeat is told by the values sent, so a first printer that was made the default still matches a body that left `isDefault` out. A device that does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the device that calls answers 404 `E-170001`. The write reaches the other tills of the outlet as a changed outlet at their next pull, and they ignore the printer, which is not theirs. The write is recorded as `device_printer.create`, and a printer that loses the default is recorded as `device_printer.update`.",
+        "operationId": "createDevicePrinter",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "The device.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The new printer.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePrinterCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "name": "Counter",
+                "connection": "bluetooth",
+                "address": "66:22:AA:10:4B:07",
+                "paperWidth": "mm80",
+                "isDefault": true
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier create, so the stored printer is returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePrinterBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The printer is added.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePrinterBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a path parameter is malformed (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `printers.manage` (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or a caller that is a cashier device that is revoked (`E-170005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "deviceRevoked": {
+                    "summary": "The cashier device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the cashier device that calls (`E-170001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The device is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-170001",
+                      "field": "_root",
+                      "message": "The device is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `id` belongs to a printer with other values (`E-100009`), or the device holds 5 printers already (`E-140010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The `id` belongs to another printer.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "limitReached": {
+                    "summary": "The device holds 5 printers.",
+                    "value": {
+                      "success": false,
+                      "message": "The device holds 5 printers already. Delete one before adding another.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-140010",
+                          "field": "_root",
+                          "message": "The device holds 5 printers already. Delete one before adding another."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      }
+    },
+    "/api/devices/{deviceId}/printers/{printerId}": {
+      "delete": {
+        "tags": [
+          "printers"
+        ],
+        "summary": "Remove a printer from a cashier device",
+        "description": "Deletes a printer. It needs `printers.manage` for a user, and the device must be in an outlet the user works in. A cashier device calls it with its own access token and no other permission, and only for itself. When the printer is the default, the oldest printer that remains becomes the default. No sale names a printer, so the record is gone for good. A device that does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the device that calls answers 404 `E-170001`, and a printer that the device does not hold answers 404 `E-140011`. The write is recorded as `device_printer.delete`, and a printer that becomes the default is recorded as `device_printer.update`.",
+        "operationId": "deleteDevicePrinter",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "The device.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "printerId",
+            "in": "path",
+            "description": "The printer.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The printer is deleted.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `printers.manage` (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or a caller that is a cashier device that is revoked (`E-170005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "deviceRevoked": {
+                    "summary": "The cashier device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device is not found (`E-170001`), or it holds no printer with this id (`E-140011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "deviceNotFound": {
+                    "summary": "The device is not found.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170001",
+                          "field": "_root",
+                          "message": "The device is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "printerNotFound": {
+                    "summary": "The device holds no printer with this id.",
+                    "value": {
+                      "success": false,
+                      "message": "The printer is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-140011",
+                          "field": "_root",
+                          "message": "The printer is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "printers"
+        ],
+        "summary": "Change a printer of a cashier device",
+        "description": "Changes the fields that the body names and leaves the others. It needs `printers.manage` for a user, and the device must be in an outlet the user works in. A cashier device calls it with its own access token and no other permission, and only for itself. A null `paperWidth` clears the override, and an absent one leaves it. Any other field cannot be null. `isDefault` true takes the default from the printer that has it. `isDefault` false on the printer that is the default answers 400 `E-100005` on `isDefault`, because a device with a printer always has one default: make another printer the default instead. A device that does not exist, belongs to another tenant, is in an outlet the user does not work in, or is not the device that calls answers 404 `E-170001`, and a printer that the device does not hold answers 404 `E-140011`. A body that changes nothing records no audit entry and reaches no till. The write is recorded as `device_printer.update`, with the changed fields only, and a printer that loses the default is recorded the same way.",
+        "operationId": "updateDevicePrinter",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "The device.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "printerId",
+            "in": "path",
+            "description": "The printer.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The fields to change.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePrinterUpdate"
+              },
+              "example": {
+                "name": "Kitchen",
+                "paperWidth": null
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The printer after the change.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePrinterBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a path parameter is malformed (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `printers.manage` (`E-110011`), a tenant whose subscription is read-only (`E-100010`), or a caller that is a cashier device that is revoked (`E-170005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "deviceRevoked": {
+                    "summary": "The cashier device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device is not found (`E-170001`), or it holds no printer with this id (`E-140011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "deviceNotFound": {
+                    "summary": "The device is not found.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170001",
+                          "field": "_root",
+                          "message": "The device is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "printerNotFound": {
+                    "summary": "The device holds no printer with this id.",
+                    "value": {
+                      "success": false,
+                      "message": "The printer is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-140011",
+                          "field": "_root",
+                          "message": "The printer is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      }
+    },
     "/api/devices/{deviceId}/revoke": {
       "post": {
         "tags": [
@@ -6960,6 +8011,457 @@
                       "result": null
                     }
                   }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/receipt-settings": {
+      "get": {
+        "tags": [
+          "receipt-settings"
+        ],
+        "summary": "Get the receipt settings of an outlet",
+        "description": "Returns the header, the footer, the paper width and the order ticket switch of one outlet. A new outlet has no header and no footer, paper `mm58` and the order ticket on. It needs `selling-settings.view`, and the outlet must be one the user works in. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
+        "operationId": "getOutletReceiptSettings",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The receipt settings of the outlet.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptSettingsBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist, or belongs to another tenant (`E-180001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "receipt-settings"
+        ],
+        "summary": "Replace the receipt settings of an outlet",
+        "description": "Replaces the header, the footer, the paper width and the order ticket switch of one outlet, so the body names all four. A text that is not null is 1 to 300 characters, with line breaks allowed and no other control character, and an empty text answers 400 `E-100005` on that field: null is how to print nothing. It needs `receipt-settings.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. The change reaches the tills of the outlet at their next pull. Turning the order ticket off stops the second slip and does not touch the daily order number of an order. A body that changes nothing records no audit entry. The write is recorded as `receipt_settings.update`, with the changed fields only.",
+        "operationId": "updateOutletReceiptSettings",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The new receipt settings. Every key is needed.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiptSettingsUpdate"
+              },
+              "example": {
+                "headerText": "Warung Bu Siti\nJl. Pahlawan No. 12",
+                "footerText": "Terima kasih",
+                "paperWidth": "mm58",
+                "orderTicketEnabled": true
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt settings of the outlet after the change.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptSettingsBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a path parameter is malformed (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist, or belongs to another tenant (`E-180001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The outlet is archived (`E-180004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is archived and cannot be changed or given to a staff profile.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180004",
+                      "field": "_root",
+                      "message": "The outlet is archived and cannot be changed or given to a staff profile."
+                    }
+                  ],
+                  "result": null
                 }
               }
             }
@@ -13417,7 +14919,12 @@
           "deviceLetter",
           "pbjtRate",
           "isTaxInclusive",
-          "tenders"
+          "tenders",
+          "headerText",
+          "footerText",
+          "paperWidth",
+          "orderTicketEnabled",
+          "printers"
         ],
         "properties": {
           "businessDayCutoff": {
@@ -13447,6 +14954,30 @@
             ],
             "pattern": "^[A-Z]$"
           },
+          "footerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed below the receipt body. Null prints nothing.",
+            "examples": [
+              "Terima kasih"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "headerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed above the receipt body. Null prints nothing.",
+            "examples": [
+              "Warung Bu Siti\nJl. Pahlawan No. 12"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
           "isTaxInclusive": {
             "type": "boolean",
             "description": "True when item prices already contain PBJT, false when PBJT is added on top of them. The switch of the tenant: no outlet overrides it.",
@@ -13463,6 +14994,24 @@
             "maxLength": 100,
             "minLength": 1
           },
+          "orderTicketEnabled": {
+            "type": "boolean",
+            "description": "Whether the order ticket prints as a second slip after the receipt. It never changes the daily order number.",
+            "examples": [
+              true
+            ]
+          },
+          "paperWidth": {
+            "type": "string",
+            "description": "The width of the paper roll of a counter printer.\n\n- `mm58`: a 58 mm roll.\n- `mm80`: an 80 mm roll.",
+            "enum": [
+              "mm58",
+              "mm80"
+            ],
+            "examples": [
+              "mm58"
+            ]
+          },
           "pbjtRate": {
             "type": "string",
             "description": "PBJT percent that applies to the outlet: its own rate when it has one, else the rate of the tenant. Up to two decimals and no trailing zero.",
@@ -13470,6 +15019,28 @@
               "10"
             ],
             "pattern": "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$"
+          },
+          "printers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DevicePrinter"
+            },
+            "description": "The printers of the pulling device, oldest first. Another device of the outlet has its own.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "name": "Counter",
+                  "connection": "bluetooth",
+                  "address": "66:22:AA:10:4B:07",
+                  "paperWidth": null,
+                  "isDefault": true,
+                  "createdAt": "2026-12-20T09:00:00.000Z",
+                  "updatedAt": "2026-12-20T09:00:00.000Z"
+                }
+              ]
+            ]
           },
           "tenders": {
             "type": "array",
@@ -13497,6 +15068,485 @@
             ],
             "examples": [
               "Asia/Makassar"
+            ]
+          }
+        }
+      },
+      "DevicePrinter": {
+        "type": "object",
+        "description": "A printer that a cashier device prints to.",
+        "required": [
+          "id",
+          "deviceId",
+          "name",
+          "connection",
+          "address",
+          "paperWidth",
+          "isDefault",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where the device finds the printer: a Bluetooth address, `host:port` for a network printer, or the identifier of a USB printer as the device reports it.",
+            "examples": [
+              "66:22:AA:10:4B:07"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "connection": {
+            "type": "string",
+            "description": "How the device reaches a printer.\n\n- `bluetooth`: a Bluetooth thermal printer.\n- `usb`: a printer on a USB cable. Android only in release 1.\n- `network`: a printer on the local network, by address and port.",
+            "enum": [
+              "bluetooth",
+              "usb",
+              "network"
+            ],
+            "examples": [
+              "bluetooth"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the printer was added.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The device that owns the printer.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Printer id, made by the client.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isDefault": {
+            "type": "boolean",
+            "description": "True for the printer that prints receipts and order tickets. A device that holds a printer has exactly one default.",
+            "examples": [
+              true
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Label of the printer, such as `Counter`.",
+            "examples": [
+              "Counter"
+            ],
+            "maxLength": 40,
+            "minLength": 1
+          },
+          "paperWidth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paper width of this printer. Null uses the paper width of the outlet.",
+            "enum": [
+              "mm58",
+              "mm80",
+              null
+            ],
+            "examples": [
+              "mm80"
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the printer last changed.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "DevicePrinterBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one printer of a device.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DevicePrinter"
+              }
+            ],
+            "type": "object",
+            "description": "The printer.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                "name": "Counter",
+                "connection": "bluetooth",
+                "address": "66:22:AA:10:4B:07",
+                "paperWidth": null,
+                "isDefault": true,
+                "createdAt": "2026-12-20T09:00:00.000Z",
+                "updatedAt": "2026-12-20T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "DevicePrinterCreate": {
+        "type": "object",
+        "description": "Request body of `createDevicePrinter`.",
+        "required": [
+          "id",
+          "name",
+          "connection",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where the device finds the printer. 1 to 100 characters, no blank at either end and no control character.",
+            "examples": [
+              "66:22:AA:10:4B:07"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "connection": {
+            "type": "string",
+            "description": "How the device reaches a printer.\n\n- `bluetooth`: a Bluetooth thermal printer.\n- `usb`: a printer on a USB cable. Android only in release 1.\n- `network`: a printer on the local network, by address and port.",
+            "enum": [
+              "bluetooth",
+              "usb",
+              "network"
+            ],
+            "examples": [
+              "bluetooth"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the new printer, made by the client. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isDefault": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the printer is the default. Absent or null means false. The first printer of a device is the default whatever this says, and true on a later one takes the default from the printer that has it.",
+            "examples": [
+              false
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Label of the printer. 1 to 40 characters, no blank at either end and no control character.",
+            "examples": [
+              "Counter"
+            ],
+            "maxLength": 40,
+            "minLength": 1
+          },
+          "paperWidth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paper width of this printer. Null or absent uses the paper width of the outlet.",
+            "enum": [
+              "mm58",
+              "mm80",
+              null
+            ],
+            "examples": [
+              "mm80"
+            ]
+          }
+        }
+      },
+      "DevicePrinterListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of the printers of a device.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DevicePrinter"
+            },
+            "description": "The printers of the page.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "name": "Counter",
+                  "connection": "bluetooth",
+                  "address": "66:22:AA:10:4B:07",
+                  "paperWidth": null,
+                  "isDefault": true,
+                  "createdAt": "2026-12-20T09:00:00.000Z",
+                  "updatedAt": "2026-12-20T09:00:00.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "DevicePrinterUpdate": {
+        "type": "object",
+        "description": "Request body of `updateDevicePrinter`. A field that is absent stays as it is.",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "New address, with the rules of `address` in `createDevicePrinter`.",
+            "examples": [
+              "192.168.1.50:9100"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "connection": {
+            "type": "string",
+            "description": "New connection: `bluetooth` for a Bluetooth printer, `usb` for a printer on a USB cable, `network` for a printer on the local network.",
+            "enum": [
+              "bluetooth",
+              "usb",
+              "network"
+            ],
+            "examples": [
+              "network"
+            ]
+          },
+          "isDefault": {
+            "type": "boolean",
+            "description": "True makes this printer the default and takes the default from the printer that has it. False is refused on the printer that is the default, because a device with a printer always has one default.",
+            "examples": [
+              true
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "New label, with the rules of `name` in `createDevicePrinter`.",
+            "examples": [
+              "Kitchen"
+            ],
+            "maxLength": 40,
+            "minLength": 1
+          },
+          "paperWidth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New paper width of this printer. Null clears it, so the printer uses the paper width of the outlet.",
+            "enum": [
+              "mm58",
+              "mm80",
+              null
+            ],
+            "examples": [
+              "mm58"
             ]
           }
         }
@@ -14783,7 +16833,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -14828,6 +16878,8 @@
               "E-140007",
               "E-140008",
               "E-140009",
+              "E-140010",
+              "E-140011",
               "E-160001",
               "E-160002",
               "E-160003",
@@ -16580,6 +18632,251 @@
             ],
             "examples": [
               true
+            ]
+          }
+        }
+      },
+      "ReceiptSettings": {
+        "type": "object",
+        "description": "The receipt and order ticket settings of one outlet.",
+        "required": [
+          "outletId",
+          "headerText",
+          "footerText",
+          "paperWidth",
+          "orderTicketEnabled",
+          "updatedAt"
+        ],
+        "properties": {
+          "footerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed below the receipt body. Null prints nothing.",
+            "examples": [
+              "Terima kasih"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "headerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed above the receipt body. Null prints nothing.",
+            "examples": [
+              "Warung Bu Siti\nJl. Pahlawan No. 12"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "orderTicketEnabled": {
+            "type": "boolean",
+            "description": "Whether the order ticket prints as a second slip after the receipt. A new outlet prints it.",
+            "examples": [
+              true
+            ]
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "paperWidth": {
+            "type": "string",
+            "description": "The width of the paper roll of a counter printer.\n\n- `mm58`: a 58 mm roll.\n- `mm80`: an 80 mm roll.",
+            "enum": [
+              "mm58",
+              "mm80"
+            ],
+            "examples": [
+              "mm58"
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the settings of the outlet last changed.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "ReceiptSettingsBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the receipt settings of one outlet.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptSettings"
+              }
+            ],
+            "type": "object",
+            "description": "The receipt settings of the outlet.",
+            "examples": [
+              {
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "headerText": "Warung Bu Siti\nJl. Pahlawan No. 12",
+                "footerText": "Terima kasih",
+                "paperWidth": "mm58",
+                "orderTicketEnabled": true,
+                "updatedAt": "2026-12-20T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "ReceiptSettingsUpdate": {
+        "type": "object",
+        "description": "Request body of `updateOutletReceiptSettings`. It replaces the whole record, so every key must be present.",
+        "required": [
+          "headerText",
+          "footerText",
+          "paperWidth",
+          "orderTicketEnabled"
+        ],
+        "properties": {
+          "footerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed below the receipt body, with the rules of `headerText`.",
+            "examples": [
+              "Terima kasih"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "headerText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text printed above the receipt body: 1 to 300 characters, line breaks allowed and no other control character. Null prints nothing. An empty text is refused.",
+            "examples": [
+              "Warung Bu Siti\nJl. Pahlawan No. 12"
+            ],
+            "maxLength": 300,
+            "minLength": 1
+          },
+          "orderTicketEnabled": {
+            "type": "boolean",
+            "description": "Whether the order ticket prints as a second slip after the receipt. False stops the second slip and changes no order number.",
+            "examples": [
+              false
+            ]
+          },
+          "paperWidth": {
+            "type": "string",
+            "description": "The width of the paper roll of a counter printer.\n\n- `mm58`: a 58 mm roll.\n- `mm80`: an 80 mm roll.",
+            "enum": [
+              "mm58",
+              "mm80"
+            ],
+            "examples": [
+              "mm58"
             ]
           }
         }
@@ -18527,7 +20824,7 @@
                     "discount": null
                   }
                 ],
-                "nextCursor": "v2.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+                "nextCursor": "v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
                 "hasMore": false,
                 "serverTime": "2026-12-20T09:00:00.000Z",
                 "deviceState": {
@@ -18782,7 +21079,7 @@
             "type": "string",
             "description": "Store it in the same local transaction as `changes`, and send it as `cursor` in the next call.",
             "examples": [
-              "v2.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
+              "v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
             ],
             "maxLength": 512,
             "minLength": 1
@@ -20096,6 +22393,14 @@
     {
       "name": "outlets",
       "description": "The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."
+    },
+    {
+      "name": "printers",
+      "description": "The printers of a cashier device: the device, or a manager for it, records each printer it prints to, and one of them is the default. Printing happens on the device. The server never prints."
+    },
+    {
+      "name": "receipt-settings",
+      "description": "What an outlet prints on its receipts: a header, a footer, the paper width, and whether the order ticket prints as a second slip. The tills print with these values after their next pull."
     },
     {
       "name": "roles",

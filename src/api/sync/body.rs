@@ -17,7 +17,8 @@ use crate::{
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
-        outlets,
+        outlets, printers,
+        receipt_settings::{self, PaperWidth},
         roles::Role,
         staff::StaffLockState,
         subscription::utc_text,
@@ -55,6 +56,29 @@ pub(in crate::api) struct DeviceOutletConfig {
     is_tax_inclusive: bool,
     #[schema(schema_with = device_tenders_schema)]
     tenders: Vec<DeviceTender>,
+    /// Text printed above the receipt body. Null prints nothing.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 300,
+        examples("Warung Bu Siti\nJl. Pahlawan No. 12")
+    )]
+    header_text: Option<String>,
+    /// Text printed below the receipt body. Null prints nothing.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 300,
+        examples("Terima kasih")
+    )]
+    footer_text: Option<String>,
+    #[schema(inline)]
+    paper_width: PaperWidth,
+    /// Whether the order ticket prints as a second slip after the receipt. It never changes the daily order number.
+    #[schema(examples(true))]
+    order_ticket_enabled: bool,
+    #[schema(schema_with = printers::pulled_printers_schema)]
+    printers: Vec<printers::DevicePrinter>,
 }
 
 fn device_tenders_schema() -> Schema {
@@ -124,6 +148,7 @@ pub(super) enum Body {
 
 /// The device that pulls, which decides what it may see.
 pub(super) struct Puller {
+    pub(super) device_id: Uuid,
     pub(super) outlet_id: Uuid,
     pub(super) device_letter: String,
 }
@@ -179,6 +204,9 @@ async fn outlet_config(
     let tenant_settings = bill_settings::tenant_row(tx, None).await?;
     let outlet_settings = bill_settings::outlet_row(tx, row.id).await?;
     let tenders = device_tenders(tx, row.id).await?;
+    let receipt = receipt_settings::outlet_row(tx, row.id).await?;
+    let paper_width = receipt_settings::paper_width_of(&receipt)?;
+    let printers = printers::pulled(tx, puller.device_id).await?;
     Ok(vec![(
         row.id,
         Body::Outlet(DeviceOutletConfig {
@@ -194,6 +222,11 @@ async fn outlet_config(
             ),
             is_tax_inclusive: tenant_settings.is_tax_inclusive,
             tenders,
+            header_text: receipt.header_text,
+            footer_text: receipt.footer_text,
+            paper_width,
+            order_ticket_enabled: receipt.order_ticket_enabled,
+            printers,
         }),
     )])
 }

@@ -35,6 +35,7 @@ use super::{
     principal::{AnyPrincipal, Principal},
     query::ApiQuery,
     read_only::ensure_writable,
+    receipt_settings,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet},
     tenders,
@@ -229,7 +230,7 @@ pub(super) struct OutletUpdate {
 }
 
 // Tells a field that is absent (`None`) from one that is null (`Some(None)`).
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -659,6 +660,7 @@ pub(super) async fn create_outlet(
             business_day::start(&tx, new.id, new.schedule).await?;
             tenders::start_outlet(&tx, new.id).await?;
             bill_settings::start_outlet(&tx, new.id).await?;
+            receipt_settings::start_outlet(&tx, new.id).await?;
             audit::record(
                 &tx,
                 Actor::Staff(principal.session.staff_id),
@@ -694,7 +696,10 @@ struct OutletChange {
 }
 
 // A field that a request may change but not clear.
-fn not_null<T>(value: Option<Option<T>>, field: &'static str) -> Result<Option<T>, Response> {
+pub(super) fn not_null<T>(
+    value: Option<Option<T>>,
+    field: &'static str,
+) -> Result<Option<T>, Response> {
     value
         .map(|value| {
             value.ok_or_else(|| invalid_field(field, format!("`{field}` cannot be null.")))

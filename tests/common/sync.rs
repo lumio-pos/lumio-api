@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     Reply,
     device::Till,
-    fixture::{Fixture, id},
+    fixture::{Fixture, id, ok},
     send,
 };
 
@@ -98,4 +98,29 @@ impl Fixture {
         )
         .await
     }
+}
+
+// What the outlet body of a full pull holds, for the till.
+pub async fn outlet_body(f: &Fixture, till: &Till) -> Value {
+    let reply = f.pull(till, None, 500).await;
+    ok(&reply)["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["entity"] == "outlet")
+        .unwrap()["outlet"]
+        .clone()
+}
+
+// The changes after a cursor, and the cursor after them.
+pub async fn outlet_changes(f: &Fixture, till: &Till, cursor: &str) -> (Vec<Value>, String) {
+    let reply = f.pull(till, Some(cursor), 500).await;
+    let result = ok(&reply);
+    let changes = result["changes"].as_array().unwrap().clone();
+    (changes, result["nextCursor"].as_str().unwrap().to_owned())
+}
+
+pub async fn first_cursor(f: &Fixture, till: &Till) -> String {
+    let reply = f.pull(till, None, 500).await;
+    ok(&reply)["nextCursor"].as_str().unwrap().to_owned()
 }
