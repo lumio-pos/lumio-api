@@ -442,7 +442,6 @@ pub(in crate::api) async fn pull_changes(
     )))
 }
 
-// A pull is contact.
 async fn touch(tx: &TenantTx, device_id: Uuid, epoch: Uuid) -> Result<device::Model, Response> {
     contact::record(tx, device_id)
         .await

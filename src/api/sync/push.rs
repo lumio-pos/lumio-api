@@ -24,7 +24,7 @@ use utoipa::{
 
 use super::{
     budget::{MAX_OPERATIONS, PushSlot},
-    contact, ingest,
+    canonical, contact, ingest,
     pull::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
         nullable_body,
@@ -388,7 +388,7 @@ response_type!(
     operation_id = "pushOperations",
     tag = crate::api::SYNC_TAG,
     summary = "Push the queued operations of the device",
-    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. Every call that gets 200 or 429 is contact: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPushRequest,
@@ -511,6 +511,8 @@ pub(super) struct PushedOp {
     pub(super) epoch: Option<Uuid>,
     pub(super) operation: SyncOperation,
     pub(super) raw: Value,
+    // Of `raw`, read once for the replay check and the row that stores the operation.
+    pub(super) hash: Vec<u8>,
 }
 
 impl SyncPushRequest {
@@ -595,6 +597,7 @@ fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
             sequence: operation.sequence,
             epoch,
             operation,
+            hash: canonical::payload_hash(&raw),
             raw,
         });
     }
@@ -721,6 +724,12 @@ mod tests {
             assert!(own.contains(&code.as_str().to_owned()));
             assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
         }
+    }
+
+    #[test]
+    fn the_payload_field_of_the_schema_is_the_field_that_is_read() {
+        let schema = serde_json::to_value(SyncOperation::schema()).unwrap();
+        assert!(schema["properties"][staff_lock::PAYLOAD_FIELD].is_object());
     }
 
     #[test]

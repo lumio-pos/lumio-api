@@ -28,7 +28,9 @@ pub(in crate::api) async fn record(
 }
 
 /// The same write for a call that must not wait: when another transaction holds the device row, the
-/// write is skipped, because that transaction is a call of the device that writes it itself.
+/// write is skipped. The holder is usually a push or a pull of the device, which writes contact
+/// itself. When it is another writer of the row (a revoke, an enrolment code, a refresh), the one
+/// missed write is made by the next call, a few seconds later.
 pub(in crate::api) async fn record_without_waiting(
     tx: &TenantTx,
     device_id: Uuid,

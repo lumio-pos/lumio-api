@@ -18,7 +18,6 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde_json::Value;
 
 use super::{
-    canonical,
     instant::is_utc_instant,
     push::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationResult, SyncOperationStatus,
@@ -105,6 +104,7 @@ pub(super) async fn run(
 // An enrolment of the device with how far its sequence is acknowledged.
 #[derive(Clone, Copy)]
 struct Epoch {
+    id: Uuid,
     outlet_id: Uuid,
     acked: i64,
 }
@@ -122,10 +122,10 @@ impl Ingest<'_> {
     // None means the operation is past a gap and must be told so.
     async fn process(&mut self, op: &PushedOp) -> Result<Option<SyncOperationResult>, ApiError> {
         let epoch = match op.epoch {
-            Some(id) => self.epoch(id).await?.map(|epoch| (id, epoch)),
+            Some(id) => self.epoch(id).await?,
             None => None,
         };
-        let Some((epoch_id, epoch)) = epoch else {
+        let Some(epoch) = epoch else {
             let refusal = Refusal::new(
                 SyncOperationErrorCode::InvalidPayload,
                 "createdEpoch".to_owned(),
@@ -133,20 +133,16 @@ impl Ingest<'_> {
             self.quarantine(op, None, &refusal).await?;
             return Ok(Some(quarantined(op, refusal)));
         };
-        let hash = canonical::payload_hash(&op.raw);
         if op.sequence <= epoch.acked {
-            return self.replay(op, epoch_id, epoch, &hash).await.map(Some);
+            return self.replay(op, epoch).await.map(Some);
         }
         if op.sequence > epoch.acked + 1 {
             return Ok(None);
         }
         let refusal = match read(op) {
-            Ok(action) => match self
-                .apply(op, epoch_id, epoch.outlet_id, &hash, &action)
-                .await?
-            {
+            Ok(action) => match self.apply(op, epoch, &action).await? {
                 None => {
-                    self.acknowledge(epoch_id, epoch, op.sequence);
+                    self.acknowledge(epoch, op.sequence);
                     return Ok(Some(SyncOperationResult::new(
                         op.id,
                         op.sequence,
@@ -158,7 +154,7 @@ impl Ingest<'_> {
             },
             Err(refusal) => refusal,
         };
-        self.park(op, epoch_id, epoch, &hash, &refusal).await?;
+        self.park(op, epoch, &refusal).await?;
         Ok(Some(quarantined(op, refusal)))
     }
 
@@ -184,6 +180,7 @@ impl Ingest<'_> {
         let epoch = row
             .map(|row| {
                 Ok::<_, DbErr>(Epoch {
+                    id,
                     outlet_id: row.try_get("", "outlet_id")?,
                     acked: row.try_get("", "acked")?,
                 })
@@ -194,9 +191,9 @@ impl Ingest<'_> {
         Ok(epoch)
     }
 
-    fn acknowledge(&mut self, id: Uuid, epoch: Epoch, sequence: i64) {
+    fn acknowledge(&mut self, epoch: Epoch, sequence: i64) {
         self.epochs.insert(
-            id,
+            epoch.id,
             Some(Epoch {
                 acked: sequence,
                 ..epoch
@@ -207,13 +204,7 @@ impl Ingest<'_> {
     // A sequence the server already acknowledged: the same operation answers as it was answered
     // before, and another one is a clash. The row exists, because the acknowledged sequences of an
     // epoch have no gap.
-    async fn replay(
-        &self,
-        op: &PushedOp,
-        epoch_id: Uuid,
-        epoch: Epoch,
-        hash: &[u8],
-    ) -> Result<SyncOperationResult, ApiError> {
+    async fn replay(&self, op: &PushedOp, epoch: Epoch) -> Result<SyncOperationResult, ApiError> {
         let row = self
             .tx
             .query_one_raw(Statement::from_sql_and_values(
@@ -223,7 +214,7 @@ impl Ingest<'_> {
                 [
                     self.tx.tenant_id().into(),
                     self.device_id.into(),
-                    epoch_id.into(),
+                    epoch.id.into(),
                     op.sequence.into(),
                 ],
             ))
@@ -237,7 +228,7 @@ impl Ingest<'_> {
         let stored_hash: Vec<u8> = row.try_get("", "payload_hash").map_err(database_error)?;
         let outcome: String = row.try_get("", "outcome").map_err(database_error)?;
         let code: Option<String> = row.try_get("", "code").map_err(database_error)?;
-        if stored_id != op.id || stored_hash != hash {
+        if stored_id != op.id || stored_hash != op.hash {
             let refusal = Refusal::root(SyncOperationErrorCode::ContentClash);
             self.quarantine(op, Some(epoch.outlet_id), &refusal).await?;
             return Ok(quarantined(op, refusal));
@@ -263,40 +254,33 @@ impl Ingest<'_> {
     async fn apply(
         &mut self,
         op: &PushedOp,
-        epoch_id: Uuid,
-        outlet_id: Uuid,
-        hash: &[u8],
+        epoch: Epoch,
         action: &Action,
     ) -> Result<Option<Refusal>, ApiError> {
         self.tx
             .execute_unprepared("savepoint op")
             .await
             .map_err(database_error)?;
-        match self.write(op, epoch_id, outlet_id, hash, action).await {
+        let refusal = match self.write(op, epoch, action).await {
             Ok(locked) => {
-                self.tx
-                    .execute_unprepared("release savepoint op")
-                    .await
-                    .map_err(database_error)?;
                 self.locked_staff.extend(locked);
-                Ok(None)
+                None
             }
             Err(error) => {
-                let Some(refusal) = refusal_of(&error) else {
-                    return Err(database_error(error));
-                };
-                // Released as well, so the savepoints do not nest from one operation to the next.
+                let refusal = refusal_of(&error).ok_or_else(|| database_error(error))?;
                 self.tx
                     .execute_unprepared("rollback to savepoint op")
                     .await
                     .map_err(database_error)?;
-                self.tx
-                    .execute_unprepared("release savepoint op")
-                    .await
-                    .map_err(database_error)?;
-                Ok(Some(refusal))
+                Some(refusal)
             }
-        }
+        };
+        // Released on both paths, so the savepoints do not nest from one operation to the next.
+        self.tx
+            .execute_unprepared("release savepoint op")
+            .await
+            .map_err(database_error)?;
+        Ok(refusal)
     }
 
     // The row that acknowledges the operation goes in first, so an id that is applied already
@@ -305,19 +289,17 @@ impl Ingest<'_> {
     async fn write(
         &self,
         op: &PushedOp,
-        epoch_id: Uuid,
-        outlet_id: Uuid,
-        hash: &[u8],
+        epoch: Epoch,
         action: &Action,
     ) -> Result<Option<Uuid>, DbErr> {
-        self.store(op, epoch_id, hash, "applied", None).await?;
+        self.store(op, epoch, "applied", None).await?;
         match action {
             Action::StaffLockReport(report) => {
                 staff_lock::apply(
                     self.tx,
                     self.device_id,
                     self.device_revoked,
-                    outlet_id,
+                    epoch.outlet_id,
                     report,
                 )
                 .await
@@ -328,8 +310,7 @@ impl Ingest<'_> {
     async fn store(
         &self,
         op: &PushedOp,
-        epoch_id: Uuid,
-        hash: &[u8],
+        epoch: Epoch,
         outcome: &str,
         code: Option<&str>,
     ) -> Result<(), DbErr> {
@@ -343,7 +324,7 @@ impl Ingest<'_> {
                 [
                     self.tx.tenant_id().into(),
                     self.device_id.into(),
-                    epoch_id.into(),
+                    epoch.id.into(),
                     op.sequence.into(),
                     op.id.into(),
                     clean_text(&op.operation.op_type).into(),
@@ -352,7 +333,7 @@ impl Ingest<'_> {
                         .as_i64()
                         .and_then(|version| i32::try_from(version).ok())
                         .into(),
-                    hash.to_vec().into(),
+                    op.hash.clone().into(),
                     outcome.into(),
                     code.map(str::to_owned).into(),
                 ],
@@ -365,28 +346,18 @@ impl Ingest<'_> {
     async fn park(
         &mut self,
         op: &PushedOp,
-        epoch_id: Uuid,
         epoch: Epoch,
-        hash: &[u8],
         refusal: &Refusal,
     ) -> Result<(), ApiError> {
         self.quarantine(op, Some(epoch.outlet_id), refusal).await?;
-        self.store(
-            op,
-            epoch_id,
-            hash,
-            "quarantined",
-            Some(refusal.code.as_str()),
-        )
-        .await
-        .map_err(database_error)?;
-        self.acknowledge(epoch_id, epoch, op.sequence);
+        self.store(op, epoch, "quarantined", Some(refusal.code.as_str()))
+            .await
+            .map_err(database_error)?;
+        self.acknowledge(epoch, op.sequence);
         Ok(())
     }
 
-    // The operation as received, and the alert that tells Lumio staff to look at it. The alert
-    // names the operation and never holds its payload, nor the text of a database error, which can
-    // quote the key values of the row.
+    // The operation as received, kept aside, and its alert.
     async fn quarantine(
         &self,
         op: &PushedOp,
@@ -442,6 +413,14 @@ impl Ingest<'_> {
             ))
             .await
             .map_err(database_error)?;
+        self.alert(op, refusal);
+        Ok(())
+    }
+
+    // The alert that tells Lumio staff to look at a quarantined operation. It names the operation
+    // and never holds its payload, nor the text of a database error, which can quote the key values
+    // of the row.
+    fn alert(&self, op: &PushedOp, refusal: &Refusal) {
         tracing::error!(
             alert = "sync_quarantine",
             code = refusal.code.as_str(),
@@ -455,7 +434,6 @@ impl Ingest<'_> {
             sqlstate = refusal.sqlstate.as_deref(),
             "operation quarantined"
         );
-        Ok(())
     }
 }
 
@@ -482,8 +460,11 @@ enum Action {
     StaffLockReport(StaffLockReport),
 }
 
+type ReadPayload = fn(&PushedOp) -> Result<Action, Refusal>;
+
 // Whether the operation can be applied as it is: the dispatch on its type, and the checks of its
-// version and payload that do not need the database.
+// version and payload that do not need the database. The next operation types add a line to the
+// dispatch.
 fn read(op: &PushedOp) -> Result<Action, Refusal> {
     let unsupported = |field: &str| {
         Refusal::new(
@@ -502,10 +483,14 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
     if op.operation.version.as_i64() != Some(SUPPORTED_VERSION) {
         return Err(unsupported("version"));
     }
-    // Exactly one payload field is filled, the one of the type.
-    let own = match kind {
-        SyncOperationType::StaffLockReport => PAYLOAD_FIELD,
+    // The payload field of the type, and how its payload is read.
+    let (own, parse): (&str, ReadPayload) = match kind {
+        SyncOperationType::StaffLockReport => (PAYLOAD_FIELD, |op| {
+            StaffLockReportPayload::parse(&op.operation.staff_lock_report)
+                .map(Action::StaffLockReport)
+        }),
     };
+    // Exactly one payload field is filled, the one of the type.
     if let Some(other) = PAYLOAD_FIELDS
         .into_iter()
         .find(|field| *field != own && op.raw.get(field).is_some_and(|value| !value.is_null()))
@@ -515,12 +500,7 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
             other.to_owned(),
         ));
     }
-    match kind {
-        SyncOperationType::StaffLockReport => {
-            StaffLockReportPayload::parse(&op.operation.staff_lock_report)
-                .map(Action::StaffLockReport)
-        }
-    }
+    parse(op)
 }
 
 // The refusal that a database error of the data of an operation stands for, none for any other

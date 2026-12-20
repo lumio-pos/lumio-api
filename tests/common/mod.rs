@@ -3,6 +3,7 @@
 
 pub mod device;
 pub mod fixture;
+pub mod sync;
 
 use std::{
     io,

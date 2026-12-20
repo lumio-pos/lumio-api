@@ -34,13 +34,13 @@ use super::contact;
 pub(super) const MAX_OPERATIONS: usize = 50;
 /// Most bytes in one request body.
 pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
-// Pushes that parse and apply a body at once, over all devices of the process. A batch holds a
-// database connection and a parsed body, and the VM has 1 vCPU and 1 GB. The place is taken after
-// the bytes are read and before they are parsed, so a slow upload holds none of the places and at
-// most this many bodies are parsed at once. A device in flight does hold up to `BODY_LIMIT` bytes
-// of raw body, and there is one per device.
+/// Pushes that parse and apply a body at once, over all devices of the process. A batch holds a
+/// database connection and a parsed body, and the VM has 1 vCPU and 1 GB. The place is taken after
+/// the bytes are read and before they are parsed, so a slow upload holds none of the places and at
+/// most this many bodies are parsed at once. A device in flight does hold up to `BODY_LIMIT` bytes
+/// of raw body, and there is one per device.
 const INGEST_CONCURRENCY: usize = 2;
-// What a refused device is told to wait. A batch takes about a second.
+/// What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
 /// The pushes in progress: one per device, and `INGEST_CONCURRENCY` that parse a body in all.

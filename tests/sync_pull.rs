@@ -19,48 +19,10 @@ use common::{
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, id, ok},
     send, sign_up,
+    sync::{APP_HEADER, PULL},
 };
 
-const PULL: &str = "/api/sync/pull";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const APP_HEADER: &str = "x-lumio-app";
-
-impl Till {
-    fn body(&self, cursor: Option<&str>, limit: i64) -> Value {
-        json!({
-            "deviceEpoch": self.device.epoch,
-            "clientVersion": "1.4.2",
-            "cursor": cursor,
-            "limit": limit,
-        })
-    }
-}
-
-impl Fixture {
-    async fn pull_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
-        let mut builder = Request::post(PULL)
-            .header(header::AUTHORIZATION, format!("Bearer {access}"))
-            .header(header::CONTENT_TYPE, "application/json");
-        if let Some(app) = app {
-            builder = builder.header(APP_HEADER, app);
-        }
-        send(
-            &self.app,
-            builder.body(Body::from(body.to_string())).unwrap(),
-        )
-        .await
-    }
-
-    // One page, for the cashier app on Android with the version in the body.
-    async fn pull(&self, till: &Till, cursor: Option<&str>, limit: i64) -> Reply {
-        self.pull_with(
-            &till.access,
-            Some("cashier-android"),
-            &till.body(cursor, limit),
-        )
-        .await
-    }
-}
 
 // What a till holds after it applied pages: the latest version and body of each record.
 #[derive(Default)]

@@ -184,8 +184,19 @@ pub struct Till {
 impl Fixture {
     // Makes a code for the outlet and enrols a device with it.
     pub async fn till(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Till {
-        let code = self.code(who, outlet, None).await;
-        let reply = self.enrol(&code, key, None).await;
+        self.till_of(who, outlet, key, None).await
+    }
+
+    // The same for a device that is enrolled already, which gives it a new epoch and a new token.
+    pub async fn till_of(
+        &self,
+        who: &SignedIn,
+        outlet: u32,
+        key: &TestKey,
+        device: Option<&str>,
+    ) -> Till {
+        let code = self.code(who, outlet, device).await;
+        let reply = self.enrol(&code, key, device).await;
         let access = created(&reply)["tokens"]["accessToken"]
             .as_str()
             .unwrap()

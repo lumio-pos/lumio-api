@@ -20,43 +20,13 @@ use common::{
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, commit_later, id, ok},
     send, sign_up,
+    sync::{APP_HEADER, NOW, PUSH, op, push_body, sync_post},
 };
 
-const PUSH: &str = "/api/sync/push";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const APP_HEADER: &str = "x-lumio-app";
-const NOW: &str = "2026-12-20T09:00:00.000Z";
 const BODY_LIMIT: usize = 1024 * 1024;
 
 impl Fixture {
-    async fn push_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
-        send(&self.app, push_request(access, app, body.to_string())).await
-    }
-
-    // For the cashier app on Android.
-    async fn push(&self, till: &Till, operations: &[Value], pending: i64) -> Reply {
-        self.push_with(
-            &till.access,
-            Some("cashier-android"),
-            &body(till, operations, pending),
-        )
-        .await
-    }
-
-    // Enrols the device again, which gives it a new epoch and a new token.
-    async fn reenrol(&self, owner: &SignedIn, outlet: u32, device: &str) -> Till {
-        let code = self.code(owner, outlet, Some(device)).await;
-        let reply = self.enrol(&code, &KEY_A, Some(device)).await;
-        let access = common::fixture::created(&reply)["tokens"]["accessToken"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        Till {
-            device: common::device::Enrolled::of(&reply),
-            access,
-        }
-    }
-
     async fn contact_at(&mut self, device: &str, interval: &str) {
         self.run(&format!(
             "update device set last_contact_at = now() - interval '{interval}' where id = '{device}'"
@@ -84,44 +54,6 @@ impl Fixture {
         ))
         .await
     }
-}
-
-fn push_request(access: &str, app: Option<&str>, body: String) -> Request<Body> {
-    let mut builder = Request::post(PUSH)
-        .header(header::AUTHORIZATION, format!("Bearer {access}"))
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(app) = app {
-        builder = builder.header(APP_HEADER, app);
-    }
-    builder.body(Body::from(body)).unwrap()
-}
-
-fn body(till: &Till, operations: &[Value], pending: i64) -> Value {
-    json!({
-        "deviceEpoch": till.device.epoch,
-        "clientVersion": "1.4.2",
-        "operations": operations,
-        "pendingOperationCount": pending,
-    })
-}
-
-// A staff lock report that only a timed lock says, so it changes nothing but the log.
-fn op(epoch: &str, sequence: i64, number: u32) -> Value {
-    json!({
-        "id": id(number),
-        "createdEpoch": epoch,
-        "sequence": sequence,
-        "type": "staff_lock.report",
-        "version": 1,
-        "createdAt": NOW,
-        "staffLockReport": {
-            "id": id(number + 5000),
-            "staffId": id(20),
-            "event": "timed_lock",
-            "failedAttempts": 3,
-            "occurredAt": NOW,
-        },
-    })
 }
 
 fn results(reply: &Reply) -> &Vec<Value> {
@@ -278,7 +210,7 @@ async fn a_stale_epoch_is_a_409_and_nothing_is_written() {
         epoch.to_uppercase(),
         "x".repeat(64),
     ] {
-        let mut request = body(&s.till, &[op(&epoch, 1, 1)], 0);
+        let mut request = push_body(&s.till, &[op(&epoch, 1, 1)], 0);
         request["deviceEpoch"] = json!(stale);
         let reply =
             s.f.push_with(&s.till.access, Some("cashier-android"), &request)
@@ -307,7 +239,7 @@ async fn an_enrolment_ends_the_token_of_the_old_one() {
 #[tokio::test]
 async fn a_push_without_a_device_credential_gets_401() {
     let s = shop().await;
-    let request = body(&s.till, &[], 0);
+    let request = push_body(&s.till, &[], 0);
     for access in ["0".repeat(64), "abc".to_owned()] {
         let reply =
             s.f.push_with(&access, Some("cashier-android"), &request)
@@ -342,13 +274,13 @@ async fn a_request_that_breaks_a_rule_is_refused_with_the_field() {
     let android = Some("cashier-android");
 
     let refuse = async |change: &dyn Fn(&mut Value), app: Option<&str>, field: &str| {
-        let mut request = body(&s.till, &[op(&epoch, 1, 1), op(&epoch, 2, 2)], 0);
+        let mut request = push_body(&s.till, &[op(&epoch, 1, 1), op(&epoch, 2, 2)], 0);
         change(&mut request);
         let reply = s.f.push_with(&s.till.access, app, &request).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
     };
     let refuse_app = async |app: Option<&str>| {
-        let request = body(&s.till, &[], 0);
+        let request = push_body(&s.till, &[], 0);
         let reply = s.f.push_with(&s.till.access, app, &request).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "x-lumio-app");
     };
@@ -503,7 +435,7 @@ async fn a_body_over_one_mebibyte_gets_413() {
     let device = s.till.device.device.clone();
     s.f.contact_at(&device, "2 hours").await;
     let contact = s.f.last_contact(&device).await;
-    let mut request = body(&s.till, &[], 0);
+    let mut request = push_body(&s.till, &[], 0);
     request["padding"] = json!("");
     let base = request.to_string().len();
     let mut padded = |length: usize| {
@@ -517,7 +449,7 @@ async fn a_body_over_one_mebibyte_gets_413() {
     assert_eq!(over.len(), BODY_LIMIT + 1);
     let reply = send(
         &s.f.app,
-        push_request(&s.till.access, Some("cashier-android"), over),
+        sync_post(PUSH, &s.till.access, Some("cashier-android"), over),
     )
     .await;
     assert_error(&reply, StatusCode::PAYLOAD_TOO_LARGE, "E-100006", "_root");
@@ -525,7 +457,7 @@ async fn a_body_over_one_mebibyte_gets_413() {
 
     let reply = send(
         &s.f.app,
-        push_request(&s.till.access, Some("cashier-android"), at_limit),
+        sync_post(PUSH, &s.till.access, Some("cashier-android"), at_limit),
     )
     .await;
     ok(&reply);
@@ -539,8 +471,13 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
     let mut s = shop().await;
     let device = s.till.device.device.clone();
     let epoch = s.till.device.epoch.clone();
-    let first = body(&s.till, &[op(&epoch, 1, 1)], 0);
-    let request = push_request(&s.till.access, Some("cashier-android"), first.to_string());
+    let first = push_body(&s.till, &[op(&epoch, 1, 1)], 0);
+    let request = sync_post(
+        PUSH,
+        &s.till.access,
+        Some("cashier-android"),
+        first.to_string(),
+    );
     s.f.contact_at(&device, "2 hours").await;
     let silent = s.f.last_contact(&device).await;
     // The first push waits for the lock of the device row, which this connection holds.
@@ -592,10 +529,11 @@ async fn two_pushes_run_at_once_and_a_third_device_is_refused_and_still_counts_a
             ))
             .await,
         );
-        let request = push_request(
+        let request = sync_post(
+            PUSH,
             &till.access,
             Some("cashier-android"),
-            body(till, &[op(&till.device.epoch, 1, number)], 0).to_string(),
+            push_body(till, &[op(&till.device.epoch, 1, number)], 0).to_string(),
         );
         let app = s.f.app.clone();
         running.push(tokio::spawn(async move { send(&app, request).await }));
@@ -978,7 +916,7 @@ async fn the_outbox_of_an_old_enrolment_is_acknowledged_by_its_own_epoch() {
     ok(&s.f.push(&s.till, &[op(&old, 1, 1)], 0).await);
 
     // Enrolled again, for the other outlet.
-    let till = s.f.reenrol(&s.owner, 2, &device).await;
+    let till = s.f.till_of(&s.owner, 2, &KEY_A, Some(&device)).await;
     let current = till.device.epoch.clone();
     assert_ne!(current, old);
 
@@ -1146,19 +1084,7 @@ async fn set_pin(f: &Fixture, owner: &SignedIn, staff: u32) {
 impl LockShop {
     // One page of at most 500 changes for a till, as it pulls after `cursor`.
     async fn pull(&self, till: &Till, cursor: Option<&str>) -> Value {
-        let body = json!({
-            "deviceEpoch": till.device.epoch,
-            "clientVersion": "1.4.2",
-            "cursor": cursor,
-            "limit": 500,
-        });
-        let request = Request::post("/api/sync/pull")
-            .header(header::AUTHORIZATION, format!("Bearer {}", till.access))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(APP_HEADER, "cashier-android")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        ok(&send(&self.f.app, request).await).clone()
+        ok(&self.f.pull(till, cursor, 500).await).clone()
     }
 
     async fn lock_state(&mut self, staff: u32) -> String {
@@ -1467,7 +1393,11 @@ async fn an_operation_that_is_not_the_shape_of_its_payload_is_quarantined() {
 // the next batch of the outbox (`offset` 0), a batch again after a lost answer or a crash after the
 // commit (a negative `offset`, which the server cannot tell apart), a batch that skips ahead after
 // lost ops (a positive one), a clone that sends other content for a sequence (a `variant` above 0)
-// and a batch whose operations arrive out of order (`reversed`).
+// a batch whose operations arrive out of order (`reversed`) and a batch whose next new operation
+// carries the id of one that was applied already (`reuse`).
+//
+// A failure prints the steps it shrank to. `PROPTEST_RNG_SEED` with that value, and the steps in the
+// panic, reproduce it.
 #[derive(Clone, Debug)]
 struct Step {
     // Where the batch starts, relative to the sequence the server expects next.
@@ -1475,6 +1405,8 @@ struct Step {
     // The content of each operation of the batch. 0 is what the device queued.
     variants: Vec<u8>,
     reversed: bool,
+    // The first operation that is new to the server takes the id of the last one it applied.
+    reuse: bool,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -1482,11 +1414,13 @@ fn step() -> impl Strategy<Value = Step> {
         prop_oneof![6 => Just(0i8), 2 => -3i8..0, 2 => 1i8..4],
         vec(prop_oneof![9 => Just(0u8), 1 => 1u8..3], 1..6),
         prop::bool::weighted(0.1),
+        prop::bool::weighted(0.15),
     )
-        .prop_map(|(offset, variants, reversed)| Step {
+        .prop_map(|(offset, variants, reversed, reuse)| Step {
             offset,
             variants,
             reversed,
+            reuse,
         })
 }
 
@@ -1498,38 +1432,79 @@ enum Expect {
     Skipped,
 }
 
-// What the server must hold, written down without looking at the server: the content stored at each
+// What an operation of a batch carries: the content a device queued, or the id of an operation
+// that was applied at another sequence. The second is stored as a clash, which is acknowledged, so
+// the device does not send it again.
+#[derive(Clone, Copy)]
+enum Content {
+    Variant(u8),
+    // The number of the operation whose id it takes.
+    ReusedId(u32),
+}
+
+// What the server holds at a sequence.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Applied(u8),
+    Clash,
+}
+
+// What the server must hold, written down without looking at the server: what is stored at each
 // sequence, in order, and how many ops were set aside as a clash.
 #[derive(Default)]
 struct Model {
-    stored: Vec<u8>,
+    stored: Vec<Slot>,
     clashes: i64,
 }
 
 impl Model {
-    fn push(&mut self, ops: &[(i64, u8)]) -> Vec<Expect> {
+    fn push(&mut self, ops: &[(i64, Content)]) -> Vec<Expect> {
         let mut expected = Vec::with_capacity(ops.len());
         let mut stopped = false;
-        for &(sequence, variant) in ops {
+        for &(sequence, content) in ops {
             let acked = self.stored.len() as i64;
             expected.push(if stopped {
                 Expect::Skipped
             } else if sequence <= acked {
-                if self.stored[sequence as usize - 1] == variant {
-                    Expect::Duplicate
-                } else {
-                    self.clashes += 1;
-                    Expect::Clash
+                match (self.stored[sequence as usize - 1], content) {
+                    (Slot::Applied(held), Content::Variant(sent)) if held == sent => {
+                        Expect::Duplicate
+                    }
+                    _ => {
+                        self.clashes += 1;
+                        Expect::Clash
+                    }
                 }
             } else if sequence == acked + 1 {
-                self.stored.push(variant);
-                Expect::Applied
+                match content {
+                    Content::Variant(variant) => {
+                        self.stored.push(Slot::Applied(variant));
+                        Expect::Applied
+                    }
+                    Content::ReusedId(_) => {
+                        self.stored.push(Slot::Clash);
+                        self.clashes += 1;
+                        Expect::Clash
+                    }
+                }
             } else {
                 stopped = true;
                 Expect::Skipped
             });
         }
         expected
+    }
+
+    // The content and sequence of the last operation that was applied.
+    fn last_applied(&self) -> Option<(i64, u8)> {
+        self.stored
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, slot)| match slot {
+                Slot::Applied(variant) => Some((index as i64 + 1, *variant)),
+                Slot::Clash => None,
+            })
     }
 }
 
@@ -1547,19 +1522,36 @@ async fn run_case(
     steps: &[Step],
 ) -> Result<(), TestCaseError> {
     // A new epoch is a device with no sequence yet, and the letter limit of the outlet is not used.
-    let till = f.reenrol(owner, 1, device).await;
+    let till = f.till_of(owner, 1, &KEY_A, Some(device)).await;
     let epoch = till.device.epoch.clone();
     let mut model = Model::default();
     for step in steps {
         let start = (model.stored.len() as i64 + 1 + i64::from(step.offset)).max(1);
-        let mut ops: Vec<(i64, u8)> = (start..).zip(step.variants.iter().copied()).collect();
+        let next = model.stored.len() as i64 + 1;
+        // An id twice in one request is refused whole, so the applied op must not be in the batch.
+        let reused = model
+            .last_applied()
+            .filter(|&(applied, _)| step.reuse && applied < start);
+        let mut ops: Vec<(i64, Content)> = (start..)
+            .zip(step.variants.iter().copied())
+            .map(|(sequence, variant)| match reused {
+                Some((applied, content)) if sequence == next => (
+                    sequence,
+                    Content::ReusedId(model_op_number(case, applied, content)),
+                ),
+                _ => (sequence, Content::Variant(variant)),
+            })
+            .collect();
         if step.reversed {
             ops.reverse();
         }
         let operations: Vec<Value> = ops
             .iter()
-            .map(|&(sequence, variant)| {
-                op(&epoch, sequence, model_op_number(case, sequence, variant))
+            .map(|&(sequence, content)| match content {
+                Content::Variant(variant) => {
+                    op(&epoch, sequence, model_op_number(case, sequence, variant))
+                }
+                Content::ReusedId(number) => op(&epoch, sequence, number),
             })
             .collect();
         let reply = f.push(&till, &operations, 0).await;
@@ -1589,8 +1581,8 @@ async fn run_case(
             );
         }
 
-        // What the server stored: each sequence once, from 1 and without a gap, with the content the
-        // model says, and no other op of the epoch stored.
+        // What the server stored: each sequence once, from 1 and without a gap, the applied ones with
+        // the content the model says, and no other op of the epoch stored.
         let held: Vec<(i64, String)> = sqlx::query_as(
             "select sequence, op_id::text from sync_operation
              where created_epoch = $1::uuid and outcome = 'applied' order by sequence",
@@ -1603,7 +1595,12 @@ async fn run_case(
             .stored
             .iter()
             .zip(1..)
-            .map(|(&variant, sequence)| (sequence, id(model_op_number(case, sequence, variant))))
+            .filter_map(|(slot, sequence)| match slot {
+                Slot::Applied(variant) => {
+                    Some((sequence, id(model_op_number(case, sequence, *variant))))
+                }
+                Slot::Clash => None,
+            })
             .collect();
         prop_assert_eq!(held, wanted);
         let all: i64 = f

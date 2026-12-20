@@ -1,10 +1,13 @@
 // The operation `staff_lock.report`: a till says it locked a staff profile after wrong PINs
 // (`docs/contract/sync.md`, "StaffLockReportPayload").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement, prelude::Uuid};
-use serde::Deserialize;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, Statement,
+    prelude::Uuid,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
@@ -16,22 +19,23 @@ use super::{
 use crate::{
     api::{
         error::{ApiError, database_error},
-        staff::scope::outlet_ids_of,
+        staff::scope::outlet_ids_by_staff,
     },
     audit::{self, Actor},
     db::{TenantTx, entity::staff},
 };
 
-const MAX_FAILED_ATTEMPTS: i64 = 10;
 // The schema attributes take literals only, so the test at the end of this file keeps them equal.
-// The payload field of the operation is `staffLockReport`.
+const MAX_FAILED_ATTEMPTS: i64 = 10;
+// The name of the payload field of the operation. A test of `push.rs` keeps it equal to the one in
+// the schema.
 pub(super) const PAYLOAD_FIELD: &str = "staffLockReport";
 
 /// What the device reports about the lock.
 ///
 /// - `timed_lock`: the timed lock began. The server keeps the report and changes nothing.
 /// - `hard_lock`: the hard lock began. A manager must release it online.
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("hard_lock"))]
 pub(in crate::api) enum StaffLockEvent {
@@ -67,15 +71,6 @@ pub(in crate::api) struct StaffLockReportPayload {
     occurred_at: String,
 }
 
-impl StaffLockEvent {
-    fn name(self) -> &'static str {
-        match self {
-            Self::TimedLock => "timed_lock",
-            Self::HardLock => "hard_lock",
-        }
-    }
-}
-
 /// What the server needs of a report that passed its checks.
 pub(super) struct StaffLockReport {
     staff_id: Uuid,
@@ -87,32 +82,30 @@ impl StaffLockReportPayload {
     // The payload as the type of the operation promises it. The field in a refusal is the first
     // that breaks a rule, in the order of the schema.
     pub(super) fn parse(value: &Value) -> Result<StaffLockReport, Refusal> {
-        let refuse = |field: &str| {
+        // None is the payload as a whole.
+        let refuse = |field: Option<&str>| {
             Refusal::new(
                 SyncOperationErrorCode::InvalidPayload,
-                format!("{PAYLOAD_FIELD}.{field}"),
+                field.map_or_else(
+                    || PAYLOAD_FIELD.to_owned(),
+                    |field| format!("{PAYLOAD_FIELD}.{field}"),
+                ),
             )
         };
         // An array would also deserialise, by position, and is not the schema.
-        let unreadable = || {
-            Refusal::new(
-                SyncOperationErrorCode::InvalidPayload,
-                PAYLOAD_FIELD.to_owned(),
-            )
-        };
         if !value.is_object() {
-            return Err(unreadable());
+            return Err(refuse(None));
         }
-        let payload = Self::deserialize(value).map_err(|_| unreadable())?;
+        let payload = Self::deserialize(value).map_err(|_| refuse(None))?;
         if parse_uuid(&payload.id).is_none() {
-            return Err(refuse("id"));
+            return Err(refuse(Some("id")));
         }
-        let staff_id = parse_uuid(&payload.staff_id).ok_or_else(|| refuse("staffId"))?;
+        let staff_id = parse_uuid(&payload.staff_id).ok_or_else(|| refuse(Some("staffId")))?;
         if !(1..=MAX_FAILED_ATTEMPTS).contains(&payload.failed_attempts) {
-            return Err(refuse("failedAttempts"));
+            return Err(refuse(Some("failedAttempts")));
         }
         if !is_utc_instant(&payload.occurred_at) {
-            return Err(refuse("occurredAt"));
+            return Err(refuse(Some("occurredAt")));
         }
         Ok(StaffLockReport {
             staff_id,
@@ -135,34 +128,32 @@ pub(super) async fn apply(
     outlet_id: Uuid,
     report: &StaffLockReport,
 ) -> Result<Option<Uuid>, DbErr> {
-    let hard = matches!(report.event, StaffLockEvent::HardLock);
-    let locked = if hard && !device_revoked {
-        // One conditional statement, so there is no read of the profile to go stale, and the row
-        // that is locked is the row that was checked. It is the scope of the pull: a profile that is
-        // deactivated, or that does not work in the outlet, is not there.
-        tx.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "update staff s set lock_state = 'hard', locked_at = now()
-             where s.tenant_id = $1 and s.id = $2 and s.lock_state = 'none'
-               and s.pin_set_at is not null and s.pin_set_at <= $3::timestamptz
-               and s.deactivated_at is null
-               and (s.has_all_outlets
-                    or exists (select 1 from staff_outlet o
-                               where o.tenant_id = s.tenant_id and o.staff_id = s.id
-                                 and o.outlet_id = $4))",
-            [
-                tx.tenant_id().into(),
-                report.staff_id.into(),
-                report.occurred_at.clone().into(),
-                outlet_id.into(),
-            ],
-        ))
-        .await?
-        .rows_affected()
-            == 1
-    } else {
-        false
-    };
+    // One conditional statement, so there is no read of the profile to go stale, and the row that
+    // is locked is the row that was checked. It is the scope of the pull: a profile that is
+    // deactivated, or that does not work in the outlet, is not there.
+    let locked = matches!(report.event, StaffLockEvent::HardLock)
+        && !device_revoked
+        && tx
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "update staff s set lock_state = 'hard', locked_at = now()
+                 where s.tenant_id = $1 and s.id = $2 and s.lock_state = 'none'
+                   and s.pin_set_at is not null and s.pin_set_at <= $3::timestamptz
+                   and s.deactivated_at is null
+                   and (s.has_all_outlets
+                        or exists (select 1 from staff_outlet o
+                                   where o.tenant_id = s.tenant_id and o.staff_id = s.id
+                                     and o.outlet_id = $4))",
+                [
+                    tx.tenant_id().into(),
+                    report.staff_id.into(),
+                    report.occurred_at.clone().into(),
+                    outlet_id.into(),
+                ],
+            ))
+            .await?
+            .rows_affected()
+            == 1;
     audit::record(
         tx,
         Actor::Device(device_id),
@@ -170,7 +161,7 @@ pub(super) async fn apply(
         "staff",
         report.staff_id,
         None,
-        Some(json!({"event": report.event.name(), "applied": locked})),
+        Some(json!({"event": report.event, "applied": locked})),
     )
     .await?;
     Ok(locked.then_some(report.staff_id))
@@ -184,18 +175,29 @@ pub(super) async fn stamp_locked(
     tx: &TenantTx,
     staff_ids: &BTreeSet<Uuid>,
 ) -> Result<(), ApiError> {
-    let mut reaches = Vec::with_capacity(staff_ids.len());
+    if staff_ids.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = staff_ids.iter().copied().collect();
+    let rows: HashMap<Uuid, staff::Model> = staff::Entity::find()
+        .filter(staff::Column::Id.is_in(ids.iter().copied()))
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| (row.id, row))
+        .collect();
+    let outlets = outlet_ids_by_staff(tx, &ids).await?;
+    let mut reaches = Vec::with_capacity(ids.len());
     for staff_id in staff_ids {
-        // The profile was updated by this transaction, so the row is there.
-        let Some(row) = staff::Entity::find_by_id((tx.tenant_id(), *staff_id))
-            .one(tx)
-            .await
-            .map_err(database_error)?
-        else {
-            continue;
+        // A profile the batch locked is a row of this transaction. If it is gone, the lock would
+        // commit with no stamp and no till would ever pull it, so the batch fails and is sent again.
+        let Some(row) = rows.get(staff_id) else {
+            tracing::error!(%staff_id, "a profile that a batch locked is not found");
+            return Err(ApiError::Internal);
         };
-        let outlet_ids = outlet_ids_of(tx, *staff_id).await?;
-        reaches.push((*staff_id, Reach::of(&row, &outlet_ids)));
+        let outlet_ids = outlets.get(staff_id).map_or(&[][..], Vec::as_slice);
+        reaches.push((*staff_id, Reach::of(row, outlet_ids)));
     }
     for (staff_id, reach) in &reaches {
         stamp_staff(tx, *staff_id, reach, reach)
