@@ -9,6 +9,7 @@ mod client_key;
 mod cookie;
 mod create;
 mod cursor;
+mod decimal;
 mod devices;
 mod discounts;
 mod envelope;
@@ -36,6 +37,7 @@ mod roles;
 mod session;
 mod shifts;
 mod staff;
+mod stock;
 mod subscription;
 mod sync;
 mod tenant;
@@ -104,6 +106,7 @@ const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const ROLES_TAG: &str = "roles";
 const SHIFTS_TAG: &str = "shifts";
 const STAFF_TAG: &str = "staff";
+const STOCK_TAG: &str = "stock";
 const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
 const TENDERS_TAG: &str = "tenders";
@@ -379,6 +382,14 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(shifts::get_shift))
         .routes(routes!(shifts::list_shift_cash_movements))
         .routes(routes!(shifts::force_close_shift))
+        .routes(routes!(stock::levels::list_stock_levels))
+        .routes(routes!(stock::levels::get_stock_level))
+        .routes(routes!(stock::levels::set_low_stock_threshold))
+        .routes(routes!(stock::levels::list_stock_alerts))
+        .routes(routes!(stock::movements::list_stock_movements))
+        .routes(routes!(stock::writes::create_stock_receipt))
+        .routes(routes!(stock::writes::create_stock_adjustment))
+        .routes(routes!(stock::writes::create_waste_entry))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -456,6 +467,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The staff profiles of a tenant: the people who work in it, each with one role and the outlets they work in. A profile is deactivated, never lost, and deleted only when no record names it."))
                 .build(),
             TagBuilder::new()
+                .name(STOCK_TAG)
+                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments and waste written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
+                .build(),
+            TagBuilder::new()
                 .name(SYNC_TAG)
                 .description(Some("What a cashier device downloads to sell offline: the reference data of its outlet, by a cursor that skips nothing, and the state it must obey."))
                 .build(),
@@ -511,6 +526,11 @@ fn base_document() -> OpenApi {
                 .schema_from::<shifts::TenderTotal>()
                 .schema_from::<shifts::ShiftDetail>()
                 .schema_from::<shifts::CashMovement>()
+                .schema_from::<stock::StockMovement>()
+                .schema_from::<stock::StockReason>()
+                .schema_from::<stock::writes::StockReceiptLineCreate>()
+                .schema_from::<stock::levels::StockLevel>()
+                .schema_from::<stock::levels::StockAlert>()
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()

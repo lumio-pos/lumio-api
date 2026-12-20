@@ -122,7 +122,7 @@ except where a line names 19 December 2026.
 
 ### 8. Database access layer
 
-- **Pick.** SeaORM 2.0 on SQLx 0.9, with one small explicit sqlx PgPool. SeaORM is built from that pool with `SqlxPostgresConnector::from_sqlx_postgres_pool`. Raw SQL goes through the `*_raw` methods. Quantities are whole thousandths in a `bigint` and are read and written as decimal strings by a small parser in the API, so rust_decimal is not a dependency, and the amounts have no NUMERIC column. Settled by the session on 20 December 2026 (LUM-54). Money stays in integer columns or bounded NUMERIC.
+- **Pick.** SeaORM 2.0 on SQLx 0.9, with one small explicit sqlx PgPool. SeaORM is built from that pool with `SqlxPostgresConnector::from_sqlx_postgres_pool`. Raw SQL goes through the `*_raw` methods. Quantities are whole thousandths in a `bigint` and are read and written as decimal strings by a small parser in the API, so rust_decimal is not a dependency, and the amounts have no NUMERIC column. Settled by the session on 20 December 2026 (LUM-54). Costs are whole ten-thousandths of a rupiah in a `bigint`, read and written by the same parser, and the sums run in 128-bit integers. Settled by the session on 21 December 2026 (LUM-57). Money stays in integer columns or bounded NUMERIC.
 - **Version.** sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02, not a dependency since LUM-54).
 - **Maturity.** Stable. SeaORM 2.x has been stable since 2026-07-19. SQLx is 0.x.
 - **Why.** The team already knows SeaORM. 2.0.4 sits on sqlx 0.9.x, so the job backend can share one sqlx major. SQLx 0.9.1 fixes a pool bug that could wedge maintenance in a CPU spin, which matters on 1 vCPU.

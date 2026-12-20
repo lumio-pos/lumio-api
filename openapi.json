@@ -12410,6 +12410,1907 @@
         ]
       }
     },
+    "/api/outlets/{outletId}/stock-adjustments": {
+      "post": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "Correct the stock of an item in an outlet",
+        "description": "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, and the average cost does not change. An item that has no average cost yet costs 0. The reason is `opening_balance`, `correction` or `other`, and `other` needs a `note`, or the answer is 400 `E-220005` on `reason` or `note`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost.",
+        "operationId": "createStockAdjustment",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet of the stock.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The correction.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockAdjustmentCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a02",
+                "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "quantityDelta": "-2.5",
+                "reason": "correction",
+                "note": null
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier adjustment, so the stored movement is returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The adjustment is recorded.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), the quantity is zero, has the wrong sign or would take the quantity on hand out of range (`E-220003`), or the reason does not fit the operation, is `refund`, or is `other` with no note (`E-220005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "quantity": {
+                    "summary": "The quantity is zero, has the wrong sign, or is out of range.",
+                    "value": {
+                      "success": false,
+                      "message": "The quantity, the change or the threshold is not a value this operation accepts.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220003",
+                          "field": "quantity",
+                          "message": "The quantity, the change or the threshold is not a value this operation accepts."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reason": {
+                    "summary": "The reason does not fit, or `other` has no note.",
+                    "value": {
+                      "success": false,
+                      "message": "The reason does not fit this operation, or `other` has no note.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220005",
+                          "field": "reason",
+                          "message": "The reason does not fit this operation, or `other` has no note."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "itemMissing": {
+                    "summary": "The item does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not found, or it has no stock level in this outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220001",
+                          "field": "itemId",
+                          "message": "The item is not found, or it has no stock level in this outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletMissing": {
+                    "summary": "The outlet does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180001",
+                          "field": "_root",
+                          "message": "The outlet is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `id` belongs to a record with other values (`E-100009`), the item is not stocked (`E-220002`), or the outlet is archived (`E-180004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The id belongs to a record with other values.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "notStocked": {
+                    "summary": "The item is not stocked.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not stocked, so it has no stock to change.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220002",
+                          "field": "itemId",
+                          "message": "The item is not stocked, so it has no stock to change."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletArchived": {
+                    "summary": "The outlet is archived.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is archived and cannot be changed or given to a staff profile.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180004",
+                          "field": "_root",
+                          "message": "The outlet is archived and cannot be changed or given to a staff profile."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/stock-levels": {
+      "get": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "List the stock levels of an outlet",
+        "description": "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. It needs `stock.view`, and the outlet must be one the user works in. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. `averageCostAmount` is null without `costs.view`. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+        "operationId": "listStockLevels",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Only the items whose name holds this text, whatever the case.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "example": "sug"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only the levels in this state. Default `all`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which levels a list shows.\n\n- `all`: every level.\n- `low`: the levels at or below their threshold, and the negative ones.\n- `negative`: the levels below 0.",
+              "enum": [
+                "all",
+                "low",
+                "negative"
+              ],
+              "examples": [
+                "low"
+              ]
+            },
+            "example": "low"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many levels a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`itemName` or `onHand`, with `-` in front for descending order. Default `itemName`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "itemName"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of stock levels.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockLevelListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist, or belongs to another tenant (`E-180001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/stock-levels/{itemId}": {
+      "get": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "Get the stock level of an item in an outlet",
+        "description": "Returns the level of one item in the outlet. It needs `stock.view`, and the outlet must be one the user works in. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. `averageCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
+        "operationId": "getStockLevel",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "itemId",
+            "in": "path",
+            "description": "The item or ingredient.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stock level.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockLevelBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "itemMissing": {
+                    "summary": "The item does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not found, or it has no stock level in this outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220001",
+                          "field": "itemId",
+                          "message": "The item is not found, or it has no stock level in this outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletMissing": {
+                    "summary": "The outlet does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180001",
+                          "field": "_root",
+                          "message": "The outlet is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold": {
+      "put": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "Set the low-stock threshold of an item in an outlet",
+        "description": "Sets the quantity at or below which the item counts as low in the outlet, or removes it with null. It needs `stock.manage`, and the outlet must be one the user works in. The level is made at zero when the item has none yet. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`. A negative threshold, or one that is not a decimal number with up to 9 whole digits and 3 decimals, answers 400 `E-220003` or `E-100005` on `lowStockThreshold`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Setting the value the level has already answers 200 and changes nothing. A write that changes the threshold is recorded as `stock_level.update`. Setting a threshold at or above the quantity on hand does not alert by itself.",
+        "operationId": "setLowStockThreshold",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "itemId",
+            "in": "path",
+            "description": "The item or ingredient.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The new threshold.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LowStockThresholdUpdate"
+              },
+              "example": {
+                "lowStockThreshold": "5"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stock level after the write.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockLevelBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the threshold is negative (`E-220003`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "threshold": {
+                    "summary": "The threshold is negative.",
+                    "value": {
+                      "success": false,
+                      "message": "The quantity, the change or the threshold is not a value this operation accepts.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220003",
+                          "field": "quantity",
+                          "message": "The quantity, the change or the threshold is not a value this operation accepts."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "itemMissing": {
+                    "summary": "The item does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not found, or it has no stock level in this outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220001",
+                          "field": "itemId",
+                          "message": "The item is not found, or it has no stock level in this outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletMissing": {
+                    "summary": "The outlet does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180001",
+                          "field": "_root",
+                          "message": "The outlet is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The item is not stocked (`E-220002`), or the outlet is archived (`E-180004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "notStocked": {
+                    "summary": "The item is not stocked.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not stocked, so it has no stock to change.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220002",
+                          "field": "itemId",
+                          "message": "The item is not stocked, so it has no stock to change."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletArchived": {
+                    "summary": "The outlet is archived.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is archived and cannot be changed or given to a staff profile.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180004",
+                          "field": "_root",
+                          "message": "The outlet is archived and cannot be changed or given to a staff profile."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/stock-movements": {
+      "get": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "List the stock ledger of an outlet",
+        "description": "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A page read oldest first can miss a movement that a slower write commits later with an earlier time, so read the newest first when following the ledger. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
+        "operationId": "listStockMovements",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Where the page starts: the `meta.nextCursor` of the previous page, sent unchanged, with the same `sort`. Absent starts at the first movement.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797674400123456~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many movements a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`occurredAt`, or `-occurredAt` for the newest first. Default `-occurredAt`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-occurredAt"
+          },
+          {
+            "name": "itemId",
+            "in": "query",
+            "description": "Only the movements of this item. An unknown item has none.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only the movements of this type. `waste` with no `reason` is the waste log.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+              "enum": [
+                "sale",
+                "refund_return",
+                "goods_in",
+                "adjustment",
+                "waste",
+                "count"
+              ],
+              "examples": [
+                "goods_in"
+              ]
+            },
+            "example": "waste"
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Only the movements with this reason.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Why an adjustment or a waste entry was made.\n\n- `expired`: waste. The item was past its date.\n- `spoiled`: waste. The item went bad before its date.\n- `damaged`: waste. The item was broken or damaged in handling.\n- `mistake`: waste. The item was made wrong or dropped.\n- `staff_meal`: waste. The item was given to staff.\n- `opening_balance`: adjustment. The first stock entered for an item.\n- `correction`: adjustment. A fix to a wrong figure.\n- `refund`: waste. Written only by the server for a refunded line whose goods are thrown away. A request that sends it is refused.\n- `other`: waste or adjustment. It needs a `note`.",
+              "enum": [
+                "expired",
+                "spoiled",
+                "damaged",
+                "mistake",
+                "staff_meal",
+                "opening_balance",
+                "correction",
+                "refund",
+                "other"
+              ],
+              "examples": [
+                "expired"
+              ]
+            },
+            "example": "expired"
+          },
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "Only the movements whose business date is this day or later, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "Only the movements whose business date is this day or earlier, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of stock movements.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidCursor": {
+                    "summary": "The cursor is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100011",
+                          "field": "cursor",
+                          "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist, or belongs to another tenant (`E-180001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/stock-receipts": {
+      "post": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "Record goods received in an outlet",
+        "description": "Records one delivery in one step: for each line the quantity on hand goes up and the average cost is worked out again, and one `goods_in` movement is written. It needs `stock.manage`, and the outlet must be one the user works in. The `id` is the id of the receipt, and every movement carries it as `documentId`. The server makes the ids of the movements. With a quantity on hand above 0, the new average cost is the weighted mean of the old average and the price paid, rounded half up to 4 decimals. With 0 or less on hand, it is the price paid. The `reference` and the `note` are kept on every movement. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A quantity of zero or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `lines.<n>.quantity`. A negative unit cost answers 400 `E-220004` on `lines.<n>.unitCostAmount`. Lines that are empty, more than 200, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, reference, note and lines answers 200 with the stored movements, in the order of this request, and changes nothing. The same `id` with other values answers 409 `E-100009`. Each movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_receipt.create`, with the quantities and without any cost.",
+        "operationId": "createStockReceipt",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet that received the goods.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The receipt and its lines.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockReceiptCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
+                "reference": "INV-2026-0412",
+                "note": null,
+                "lines": [
+                  {
+                    "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                    "quantity": "10",
+                    "unitCostAmount": "1000"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier receipt, so the stored movements are returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementListBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The goods are recorded. One movement for each line, in the order of the lines.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), a quantity is zero or negative or would take the quantity on hand out of range (`E-220003`), a unit cost is negative (`E-220004`), or the lines are empty, more than 200, or name an item twice (`E-220006`). The `field` of a line names its position, such as `lines.2.quantity`.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "lines": {
+                    "summary": "The lines are empty, too many, or repeat an item.",
+                    "value": {
+                      "success": false,
+                      "message": "The lines are empty, more than 200, or name an item twice.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220006",
+                          "field": "lines",
+                          "message": "The lines are empty, more than 200, or name an item twice."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "quantity": {
+                    "summary": "A quantity is zero or negative, or out of range.",
+                    "value": {
+                      "success": false,
+                      "message": "The quantity, the change or the threshold is not a value this operation accepts.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220003",
+                          "field": "quantity",
+                          "message": "The quantity, the change or the threshold is not a value this operation accepts."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "unitCost": {
+                    "summary": "A unit cost is negative.",
+                    "value": {
+                      "success": false,
+                      "message": "A unit cost must be 0 or more.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220004",
+                          "field": "unitCostAmount",
+                          "message": "A unit cost must be 0 or more."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "itemMissing": {
+                    "summary": "The item does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not found, or it has no stock level in this outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220001",
+                          "field": "itemId",
+                          "message": "The item is not found, or it has no stock level in this outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletMissing": {
+                    "summary": "The outlet does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180001",
+                          "field": "_root",
+                          "message": "The outlet is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `id` belongs to a record with other values (`E-100009`), the item is not stocked (`E-220002`), or the outlet is archived (`E-180004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The id belongs to a record with other values.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "notStocked": {
+                    "summary": "The item is not stocked.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not stocked, so it has no stock to change.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220002",
+                          "field": "itemId",
+                          "message": "The item is not stocked, so it has no stock to change."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletArchived": {
+                    "summary": "The outlet is archived.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is archived and cannot be changed or given to a staff profile.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180004",
+                          "field": "_root",
+                          "message": "The outlet is archived and cannot be changed or given to a staff profile."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/outlets/{outletId}/tenders": {
       "get": {
         "tags": [
@@ -12880,6 +14781,394 @@
                     }
                   ],
                   "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/waste-entries": {
+      "post": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "Record stock lost as waste in an outlet",
+        "description": "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, so `totalCostAmount` is the value lost, and the average cost does not change. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only, and a request that sends it, or a reason that is not one of these, answers 400 `E-220005` on `reason`, as does `other` with no note on `note`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost.",
+        "operationId": "createWasteEntry",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet of the stock.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The waste.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WasteEntryCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a03",
+                "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "quantity": "1.5",
+                "reason": "damaged",
+                "note": null
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier waste entry, so the stored movement is returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The waste is recorded.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockMovementBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), the quantity is zero, has the wrong sign or would take the quantity on hand out of range (`E-220003`), or the reason does not fit the operation, is `refund`, or is `other` with no note (`E-220005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "quantity": {
+                    "summary": "The quantity is zero, has the wrong sign, or is out of range.",
+                    "value": {
+                      "success": false,
+                      "message": "The quantity, the change or the threshold is not a value this operation accepts.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220003",
+                          "field": "quantity",
+                          "message": "The quantity, the change or the threshold is not a value this operation accepts."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reason": {
+                    "summary": "The reason does not fit, or `other` has no note.",
+                    "value": {
+                      "success": false,
+                      "message": "The reason does not fit this operation, or `other` has no note.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220005",
+                          "field": "reason",
+                          "message": "The reason does not fit this operation, or `other` has no note."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "itemMissing": {
+                    "summary": "The item does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not found, or it has no stock level in this outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220001",
+                          "field": "itemId",
+                          "message": "The item is not found, or it has no stock level in this outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletMissing": {
+                    "summary": "The outlet does not exist.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is not found.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180001",
+                          "field": "_root",
+                          "message": "The outlet is not found."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `id` belongs to a record with other values (`E-100009`), the item is not stocked (`E-220002`), or the outlet is archived (`E-180004`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The id belongs to a record with other values.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "notStocked": {
+                    "summary": "The item is not stocked.",
+                    "value": {
+                      "success": false,
+                      "message": "The item is not stocked, so it has no stock to change.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-220002",
+                          "field": "itemId",
+                          "message": "The item is not stocked, so it has no stock to change."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outletArchived": {
+                    "summary": "The outlet is archived.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is archived and cannot be changed or given to a staff profile.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180004",
+                          "field": "_root",
+                          "message": "The outlet is archived and cannot be changed or given to a staff profile."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -17006,6 +19295,208 @@
           {
             "csrf": [],
             "session": []
+          }
+        ]
+      }
+    },
+    "/api/stock-alerts": {
+      "get": {
+        "tags": [
+          "stock"
+        ],
+        "summary": "List the items that are low or negative",
+        "description": "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet, and one the user does not work in, an unknown one included, answers 403 `E-180002`. The order is the outlet name, the item name, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+        "operationId": "listStockAlerts",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only the alerts of this outlet.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many alerts a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of stock alerts.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockAlertListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The outlet does not exist, or belongs to another tenant (`E-180001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The outlet is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-180001",
+                      "field": "_root",
+                      "message": "The outlet is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
           }
         ]
       }
@@ -22612,7 +25103,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet. An item of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty or more than 200, or name an item twice.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -22692,7 +25183,13 @@
               "E-210016",
               "E-210017",
               "E-210018",
-              "E-210019"
+              "E-210019",
+              "E-220001",
+              "E-220002",
+              "E-220003",
+              "E-220004",
+              "E-220005",
+              "E-220006"
             ],
             "examples": [
               "E-100002"
@@ -24386,6 +26883,23 @@
             ],
             "maxLength": 200,
             "minLength": 1
+          }
+        }
+      },
+      "LowStockThresholdUpdate": {
+        "type": "object",
+        "description": "Request body of `setLowStockThreshold`.",
+        "properties": {
+          "lowStockThreshold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new threshold in the unit of the item, 0 or more, with up to 9 whole digits and 3 decimals. Null or absent removes the threshold.",
+            "examples": [
+              "5"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
           }
         }
       },
@@ -28840,6 +31354,1276 @@
           }
         }
       },
+      "StockAdjustmentCreate": {
+        "type": "object",
+        "description": "Request body of `createStockAdjustment`.",
+        "required": [
+          "id",
+          "itemId",
+          "quantityDelta",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the adjustment, made by the client. It becomes the id of the movement. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a02"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient to correct. It must be stocked. An archived item is accepted.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text, 1 to 500 characters with no blank at either end and no control character. Required when `reason` is `other`.",
+            "examples": [
+              "Counted again after the delivery"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "quantityDelta": {
+            "type": "string",
+            "description": "The signed change of the quantity on hand, not 0, with up to 9 whole digits and 3 decimals.",
+            "examples": [
+              "-2.5"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why an adjustment or a waste entry was made.\n\n- `expired`: waste. The item was past its date.\n- `spoiled`: waste. The item went bad before its date.\n- `damaged`: waste. The item was broken or damaged in handling.\n- `mistake`: waste. The item was made wrong or dropped.\n- `staff_meal`: waste. The item was given to staff.\n- `opening_balance`: adjustment. The first stock entered for an item.\n- `correction`: adjustment. A fix to a wrong figure.\n- `refund`: waste. Written only by the server for a refunded line whose goods are thrown away. A request that sends it is refused.\n- `other`: waste or adjustment. It needs a `note`.",
+            "enum": [
+              "expired",
+              "spoiled",
+              "damaged",
+              "mistake",
+              "staff_meal",
+              "opening_balance",
+              "correction",
+              "refund",
+              "other"
+            ],
+            "examples": [
+              "expired"
+            ]
+          }
+        }
+      },
+      "StockAlert": {
+        "type": "object",
+        "description": "An item that is low or negative in an outlet.",
+        "required": [
+          "outletId",
+          "itemId",
+          "itemName",
+          "onHand",
+          "lowStockThreshold",
+          "isLow",
+          "isNegative"
+        ],
+        "properties": {
+          "isLow": {
+            "type": "boolean",
+            "description": "True when there is a threshold and `onHand` is at or below it.",
+            "examples": [
+              true
+            ]
+          },
+          "isNegative": {
+            "type": "boolean",
+            "description": "True when `onHand` is below 0.",
+            "examples": [
+              false
+            ]
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "The name of the item now.",
+            "examples": [
+              "Sugar"
+            ],
+            "maxLength": 120,
+            "minLength": 1
+          },
+          "lowStockThreshold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The quantity at or below which the level counts as low. Null when the item has none, which is the case for a negative level with no threshold.",
+            "examples": [
+              "5"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "onHand": {
+            "type": "string",
+            "description": "The quantity on hand in the unit of the item.",
+            "examples": [
+              "2"
+            ],
+            "pattern": "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$"
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet of the stock.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "StockAlertListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns stock alerts.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockAlert"
+            },
+            "description": "The stock alerts.",
+            "examples": [
+              [
+                {
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "itemName": "Sugar",
+                  "onHand": "2",
+                  "lowStockThreshold": "5",
+                  "isLow": true,
+                  "isNegative": false
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "StockLevel": {
+        "type": "object",
+        "description": "The stock of one item in one outlet.",
+        "required": [
+          "outletId",
+          "itemId",
+          "itemName",
+          "unit",
+          "onHand",
+          "averageCostAmount",
+          "lowStockThreshold",
+          "isLow",
+          "isNegative",
+          "updatedAt"
+        ],
+        "properties": {
+          "averageCostAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. Null without `costs.view`.",
+            "examples": [
+              "1100"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
+          },
+          "isLow": {
+            "type": "boolean",
+            "description": "True when there is a threshold and `onHand` is at or below it.",
+            "examples": [
+              false
+            ]
+          },
+          "isNegative": {
+            "type": "boolean",
+            "description": "True when `onHand` is below 0.",
+            "examples": [
+              false
+            ]
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "The name of the item now, not when the stock moved.",
+            "examples": [
+              "Sugar"
+            ],
+            "maxLength": 120,
+            "minLength": 1
+          },
+          "lowStockThreshold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The quantity at or below which the level counts as low. Null when the item has none.",
+            "examples": [
+              "5"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "onHand": {
+            "type": "string",
+            "description": "The quantity on hand in the unit of the item, with no trailing zero. Below 0 when more was sold or lost than was recorded as received.",
+            "examples": [
+              "12.5"
+            ],
+            "pattern": "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$"
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet of the stock.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "unit": {
+            "type": "string",
+            "description": "The unit of the item, such as `pcs`, `g` or `ml`.",
+            "examples": [
+              "g"
+            ],
+            "minLength": 1
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the quantity, the average cost or the threshold last changed.",
+            "examples": [
+              "2026-12-21T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "StockLevelBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one stock level.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockLevel"
+              }
+            ],
+            "type": "object",
+            "description": "The stock level.",
+            "examples": [
+              {
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "itemName": "Sugar",
+                "unit": "g",
+                "onHand": "12.5",
+                "averageCostAmount": "1100",
+                "lowStockThreshold": "5",
+                "isLow": false,
+                "isNegative": false,
+                "updatedAt": "2026-12-21T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "StockLevelListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns stock levels.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockLevel"
+            },
+            "description": "The stock levels.",
+            "examples": [
+              [
+                {
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "itemName": "Sugar",
+                  "unit": "g",
+                  "onHand": "12.5",
+                  "averageCostAmount": "1100",
+                  "lowStockThreshold": "5",
+                  "isLow": false,
+                  "isNegative": false,
+                  "updatedAt": "2026-12-21T09:00:00.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "StockMovement": {
+        "type": "object",
+        "description": "The movement a stock operation wrote or the ledger holds: one row of the ledger.",
+        "required": [
+          "id",
+          "outletId",
+          "itemId",
+          "itemName",
+          "type",
+          "quantityDelta",
+          "wastedQuantity",
+          "unitCostAmount",
+          "totalCostAmount",
+          "averageCostAfterAmount",
+          "isNegativeAfter",
+          "reason",
+          "note",
+          "reference",
+          "documentId",
+          "saleId",
+          "saleLineId",
+          "recipeVersionId",
+          "staffId",
+          "refundId",
+          "occurredAt",
+          "businessDate",
+          "createdAt"
+        ],
+        "properties": {
+          "averageCostAfterAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The average cost per unit of the level after this row, in rupiah. Null without `costs.view`.",
+            "examples": [
+              "1100"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
+          },
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business day of the outlet that holds `occurredAt`, by the cut-off and the time zone the outlet had then.",
+            "examples": [
+              "2026-12-21"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server wrote the row.",
+            "examples": [
+              "2026-12-21T09:00:00.000Z"
+            ]
+          },
+          "documentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The goods receipt that wrote the row. Null on a row that no receipt wrote.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Movement id. The server makes it for goods in and for a sale, and the client makes it for an adjustment and a waste entry.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isNegativeAfter": {
+            "type": "boolean",
+            "description": "True when the quantity on hand was below 0 after this row was applied.",
+            "examples": [
+              false
+            ]
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "The name of the item now, not when the stock moved.",
+            "examples": [
+              "Sugar"
+            ],
+            "maxLength": 120,
+            "minLength": 1
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text of the person who made the entry. Null when there is none.",
+            "examples": [
+              "Dropped the crate"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the change happened: the server clock for an entry made in the back office.",
+            "examples": [
+              "2026-12-21T09:00:00.000Z"
+            ]
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet of the stock.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "quantityDelta": {
+            "type": "string",
+            "description": "Signed change of the quantity on hand, in the unit of the item, with no trailing zero. Never 0 except on the waste row that a refund writes.",
+            "examples": [
+              "-2.5"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StockReason"
+              }
+            ],
+            "description": "Why the entry was made. Set on a waste row and an adjustment row, and null on every other row.",
+            "examples": [
+              "expired"
+            ]
+          },
+          "recipeVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The recipe version the sale line used. Null when the row has none.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The supplier invoice or delivery note number of a goods receipt. Null on every other row.",
+            "examples": [
+              "INV-2026-0412"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "refundId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The refund that wrote the row. Null on a row that no refund wrote.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b04"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "saleId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The sale that wrote the row. Null on a row that no sale wrote.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b02"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "saleLineId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The sale line that wrote the row. Null on a row that no sale line wrote.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b03"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The staff member who made the entry. Null on a row the system wrote.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "totalCostAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.",
+            "examples": [
+              "-2750"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "type": {
+            "type": "string",
+            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+            "enum": [
+              "sale",
+              "refund_return",
+              "goods_in",
+              "adjustment",
+              "waste",
+              "count"
+            ],
+            "examples": [
+              "goods_in"
+            ]
+          },
+          "unitCostAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid, for the other rows the average cost when the row was written. Null without `costs.view`.",
+            "examples": [
+              "1100"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
+          },
+          "wastedQuantity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The quantity lost, only on the waste row that a refund writes. Null on every other row.",
+            "examples": [
+              "1.5"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          }
+        }
+      },
+      "StockMovementBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one stock movement.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockMovement"
+              }
+            ],
+            "type": "object",
+            "description": "The stock movement.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01",
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "itemName": "Sugar",
+                "type": "goods_in",
+                "quantityDelta": "10",
+                "wastedQuantity": null,
+                "unitCostAmount": "1000",
+                "totalCostAmount": "10000",
+                "averageCostAfterAmount": "1000",
+                "isNegativeAfter": false,
+                "reason": null,
+                "note": null,
+                "reference": "INV-2026-0412",
+                "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
+                "saleId": null,
+                "saleLineId": null,
+                "recipeVersionId": null,
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "refundId": null,
+                "occurredAt": "2026-12-21T09:00:00.000Z",
+                "businessDate": "2026-12-21",
+                "createdAt": "2026-12-21T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "StockMovementListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns stock movements.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockMovement"
+            },
+            "description": "The stock movements.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "itemName": "Sugar",
+                  "type": "goods_in",
+                  "quantityDelta": "10",
+                  "wastedQuantity": null,
+                  "unitCostAmount": "1000",
+                  "totalCostAmount": "10000",
+                  "averageCostAfterAmount": "1000",
+                  "isNegativeAfter": false,
+                  "reason": null,
+                  "note": null,
+                  "reference": "INV-2026-0412",
+                  "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
+                  "saleId": null,
+                  "saleLineId": null,
+                  "recipeVersionId": null,
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "refundId": null,
+                  "occurredAt": "2026-12-21T09:00:00.000Z",
+                  "businessDate": "2026-12-21",
+                  "createdAt": "2026-12-21T09:00:00.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "StockReason": {
+        "type": "string",
+        "description": "Why an adjustment or a waste entry was made.\n\n- `expired`: waste. The item was past its date.\n- `spoiled`: waste. The item went bad before its date.\n- `damaged`: waste. The item was broken or damaged in handling.\n- `mistake`: waste. The item was made wrong or dropped.\n- `staff_meal`: waste. The item was given to staff.\n- `opening_balance`: adjustment. The first stock entered for an item.\n- `correction`: adjustment. A fix to a wrong figure.\n- `refund`: waste. Written only by the server for a refunded line whose goods are thrown away. A request that sends it is refused.\n- `other`: waste or adjustment. It needs a `note`.",
+        "enum": [
+          "expired",
+          "spoiled",
+          "damaged",
+          "mistake",
+          "staff_meal",
+          "opening_balance",
+          "correction",
+          "refund",
+          "other"
+        ],
+        "examples": [
+          "expired"
+        ]
+      },
+      "StockReceiptCreate": {
+        "type": "object",
+        "description": "Request body of `createStockReceipt`.",
+        "required": [
+          "id",
+          "lines"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the receipt, made by the client. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StockReceiptLineCreate"
+            },
+            "description": "The goods received, 1 to 200 lines, one line for each item.",
+            "examples": [
+              [
+                {
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "quantity": "10",
+                  "unitCostAmount": "1000"
+                }
+              ]
+            ],
+            "maxItems": 200
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text, 1 to 500 characters with no blank at either end and no control character. Null or absent when there is none. Every movement of the receipt carries it.",
+            "examples": [
+              "Delivered by the morning truck"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The supplier invoice or delivery note number, 1 to 100 characters with no blank at either end and no control character. Null or absent when there is none. Every movement of the receipt carries it.",
+            "examples": [
+              "INV-2026-0412"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          }
+        }
+      },
+      "StockReceiptLineCreate": {
+        "type": "object",
+        "description": "One line of a goods receipt.",
+        "required": [
+          "itemId",
+          "quantity",
+          "unitCostAmount"
+        ],
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient received. It must be stocked. An archived item is accepted.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "quantity": {
+            "type": "string",
+            "description": "The quantity received in the unit of the item, above 0, with up to 9 whole digits and 3 decimals.",
+            "examples": [
+              "10"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "unitCostAmount": {
+            "type": "string",
+            "description": "The price paid for one unit in rupiah, 0 or more, with up to 9 whole digits and 4 decimals.",
+            "examples": [
+              "1000"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,4})?$"
+          }
+        }
+      },
       "SubscriptionStatus": {
         "type": "object",
         "description": "The subscription state of a tenant, as every signed-in client sees it. It holds no price and no link to pay.",
@@ -30749,6 +34533,74 @@
             "minimum": 0
           }
         }
+      },
+      "WasteEntryCreate": {
+        "type": "object",
+        "description": "Request body of `createWasteEntry`.",
+        "required": [
+          "id",
+          "itemId",
+          "quantity",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the waste entry, made by the client. It becomes the id of the movement. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a03"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item or ingredient that was lost. It must be stocked. An archived item is accepted.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text, 1 to 500 characters with no blank at either end and no control character. Required when `reason` is `other`.",
+            "examples": [
+              "Dropped the crate"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "quantity": {
+            "type": "string",
+            "description": "The quantity lost in the unit of the item, above 0, with up to 9 whole digits and 3 decimals. The ledger stores it as a negative change.",
+            "examples": [
+              "1.5"
+            ],
+            "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why an adjustment or a waste entry was made.\n\n- `expired`: waste. The item was past its date.\n- `spoiled`: waste. The item went bad before its date.\n- `damaged`: waste. The item was broken or damaged in handling.\n- `mistake`: waste. The item was made wrong or dropped.\n- `staff_meal`: waste. The item was given to staff.\n- `opening_balance`: adjustment. The first stock entered for an item.\n- `correction`: adjustment. A fix to a wrong figure.\n- `refund`: waste. Written only by the server for a refunded line whose goods are thrown away. A request that sends it is refused.\n- `other`: waste or adjustment. It needs a `note`.",
+            "enum": [
+              "expired",
+              "spoiled",
+              "damaged",
+              "mistake",
+              "staff_meal",
+              "opening_balance",
+              "correction",
+              "refund",
+              "other"
+            ],
+            "examples": [
+              "expired"
+            ]
+          }
+        }
       }
     },
     "responses": {
@@ -31216,6 +35068,10 @@
     {
       "name": "staff",
       "description": "The staff profiles of a tenant: the people who work in it, each with one role and the outlets they work in. A profile is deactivated, never lost, and deleted only when no record names it."
+    },
+    {
+      "name": "stock",
+      "description": "The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments and waste written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."
     },
     {
       "name": "sync",

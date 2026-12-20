@@ -738,7 +738,7 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
 
 // A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
 // as `today` and other forms of a date, and a date that does not exist fails there.
-fn is_date(text: &str) -> bool {
+pub(super) fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {
@@ -747,7 +747,7 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
+pub(super) fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     if is_date(text) {
         Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
     } else {

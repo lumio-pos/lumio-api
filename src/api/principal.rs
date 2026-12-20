@@ -63,7 +63,7 @@ impl Principal {
 }
 
 // The Owner role holds every permission in its session, even one added after its list was stored.
-fn require(session: &Session, permission: Permission) -> Result<(), ApiError> {
+pub(super) fn require(session: &Session, permission: Permission) -> Result<(), ApiError> {
     if session
         .permissions
         .iter()

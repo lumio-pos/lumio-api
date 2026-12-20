@@ -1,6 +1,7 @@
 use axum::response::Response;
 use sea_orm::{
-    ColumnTrait, EntityTrait, FromQueryResult, Order, PaginatorTrait, QueryOrder, Select,
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Order, PaginatorTrait,
+    QueryOrder, Select, Statement, Value,
 };
 
 use super::{
@@ -79,6 +80,48 @@ impl Paging {
             .await
             .map_err(database_error)?;
         Ok((rows, total))
+    }
+
+    /// As `fetch`, for SQL of the caller that ends with its `order by`. The page is cut with a
+    /// `limit` of its own, because PostgreSQL does not promise that an order inside a subquery
+    /// survives the wrapper that a generic paginator puts around it.
+    pub(super) async fn fetch_sql<M>(
+        self,
+        tx: &TenantTx,
+        sql: &str,
+        values: Vec<Value>,
+    ) -> Result<(Vec<M>, u64), ApiError>
+    where
+        M: FromQueryResult + Send + Sync,
+    {
+        let Some((unordered, _)) = sql.rsplit_once(" order by ") else {
+            tracing::error!("a paged statement has no order");
+            return Err(ApiError::Internal);
+        };
+        let count = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!("select count(*) as num_items from ({unordered}) as counted"),
+                values.clone(),
+            ))
+            .await
+            .map_err(database_error)?
+            .ok_or(ApiError::Internal)?
+            .try_get::<i64>("", "num_items")
+            .map_err(database_error)?;
+        let mut values = values;
+        let offset = self.page_size.saturating_mul(self.page - 1);
+        values.push(self.page_size.into());
+        values.push(offset.into());
+        let rows = M::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!("{sql} limit ${} offset ${}", values.len() - 1, values.len()),
+            values,
+        ))
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+        Ok((rows, u64::try_from(count).unwrap_or(0)))
     }
 }
 

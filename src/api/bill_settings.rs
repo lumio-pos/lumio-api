@@ -12,6 +12,7 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use super::{
+    decimal,
     envelope::{Meta, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
@@ -174,32 +175,14 @@ response_examples!(
     ]
 );
 
-// Parsed by hand, not with a number type, because the pattern of the schema is the contract and
-// this must accept exactly what it matches: a float would take `1e1` and `.5`.
+// The pattern of the schema is the contract, so a rate is read by `decimal` and not by a number
+// type, which would take `1e1` and `.5`. The whole part of this pattern has no leading zero.
 pub(super) fn hundredths(raw: &str) -> Option<i16> {
-    let (whole, fraction) = match raw.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (raw, None),
-    };
-    let digits = |text: &str, lengths: std::ops::RangeInclusive<usize>| {
-        lengths.contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    if whole != "0" && !(digits(whole, 1..=2) && !whole.starts_with('0')) {
+    let whole = raw.split_once('.').map_or(raw, |(whole, _)| whole);
+    if whole.len() > 1 && whole.starts_with('0') {
         return None;
     }
-    let fraction = match fraction {
-        None => 0,
-        Some(fraction) if digits(fraction, 1..=2) => {
-            // "5" is five tenths, which is 50 hundredths.
-            fraction.parse::<i16>().ok()? * if fraction.len() == 1 { 10 } else { 1 }
-        }
-        Some(_) => return None,
-    };
-    whole
-        .parse::<i16>()
-        .ok()?
-        .checked_mul(100)?
-        .checked_add(fraction)
+    i16::try_from(decimal::parse(raw, decimal::RATE)?).ok()
 }
 
 /// The hundredths of a percent in a `pbjtRate` of a body. A rate above 10 is `E-140006`.
@@ -219,12 +202,7 @@ fn parse_rate(raw: &str) -> Result<i16, Response> {
 
 /// A rate as the API writes it: no trailing zero, so 1050 is `10.5` and 1000 is `10`.
 pub(super) fn rate_text(hundredths: i16) -> String {
-    let (whole, fraction) = (hundredths / 100, hundredths % 100);
-    match fraction {
-        0 => whole.to_string(),
-        fraction if fraction % 10 == 0 => format!("{whole}.{}", fraction / 10),
-        fraction => format!("{whole}.{fraction:02}"),
-    }
+    decimal::text(hundredths.into(), 2)
 }
 
 impl From<bill_settings::Model> for BillSettings {

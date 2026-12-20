@@ -117,6 +117,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
 /// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
+/// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet. An item of another tenant is not found either.
+/// - `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.
+/// - `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps.
+/// - `E-220004`: status 400, the field names which. A unit cost is negative.
+/// - `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.
+/// - `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty or more than 200, or name an item twice.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -278,6 +284,18 @@ pub enum ApiError {
     PhotoTooLarge,
     #[serde(rename = "E-210019")]
     PhotoStorageUnavailable,
+    #[serde(rename = "E-220001")]
+    StockItemNotFound,
+    #[serde(rename = "E-220002")]
+    ItemNotStocked,
+    #[serde(rename = "E-220003")]
+    StockQuantityInvalid,
+    #[serde(rename = "E-220004")]
+    StockCostInvalid,
+    #[serde(rename = "E-220005")]
+    StockReasonInvalid,
+    #[serde(rename = "E-220006")]
+    StockLinesInvalid,
 }
 
 /// One reason the request failed.
@@ -582,6 +600,27 @@ impl ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later.",
             ),
+            Self::StockItemNotFound => (
+                StatusCode::NOT_FOUND,
+                "The item is not found, or it has no stock level in this outlet.",
+            ),
+            Self::ItemNotStocked => (
+                StatusCode::CONFLICT,
+                "The item is not stocked, so it has no stock to change.",
+            ),
+            Self::StockQuantityInvalid => (
+                StatusCode::BAD_REQUEST,
+                "The quantity, the change or the threshold is not a value this operation accepts.",
+            ),
+            Self::StockCostInvalid => (StatusCode::BAD_REQUEST, "A unit cost must be 0 or more."),
+            Self::StockReasonInvalid => (
+                StatusCode::BAD_REQUEST,
+                "The reason does not fit this operation, or `other` has no note.",
+            ),
+            Self::StockLinesInvalid => (
+                StatusCode::BAD_REQUEST,
+                "The lines are empty, more than 200, or name an item twice.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -617,6 +656,12 @@ impl ApiError {
             Self::CatalogueReferenceMissing => "categoryId",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
+            // The handler names the position, as `lines.2.quantity`, when the item is in a list.
+            Self::StockQuantityInvalid => "quantity",
+            Self::StockCostInvalid => "unitCostAmount",
+            Self::StockReasonInvalid => "reason",
+            Self::StockLinesInvalid => "lines",
+            Self::StockItemNotFound | Self::ItemNotStocked => "itemId",
             _ => ROOT_FIELD,
         }
     }

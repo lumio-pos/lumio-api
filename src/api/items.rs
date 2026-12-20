@@ -825,7 +825,7 @@ async fn add_unavailable_outlets(
 // A `LIKE` pattern that matches the text anywhere, with the three characters that `LIKE` reads
 // taken literally. It leans on the backslash being the default escape of PostgreSQL, because
 // sea-query writes an explicit `ESCAPE` after `ILIKE` in a form PostgreSQL refuses.
-fn contains_pattern(text: &str) -> String {
+pub(super) fn contains_pattern(text: &str) -> String {
     let mut pattern = String::with_capacity(text.len() + 2);
     pattern.push('%');
     for c in text.chars() {

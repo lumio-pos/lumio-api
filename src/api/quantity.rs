@@ -1,6 +1,6 @@
 // The quantity of an ingredient: a decimal string on the wire (`^-?\d{1,9}(\.\d{1,3})?$`) and whole
-// thousandths of the unit in the database, so 1.5 is 1500. The API compares, hashes and echoes a
-// quantity and never computes with one, so an integer is exact and no decimal crate is needed.
+// thousandths of the unit in the database, so 1.5 is 1500. `decimal.rs` reads and writes the text,
+// so an integer is exact and no decimal crate is needed.
 
 use std::borrow::Cow;
 
@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
+    decimal,
     envelope::{array_result, capped_array_result},
     error::invalid_field,
 };
 
-const WHOLE_DIGITS_MAX: usize = 9;
-const FRACTION_DIGITS_MAX: usize = 3;
+const PLACES: u32 = 3;
 
 /// An ingredient and an amount of it, in the unit of the ingredient.
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -78,35 +78,12 @@ pub(super) fn capped_quantities_schema(description: &str, max_items: usize) -> S
 /// The thousandths of a quantity text, or none when the text is not one. It takes exactly what the
 /// pattern of the schema matches, which a float parser would not: `1e1` and `.5` are refused.
 pub(super) fn thousandths(raw: &str) -> Option<i64> {
-    let unsigned = raw.strip_prefix('-');
-    let digits = unsigned.unwrap_or(raw);
-    let (whole, fraction) = match digits.split_once('.') {
-        Some((whole, fraction)) => (whole, fraction),
-        None => (digits, ""),
-    };
-    let only_digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-    let fraction_ok = digits.contains('.') == !fraction.is_empty()
-        && fraction.len() <= FRACTION_DIGITS_MAX
-        && only_digits(fraction);
-    if !(1..=WHOLE_DIGITS_MAX).contains(&whole.len()) || !only_digits(whole) || !fraction_ok {
-        return None;
-    }
-    // "5" after the point is five tenths, which is 500 thousandths.
-    let scaled = format!("{whole}{fraction:0<FRACTION_DIGITS_MAX$}");
-    let milli = scaled.parse::<i64>().ok()?;
-    Some(if unsigned.is_some() { -milli } else { milli })
+    decimal::parse(raw, decimal::QUANTITY)
 }
 
 /// A quantity as the API writes it: no trailing zero, so 1500 is `1.5`, -250 is `-0.25` and 0 is `0`.
 fn text(milli: i64) -> String {
-    let sign = if milli < 0 { "-" } else { "" };
-    let magnitude = milli.unsigned_abs();
-    let (whole, fraction) = (magnitude / 1000, magnitude % 1000);
-    if fraction == 0 {
-        return format!("{sign}{whole}");
-    }
-    let fraction = format!("{fraction:03}");
-    format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
+    decimal::text(milli.into(), PLACES)
 }
 
 /// The thousandths of the `quantity` at `path` in a body, or `E-100005` on that path.

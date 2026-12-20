@@ -1,0 +1,359 @@
+// The rules every writer of stock follows, so two writers never read one level and overwrite each
+// other. A writer claims its document first, then calls `lock_levels` with every item it touches,
+// and only then works out the new quantity and average from the locked rows. The levels are
+// locked in ascending order of item, whatever the order of the request, so two writers that share
+// items wait on each other in a line and never in a cycle. The sale, the refund and the count of
+// the later issues call the same function.
+//
+// A quantity is in thousandths of the unit and a cost in ten-thousandths of a rupiah. The sums
+// run in `i128`, which holds the largest product with room to spare, and `decimal::text` writes
+// the results.
+
+use std::collections::HashMap;
+
+use axum::response::Response;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
+    prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
+};
+
+use crate::{
+    api::error::{ApiError, database_error},
+    db::{TenantTx, entity::item},
+};
+
+/// The most the quantity on hand holds in either direction: 12 whole digits and 3 decimals, which
+/// leaves room for the sum of many requests of 9 whole digits.
+const ON_HAND_MAX: i64 = 999_999_999_999_999;
+
+/// What a stock level holds, as read under its lock.
+pub(super) struct Level {
+    pub(super) on_hand_milli: i64,
+    pub(super) average_cost_e4: i64,
+    pub(super) low_stock_threshold_milli: Option<i64>,
+}
+
+/// Makes the level of each item at zero where it is missing and locks them all until the
+/// transaction ends, in ascending order of item. Every writer of stock calls it, with every item
+/// it touches, before it reads a quantity.
+pub(super) async fn lock_levels(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    item_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Level>, ApiError> {
+    let mut ids = item_ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "insert into stock_level (tenant_id, outlet_id, item_id)
+         select $1, $2, item_id from unnest($3::uuid[]) as item_id order by item_id
+         on conflict do nothing",
+        [tx.tenant_id().into(), outlet_id.into(), ids.clone().into()],
+    ))
+    .await
+    .map_err(database_error)?;
+    // The lock rows sit above the sort, so the rows lock in the order of the item.
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select item_id, on_hand_milli, average_cost_e4, low_stock_threshold_milli
+             from stock_level
+             where tenant_id = $1 and outlet_id = $2 and item_id = any($3::uuid[])
+             order by item_id
+             for update",
+            [tx.tenant_id().into(), outlet_id.into(), ids.into()],
+        ))
+        .await
+        .map_err(database_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("", "item_id")?,
+                Level {
+                    on_hand_milli: row.try_get("", "on_hand_milli")?,
+                    average_cost_e4: row.try_get("", "average_cost_e4")?,
+                    low_stock_threshold_milli: row.try_get("", "low_stock_threshold_milli")?,
+                },
+            ))
+        })
+        .collect::<Result<_, sea_orm::DbErr>>()
+        .map_err(database_error)
+}
+
+/// Stores the quantity and the average of levels that the caller has locked: one entry for each
+/// item, as the item, its quantity on hand and its average cost.
+pub(super) async fn write_levels(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    levels: &[(Uuid, i64, i64)],
+) -> Result<(), ApiError> {
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "update stock_level as l
+         set on_hand_milli = v.on_hand_milli, average_cost_e4 = v.average_cost_e4
+         from unnest($3::uuid[], $4::bigint[], $5::bigint[])
+              as v (item_id, on_hand_milli, average_cost_e4)
+         where l.tenant_id = $1 and l.outlet_id = $2 and l.item_id = v.item_id",
+        [
+            tx.tenant_id().into(),
+            outlet_id.into(),
+            levels
+                .iter()
+                .map(|level| level.0)
+                .collect::<Vec<_>>()
+                .into(),
+            levels
+                .iter()
+                .map(|level| level.1)
+                .collect::<Vec<_>>()
+                .into(),
+            levels
+                .iter()
+                .map(|level| level.2)
+                .collect::<Vec<_>>()
+                .into(),
+        ],
+    ))
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
+/// When a write happens, and the business day of the outlet that holds that time.
+pub(super) struct Clock {
+    pub(super) at: TimeDateTimeWithTimeZone,
+    pub(super) business_date: TimeDate,
+}
+
+/// The time of a write, read after its locks are held, so the rows of two writers of one level
+/// are in time order as they are in the order the levels changed. One statement, so the date and
+/// the time agree.
+pub(super) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Clock, ApiError> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "with t as (select clock_timestamp() as at)
+             select at, business_date(at, $1) as business_date from t",
+            [outlet_id.into()],
+        ))
+        .await
+        .map_err(database_error)?
+        .ok_or(ApiError::Internal)?;
+    let business_date: Option<TimeDate> =
+        row.try_get("", "business_date").map_err(database_error)?;
+    Ok(Clock {
+        at: row.try_get("", "at").map_err(database_error)?,
+        business_date: business_date.ok_or_else(|| {
+            tracing::error!(%outlet_id, "the outlet has no business day for the time of a write");
+            ApiError::Internal
+        })?,
+    })
+}
+
+/// What a stock write needs of a catalogue item.
+pub(super) struct ItemInfo {
+    pub(super) name: String,
+    pub(super) is_stocked: bool,
+}
+
+/// The items among `ids` that exist in the tenant.
+pub(super) async fn items(
+    tx: &TenantTx,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, ItemInfo>, ApiError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, String, bool)> = item::Entity::find()
+        .select_only()
+        .columns([
+            item::Column::Id,
+            item::Column::Name,
+            item::Column::IsStocked,
+        ])
+        .filter(item::Column::Id.is_in(ids.iter().copied()))
+        .into_tuple()
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, is_stocked)| (id, ItemInfo { name, is_stocked }))
+        .collect())
+}
+
+/// Refuses the first item that is unknown with `E-220001`, and then the first one that is not
+/// stocked with `E-220002`, each on its field. A recipe does not change the test, and an archived
+/// item passes: the leftovers of a delisted item are a real case.
+pub(super) fn ensure_stocked(
+    items: &HashMap<Uuid, ItemInfo>,
+    wanted: &[(String, Uuid)],
+) -> Result<(), Response> {
+    if let Some((field, _)) = wanted.iter().find(|(_, id)| !items.contains_key(id)) {
+        return Err(ApiError::StockItemNotFound.into_response_in_field(field.clone()));
+    }
+    if let Some((field, _)) = wanted
+        .iter()
+        .find(|(_, id)| items.get(id).is_some_and(|item| !item.is_stocked))
+    {
+        return Err(ApiError::ItemNotStocked.into_response_in_field(field.clone()));
+    }
+    Ok(())
+}
+
+/// The quantity on hand after a change, or none when it leaves the range the API keeps.
+pub(super) fn on_hand_after(on_hand_milli: i64, delta_milli: i64) -> Option<i64> {
+    on_hand_milli
+        .checked_add(delta_milli)
+        .filter(|after| (-ON_HAND_MAX..=ON_HAND_MAX).contains(after))
+}
+
+/// The average cost after goods come in, in ten-thousandths of a rupiah per unit. With a quantity
+/// above zero on hand it is the weighted mean of the old average and the price paid, rounded half
+/// up. At zero or below, the price paid becomes the average, because the goods that are on hand
+/// are not there.
+pub(super) fn average_after_receipt(
+    on_hand_milli: i64,
+    average_cost_e4: i64,
+    received_milli: i64,
+    unit_cost_e4: i64,
+) -> Result<i64, ApiError> {
+    if on_hand_milli <= 0 {
+        return Ok(unit_cost_e4);
+    }
+    let (on_hand, average) = (i128::from(on_hand_milli), i128::from(average_cost_e4));
+    let (received, cost) = (i128::from(received_milli), i128::from(unit_cost_e4));
+    let total = on_hand * average + received * cost;
+    let units = on_hand + received;
+    // Both are above zero, so integer division floors and adding half the divisor rounds half up.
+    let rounded = (2 * total + units) / (2 * units);
+    i64::try_from(rounded).map_err(|_| {
+        tracing::error!(rounded, "an average cost does not fit the column");
+        ApiError::Internal
+    })
+}
+
+/// A quantity times a unit cost in ten-thousandths of a rupiah, rounded half away from zero. The
+/// product is in ten-millionths, and a total can pass an `i64`, so it is an `i128`.
+pub(super) fn total_cost_e4(quantity_milli: i64, unit_cost_e4: i64) -> i128 {
+    let product = i128::from(quantity_milli) * i128::from(unit_cost_e4);
+    let half = if product < 0 { -500 } else { 500 };
+    (product + half) / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    // The most a single quantity of a request holds, and the most a unit cost holds.
+    const QUANTITY_MAX: i64 = 999_999_999_999;
+    const COST_MAX: i64 = 9_999_999_999_999;
+
+    fn average(on_hand: i64, average: i64, received: i64, cost: i64) -> i64 {
+        average_after_receipt(on_hand, average, received, cost)
+            .ok()
+            .unwrap()
+    }
+
+    #[test]
+    fn two_receipts_give_the_weighted_average() {
+        // 10 at Rp 1000, then 5 at Rp 1300, is Rp 1100.
+        assert_eq!(average(10_000, 10_000_000, 5_000, 13_000_000), 11_000_000);
+        // 10 at 1000, then 10 at 2000.
+        assert_eq!(average(10_000, 10_000_000, 10_000, 20_000_000), 15_000_000);
+    }
+
+    #[test]
+    fn a_receipt_at_zero_or_below_takes_its_price() {
+        for on_hand in [0, -1, -5_000, -ON_HAND_MAX] {
+            assert_eq!(average(on_hand, 99_999, 2_000, 12_345), 12_345);
+        }
+    }
+
+    #[test]
+    fn the_average_rounds_half_up_to_four_places() {
+        // 0.5 of the last place rounds up, 0.4 down and 0.6 up.
+        assert_eq!(average(1_000, 1, 1_000, 0), 1);
+        assert_eq!(average(1_000, 0, 1_000, 1), 1);
+        assert_eq!(average(3_000, 0, 2_000, 1), 0);
+        assert_eq!(average(2_000, 0, 3_000, 1), 1);
+    }
+
+    #[test]
+    fn the_largest_inputs_do_not_overflow() {
+        assert_eq!(
+            average(ON_HAND_MAX, COST_MAX, QUANTITY_MAX, COST_MAX),
+            COST_MAX
+        );
+        assert_eq!(
+            average(ON_HAND_MAX, COST_MAX, QUANTITY_MAX, 0),
+            9_990_009_990_009
+        );
+        assert_eq!(average(1, 0, QUANTITY_MAX, COST_MAX), 9_999_999_999_989);
+    }
+
+    #[test]
+    fn a_total_is_rounded_half_away_from_zero_to_four_places() {
+        for (quantity, cost, expected) in [
+            (10_000, 10_000_000, 100_000_000),
+            (-2_500, 11_000_000, -27_500_000),
+            (1, 1, 0),
+            // 0.0005 of a ten-thousandth rounds away from zero, on either side.
+            (500, 1, 1),
+            (-500, 1, -1),
+            (499, 1, 0),
+            (-499, 1, 0),
+            (0, 5_000_000, 0),
+        ] {
+            assert_eq!(total_cost_e4(quantity, cost), expected, "{quantity} {cost}");
+        }
+        // The largest product passes an i64.
+        assert_eq!(
+            total_cost_e4(QUANTITY_MAX, COST_MAX),
+            9_999_999_999_989_000_000_000
+        );
+    }
+
+    #[test]
+    fn the_quantity_on_hand_stays_in_its_range() {
+        assert_eq!(on_hand_after(ON_HAND_MAX - 5, 5), Some(ON_HAND_MAX));
+        assert_eq!(on_hand_after(ON_HAND_MAX - 5, 6), None);
+        assert_eq!(on_hand_after(-ON_HAND_MAX + 5, -5), Some(-ON_HAND_MAX));
+        assert_eq!(on_hand_after(-ON_HAND_MAX + 5, -6), None);
+        assert_eq!(on_hand_after(0, -QUANTITY_MAX), Some(-QUANTITY_MAX));
+    }
+
+    proptest! {
+        // The mean lies between the two costs, and it is the nearest whole unit of the last
+        // place: the rounding error is at most half a unit of it.
+        #[test]
+        fn the_average_is_the_nearest_whole_to_the_weighted_mean(
+            on_hand in 1_i64..=ON_HAND_MAX,
+            old_average in 0_i64..=COST_MAX,
+            received in 1_i64..=QUANTITY_MAX,
+            cost in 0_i64..=COST_MAX,
+        ) {
+            let result = average(on_hand, old_average, received, cost);
+            prop_assert!(result >= old_average.min(cost));
+            prop_assert!(result <= old_average.max(cost));
+            let units = i128::from(on_hand) + i128::from(received);
+            let total = i128::from(on_hand) * i128::from(old_average)
+                + i128::from(received) * i128::from(cost);
+            prop_assert!(2 * (i128::from(result) * units - total).abs() <= units);
+        }
+
+        #[test]
+        fn a_total_is_within_half_of_the_exact_product(
+            quantity in -QUANTITY_MAX..=QUANTITY_MAX,
+            cost in 0_i64..=COST_MAX,
+        ) {
+            let product = i128::from(quantity) * i128::from(cost);
+            let total = total_cost_e4(quantity, cost);
+            prop_assert!((total * 1000 - product).abs() <= 500);
+            prop_assert!(total == 0 || total.signum() == product.signum());
+        }
+    }
+}
