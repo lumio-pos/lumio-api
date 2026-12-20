@@ -1,0 +1,742 @@
+// `pushOperations` (`docs/contract/sync.md`, "pushOperations"): the operations a cashier device
+// queued, stored once and acknowledged in order.
+//
+// The order of the checks follows the pull: the credential and the budget (`budget.rs`), the body,
+// the `x-lumio-app` header, the epoch, then one transaction that locks the device, writes the
+// contact, ingests the batch (`ingest.rs`) and writes what the batch says about the device. The
+// lock on the device row keeps the batches of one device from overlapping, also across two
+// processes during a deploy, where the in-memory budget does not reach.
+
+use std::collections::{HashMap, HashSet};
+
+use axum::{Json, extract::State, http::HeaderMap, response::Response};
+use sea_orm::{
+    ConnectionTrait, DbBackend, EntityTrait, QuerySelect, Statement,
+    prelude::{TimeDateTimeWithTimeZone, Uuid},
+    sea_query::LockType,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::{
+    ToSchema,
+    openapi::{Ref, Schema, schema::ArrayBuilder},
+};
+
+use super::{
+    budget::{MAX_OPERATIONS, PushSlot},
+    canonical, contact, ingest,
+    pull::{
+        ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
+        nullable_body,
+    },
+    staff_lock,
+    state::SyncDeviceState,
+};
+use crate::{
+    api::{
+        devices::principal::push_closed,
+        envelope::{Meta, array_result, object_result, success_body},
+        error::{
+            ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, RateLimited,
+            database_error, invalid_field, response_examples, response_type,
+        },
+        json::JsonBytes,
+        subscription::{self, utc_text},
+    },
+    client_version::{ClientVersion, MinVersions},
+    db::{Database, TenantTx, entity::device},
+};
+
+/// The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.
+///
+/// - `staff_lock.report`: a staff PIN profile was locked on the device.
+#[derive(Clone, Copy, ToSchema)]
+#[schema(examples("staff_lock.report"))]
+pub(in crate::api) enum SyncOperationType {
+    #[schema(rename = "staff_lock.report")]
+    StaffLockReport,
+}
+
+impl SyncOperationType {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "staff_lock.report" => Some(Self::StaffLockReport),
+            _ => None,
+        }
+    }
+}
+
+/// One operation of the outbox of a device. Every operation type has the same fields, and only the payload field of its `type` is filled. The server reads `type`, `version`, `createdAt` and the payload leniently, so an operation it cannot read is quarantined and does not fail the request.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct SyncOperation {
+    /// Operation id made on the device, any valid UUID. An id is applied once in a tenant.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")
+    )]
+    pub(super) id: String,
+    /// The `deviceEpoch` the operation was created under, as the enrolment issued it. It never changes, also when the operation is pushed under a later epoch. The server books the operation to the outlet of that enrolment. An epoch that is no enrolment of this device is quarantined with `E-200003` and not acknowledged.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 64,
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30")
+    )]
+    pub(super) created_epoch: String,
+    /// Counter per device and `createdEpoch`, from 1, without a gap, assigned when the operation is queued and never reused.
+    #[schema(required = true, format = Int64, minimum = 1, examples(7))]
+    pub(super) sequence: i64,
+    #[serde(rename = "type", default)]
+    #[schema(required = true, value_type = SyncOperationType, inline)]
+    pub(super) op_type: Value,
+    /// Version of the payload. The only version is 1.
+    #[serde(default)]
+    #[schema(required = true, value_type = i32, format = Int32, minimum = 1, examples(1))]
+    pub(super) version: Value,
+    /// The device clock when the operation was queued. Informational: the server never orders by it.
+    #[serde(default)]
+    #[schema(required = true, value_type = String, format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
+    pub(super) created_at: Value,
+    #[serde(default)]
+    #[schema(schema_with = staff_lock_report_body)]
+    pub(super) staff_lock_report: Value,
+}
+
+fn operations_schema() -> Schema {
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name("SyncOperation"))
+        .max_items(Some(MAX_OPERATIONS))
+        .description(Some(
+            "The operations of the outbox, oldest enrolment first and then in ascending `sequence`. An empty list is a contact ping, and the confirmation of a revoked device that its outbox is empty.",
+        ))
+        .examples([json!([])])
+        .into()
+}
+
+fn staff_lock_report_body() -> Schema {
+    nullable_body(
+        "StaffLockReportPayload",
+        "Filled when `type` is `staff_lock.report`, else null.",
+    )
+}
+
+/// Request body of `pushOperations`.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct SyncPushRequest {
+    /// The enrolment the device holds, as `enrolDevice` returned it in `deviceEpoch`. A value that is not the current enrolment answers 409 `E-200001`.
+    #[schema(
+        min_length = 1,
+        max_length = 64,
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30")
+    )]
+    device_epoch: String,
+    /// The version of the app, such as `1.4.2`: 1 to 4 numbers of up to 9 digits, separated by dots.
+    #[schema(min_length = 1, max_length = 39, examples("1.4.2"))]
+    client_version: String,
+    #[schema(schema_with = operations_schema)]
+    operations: Vec<Value>,
+    /// How many operations stay in the outbox after this request. 0 means the device holds nothing unsent.
+    #[schema(format = Int32, minimum = 0, examples(0))]
+    pending_operation_count: i32,
+}
+
+/// What happened to one operation.
+///
+/// - `applied`: stored now.
+/// - `duplicate`: stored by an earlier push, nothing changed.
+/// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.
+/// - `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("applied"))]
+pub(in crate::api) enum SyncOperationStatus {
+    Applied,
+    Duplicate,
+    Quarantined,
+    NotProcessed,
+}
+
+/// Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.
+///
+/// - `E-200002`: the type or the version of the operation is not supported.
+/// - `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.
+/// - `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.
+/// - `E-200005`: the operation was not processed because an earlier sequence is missing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+#[schema(examples("E-200004"))]
+pub(in crate::api) enum SyncOperationErrorCode {
+    #[serde(rename = "E-200002")]
+    UnsupportedOperation,
+    #[serde(rename = "E-200003")]
+    InvalidPayload,
+    #[serde(rename = "E-200004")]
+    ContentClash,
+    #[serde(rename = "E-200005")]
+    SequenceGap,
+}
+
+impl SyncOperationErrorCode {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedOperation => "E-200002",
+            Self::InvalidPayload => "E-200003",
+            Self::ContentClash => "E-200004",
+            Self::SequenceGap => "E-200005",
+        }
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        [
+            Self::UnsupportedOperation,
+            Self::InvalidPayload,
+            Self::ContentClash,
+            Self::SequenceGap,
+        ]
+        .into_iter()
+        .find(|code| code.as_str() == text)
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::UnsupportedOperation => {
+                "The type or the version of the operation is not supported."
+            }
+            Self::InvalidPayload => {
+                "The operation is not valid for its type, or its createdEpoch is not an enrolment of this device."
+            }
+            Self::ContentClash => {
+                "The id or the sequence of the operation is already held with other content."
+            }
+            Self::SequenceGap => {
+                "An earlier sequence is missing, so the operation was not processed. Send it again once the gap is filled."
+            }
+        }
+    }
+}
+
+/// One reason an operation was not applied.
+#[derive(Serialize, ToSchema)]
+pub(in crate::api) struct SyncOperationError {
+    /// Dot path of the part of the operation the reason is about, such as `staffLockReport.failedAttempts`, or `_root` when it is about the operation as a whole.
+    #[schema(min_length = 1, examples("_root"))]
+    field: String,
+    #[schema(inline)]
+    code: SyncOperationErrorCode,
+    /// Explanation in English for developers. Not meant to be shown to end users.
+    #[schema(
+        min_length = 1,
+        examples(
+            "An earlier sequence is missing, so the operation was not processed. Send it again once the gap is filled."
+        )
+    )]
+    message: &'static str,
+}
+
+/// The reason the server refused to apply an operation as it is, before it becomes the result.
+pub(super) struct Refusal {
+    pub(super) code: SyncOperationErrorCode,
+    pub(super) field: String,
+    // The SQLSTATE, when the database refused the operation.
+    pub(super) sqlstate: Option<String>,
+}
+
+impl Refusal {
+    pub(super) fn new(code: SyncOperationErrorCode, field: String) -> Self {
+        Self {
+            code,
+            field,
+            sqlstate: None,
+        }
+    }
+
+    pub(super) fn root(code: SyncOperationErrorCode) -> Self {
+        Self::new(code, "_root".to_owned())
+    }
+
+    pub(super) fn into_error(self) -> SyncOperationError {
+        SyncOperationError {
+            field: self.field,
+            code: self.code,
+            message: self.code.message(),
+        }
+    }
+}
+
+/// The outcome of one operation of the request.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct SyncOperationResult {
+    /// The `id` of the operation.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")
+    )]
+    id: String,
+    /// The `sequence` of the operation.
+    #[schema(format = Int64, minimum = 1, examples(7))]
+    sequence: i64,
+    #[schema(inline)]
+    pub(super) status: SyncOperationStatus,
+    #[schema(schema_with = errors_schema)]
+    errors: Vec<SyncOperationError>,
+}
+
+fn errors_schema() -> Schema {
+    array_result(
+        "SyncOperationError",
+        "Why the operation was not applied. Empty unless the status is `quarantined` or `not_processed`. A replay of a quarantined operation lists the reason it was quarantined for.",
+        json!([]),
+    )
+}
+
+impl SyncOperationResult {
+    pub(super) fn new(
+        id: Uuid,
+        sequence: i64,
+        status: SyncOperationStatus,
+        refusal: Option<Refusal>,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            sequence,
+            status,
+            errors: refusal.into_iter().map(Refusal::into_error).collect(),
+        }
+    }
+}
+
+/// What the server holds after a push: one result per operation, the acknowledged sequence and the state the device must obey.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct SyncPushResult {
+    #[schema(schema_with = results_schema)]
+    results: Vec<SyncOperationResult>,
+    /// The highest sequence the server holds as processed (applied, duplicate or quarantined) for the `createdEpoch` of the last operation of the request, or for `deviceEpoch` when the request has no operation.
+    #[schema(format = Int64, minimum = 0, examples(7))]
+    last_acked_sequence: i64,
+    /// The server clock when the answer was made.
+    #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
+    server_time: String,
+    #[schema(schema_with = device_state)]
+    device_state: SyncDeviceState,
+}
+
+fn results_schema() -> Schema {
+    array_result(
+        "SyncOperationResult",
+        "One result per operation of the request, in the same order.",
+        json!([]),
+    )
+}
+
+fn device_state() -> Schema {
+    object_result(
+        "SyncDeviceState",
+        "The state the device must obey: its status, the subscription, whether it may sell, when it locks and whether the app must be updated.",
+        super::pull::device_state_example(),
+    )
+}
+
+success_body!(
+    pub(in crate::api) SyncPushBody,
+    "Body of a successful response that returns the results of a push.",
+    SyncPushResult,
+    object_result(
+        "SyncPushResult",
+        "The result of each operation, the acknowledged sequence and the state of the device.",
+        json!({
+            "results": [{
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "sequence": 7,
+                "status": "applied",
+                "errors": [],
+            }],
+            "lastAckedSequence": 7,
+            "serverTime": "2026-12-20T09:00:00.000Z",
+            "deviceState": super::pull::device_state_example(),
+        })
+    )
+);
+
+response_examples!(
+    PushRefused,
+    "The body is not valid JSON, does not match the schema, or breaks a rule of the request or of the envelope of one operation (`E-100005`, which names the field), or the `x-lumio-app` header is missing or not one of the two values (`E-100008`).",
+    [
+        ("invalidBody", "The body is refused.", ApiError::InvalidBody),
+        (
+            "invalidApp",
+            "The `x-lumio-app` header is refused.",
+            ApiError::InvalidQuery
+        ),
+    ]
+);
+
+response_type!(
+    PushDeviceRevoked,
+    ApiError::DeviceRevoked,
+    "The device is revoked and its push window is over: it confirmed an empty outbox, or 7 days passed since the revoke (`E-170005`)."
+);
+
+#[utoipa::path(
+    post,
+    path = "/sync/push",
+    operation_id = "pushOperations",
+    tag = crate::api::SYNC_TAG,
+    summary = "Push the queued operations of the device",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
+    request_body(
+        content = SyncPushRequest,
+        description = "The enrolment, the app version, the operations and how many stay unsent.",
+        example = json!({
+            "deviceEpoch": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30",
+            "clientVersion": "1.4.2",
+            "operations": [{
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                "createdEpoch": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30",
+                "sequence": 7,
+                "type": "staff_lock.report",
+                "version": 1,
+                "createdAt": "2026-12-20T09:00:00.000Z",
+                "staffLockReport": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f02",
+                    "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "event": "hard_lock",
+                    "failedAttempts": 5,
+                    "occurredAt": "2026-12-20T09:00:00.000Z",
+                },
+            }],
+            "pendingOperationCount": 0,
+        }),
+    ),
+    security(("device" = [])),
+    responses(
+        (status = OK, description = "One result per operation.", body = SyncPushBody),
+        (status = BAD_REQUEST, response = inline(PushRefused)),
+        (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = inline(PushDeviceRevoked)),
+        (status = CONFLICT, response = inline(StaleEpoch)),
+        (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
+    ),
+)]
+pub(in crate::api) async fn push_operations(
+    State(database): State<Database>,
+    State(min_versions): State<MinVersions>,
+    slot: PushSlot,
+    headers: HeaderMap,
+    body: Result<JsonBytes, Response>,
+) -> Result<Json<SyncPushBody>, Response> {
+    let body = body?;
+    // Held to the end, so at most the places of the budget parse a body or run a batch at once.
+    let _permit = slot.ingest_permit(&database).await?;
+    let request: SyncPushRequest = body.parse()?;
+    let checked = request.check()?;
+    let app = ClientApp::from_headers(&headers)?;
+    let session = &slot.session;
+    // Compared as text on purpose, as in the pull.
+    if checked.device_epoch != session.epoch.to_string() {
+        return Err(ApiError::StaleDeviceEpoch.into());
+    }
+
+    let tx = TenantTx::begin(&database, session.tenant_id)
+        .await
+        .map_err(database_error)?;
+    let device = lock_device(&tx, session.device_id, session.epoch).await?;
+    let last_contact_at = contact::record(&tx, session.device_id)
+        .await
+        .map_err(database_error)?
+        .unwrap_or(device.last_contact_at);
+    let ingested = ingest::run(
+        &tx,
+        session.device_id,
+        device.revoked_at.is_some(),
+        session.epoch,
+        &checked.operations,
+    )
+    .await?;
+    // Nothing is left unsent when the device says so and no operation was skipped.
+    let synced = checked.pending_operation_count == 0
+        && !ingested
+            .results
+            .iter()
+            .any(|result| result.status == SyncOperationStatus::NotProcessed);
+    // A revoked device that sends nothing and holds nothing has handed over all it had.
+    let confirms_drain = device.revoked_at.is_some() && checked.operations.is_empty() && synced;
+    write_sync(&tx, session.device_id, synced, confirms_drain)
+        .await
+        .map_err(database_error)?;
+    let state = SyncDeviceState::new(
+        device.revoked_at,
+        last_contact_at,
+        subscription::load_in(&tx).await?,
+        &checked.client_version,
+        app.minimum(&min_versions),
+    );
+    // Last, because a stamp holds the change counter of the tenant until the commit.
+    staff_lock::stamp_locked(&tx, &ingested.locked_staff).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(Json(SyncPushBody::new(
+        SyncPushResult {
+            results: ingested.results,
+            last_acked_sequence: ingested.last_acked_sequence,
+            server_time: utc_text(TimeDateTimeWithTimeZone::now_utc()),
+            device_state: state,
+        },
+        Meta::default(),
+    )))
+}
+
+// A request whose fields passed their rules.
+struct Checked {
+    device_epoch: String,
+    client_version: ClientVersion,
+    pending_operation_count: i32,
+    operations: Vec<PushedOp>,
+}
+
+/// An operation whose envelope passed: the keys that say where it belongs, with the JSON as
+/// received, which the hash and the quarantine need.
+pub(super) struct PushedOp {
+    pub(super) id: Uuid,
+    pub(super) sequence: i64,
+    // None when the text is no UUID, so the device has no enrolment of that name.
+    pub(super) epoch: Option<Uuid>,
+    pub(super) operation: SyncOperation,
+    pub(super) raw: Value,
+    // Of `raw`, read once for the replay check and the row that stores the operation.
+    pub(super) hash: Vec<u8>,
+}
+
+impl SyncPushRequest {
+    fn check(self) -> Result<Checked, Response> {
+        check_device_epoch(&self.device_epoch)?;
+        let client_version = check_client_version(&self.client_version)?;
+        if self.pending_operation_count < 0 {
+            return Err(invalid_field(
+                "pendingOperationCount",
+                "`pendingOperationCount` is 0 or more.".to_owned(),
+            ));
+        }
+        if self.operations.len() > MAX_OPERATIONS {
+            return Err(invalid_field(
+                "operations",
+                format!("`operations` holds at most {MAX_OPERATIONS} operations."),
+            ));
+        }
+        Ok(Checked {
+            device_epoch: self.device_epoch,
+            client_version,
+            pending_operation_count: self.pending_operation_count,
+            operations: read_operations(self.operations)?,
+        })
+    }
+}
+
+// Only what keys an operation fails the request: a request with an operation that cannot be placed
+// cannot say which sequence it is about. Anything else about an operation is read leniently and
+// fails that operation alone, because a request that is refused whole would hold the outbox for good.
+fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
+    let mut ids = HashSet::new();
+    let mut last_sequence: HashMap<String, i64> = HashMap::new();
+    let mut operations = Vec::with_capacity(raw.len());
+    for (position, raw) in raw.into_iter().enumerate() {
+        let refuse = |field: &str, message: &str| {
+            invalid_field(format!("operations.{position}{field}"), message.to_owned())
+        };
+        // A JSON array also deserialises into the fields of the struct, by position, and then has
+        // no key for the hash or the payload to be read from.
+        let object_only = || {
+            refuse(
+                "",
+                "An operation is an object with `id`, `createdEpoch` and `sequence`.",
+            )
+        };
+        if !raw.is_object() {
+            return Err(object_only());
+        }
+        let operation = SyncOperation::deserialize(&raw).map_err(|_| object_only())?;
+        let id = parse_uuid(&operation.id)
+            .ok_or_else(|| refuse(".id", "`id` is a UUID in lowercase hyphenated form."))?;
+        if !(1..=DEVICE_EPOCH_MAX_LEN).contains(&operation.created_epoch.chars().count())
+            || operation.created_epoch.chars().any(char::is_control)
+        {
+            return Err(refuse(
+                ".createdEpoch",
+                "`createdEpoch` is 1 to 64 characters without control characters.",
+            ));
+        }
+        if operation.sequence < 1 {
+            return Err(refuse(".sequence", "`sequence` is 1 or more."));
+        }
+        if !ids.insert(id) {
+            return Err(refuse(".id", "`id` is repeated in this request."));
+        }
+        // Keyed by the epoch as the ingest reads it, so two spellings of one epoch are one.
+        let epoch = Uuid::parse_str(&operation.created_epoch).ok();
+        let key = epoch.map_or_else(
+            || operation.created_epoch.clone(),
+            |epoch| epoch.to_string(),
+        );
+        let previous = last_sequence.insert(key, operation.sequence);
+        if previous.is_some_and(|previous| operation.sequence <= previous) {
+            return Err(refuse(
+                ".sequence",
+                "`sequence` ascends within one `createdEpoch`.",
+            ));
+        }
+        operations.push(PushedOp {
+            id,
+            sequence: operation.sequence,
+            epoch,
+            operation,
+            hash: canonical::payload_hash(&raw),
+            raw,
+        });
+    }
+    Ok(operations)
+}
+
+/// A UUID in the one form the contract writes, lowercase with hyphens, so the id a device gets back
+/// is the text it sent.
+pub(super) fn parse_uuid(text: &str) -> Option<Uuid> {
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|uuid| uuid.to_string() == text)
+}
+
+// The device row, locked until the commit, so two pushes of one device run one after the other.
+// `NO KEY UPDATE` is what every other writer of the device takes (`FOR UPDATE` would also block the
+// inserts that point at it). A push holds it while it locks a staff profile, and a manager who
+// makes an enrolment code for a till locks the profile and then the till, so the two can wait on
+// each other. Two devices that send the same operation ids in opposite order (cloned outboxes) wait
+// on each other at the unique index of the ids in the same way. The database ends one after a
+// second, and a push that is ended is a 500, which the device answers by sending the same batch
+// again. That retry is accepted.
+async fn lock_device(
+    tx: &TenantTx,
+    device_id: Uuid,
+    epoch: Uuid,
+) -> Result<device::Model, Response> {
+    let device = device::Entity::find_by_id((tx.tenant_id(), device_id))
+        .lock(LockType::NoKeyUpdate)
+        .one(tx)
+        .await
+        .map_err(database_error)?
+        .ok_or(ApiError::NotSignedIn)?;
+    // An enrolment that committed after the credential was read: the token belongs to the old one.
+    if device.epoch != epoch {
+        return Err(ApiError::NotSignedIn.into());
+    }
+    // A drain or a window that ended after the credential was read.
+    if push_closed(
+        device.revoked_at,
+        device.drained_at,
+        TimeDateTimeWithTimeZone::now_utc(),
+    ) {
+        return Err(ApiError::DeviceRevoked.into());
+    }
+    Ok(device)
+}
+
+async fn write_sync(
+    tx: &TenantTx,
+    device_id: Uuid,
+    synced: bool,
+    drained: bool,
+) -> Result<(), sea_orm::DbErr> {
+    if !synced && !drained {
+        return Ok(());
+    }
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "update device
+         set last_sync_at = case when $3 then now() else last_sync_at end,
+             drained_at = case when $4 then now() else drained_at end
+         where tenant_id = $1 and id = $2",
+        [
+            tx.tenant_id().into(),
+            device_id.into(),
+            synced.into(),
+            drained.into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use utoipa::PartialSchema;
+
+    use super::*;
+
+    #[test]
+    fn the_schema_states_the_limits_of_the_check() {
+        let schema = serde_json::to_value(SyncPushRequest::schema()).unwrap();
+        let property = |name: &str, key: &str| schema["properties"][name][key].clone();
+        assert_eq!(property("deviceEpoch", "maxLength"), DEVICE_EPOCH_MAX_LEN);
+        assert_eq!(
+            property("clientVersion", "maxLength"),
+            ClientVersion::MAX_LEN
+        );
+        let operation = serde_json::to_value(SyncOperation::schema()).unwrap();
+        assert_eq!(
+            operation["properties"]["createdEpoch"]["maxLength"],
+            DEVICE_EPOCH_MAX_LEN
+        );
+    }
+
+    #[test]
+    fn the_operation_codes_are_not_codes_of_the_api() {
+        let operation = serde_json::to_value(SyncOperationErrorCode::schema()).unwrap();
+        let api = serde_json::to_value(ApiError::schema()).unwrap();
+        let values = |schema: &Value| -> Vec<String> {
+            schema["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|code| code.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let own = values(&operation);
+        assert_eq!(own.len(), 4);
+        for code in &own {
+            assert!(
+                !values(&api).contains(code),
+                "{code} is also a code of the API"
+            );
+            assert!(SyncOperationErrorCode::parse(code).is_some(), "{code}");
+        }
+        for code in [
+            SyncOperationErrorCode::UnsupportedOperation,
+            SyncOperationErrorCode::InvalidPayload,
+            SyncOperationErrorCode::ContentClash,
+            SyncOperationErrorCode::SequenceGap,
+        ] {
+            assert!(own.contains(&code.as_str().to_owned()));
+            assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
+        }
+    }
+
+    #[test]
+    fn the_payload_field_of_the_schema_is_the_field_that_is_read() {
+        let schema = serde_json::to_value(SyncOperation::schema()).unwrap();
+        assert!(schema["properties"][staff_lock::PAYLOAD_FIELD].is_object());
+    }
+
+    #[test]
+    fn the_type_of_the_schema_is_the_type_that_is_read() {
+        let schema = serde_json::to_value(SyncOperationType::schema()).unwrap();
+        assert_eq!(schema["enum"], json!(["staff_lock.report"]));
+        assert!(SyncOperationType::parse("staff_lock.report").is_some());
+        assert!(SyncOperationType::parse("sale.create").is_none());
+    }
+}

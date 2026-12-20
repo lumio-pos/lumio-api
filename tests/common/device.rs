@@ -10,7 +10,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, crypto};
 use serde_json::{Value, json};
 
 use super::{
-    DEVICE_KEY_A, DEVICE_KEY_B, ENROL_DEVICE, REFRESH_DEVICE, Reply, SignedIn, assert_error,
+    DEVICE_KEY_A, DEVICE_KEY_B, EMAIL, ENROL_DEVICE, REFRESH_DEVICE, Reply, SignedIn, assert_error,
     fixture::{Fixture, created, id},
     post_json,
 };
@@ -172,5 +172,61 @@ impl Fixture {
     pub async fn refresh_with(&self, key: &TestKey, device: &Enrolled) -> Reply {
         let proof = refresh_proof(key, &device.device, &device.refresh_id);
         self.refresh(&device.refresh, &proof).await
+    }
+}
+
+// An enrolled device with the access token of its enrolment.
+pub struct Till {
+    pub device: Enrolled,
+    pub access: String,
+}
+
+impl Fixture {
+    // Makes a code for the outlet and enrols a device with it.
+    pub async fn till(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Till {
+        self.till_of(who, outlet, key, None).await
+    }
+
+    // The same for a device that is enrolled already, which gives it a new epoch and a new token.
+    pub async fn till_of(
+        &self,
+        who: &SignedIn,
+        outlet: u32,
+        key: &TestKey,
+        device: Option<&str>,
+    ) -> Till {
+        let code = self.code(who, outlet, device).await;
+        let reply = self.enrol(&code, key, device).await;
+        let access = created(&reply)["tokens"]["accessToken"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Till {
+            device: Enrolled::of(&reply),
+            access,
+        }
+    }
+
+    // The tenant of the first account.
+    pub async fn tenant(&mut self) -> String {
+        self.scalar(&format!(
+            "select tenant_id::text from account where email = '{EMAIL}'"
+        ))
+        .await
+    }
+
+    pub async fn last_contact(&mut self, device: &str) -> String {
+        self.scalar(&format!(
+            "select last_contact_at::text from device where id = '{device}'"
+        ))
+        .await
+    }
+
+    // The last change version handed out to the tenant.
+    pub async fn version(&mut self, tenant: &str) -> i64 {
+        self.scalar(&format!(
+            "select coalesce(max(v), 0) from tenant_change_seq where tenant_id = '{tenant}'"
+        ))
+        .await
     }
 }

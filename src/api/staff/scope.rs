@@ -99,7 +99,7 @@ pub(super) async fn outlet_ids_of(tx: &TenantTx, staff_id: Uuid) -> Result<Vec<U
 }
 
 /// The outlets of each of the profiles, by profile id, in the order of outlet id.
-pub(super) async fn outlet_ids_by_staff(
+pub(in crate::api) async fn outlet_ids_by_staff(
     tx: &TenantTx,
     staff_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Uuid>>, ApiError> {

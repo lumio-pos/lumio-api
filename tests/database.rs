@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 16] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -43,7 +43,10 @@ const TABLES: [&str; 15] = [
     "device_enrolment",
     "tenant_change_seq",
     "sync_change",
+    "sync_operation",
 ];
+// The app role inserts into these and cannot read them back.
+const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
 const IDENTITY_TABLES: [&str; 5] = [
@@ -107,7 +110,11 @@ impl TestDb {
                         returning tenant_id, id),
                   d as (insert into device (tenant_id, outlet_id, name, public_key, device_letter)
                         select tenant_id, id, 'Kasir 1', decode($2, 'base64'), 'A' from o
-                        returning id),
+                        returning tenant_id, id, outlet_id, epoch, public_key),
+                  de as (insert into device_enrolment
+                             (tenant_id, device_id, epoch, outlet_id, public_key)
+                         select tenant_id, id, epoch, outlet_id, public_key from d
+                         returning tenant_id),
                   r as (insert into role (tenant_id, name, is_owner, permissions)
                         select id, 'Owner', true, '{sales.sell}' from t returning tenant_id, id),
                   s as (insert into staff (tenant_id, name, role_id, has_all_outlets)
@@ -130,10 +137,22 @@ impl TestDb {
                   sc as (insert into sync_change
                              (tenant_id, entity, record_id, scope_outlet_id, action, version)
                          select tenant_id, 'outlet', id, id, 'upsert', 1 from o
-                         returning tenant_id)
+                         returning tenant_id),
+                  sop as (insert into sync_operation
+                              (tenant_id, device_id, created_epoch, sequence, op_id, op_type,
+                               op_version, payload_hash, outcome)
+                          select tenant_id, id, epoch, 1, gen_random_uuid(), 'staff_lock.report', 1,
+                                 decode(repeat('00', 32), 'hex'), 'applied'
+                          from d returning tenant_id),
+                  sq as (insert into sync_quarantine
+                             (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
+                              operation)
+                         select tenant_id, id, epoch::text, 2, gen_random_uuid(), 'E-200002',
+                                outlet_id, '{}'
+                         from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event
-             from t, l, o, d, r, s, a, sub, bd, so, cs, sc",
+             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -490,7 +509,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
 async fn app_role_cannot_disable_or_unforce_rls() {
     let test_db = TestDb::start().await;
     let mut app = test_db.connect("lumio_app").await;
-    for table in TABLES {
+    for table in TABLES.into_iter().chain(INSERT_ONLY_TABLES) {
         for change in ["disable", "no force"] {
             let error = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "alter table {table} {change} row level security"
@@ -862,6 +881,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("staff_outlet", "staff_id", a.staff),
         ("tenant_change_seq", "tenant_id", a.tenant),
         ("sync_change", "record_id", a.outlet),
+        ("sync_operation", "device_id", a.device),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -937,6 +957,13 @@ async fn inserts_for_another_tenant_are_rejected() {
         "insert into tenant_change_seq (tenant_id, v) values ($1, 1)",
         "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
          values ($1, 'outlet', $2, $2, 'upsert', 2)",
+        "insert into sync_operation
+             (tenant_id, device_id, created_epoch, sequence, op_id, payload_hash, outcome)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 1, gen_random_uuid(),
+                 decode(repeat('00', 32), 'hex'), 'applied')",
+        "insert into sync_quarantine
+             (tenant_id, device_id, created_epoch, sequence, op_id, code, operation)
+         values ($1, gen_random_uuid(), 'x', 1, gen_random_uuid(), 'E-200003', '{}')",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1016,6 +1043,26 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update tenant_change_seq set tenant_id = tenant_id",
         // Only the purge moves the horizon, and it runs as the definer.
         "update tenant_change_seq set purged_through = 1",
+        // A processed operation is never changed or removed, and a quarantined one is never read
+        // back by the app: it is read through the logs.
+        "delete from sync_operation",
+        "truncate sync_operation",
+        "update sync_operation set outcome = 'applied'",
+        "update sync_operation set op_id = op_id",
+        "update sync_operation set received_at = now()",
+        "insert into sync_operation (tenant_id, device_id, created_epoch, sequence, op_id,
+             payload_hash, outcome, received_at)
+         select tenant_id, device_id, created_epoch, 9, gen_random_uuid(), payload_hash, 'applied',
+                now()
+         from sync_operation",
+        "select * from sync_quarantine",
+        "update sync_quarantine set code = 'E-200003'",
+        "delete from sync_quarantine",
+        "truncate sync_quarantine",
+        "insert into sync_quarantine
+             (tenant_id, id, device_id, created_epoch, sequence, op_id, code, operation)
+         select tenant_id, gen_random_uuid(), id, 'x', 1, gen_random_uuid(), 'E-200003', '{}'
+         from device",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",

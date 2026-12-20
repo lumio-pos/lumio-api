@@ -9,6 +9,10 @@ use crate::db::entity::device;
 // A device that has not called a sync route for longer than this sells no more until it does.
 pub(in crate::api) const OFFLINE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+// A revoked device may push its queue for this long after the revoke. It equals the offline limit
+// today, but it is another rule, so a change to one must not move the other.
+pub(in crate::api) const DRAIN_WINDOW: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// Where a device is, worked out on every read from `revokedAt` and the last contact.
 ///
 /// - `active`: the device may sync and sell.

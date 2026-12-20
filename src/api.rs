@@ -34,7 +34,7 @@ use std::any::Any;
 use axum::{
     Router,
     body::Bytes,
-    extract::{FromRef, MatchedPath, Request, State},
+    extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State},
     http::{HeaderName, HeaderValue, header},
     middleware,
     response::{self, IntoResponse},
@@ -55,7 +55,10 @@ use utoipa::openapi::{
     security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme},
     tag::TagBuilder,
 };
-use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_axum::{
+    router::{OpenApiRouter, UtoipaMethodRouterExt},
+    routes,
+};
 
 use crate::{
     WebOrigin,
@@ -100,6 +103,7 @@ struct AppState {
     mailer: Mailer,
     limiter: RateLimiter,
     min_versions: MinVersions,
+    push_budget: sync::budget::PushBudget,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -138,6 +142,12 @@ impl FromRef<AppState> for MinVersions {
     }
 }
 
+impl FromRef<AppState> for sync::budget::PushBudget {
+    fn from_ref(state: &AppState) -> Self {
+        state.push_budget.clone()
+    }
+}
+
 pub fn app(
     database: Database,
     web_origin: WebOrigin,
@@ -158,6 +168,7 @@ pub fn app(
                 mailer: Mailer::new(mail, web_origin.clone()),
                 limiter: limiter.clone(),
                 min_versions,
+                push_budget: sync::budget::PushBudget::new(),
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -263,6 +274,10 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(devices::enrol::enrol_device))
         .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(sync::pull::pull_changes))
+        .routes(
+            routes!(sync::push::push_operations)
+                .layer(DefaultBodyLimit::max(sync::budget::BODY_LIMIT)),
+        )
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -357,6 +372,15 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::DeviceStaffProfile>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()
+                .schema_from::<sync::SyncOperationType>()
+                .schema_from::<sync::SyncOperation>()
+                .schema_from::<sync::StaffLockEvent>()
+                .schema_from::<sync::StaffLockReportPayload>()
+                .schema_from::<sync::SyncOperationStatus>()
+                .schema_from::<sync::SyncOperationErrorCode>()
+                .schema_from::<sync::SyncOperationError>()
+                .schema_from::<sync::SyncOperationResult>()
+                .schema_from::<sync::SyncPushResult>()
                 .security_scheme(
                     "session",
                     SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(

@@ -1,11 +1,23 @@
-// What a cashier device pulls and how it is kept in step (`docs/contract/sync.md`).
+// What a cashier device pulls, pushes and how it is kept in step (`docs/contract/sync.md`).
 
 mod body;
+pub(super) mod budget;
+mod canonical;
 pub(super) mod change;
+mod contact;
 mod cursor;
+mod ingest;
+mod instant;
 pub(super) mod pull;
+pub(super) mod push;
+mod staff_lock;
 mod state;
 
 pub(super) use body::{DeviceOutletConfig, DeviceStaffProfile};
 pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
+pub(super) use push::{
+    SyncOperation, SyncOperationError, SyncOperationErrorCode, SyncOperationResult,
+    SyncOperationStatus, SyncOperationType, SyncPushResult,
+};
+pub(super) use staff_lock::{StaffLockEvent, StaffLockReportPayload};
 pub(super) use state::SyncDeviceState;

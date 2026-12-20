@@ -1,6 +1,7 @@
 use axum::{
+    body::Bytes,
     extract::{FromRequest, Request, rejection::JsonRejection},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::de::DeserializeOwned;
@@ -22,6 +23,57 @@ where
         axum::Json::<T>::from_request(request, state)
             .await
             .map(|axum::Json(body)| Self(body))
+            .map_err(reject)
+    }
+}
+
+/// A JSON request body that is read but not parsed yet, for a route that must take a place in a
+/// budget between the two, so only the bodies that hold a place are parsed. The refusals are those
+/// of `ApiJson`.
+pub struct JsonBytes(Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for JsonBytes {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let is_json = request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .is_some_and(|essence| {
+                essence == "application/json"
+                    || (essence.starts_with("application/") && essence.ends_with("+json"))
+            });
+        if !is_json {
+            return Err(invalid_body(
+                "Expected request with `Content-Type: application/json`".to_owned(),
+            ));
+        }
+        let bytes = Bytes::from_request(request, state)
+            .await
+            .map_err(|rejection| {
+                if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    ApiError::PayloadTooLarge.into_response()
+                } else {
+                    invalid_body(rejection.body_text())
+                }
+            })?;
+        Ok(Self(bytes))
+    }
+}
+
+impl JsonBytes {
+    pub fn parse<T: DeserializeOwned>(&self) -> Result<T, Response> {
+        axum::Json::<T>::from_bytes(&self.0)
+            .map(|axum::Json(body)| body)
             .map_err(reject)
     }
 }
