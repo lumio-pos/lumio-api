@@ -328,7 +328,7 @@ impl Refusal {
 /// A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.
 ///
 /// - `second_open_on_device`: a shift was opened while another shift of the same till was still open.
-/// - `ops_after_close`: a close or a cash movement arrived for a shift that was already closed.
+/// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.
 /// - `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.
 /// - `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.
 /// - `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.
@@ -401,7 +401,7 @@ pub(in crate::api) struct SyncOperationResult {
 fn flags_schema() -> Schema {
     array_result(
         "SyncOperationFlag",
-        "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+        "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale lists only the flags it raised on the sale: the `ops_after_close` it causes shows on the shift and not in its result. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
         json!([]),
     )
 }

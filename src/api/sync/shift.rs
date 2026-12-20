@@ -526,11 +526,11 @@ pub(super) fn same_or_clash(row: Option<QueryResult>) -> Result<Effect, DbErr> {
     let same: bool = row
         .ok_or_else(|| DbErr::RecordNotFound("the row of a repeated id".to_owned()))?
         .try_get("", "same")?;
-    Ok(repeat(same))
+    Ok(applied_or_clash(same))
 }
 
 // A repeat that holds the same values changes nothing, and one with other values is a clash.
-pub(super) fn repeat(same: bool) -> Effect {
+pub(super) fn applied_or_clash(same: bool) -> Effect {
     if same {
         Effect::Applied {
             flags: Vec::new(),

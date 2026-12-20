@@ -17920,7 +17920,7 @@
           "shifts"
         ],
         "summary": "Close a shift from the back office",
-        "description": "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close or a cash movement that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
+        "description": "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement or a sale that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
         "operationId": "forceCloseShift",
         "parameters": [
           {
@@ -26059,7 +26059,7 @@
           "ingredientId": {
             "type": "string",
             "format": "uuid",
-            "description": "Id of the ingredient: an item of the tenant whose `isIngredient` is true.",
+            "description": "Id of the ingredient. A recipe or a modifier option names an item of the tenant whose `isIngredient` is true. A sale keeps the id its till sent, without a check.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11"
             ],
@@ -30590,11 +30590,11 @@
           },
           "receiptNumber": {
             "type": "string",
-            "description": "The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 1000 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.",
+            "description": "The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.",
             "examples": [
               "A01-000412"
             ],
-            "maxLength": 1000
+            "maxLength": 64
           },
           "shiftId": {
             "type": "string",
@@ -30648,8 +30648,7 @@
                 }
               ]
             ],
-            "maxItems": 4,
-            "minItems": 0
+            "maxItems": 4
           },
           "tenders": {
             "type": "array",
@@ -30670,8 +30669,7 @@
                 }
               ]
             ],
-            "maxItems": 5,
-            "minItems": 0
+            "maxItems": 5
           },
           "totalAmount": {
             "type": "integer",
@@ -30735,8 +30733,7 @@
                 }
               ]
             ],
-            "maxItems": 5,
-            "minItems": 0
+            "maxItems": 5
           },
           "id": {
             "type": "string",
@@ -30801,8 +30798,7 @@
                 }
               ]
             ],
-            "maxItems": 20,
-            "minItems": 0
+            "maxItems": 20
           },
           "netAmount": {
             "type": "integer",
@@ -32065,7 +32061,7 @@
       },
       "ShiftFlag": {
         "type": "string",
-        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close or a cash movement arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement still counts in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
+        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -35144,7 +35140,7 @@
       },
       "SyncOperationFlag": {
         "type": "string",
-        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close or a cash movement arrived for a shift that was already closed.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up.",
+        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -35185,7 +35181,7 @@
             "items": {
               "$ref": "#/components/schemas/SyncOperationFlag"
             },
-            "description": "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+            "description": "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale lists only the flags it raised on the sale: the `ops_after_close` it causes shows on the shift and not in its result. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
             "examples": [
               []
             ]

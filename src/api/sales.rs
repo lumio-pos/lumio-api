@@ -10,24 +10,25 @@
 /// - `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount.
 /// - `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.
 // Not a schema yet: the flags reach a client in the result of a push (`SyncOperationFlag`), and the
-// reads of a sale add the schema.
+// reads of a sale add the schema. Declared in alphabetical order, so a set of them is stored in the
+// order that the flags of a shift are stored in.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum SaleFlag {
-    UnknownReference,
-    ReceiptNumberReused,
-    TotalsMismatch,
-    StaffLackedPermission,
     ClockOutOfRange,
+    ReceiptNumberReused,
+    StaffLackedPermission,
+    TotalsMismatch,
+    UnknownReference,
 }
 
 impl SaleFlag {
     pub(super) fn name(self) -> &'static str {
         match self {
-            Self::UnknownReference => "unknown_reference",
-            Self::ReceiptNumberReused => "receipt_number_reused",
-            Self::TotalsMismatch => "totals_mismatch",
-            Self::StaffLackedPermission => "staff_lacked_permission",
             Self::ClockOutOfRange => "clock_out_of_range",
+            Self::ReceiptNumberReused => "receipt_number_reused",
+            Self::StaffLackedPermission => "staff_lacked_permission",
+            Self::TotalsMismatch => "totals_mismatch",
+            Self::UnknownReference => "unknown_reference",
         }
     }
 }

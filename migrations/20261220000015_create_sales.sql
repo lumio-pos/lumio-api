@@ -57,7 +57,8 @@ create table sale (
     constraint sale_payload_hash_check check (length(payload_hash) = 32)
 );
 
--- The check for a receipt number that the same till used before.
+-- The check for a receipt number that the same till used before. The read of a sale keeps the
+-- number to 64 characters, so an entry is far below the size limit of a btree entry.
 create index sale_tenant_id_device_id_receipt_number_idx
     on sale (tenant_id, device_id, receipt_number);
 -- The sales of a shift: the open of a shift adds the cash of the sales that came before it.

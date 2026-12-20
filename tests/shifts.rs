@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    EMAIL, Reply, SignedIn, assert_error, denied,
+    Reply, SignedIn, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, id, ok},
     invalid_query, out_of_scope,
-    sync::{NOW, error, results, statuses},
+    sync::{Ctx, envelope, error, flags, flags_of, results, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -29,16 +29,7 @@ fn movements_path(number: u32) -> String {
     format!("{SHIFTS}/{}/cash-movements", id(number))
 }
 
-// An instant at an offset from the database clock, written as a till writes it.
 impl Fixture {
-    async fn at(&mut self, offset: &str) -> String {
-        self.scalar(&format!(
-            "select to_char((now() + interval '{offset}') at time zone 'utc',
-                            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
-        ))
-        .await
-    }
-
     async fn shift_column(&mut self, number: u32, column: &str) -> String {
         self.scalar(&format!(
             "select {column}::text from shift where id = '{}'",
@@ -55,60 +46,7 @@ struct Shop {
     ctx: Ctx,
 }
 
-// What the operations of one till share. The shift number `n` is the id `id(1000 + n)`, and an
-// operation is made with the number of its sequence.
-#[derive(Clone)]
-struct Ctx {
-    // Added to the sequence for the id of an operation, so two epochs never repeat one.
-    base: u32,
-    epoch: String,
-    staff: String,
-    at: String,
-}
-
-fn envelope(ctx: &Ctx, sequence: i64, kind: &str, field: &str, payload: Value) -> Value {
-    json!({
-        "id": id(ctx.base + sequence as u32),
-        "createdEpoch": ctx.epoch,
-        "sequence": sequence,
-        "type": kind,
-        "version": 1,
-        "createdAt": NOW,
-        field: payload,
-    })
-}
-
 impl Ctx {
-    fn open(&self, sequence: i64, shift: u32, opening_float: i64) -> Value {
-        envelope(
-            self,
-            sequence,
-            "shift.open",
-            "shiftOpen",
-            json!({
-                "shiftId": id(1000 + shift),
-                "openedAt": self.at,
-                "openedByStaffId": self.staff,
-                "openingFloat": opening_float,
-            }),
-        )
-    }
-
-    fn close(&self, sequence: i64, shift: u32, counted_cash: i64) -> Value {
-        envelope(
-            self,
-            sequence,
-            "shift.close",
-            "shiftClose",
-            json!({
-                "shiftId": id(1000 + shift),
-                "closedAt": self.at,
-                "closedByStaffId": self.staff,
-                "countedCash": counted_cash,
-            }),
-        )
-    }
-
     // The movement has the id `id(2000 + sequence)`.
     fn movement(&self, sequence: i64, shift: u32, kind: &str, amount: i64, note: &str) -> Value {
         envelope(
@@ -135,41 +73,13 @@ fn with(mut operation: Value, field: &str, key: &str, value: Value) -> Value {
 }
 
 async fn shop() -> Shop {
-    let mut f = Fixture::signed_up().await;
-    let owner = f.sign_in(EMAIL).await;
-    f.add_outlet(&owner, 1, "Kedai 1").await;
-    f.add_outlet(&owner, 2, "Kedai 2").await;
-    let till = f.till(&owner, 1, &KEY_A).await;
-    let staff: String = f
-        .scalar("select id::text from staff order by created_at limit 1")
-        .await;
-    let at = f.at("-1 hour").await;
-    let ctx = Ctx {
-        base: 0,
-        epoch: till.device.epoch.clone(),
-        staff,
-        at,
-    };
+    let (f, owner, till, ctx) = till_shop(&["Kedai 1", "Kedai 2"]).await;
     Shop {
         f,
         owner,
         till,
         ctx,
     }
-}
-
-fn flags_of(result: &Value) -> Vec<&str> {
-    result["flags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|flag| flag.as_str().unwrap())
-        .collect()
-}
-
-// The flags of every result of a push, which must all be applied.
-fn flags(reply: &Reply) -> Vec<Vec<&str>> {
-    results(reply).iter().map(flags_of).collect()
 }
 
 impl Shop {

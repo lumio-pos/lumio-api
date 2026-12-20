@@ -81,7 +81,7 @@ impl TenderKind {
         Self::BankTransfer,
     ];
 
-    pub(super) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Cash => "cash",
             Self::EdcCard => "edc_card",

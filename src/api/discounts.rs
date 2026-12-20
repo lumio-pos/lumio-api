@@ -58,7 +58,7 @@ pub(super) enum DiscountKind {
 impl DiscountKind {
     const ALL: [Self; 2] = [Self::Percent, Self::Amount];
 
-    pub(super) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Percent => "percent",
             Self::Amount => "amount",
@@ -86,7 +86,7 @@ pub(super) enum DiscountScope {
 impl DiscountScope {
     const ALL: [Self; 2] = [Self::Line, Self::Order];
 
-    pub(super) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Line => "line",
             Self::Order => "order",

@@ -1,19 +1,20 @@
-// The operation `sale.create`: a till took a paid sale (`docs/contract/sync.md`, "SaleCreatePayload").
+// The operation `sale.create`: a till took a paid sale (`docs/contract/sync.md`,
+// "SaleCreatePayload").
 //
 // A sale is a fact that already happened, so it is never refused for a value the server can still
-// store. The server keeps what the till sent, adds the amounts up and flags what does not match, and
-// only a payload it cannot read or store is quarantined: a field of the wrong type, a text with a NUL
-// or over what is kept, an array past its cap, a repeated line or payment id, and a value that the
-// database refuses. The tables hold no key on an item, a tender, a staff member or a shift, so a
-// catalogue that moved on never refuses a sale. A sale never stamps a change and never takes the
-// change counter, because no till pulls a sale. Every statement locks in one order, the device row
-// of the push, then the shift (its advisory lock, then its row), so a batch that carries sales of one
-// shift waits for another and never deadlocks.
+// store. The server keeps what the till sent, adds the amounts up and flags what does not match,
+// and only a payload it cannot read or store is quarantined: a field of the wrong type, a text
+// with a NUL or over what is kept, an array past its cap, a repeated line or payment id, and a
+// value that the database refuses. The tables hold no key on an item, a tender, a staff member or
+// a shift, so a catalogue that moved on never refuses a sale. A sale never stamps a change and
+// never takes the change counter, because no till pulls a sale. Every statement locks in one
+// order, the device row of the push, then the shift (its advisory lock, then its row), so a batch
+// that carries sales of one shift waits for another and never deadlocks.
 
 use std::collections::{BTreeSet, HashSet};
 
 use sea_orm::{ConnectionTrait, DbErr, prelude::Uuid};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{
     ToSchema,
@@ -23,12 +24,13 @@ use utoipa::{
 use super::{
     ingest::Effect,
     push::{Reader, Refusal},
-    shift::{actor, capped, lock_shift, read_staff, repeat, same_or_clash, statement},
+    shift::{actor, applied_or_clash, capped, lock_shift, read_staff, same_or_clash, statement},
 };
 use crate::{
     api::{
         decimal::{self, PERCENT, RATE},
         discounts::{DiscountKind, DiscountScope},
+        envelope::capped_array_result,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
         sales::SaleFlag,
         shifts::ShiftStatus,
@@ -39,14 +41,15 @@ use crate::{
     permission::Permission,
 };
 
-// The name of the payload field of the operation. A test of `push.rs` keeps it equal to the one in
-// the schema.
 pub(super) const FIELD: &str = "saleCreate";
 
 // The most the server stores of any text of a sale. A longer text is a payload it cannot read,
 // because a megabyte of text would sit in every sale of a page. What a till is meant to send is
 // shorter and said in the schema of each field.
 const TEXT_STORE_MAX: usize = 1000;
+// A receipt number is indexed, and a btree entry holds about 2700 bytes, so a text kept up to
+// `TEXT_STORE_MAX` of four-byte characters would fail the insert. The till makes a short code.
+const RECEIPT_NUMBER_MAX: usize = 64;
 const LINES_MAX: usize = 200;
 const MODIFIERS_MAX: usize = 20;
 const DELTAS_MAX: usize = 20;
@@ -58,7 +61,7 @@ const TENDERS_MAX: usize = 5;
 ///
 /// - `preset`: a discount a manager created and the cashier picked.
 /// - `manual`: a discount typed by staff whose role has the permission to give one. A staff member whose role lacks it flags the sale `staff_lacked_permission`.
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("preset"))]
 pub(in crate::api) enum DiscountOrigin {
@@ -66,31 +69,14 @@ pub(in crate::api) enum DiscountOrigin {
     Manual,
 }
 
-impl DiscountOrigin {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Preset => "preset",
-            Self::Manual => "manual",
-        }
-    }
-}
-
 /// What a tax of a sale is.
 ///
 /// - `pbjt`: the regional restaurant tax.
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("pbjt"))]
 pub(in crate::api) enum TaxType {
     Pbjt,
-}
-
-impl TaxType {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Pbjt => "pbjt",
-        }
-    }
 }
 
 /// The payload of a `sale.create` operation: a paid sale that the till took.
@@ -124,8 +110,8 @@ pub(in crate::api) struct SaleCreatePayload {
     /// The short daily order number, such as `A-017`. The till sends 1 to 16 characters, and up to 1000 characters are kept as sent. It is for display and is not unique.
     #[schema(max_length = 1000, examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 1000 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
-    #[schema(max_length = 1000, examples("A01-000412"))]
+    /// The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
+    #[schema(max_length = 64, examples("A01-000412"))]
     receipt_number: String,
     /// Free text for the whole order. The till sends up to 500 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("No ice"))]
@@ -341,23 +327,13 @@ pub(in crate::api) struct SaleTender {
     reference_number: Option<String>,
 }
 
-fn list_schema(name: &str, description: &str, min: usize, max: usize, example: Value) -> Schema {
-    ArrayBuilder::new()
-        .items(Ref::from_schema_name(name))
-        .min_items(Some(min))
-        .max_items(Some(max))
-        .description(Some(description))
-        .examples([example])
-        .into()
-}
-
 fn lines_schema() -> Schema {
-    list_schema(
-        "SaleLine",
-        "The sold lines, 1 to 200.",
-        1,
-        LINES_MAX,
-        json!([{
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name("SaleLine"))
+        .min_items(Some(1))
+        .max_items(Some(LINES_MAX))
+        .description(Some("The sold lines, 1 to 200."))
+        .examples([json!([{
             "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
             "position": 1,
             "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
@@ -373,31 +349,28 @@ fn lines_schema() -> Schema {
             "discounts": [],
             "netAmount": 40_000,
             "totalAmount": 44_000,
-        }]),
-    )
+        }])])
+        .into()
 }
 
 fn taxes_schema() -> Schema {
-    list_schema(
+    capped_array_result(
         "SaleTax",
         "The taxes of the bill, 0 to 4. Empty when the outlet charges none.",
-        0,
-        TAXES_MAX,
         json!([{
             "taxType": "pbjt",
             "ratePercent": "10",
             "baseAmount": 40_000,
             "amount": 4_000,
         }]),
+        TAXES_MAX,
     )
 }
 
 fn tenders_schema() -> Schema {
-    list_schema(
+    capped_array_result(
         "SaleTender",
         "How the sale was paid, 0 to 5 payments. More than one is a split payment. Empty exactly when `totalAmount` is 0, and any other combination flags the sale `totals_mismatch`.",
-        0,
-        TENDERS_MAX,
         json!([{
             "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9d01",
             "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
@@ -407,15 +380,14 @@ fn tenders_schema() -> Schema {
             "tenderedAmount": 50_000,
             "referenceNumber": null,
         }]),
+        TENDERS_MAX,
     )
 }
 
 fn modifiers_schema() -> Schema {
-    list_schema(
+    capped_array_result(
         "SaleLineModifier",
         "The modifier options chosen on the line, 0 to 20.",
-        0,
-        MODIFIERS_MAX,
         json!([{
             "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
             "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
@@ -423,15 +395,14 @@ fn modifiers_schema() -> Schema {
             "priceDelta": 2_000,
             "ingredientDeltas": [],
         }]),
+        MODIFIERS_MAX,
     )
 }
 
 fn discounts_schema() -> Schema {
-    list_schema(
+    capped_array_result(
         "SaleLineDiscount",
         "The shares of discounts that this line carries, 0 to 5.",
-        0,
-        DISCOUNTS_MAX,
         json!([{
             "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
             "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
@@ -444,6 +415,7 @@ fn discounts_schema() -> Schema {
             "reason": null,
             "beneficiaryStaffId": null,
         }]),
+        DISCOUNTS_MAX,
     )
 }
 
@@ -485,12 +457,21 @@ pub(super) struct SaleCreate {
 }
 
 // A text the server stores: no NUL, which a text column cannot hold, and no more than it keeps.
-fn stored<'a>(reader: &Reader, text: &'a str, path: &str) -> Result<&'a str, Refusal> {
-    if text.contains('\0') || text.chars().count() > TEXT_STORE_MAX {
+fn stored_up_to<'a>(
+    reader: &Reader,
+    text: &'a str,
+    max: usize,
+    path: &str,
+) -> Result<&'a str, Refusal> {
+    if text.contains('\0') || text.chars().count() > max {
         Err(reader.refuse(Some(path)))
     } else {
         Ok(text)
     }
+}
+
+fn stored<'a>(reader: &Reader, text: &'a str, path: &str) -> Result<&'a str, Refusal> {
+    stored_up_to(reader, text, TEXT_STORE_MAX, path)
 }
 
 fn stored_opt<'a>(
@@ -532,7 +513,12 @@ impl SaleCreatePayload {
         let staff_id = reader.uuid(&payload.staff_id, "staffId")?;
         let sold_at = reader.instant(payload.sold_at.clone(), "soldAt")?;
         let order_number = stored(&reader, &payload.order_number, "orderNumber")?;
-        let receipt_number = stored(&reader, &payload.receipt_number, "receiptNumber")?;
+        let receipt_number = stored_up_to(
+            &reader,
+            &payload.receipt_number,
+            RECEIPT_NUMBER_MAX,
+            "receiptNumber",
+        )?;
         let order_note = stored_opt(&reader, payload.order_note.as_ref(), "orderNote")?;
         if payload.lines.is_empty() {
             return Err(reader.refuse(Some("lines")));
@@ -580,10 +566,11 @@ impl SaleCreatePayload {
         Ok(sale)
     }
 
-    // Whether the amounts add up as a till makes them (`docs/contract/sync.md`). The last line takes
-    // the rounding of a split, so every identity below holds exactly in the till's own arithmetic
-    // and there is no tolerance. A tax and a percent are never worked out again: a till may round
-    // them in its own way, and the server accepts the prices of the till as facts. Sums are
+    // Whether the amounts add up as a till makes them (`docs/contract/sync.md`). A split gives each
+    // line the floor of its share and the leftover rupiah to the largest fractions, so a share is
+    // never negative or above its line, and every identity below holds exactly in the till's own
+    // arithmetic with no tolerance. A tax and a percent are never worked out again: a till may
+    // round them in its own way, and the server accepts the prices of the till as facts. Sums are
     // `i128`, so no value that the read let through can overflow.
     fn totals_add_up(&self) -> bool {
         let inclusive = self.is_tax_inclusive;
@@ -707,13 +694,13 @@ impl SaleCreate {
         let net_amount = capped(reader, line.net_amount, &at("netAmount"))?;
         let total_amount = capped(reader, line.total_amount, &at("totalAmount"))?;
         for (ordinal, modifier) in line.modifiers.iter().enumerate() {
-            let row = read_modifier(reader, index, ordinal, modifier)?;
-            self.modifiers.push(with_line(row, id, ordinal));
+            self.modifiers
+                .push(read_modifier(reader, (index, id), ordinal, modifier)?);
         }
         for (ordinal, discount) in line.discounts.iter().enumerate() {
-            let (row, manual) = read_discount(reader, index, ordinal, discount)?;
+            let (row, manual) = read_discount(reader, (index, id), ordinal, discount)?;
             self.manual_discount |= manual;
-            self.discounts.push(with_line(row, id, ordinal));
+            self.discounts.push(row);
         }
         self.item_ids.push(item_id.to_string());
         self.lines.push(json!({
@@ -741,7 +728,7 @@ impl SaleCreate {
         let amount = capped(reader, tax.amount, &at("amount"))?;
         self.taxes.push(json!({
             "ordinal": index,
-            "tax_type": tax.tax_type.name(),
+            "tax_type": tax.tax_type,
             "rate_bp": rate_bp,
             "base_amount": base_amount,
             "amount": amount,
@@ -773,20 +760,16 @@ impl SaleCreate {
             tender.reference_number.as_ref(),
             &at("referenceNumber"),
         )?;
-        // The kind the till wrote at the sale, never the kind the tender has now. At most 5
-        // payments of at most 10^13 each, so the sum is far from an overflow.
+        // The kind the till wrote at the sale, never the kind the tender has now.
         if matches!(tender.kind, TenderKind::Cash) {
-            self.cash = self
-                .cash
-                .checked_add(amount)
-                .ok_or_else(|| reader.refuse(Some(&at("amount"))))?;
+            self.cash += amount;
         }
         self.tender_ids.push(tender_id.to_string());
         self.tenders.push(json!({
             "id": id.to_string(),
             "position": index,
             "tender_id": tender_id.to_string(),
-            "kind": tender.kind.name(),
+            "kind": tender.kind,
             "name": name,
             "amount": amount,
             "tendered_amount": tendered_amount,
@@ -796,17 +779,13 @@ impl SaleCreate {
     }
 }
 
-// The row of a modifier or a discount of a line, with the id of the line and its place in the
-// list, which is the key of the row.
-fn with_line(mut row: Value, line_id: Uuid, ordinal: usize) -> Value {
-    row["sale_line_id"] = json!(line_id.to_string());
-    row["ordinal"] = json!(ordinal);
-    row
-}
+// The line of a modifier or a discount is named by its place, for the path of a refusal, and by
+// its id, which with the place in its list is the key of the row.
+type Line = (usize, Uuid);
 
 fn read_modifier(
     reader: &Reader,
-    line: usize,
+    (line, line_id): Line,
     ordinal: usize,
     modifier: &SaleLineModifier,
 ) -> Result<Value, Refusal> {
@@ -834,6 +813,8 @@ fn read_modifier(
         deltas.push((ingredient_id, thousandths));
     }
     Ok(json!({
+        "sale_line_id": line_id.to_string(),
+        "ordinal": ordinal,
         "modifier_id": modifier_id.to_string(),
         "modifier_group_id": modifier_group_id.to_string(),
         "name": name,
@@ -845,7 +826,7 @@ fn read_modifier(
 // The row of a discount, and whether it was typed by the staff member and not picked.
 fn read_discount(
     reader: &Reader,
-    line: usize,
+    (line, line_id): Line,
     ordinal: usize,
     discount: &SaleLineDiscount,
 ) -> Result<(Value, bool), Refusal> {
@@ -866,12 +847,14 @@ fn read_discount(
         &at("beneficiaryStaffId"),
     )?;
     let row = json!({
+        "sale_line_id": line_id.to_string(),
+        "ordinal": ordinal,
         "application_id": application_id.to_string(),
         "discount_id": discount_id.map(|id| id.to_string()),
         "name": name,
-        "kind": discount.kind.name(),
-        "scope": discount.scope.name(),
-        "origin": discount.origin.name(),
+        "kind": discount.kind,
+        "scope": discount.scope,
+        "origin": discount.origin,
         "percent_bp": percent_bp,
         "amount": amount,
         "reason": reason,
@@ -954,6 +937,67 @@ async fn insert_rows(tx: &TenantTx, sql: &str, sale_id: Uuid, rows: &[Value]) ->
     Ok(())
 }
 
+const INSERT_LINES: &str = "insert into sale_line
+         (tenant_id, sale_id, id, position, item_id, item_name, barcode, recipe_version_id,
+          quantity, list_unit_price, note, tax_rate_bp, line_amount, net_amount, total_amount)
+     select $1::uuid, $2::uuid, r.id, r.position, r.item_id, r.item_name, r.barcode,
+            r.recipe_version_id, r.quantity, r.list_unit_price, r.note, r.tax_rate_bp,
+            r.line_amount, r.net_amount, r.total_amount
+     from jsonb_to_recordset($3::text::jsonb)
+          as r (id uuid, position integer, item_id uuid, item_name text, barcode text,
+                recipe_version_id uuid, quantity integer, list_unit_price bigint, note text,
+                tax_rate_bp smallint, line_amount bigint, net_amount bigint, total_amount bigint)";
+
+const INSERT_MODIFIERS: &str = "insert into sale_line_modifier
+         (tenant_id, sale_id, sale_line_id, ordinal, modifier_id, modifier_group_id, name,
+          price_delta, ingredient_deltas)
+     select $1::uuid, $2::uuid, r.sale_line_id, r.ordinal, r.modifier_id, r.modifier_group_id,
+            r.name, r.price_delta, r.ingredient_deltas
+     from jsonb_to_recordset($3::text::jsonb)
+          as r (sale_line_id uuid, ordinal smallint, modifier_id uuid, modifier_group_id uuid,
+                name text, price_delta bigint, ingredient_deltas jsonb)";
+
+const INSERT_DISCOUNTS: &str = "insert into sale_line_discount
+         (tenant_id, sale_id, sale_line_id, ordinal, application_id, discount_id, name, kind,
+          scope, origin, percent_bp, amount, reason, beneficiary_staff_id)
+     select $1::uuid, $2::uuid, r.sale_line_id, r.ordinal, r.application_id, r.discount_id,
+            r.name, r.kind, r.scope, r.origin, r.percent_bp, r.amount, r.reason,
+            r.beneficiary_staff_id
+     from jsonb_to_recordset($3::text::jsonb)
+          as r (sale_line_id uuid, ordinal smallint, application_id uuid, discount_id uuid,
+                name text, kind text, scope text, origin text, percent_bp integer,
+                amount bigint, reason text, beneficiary_staff_id uuid)";
+
+const INSERT_TAXES: &str = "insert into sale_tax
+         (tenant_id, sale_id, ordinal, tax_type, rate_bp, base_amount, amount)
+     select $1::uuid, $2::uuid, r.ordinal, r.tax_type, r.rate_bp, r.base_amount, r.amount
+     from jsonb_to_recordset($3::text::jsonb)
+          as r (ordinal smallint, tax_type text, rate_bp smallint, base_amount bigint,
+                amount bigint)";
+
+const INSERT_TENDERS: &str = "insert into sale_tender
+         (tenant_id, sale_id, id, position, tender_id, kind, name, amount, tendered_amount,
+          reference_number)
+     select $1::uuid, $2::uuid, r.id, r.position, r.tender_id, r.kind, r.name, r.amount,
+            r.tendered_amount, r.reference_number
+     from jsonb_to_recordset($3::text::jsonb)
+          as r (id uuid, position smallint, tender_id uuid, kind text, name text,
+                amount bigint, tendered_amount bigint, reference_number text)";
+
+// The shift a sale names, as far as the sale needs it.
+struct ShiftRow {
+    closed: bool,
+    opened_by: Uuid,
+}
+
+// What the sale names that the tenant may not hold, and whether the sale is held already.
+struct Facts {
+    same: Option<bool>,
+    item_missing: bool,
+    tender_missing: bool,
+    receipt_reused: bool,
+}
+
 /// Applies a `sale.create`. A sale the server holds already with the same content from the same
 /// till is left as it is, and one with other content or from another till is a clash. A sale of a
 /// shift that is closed, or that the server does not know yet, is stored too, and the cash of its
@@ -966,24 +1010,67 @@ pub(super) async fn apply(
     sale: &SaleCreate,
 ) -> Result<Effect, DbErr> {
     lock_shift(tx, sale.shift_id).await?;
-    let shift = tx
-        .query_one_raw(statement(
-            "select status, device_id from shift
-             where tenant_id = $1 and id = $2 for no key update",
-            [tx.tenant_id().into(), sale.shift_id.into()],
-        ))
-        .await?;
-    let shift = shift
-        .map(|row| {
-            Ok::<_, DbErr>((
-                row.try_get::<String>("", "status")?,
-                row.try_get::<Uuid>("", "device_id")?,
-            ))
+    let shift = read_shift(tx, sale.shift_id).await?;
+    let facts = read_facts(tx, device_id, payload_hash, sale).await?;
+    if let Some(same) = facts.same {
+        return Ok(applied_or_clash(same));
+    }
+    let (raised, staff_known) = raise(tx, device_id, sale, shift.as_ref(), &facts).await?;
+    if let Some(effect) = insert_sale(tx, device_id, outlet_id, payload_hash, sale, &raised).await?
+    {
+        return Ok(effect);
+    }
+    insert_parts(tx, sale).await?;
+    if let Some(shift) = &shift {
+        add_cash(tx, sale, shift.closed).await?;
+    }
+    // The sale itself is immutable and holds every line, so the entry keeps what the owner looks
+    // for and not a copy of the sale.
+    audit::record(
+        tx,
+        actor(staff_known, sale.staff_id, device_id),
+        "sale.create",
+        "sale",
+        sale.id,
+        None,
+        Some(json!({
+            "shiftId": sale.shift_id.to_string(),
+            "receiptNumber": sale.receipt_number,
+            "totalAmount": sale.total_amount,
+            "flags": raised.flag_names(),
+        })),
+    )
+    .await?;
+    Ok(Effect::Applied {
+        flags: raised.flags.into_iter().map(Into::into).collect(),
+        locked: None,
+    })
+}
+
+async fn read_shift(tx: &TenantTx, shift_id: Uuid) -> Result<Option<ShiftRow>, DbErr> {
+    tx.query_one_raw(statement(
+        "select status, device_id from shift
+         where tenant_id = $1 and id = $2 for no key update",
+        [tx.tenant_id().into(), shift_id.into()],
+    ))
+    .await?
+    .map(|row| {
+        Ok(ShiftRow {
+            closed: row.try_get::<String>("", "status")? == ShiftStatus::Closed.name(),
+            opened_by: row.try_get("", "device_id")?,
         })
-        .transpose()?;
-    // What the sale names that the tenant may not hold, and whether the sale is held already. The
-    // receipt number of the sale itself is left out, so a repeat does not reuse its own number.
-    let facts = tx
+    })
+    .transpose()
+}
+
+// The receipt number of the sale itself is left out, so a repeat does not reuse its own number.
+async fn read_facts(
+    tx: &TenantTx,
+    device_id: Uuid,
+    payload_hash: &[u8],
+    sale: &SaleCreate,
+) -> Result<Facts, DbErr> {
+    let row = tx
         .query_one_raw(statement(
             "select (select s.device_id = $3 and s.payload_hash = $4
                      from sale s where s.tenant_id = $1 and s.id = $2) as same,
@@ -1010,24 +1097,33 @@ pub(super) async fn apply(
         ))
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("sale facts".to_owned()))?;
-    if let Some(same) = facts.try_get::<Option<bool>>("", "same")? {
-        return Ok(repeat(same));
-    }
+    Ok(Facts {
+        same: row.try_get("", "same")?,
+        item_missing: row.try_get("", "item_missing")?,
+        tender_missing: row.try_get("", "tender_missing")?,
+        receipt_reused: row.try_get("", "receipt_reused")?,
+    })
+}
 
+// What the server finds odd about the sale, and whether the staff member is one it holds.
+async fn raise(
+    tx: &TenantTx,
+    device_id: Uuid,
+    sale: &SaleCreate,
+    shift: Option<&ShiftRow>,
+    facts: &Facts,
+) -> Result<(Raised, bool), DbErr> {
     let mut raised = Raised::default();
-    if shift
-        .as_ref()
-        .is_none_or(|(_, opened_by)| *opened_by != device_id)
-    {
+    if shift.is_none_or(|shift| shift.opened_by != device_id) {
         raised.flag_for(SaleFlag::UnknownReference, FlagReason::ShiftUnknown);
     }
-    if facts.try_get::<bool>("", "item_missing")? {
+    if facts.item_missing {
         raised.flag_for(SaleFlag::UnknownReference, FlagReason::ItemUnknown);
     }
-    if facts.try_get::<bool>("", "tender_missing")? {
+    if facts.tender_missing {
         raised.flag_for(SaleFlag::UnknownReference, FlagReason::TenderUnknown);
     }
-    if facts.try_get::<bool>("", "receipt_reused")? {
+    if facts.receipt_reused {
         raised.flag_for(
             SaleFlag::ReceiptNumberReused,
             FlagReason::ReceiptNumberReused,
@@ -1047,7 +1143,19 @@ pub(super) async fn apply(
     if staff.clock_out_of_range {
         raised.flag(SaleFlag::ClockOutOfRange);
     }
+    Ok((raised, staff.known))
+}
 
+// None when the sale is in. Some effect when another batch stored this sale id between the check
+// and the insert, which is a repeat or a clash like any other.
+async fn insert_sale(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    payload_hash: &[u8],
+    sale: &SaleCreate,
+    raised: &Raised,
+) -> Result<Option<Effect>, DbErr> {
     let tenant_id = tx.tenant_id();
     let inserted = tx
         .execute_raw(statement(
@@ -1084,140 +1192,62 @@ pub(super) async fn apply(
         ))
         .await?
         .rows_affected();
-    if inserted == 0 {
-        // Another batch stored this sale id between the check and the insert.
-        return same_or_clash(
-            tx.query_one_raw(statement(
-                "select device_id = $3 and payload_hash = $4 as same
-                 from sale where tenant_id = $1 and id = $2",
-                [
-                    tenant_id.into(),
-                    sale.id.into(),
-                    device_id.into(),
-                    payload_hash.to_vec().into(),
-                ],
-            ))
-            .await?,
-        );
+    if inserted > 0 {
+        return Ok(None);
     }
-    insert_rows(
-        tx,
-        "insert into sale_line
-             (tenant_id, sale_id, id, position, item_id, item_name, barcode, recipe_version_id,
-              quantity, list_unit_price, note, tax_rate_bp, line_amount, net_amount, total_amount)
-         select $1::uuid, $2::uuid, r.id, r.position, r.item_id, r.item_name, r.barcode,
-                r.recipe_version_id, r.quantity, r.list_unit_price, r.note, r.tax_rate_bp,
-                r.line_amount, r.net_amount, r.total_amount
-         from jsonb_to_recordset($3::text::jsonb)
-              as r (id uuid, position integer, item_id uuid, item_name text, barcode text,
-                    recipe_version_id uuid, quantity integer, list_unit_price bigint, note text,
-                    tax_rate_bp smallint, line_amount bigint, net_amount bigint,
-                    total_amount bigint)",
-        sale.id,
-        &sale.lines,
+    same_or_clash(
+        tx.query_one_raw(statement(
+            "select device_id = $3 and payload_hash = $4 as same
+             from sale where tenant_id = $1 and id = $2",
+            [
+                tenant_id.into(),
+                sale.id.into(),
+                device_id.into(),
+                payload_hash.to_vec().into(),
+            ],
+        ))
+        .await?,
     )
-    .await?;
-    insert_rows(
-        tx,
-        "insert into sale_line_modifier
-             (tenant_id, sale_id, sale_line_id, ordinal, modifier_id, modifier_group_id, name,
-              price_delta, ingredient_deltas)
-         select $1::uuid, $2::uuid, r.sale_line_id, r.ordinal, r.modifier_id, r.modifier_group_id,
-                r.name, r.price_delta, r.ingredient_deltas
-         from jsonb_to_recordset($3::text::jsonb)
-              as r (sale_line_id uuid, ordinal smallint, modifier_id uuid, modifier_group_id uuid,
-                    name text, price_delta bigint, ingredient_deltas jsonb)",
-        sale.id,
-        &sale.modifiers,
-    )
-    .await?;
-    insert_rows(
-        tx,
-        "insert into sale_line_discount
-             (tenant_id, sale_id, sale_line_id, ordinal, application_id, discount_id, name, kind,
-              scope, origin, percent_bp, amount, reason, beneficiary_staff_id)
-         select $1::uuid, $2::uuid, r.sale_line_id, r.ordinal, r.application_id, r.discount_id,
-                r.name, r.kind, r.scope, r.origin, r.percent_bp, r.amount, r.reason,
-                r.beneficiary_staff_id
-         from jsonb_to_recordset($3::text::jsonb)
-              as r (sale_line_id uuid, ordinal smallint, application_id uuid, discount_id uuid,
-                    name text, kind text, scope text, origin text, percent_bp integer,
-                    amount bigint, reason text, beneficiary_staff_id uuid)",
-        sale.id,
-        &sale.discounts,
-    )
-    .await?;
-    insert_rows(
-        tx,
-        "insert into sale_tax (tenant_id, sale_id, ordinal, tax_type, rate_bp, base_amount, amount)
-         select $1::uuid, $2::uuid, r.ordinal, r.tax_type, r.rate_bp, r.base_amount, r.amount
-         from jsonb_to_recordset($3::text::jsonb)
-              as r (ordinal smallint, tax_type text, rate_bp smallint, base_amount bigint,
-                    amount bigint)",
-        sale.id,
-        &sale.taxes,
-    )
-    .await?;
-    insert_rows(
-        tx,
-        "insert into sale_tender
-             (tenant_id, sale_id, id, position, tender_id, kind, name, amount, tendered_amount,
-              reference_number)
-         select $1::uuid, $2::uuid, r.id, r.position, r.tender_id, r.kind, r.name, r.amount,
-                r.tendered_amount, r.reference_number
-         from jsonb_to_recordset($3::text::jsonb)
-              as r (id uuid, position smallint, tender_id uuid, kind text, name text,
-                    amount bigint, tendered_amount bigint, reference_number text)",
-        sale.id,
-        &sale.tenders,
-    )
-    .await?;
+    .map(Some)
+}
 
-    // The cash counts in the shift the sale names, also when the shift is closed or another till
-    // opened it, as a cash movement does. A closed shift is flagged, and the sale is not.
-    if let Some((status, _)) = &shift {
-        let closed = status == ShiftStatus::Closed.name();
-        if sale.cash != 0 || closed {
-            tx.execute_raw(statement(
-                "update shift
-                 set cash_sales = cash_sales + $3,
-                     flags = case when $4
-                                  then array(select distinct f
-                                             from unnest(flags || array['ops_after_close']) as f
-                                             order by f)
-                                  else flags end
-                 where tenant_id = $1 and id = $2",
-                [
-                    tenant_id.into(),
-                    sale.shift_id.into(),
-                    sale.cash.into(),
-                    closed.into(),
-                ],
-            ))
-            .await?;
-        }
+async fn insert_parts(tx: &TenantTx, sale: &SaleCreate) -> Result<(), DbErr> {
+    for (sql, rows) in [
+        (INSERT_LINES, &sale.lines),
+        (INSERT_MODIFIERS, &sale.modifiers),
+        (INSERT_DISCOUNTS, &sale.discounts),
+        (INSERT_TAXES, &sale.taxes),
+        (INSERT_TENDERS, &sale.tenders),
+    ] {
+        insert_rows(tx, sql, sale.id, rows).await?;
     }
-    // The sale itself is immutable and holds every line, so the entry keeps what the owner looks
-    // for and not a copy of the sale.
-    audit::record(
-        tx,
-        actor(staff.known, sale.staff_id, device_id),
-        "sale.create",
-        "sale",
-        sale.id,
-        None,
-        Some(json!({
-            "shiftId": sale.shift_id.to_string(),
-            "receiptNumber": sale.receipt_number,
-            "totalAmount": sale.total_amount,
-            "flags": raised.flag_names(),
-        })),
-    )
+    Ok(())
+}
+
+// The cash counts in the shift the sale names, also when the shift is closed or another till
+// opened it, as a cash movement does. A closed shift is flagged, and the sale is not.
+async fn add_cash(tx: &TenantTx, sale: &SaleCreate, closed: bool) -> Result<(), DbErr> {
+    if sale.cash == 0 && !closed {
+        return Ok(());
+    }
+    tx.execute_raw(statement(
+        "update shift
+         set cash_sales = cash_sales + $3,
+             flags = case when $4
+                          then array(select distinct f
+                                     from unnest(flags || array['ops_after_close']) as f
+                                     order by f)
+                          else flags end
+         where tenant_id = $1 and id = $2",
+        [
+            tx.tenant_id().into(),
+            sale.shift_id.into(),
+            sale.cash.into(),
+            closed.into(),
+        ],
+    ))
     .await?;
-    Ok(Effect::Applied {
-        flags: raised.flags.into_iter().map(Into::into).collect(),
-        locked: None,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1362,6 +1392,47 @@ mod tests {
         payload
     }
 
+    // An order discount of 1001 over 1500, 1500 and a free item: the shares are 501, 500 and 0, and
+    // the leftover rupiah goes to the first of the two equal fractions.
+    fn free_item() -> Value {
+        let line = |n: u32, price: i64, share: i64| {
+            changed(
+                sale()["lines"][0].clone(),
+                &[
+                    (
+                        "/id",
+                        json!(format!("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b{n:02}")),
+                    ),
+                    ("/position", json!(n)),
+                    ("/quantity", json!(1)),
+                    ("/listUnitPrice", json!(price)),
+                    ("/modifiers", json!([])),
+                    ("/taxRatePercent", json!(null)),
+                    ("/lineAmount", json!(price)),
+                    ("/discounts/0/scope", json!("order")),
+                    ("/discounts/0/amount", json!(share)),
+                    ("/netAmount", json!(price - share)),
+                    ("/totalAmount", json!(price - share)),
+                ],
+            )
+        };
+        let mut payload = sale();
+        payload["lines"] = json!([line(1, 1500, 501), line(2, 1500, 500), line(3, 0, 0)]);
+        changed(
+            payload,
+            &[
+                ("/taxes", json!([])),
+                ("/itemsAmount", json!(3000)),
+                ("/discountAmount", json!(1001)),
+                ("/taxAmount", json!(0)),
+                ("/totalAmount", json!(1999)),
+                ("/tenders/0/amount", json!(1999)),
+                ("/tenders/0/tenderedAmount", json!(2000)),
+                ("/changeAmount", json!(1)),
+            ],
+        )
+    }
+
     // A bill discounted to zero: no tender, no tax.
     fn free() -> Value {
         changed(
@@ -1463,6 +1534,7 @@ mod tests {
             ("/lines/0/modifiers/0/priceDelta", json!(-2_000)),
             ("/orderNumber", json!("")),
             ("/receiptNumber", json!("  ")),
+            ("/receiptNumber", json!("😀".repeat(RECEIPT_NUMBER_MAX))),
             ("/orderNote", json!("x".repeat(TEXT_STORE_MAX))),
             ("/taxes/0/amount", json!(-1)),
         ] {
@@ -1508,6 +1580,11 @@ mod tests {
             ),
             ("/orderNumber", nul.clone(), "saleCreate.orderNumber"),
             ("/receiptNumber", long.clone(), "saleCreate.receiptNumber"),
+            (
+                "/receiptNumber",
+                json!("x".repeat(RECEIPT_NUMBER_MAX + 1)),
+                "saleCreate.receiptNumber",
+            ),
             ("/orderNote", nul.clone(), "saleCreate.orderNote"),
             ("/itemsAmount", big.clone(), "saleCreate.itemsAmount"),
             ("/discountAmount", big.clone(), "saleCreate.discountAmount"),
@@ -1777,6 +1854,7 @@ mod tests {
             ("inclusive", inclusive()),
             ("split order discount and an untaxed line", split()),
             ("discounted to zero", free()),
+            ("a free item under an order discount", free_item()),
         ] {
             assert!(adds_up(&payload), "{name}");
         }
@@ -1929,6 +2007,7 @@ mod tests {
         assert_eq!(property("taxes", "maxItems"), TAXES_MAX);
         assert_eq!(property("tenders", "maxItems"), TENDERS_MAX);
         assert_eq!(property("orderNumber", "maxLength"), TEXT_STORE_MAX);
+        assert_eq!(property("receiptNumber", "maxLength"), RECEIPT_NUMBER_MAX);
         for name in [
             "itemsAmount",
             "discountAmount",

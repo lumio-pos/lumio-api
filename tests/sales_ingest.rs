@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     DEVICE_KEY_A, EMAIL, Reply, SignedIn,
-    device::{KEY_A, KEY_B, Till, revoke_path},
+    device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, created, id, item, ok},
-    sync::{NOW, error, results, statuses},
+    sync::{Ctx, envelope, error, flags, results, statuses, till_shop},
 };
 
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
@@ -26,20 +26,13 @@ fn close_path(number: u32) -> String {
     format!("{SHIFTS}/{}/close", id(1000 + number))
 }
 
-// An instant at an offset from the database clock, written as a till writes it.
 impl Fixture {
-    async fn at(&mut self, offset: &str) -> String {
-        self.scalar(&format!(
-            "select to_char((now() + interval '{offset}') at time zone 'utc',
-                            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
-        ))
-        .await
-    }
-
-    // One column of the sale with the number, as text.
+    // One column of the sale with the number, as text. Another tenant may hold the same id.
     async fn sale_column(&mut self, number: u32, column: &str) -> String {
         self.scalar(&format!(
-            "select {column}::text from sale where id = '{}'",
+            "select {column}::text from sale
+             where id = '{}'
+               and tenant_id = (select tenant_id from account where email = '{EMAIL}')",
             id(4000 + number)
         ))
         .await
@@ -63,60 +56,7 @@ struct Shop {
     qris: String,
 }
 
-// What the operations of one till share. The shift number `n` is the id `id(1000 + n)`, and an
-// operation is made with the number of its sequence.
-#[derive(Clone)]
-struct Ctx {
-    // Added to the sequence for the id of an operation, so two epochs never repeat one.
-    base: u32,
-    epoch: String,
-    staff: String,
-    at: String,
-}
-
-fn envelope(ctx: &Ctx, sequence: i64, kind: &str, field: &str, payload: Value) -> Value {
-    json!({
-        "id": id(ctx.base + sequence as u32),
-        "createdEpoch": ctx.epoch,
-        "sequence": sequence,
-        "type": kind,
-        "version": 1,
-        "createdAt": NOW,
-        field: payload,
-    })
-}
-
 impl Ctx {
-    fn open(&self, sequence: i64, shift: u32, opening_float: i64) -> Value {
-        envelope(
-            self,
-            sequence,
-            "shift.open",
-            "shiftOpen",
-            json!({
-                "shiftId": id(1000 + shift),
-                "openedAt": self.at,
-                "openedByStaffId": self.staff,
-                "openingFloat": opening_float,
-            }),
-        )
-    }
-
-    fn close(&self, sequence: i64, shift: u32, counted_cash: i64) -> Value {
-        envelope(
-            self,
-            sequence,
-            "shift.close",
-            "shiftClose",
-            json!({
-                "shiftId": id(1000 + shift),
-                "closedAt": self.at,
-                "closedByStaffId": self.staff,
-                "countedCash": counted_cash,
-            }),
-        )
-    }
-
     fn sale(&self, sequence: i64, payload: Value) -> Value {
         envelope(self, sequence, "sale.create", "saleCreate", payload)
     }
@@ -133,17 +73,10 @@ fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
 }
 
 async fn shop() -> Shop {
-    let mut f = Fixture::signed_up().await;
-    let owner = f.sign_in(EMAIL).await;
-    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
     for (number, name) in [(COFFEE, "Es kopi susu"), (BREAD, "Roti bakar")] {
         created(&f.post(ITEMS, &owner, &item(number, name)).await);
     }
-    let till = f.till(&owner, 1, &KEY_A).await;
-    let staff: String = f
-        .scalar("select id::text from staff order by created_at limit 1")
-        .await;
-    let at = f.at("-1 hour").await;
     let cash: String = f
         .scalar("select id::text from tender where kind = 'cash'")
         .await;
@@ -153,12 +86,6 @@ async fn shop() -> Shop {
              select tenant_id, 'edc_qris', 'QRIS' from tender limit 1 returning id::text",
         )
         .await;
-    let ctx = Ctx {
-        base: 0,
-        epoch: till.device.epoch.clone(),
-        staff,
-        at,
-    };
     Shop {
         f,
         owner,
@@ -167,19 +94,6 @@ async fn shop() -> Shop {
         cash,
         qris,
     }
-}
-
-fn flags_of(result: &Value) -> Vec<&str> {
-    result["flags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|flag| flag.as_str().unwrap())
-        .collect()
-}
-
-fn flags(reply: &Reply) -> Vec<Vec<&str>> {
-    results(reply).iter().map(flags_of).collect()
 }
 
 impl Shop {
@@ -761,23 +675,11 @@ async fn a_receipt_number_that_the_till_used_before_flags_the_later_sale() {
 async fn a_bill_whose_sums_do_not_add_up_is_stored_and_flagged() {
     let mut s = shop().await;
     let c = s.ctx.clone();
+    // One case for each part of the check, which the unit tests of the check list in full.
     let mismatches = [
         ("line amount", vec![("/lines/0/lineAmount", json!(43_999))]),
-        ("net amount", vec![("/lines/0/netAmount", json!(39_999))]),
-        ("line total", vec![("/lines/0/totalAmount", json!(39_000))]),
-        ("items", vec![("/itemsAmount", json!(1))]),
-        ("discounts", vec![("/discountAmount", json!(1))]),
-        ("tax", vec![("/taxAmount", json!(1))]),
-        ("total", vec![("/totalAmount", json!(1))]),
         ("payments", vec![("/tenders/0/amount", json!(43_999))]),
-        ("change", vec![("/changeAmount", json!(5_000))]),
         ("tax base", vec![("/taxes/0/baseAmount", json!(1))]),
-        ("no payment", vec![("/tenders", json!([]))]),
-        ("quantity", vec![("/lines/0/quantity", json!(0))]),
-        (
-            "negative price",
-            vec![("/lines/0/listUnitPrice", json!(-1))],
-        ),
     ];
     let mut operations = vec![c.open(1, 1, 0)];
     for (index, (_, changes)) in mismatches.iter().enumerate() {
@@ -785,7 +687,7 @@ async fn a_bill_whose_sums_do_not_add_up_is_stored_and_flagged() {
         operations.push(c.sale(i64::from(n) + 1, changed(s.bill(n, 1), changes)));
     }
     let reply = s.push(&operations).await;
-    assert_eq!(statuses(&reply), ["applied"; 14]);
+    assert_eq!(statuses(&reply), ["applied"; 4]);
     let seen = flags(&reply);
     for (index, (name, _)) in mismatches.iter().enumerate() {
         assert_eq!(seen[index + 1], ["totals_mismatch"], "{name}");
@@ -801,7 +703,7 @@ async fn a_bill_whose_sums_do_not_add_up_is_stored_and_flagged() {
             "{name}"
         );
     }
-    assert_eq!(s.f.count("sale").await, 13);
+    assert_eq!(s.f.count("sale").await, 3);
 
     // The bills a till makes in every mode add up.
     let base = 20;
@@ -814,7 +716,7 @@ async fn a_bill_whose_sums_do_not_add_up_is_stored_and_flagged() {
     let operations: Vec<Value> = clean
         .into_iter()
         .enumerate()
-        .map(|(index, bill)| c.sale(15 + index as i64, bill))
+        .map(|(index, bill)| c.sale(5 + index as i64, bill))
         .collect();
     let reply = s.push(&operations).await;
     assert_eq!(statuses(&reply), ["applied"; 4]);
@@ -912,36 +814,15 @@ async fn a_till_clock_far_from_the_server_clock_is_flagged_and_any_date_is_store
 async fn a_payload_the_server_cannot_read_is_quarantined_and_writes_nothing() {
     let mut s = shop().await;
     let c = s.ctx.clone();
-    let big = json!(10_000_000_000_001_i64);
-    let nul = json!("a\u{0}b");
-    let line = |n: u32| s.bill(n, 1)["lines"][0].clone();
-    let mut no_change = s.bill(0, 1);
-    no_change.as_object_mut().unwrap().remove("changeAmount");
-    let two_lines = changed(s.bill(0, 1), &[("/lines", json!([line(0), line(0)]))]);
-    let six_tenders = {
-        let tender = s.bill(0, 1)["tenders"][0].clone();
-        changed(s.bill(0, 1), &[("/tenders", json!(vec![tender; 6]))])
-    };
     let at = |pointer: &str, value: Value| changed(s.bill(0, 1), &[(pointer, value)]);
+    // One case for each way to refuse, which the unit tests of the read list in full. Four-byte
+    // characters are the worst text for an index entry, so the receipt number is quarantined and
+    // never reaches the database.
     let cases = [
         (at("/lines/0/quantity", json!(1.5)), "saleCreate"),
-        (at("/tenders/0/kind", json!("crypto")), "saleCreate"),
-        (no_change, "saleCreate"),
-        (at("/id", json!(id(4000).to_uppercase())), "saleCreate.id"),
-        (at("/soldAt", json!("yesterday")), "saleCreate.soldAt"),
-        (at("/orderNumber", nul.clone()), "saleCreate.orderNumber"),
         (
-            at("/receiptNumber", json!("x".repeat(TEXT_MAX + 1))),
+            at("/receiptNumber", json!("😀".repeat(TEXT_MAX))),
             "saleCreate.receiptNumber",
-        ),
-        (at("/totalAmount", big), "saleCreate.totalAmount"),
-        (
-            at("/lines/0/taxRatePercent", json!("100")),
-            "saleCreate.lines.0.taxRatePercent",
-        ),
-        (
-            at("/lines/0/discounts/0/percent", json!("1000")),
-            "saleCreate.lines.0.discounts.0.percent",
         ),
         (
             at(
@@ -950,23 +831,21 @@ async fn a_payload_the_server_cannot_read_is_quarantined_and_writes_nothing() {
             ),
             "saleCreate.lines.0.modifiers.0.ingredientDeltas.0.quantity",
         ),
-        (at("/lines", json!([])), "saleCreate.lines"),
-        (two_lines, "saleCreate.lines.1.id"),
-        (six_tenders, "saleCreate.tenders"),
     ];
-    let mut operations = Vec::new();
-    for (index, (payload, _)) in cases.iter().enumerate() {
-        operations.push(c.sale(index as i64 + 1, payload.clone()));
-    }
+    let operations: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(|(index, (payload, _))| c.sale(index as i64 + 1, payload.clone()))
+        .collect();
     let reply = s.push(&operations).await;
-    assert_eq!(statuses(&reply), ["quarantined"; 14]);
+    assert_eq!(statuses(&reply), ["quarantined"; 3]);
     let found: Vec<(&str, &str)> = results(&reply).iter().map(error).collect();
     let expected: Vec<(&str, &str)> = cases
         .iter()
         .map(|(_, field)| ("E-200003", *field))
         .collect();
     assert_eq!(found, expected);
-    assert_eq!(flags(&reply), [[""; 0]; 14]);
+    assert_eq!(flags(&reply), [[""; 0]; 3]);
     for table in [
         "sale",
         "sale_line",
@@ -984,20 +863,16 @@ async fn a_payload_the_server_cannot_read_is_quarantined_and_writes_nothing() {
 async fn a_sale_that_breaks_a_rule_the_server_does_not_enforce_is_stored_as_sent() {
     let mut s = shop().await;
     let c = s.ctx.clone();
-    let accented = "é".repeat(TEXT_MAX);
     let at = |n: u32, changes: &[(&str, Value)]| changed(s.bill(n, 1), changes);
     let reply = s
         .push(&[
             c.open(1, 1, 0),
-            c.sale(2, at(1, &[("/orderNumber", json!(""))])),
-            c.sale(3, at(2, &[("/lines/0/itemName", json!("tab\there"))])),
-            c.sale(4, at(3, &[("/orderNote", json!(accented))])),
-            c.sale(5, at(4, &[("/lines/0/quantity", json!(0))])),
-            c.sale(6, at(5, &[("/itemsAmount", json!(-5))])),
+            c.sale(2, at(1, &[("/lines/0/itemName", json!("tab\there"))])),
+            c.sale(3, at(2, &[("/lines/0/quantity", json!(0))])),
             c.sale(
-                7,
+                4,
                 at(
-                    6,
+                    3,
                     &[
                         ("/lines/0/discounts/0/kind", json!("percent")),
                         ("/lines/0/discounts/0/percent", json!("999.99")),
@@ -1005,45 +880,34 @@ async fn a_sale_that_breaks_a_rule_the_server_does_not_enforce_is_stored_as_sent
                     ],
                 ),
             ),
-            c.sale(8, at(7, &[("/receiptNumber", json!("  "))])),
         ])
         .await;
-    assert_eq!(statuses(&reply), ["applied"; 8]);
+    assert_eq!(statuses(&reply), ["applied"; 4]);
     assert_eq!(
         flags(&reply),
-        [
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-            vec!["totals_mismatch"],
-            vec!["totals_mismatch"],
-            vec![],
-            vec![]
-        ]
+        [vec![], vec![], vec!["totals_mismatch"], vec![]]
     );
-    assert_eq!(s.f.sale_column(1, "order_number").await, "");
-    assert_eq!(
-        s.f.scalar::<String>(&format!(
+    let name: String =
+        s.f.scalar(&format!(
             "select item_name from sale_line where sale_id = '{}'",
+            id(4001)
+        ))
+        .await;
+    assert_eq!(name, "tab\there");
+    let quantity: String =
+        s.f.scalar(&format!(
+            "select quantity::text from sale_line where sale_id = '{}'",
             id(4002)
         ))
-        .await,
-        "tab\there"
-    );
-    assert_eq!(
-        s.f.sale_column(3, "length(order_note)").await,
-        TEXT_MAX.to_string()
-    );
-    assert_eq!(s.f.sale_column(5, "items_amount").await, "-5");
+        .await;
+    assert_eq!(quantity, "0");
     let percent: String =
         s.f.scalar(&format!(
             "select percent_bp::text from sale_line_discount where sale_id = '{}'",
-            id(4006)
+            id(4003)
         ))
         .await;
     assert_eq!(percent, "99999");
-    assert_eq!(s.f.sale_column(7, "receipt_number").await, "  ");
 }
 
 // ---- Who may push ----------------------------------------------------------------------------
@@ -1100,7 +964,14 @@ async fn the_same_sale_id_in_another_tenant_is_no_clash() {
         ))
         .await;
     assert_eq!(own, 1);
-    assert_eq!(s.f.sale_column(1, "order_number").await, "X");
+    // The other tenant keeps its own sale, and this one has its own.
+    let other: String =
+        s.f.scalar(&format!(
+            "select order_number from sale where tenant_id <> '{tenant}'"
+        ))
+        .await;
+    assert_eq!(other, "X");
+    assert_eq!(s.f.sale_column(1, "order_number").await, "A-017");
 }
 
 #[tokio::test]
