@@ -1,12 +1,13 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config, MailConfig, MailTransport, RESEND_ENDPOINT,
+    Config, MailConfig, MailTransport, RESEND_ENDPOINT, Runner,
     db::{self, Database},
 };
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
+    sync::watch,
 };
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -20,6 +21,9 @@ const DATABASE_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(6).unwrap();
 
 // Long enough for a normal request, short enough that a stalled client cannot hold a restart.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
+
+// The hourly jobs start up to this long after their interval.
+const JOB_TICK: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -67,10 +71,18 @@ async fn serve(config: Config) -> io::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
+    let (stop_jobs, jobs_stopped) = watch::channel(());
+    let jobs = Runner::purge(database.clone()).spawn(JOB_TICK, jobs_stopped);
+    // The jobs stop first and drop a run in flight, so none holds a connection while the open
+    // requests drain.
     let shutdown = async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
+        }
+        stop_jobs.send_replace(());
+        if let Err(error) = jobs.await {
+            tracing::error!(%error, "the job runner failed");
         }
     };
     lumio_api::serve(
