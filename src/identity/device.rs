@@ -48,6 +48,8 @@ pub struct DeviceSession {
     pub epoch: Uuid,
     /// Set when a manager revoked the device (`revokeDevice`). Enrolling it again does not set it.
     pub revoked_at: Option<TimeDateTimeWithTimeZone>,
+    /// Set when a revoked device confirmed an empty queue (`pushOperations`).
+    pub drained_at: Option<TimeDateTimeWithTimeZone>,
 }
 
 pub enum DeviceRefreshOutcome {
@@ -125,7 +127,7 @@ impl Identity {
     ) -> Result<Option<DeviceSession>, IdentityError> {
         let Some(row) = self
             .call_row(
-                "select tenant_id, device_id, outlet_id, epoch, revoked_at
+                "select tenant_id, device_id, outlet_id, epoch, revoked_at, drained_at
                  from identity_find_device_session($1)",
                 [token.hash().into()],
             )
@@ -139,6 +141,7 @@ impl Identity {
             outlet_id: row.try_get("", "outlet_id")?,
             epoch: row.try_get("", "epoch")?,
             revoked_at: row.try_get("", "revoked_at")?,
+            drained_at: row.try_get("", "drained_at")?,
         }))
     }
 

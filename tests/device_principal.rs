@@ -8,43 +8,18 @@ use serde_json::json;
 
 mod common;
 use common::{
-    APP_SIGN_IN, EMAIL, PASSWORD, Reply, SUBSCRIPTION_STATUS, SignedIn, assert_error,
-    assert_not_signed_in, bearer,
-    device::{Enrolled, KEY_A, KEY_B, TestKey, revoke_path},
+    APP_SIGN_IN, EMAIL, PASSWORD, Reply, SUBSCRIPTION_STATUS, assert_error, assert_not_signed_in,
+    bearer,
+    device::{KEY_A, KEY_B, revoke_path},
     fixture::{Fixture, created, ok},
     post_json, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 
-struct Till {
-    device: Enrolled,
-    access: String,
-}
-
 impl Fixture {
-    async fn enrolled_till(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Till {
-        let code = self.code(who, outlet, None).await;
-        let reply = self.enrol(&code, key, None).await;
-        let access = created(&reply)["tokens"]["accessToken"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        Till {
-            device: Enrolled::of(&reply),
-            access,
-        }
-    }
-
     async fn status_by(&self, access: &str) -> Reply {
         send(&self.app, bearer(Method::GET, SUBSCRIPTION_STATUS, access)).await
-    }
-
-    async fn last_contact(&mut self, device: &str) -> String {
-        self.scalar(&format!(
-            "select last_contact_at::text from device where id = '{device}'"
-        ))
-        .await
     }
 }
 
@@ -57,7 +32,7 @@ async fn an_active_and_a_locked_device_read_the_state_of_their_tenant() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let till = f.enrolled_till(&owner, 1, &KEY_A).await;
+    let till = f.till(&owner, 1, &KEY_A).await;
     let by_user = ok(&f.get(SUBSCRIPTION_STATUS, &owner).await).clone();
 
     assert_eq!(ok(&f.status_by(&till.access).await), &by_user);
@@ -97,7 +72,7 @@ async fn a_revoked_device_gets_403_with_the_token_it_had_and_with_a_new_one() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let till = f.enrolled_till(&owner, 1, &KEY_A).await;
+    let till = f.till(&owner, 1, &KEY_A).await;
     ok(&f.status_by(&till.access).await);
 
     ok(&f
@@ -121,7 +96,7 @@ async fn a_credential_that_is_not_a_live_device_token_gets_401() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let till = f.enrolled_till(&owner, 1, &KEY_A).await;
+    let till = f.till(&owner, 1, &KEY_A).await;
 
     for token in [
         "0".repeat(64),
@@ -168,7 +143,7 @@ async fn a_new_enrolment_ends_the_token_of_the_old_one() {
     let owner = f.sign_in(EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_outlet(&owner, 2, "Kedai 2").await;
-    let till = f.enrolled_till(&owner, 1, &KEY_A).await;
+    let till = f.till(&owner, 1, &KEY_A).await;
     ok(&f.status_by(&till.access).await);
 
     let code = f.code(&owner, 2, Some(&till.device.device)).await;
@@ -189,8 +164,8 @@ async fn a_device_reads_the_state_of_its_own_tenant_only() {
     let other = f.sign_in(OTHER_EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_outlet(&other, 1, "Warung").await;
-    let first = f.enrolled_till(&owner, 1, &KEY_A).await;
-    let second = f.enrolled_till(&other, 1, &KEY_B).await;
+    let first = f.till(&owner, 1, &KEY_A).await;
+    let second = f.till(&other, 1, &KEY_B).await;
     f.run(&format!(
         "update subscription set trial_ends_at = now() - interval '8 days'
          where tenant_id = (select tenant_id from account where email = '{OTHER_EMAIL}')"

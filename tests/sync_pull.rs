@@ -16,19 +16,14 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     EMAIL, Reply, SUBSCRIPTION_STATUS, SignedIn, app_with_min_versions, assert_error, bearer,
-    device::{Enrolled, KEY_A, KEY_B, TestKey, revoke_path},
-    fixture::{Fixture, created, id, ok},
+    device::{KEY_A, KEY_B, Till, revoke_path},
+    fixture::{Fixture, id, ok},
     send, sign_up,
 };
 
 const PULL: &str = "/api/sync/pull";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const APP_HEADER: &str = "x-lumio-app";
-
-struct Till {
-    device: Enrolled,
-    access: String,
-}
 
 impl Till {
     fn body(&self, cursor: Option<&str>, limit: i64) -> Value {
@@ -42,19 +37,6 @@ impl Till {
 }
 
 impl Fixture {
-    async fn till(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Till {
-        let code = self.code(who, outlet, None).await;
-        let reply = self.enrol(&code, key, None).await;
-        let access = created(&reply)["tokens"]["accessToken"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        Till {
-            device: Enrolled::of(&reply),
-            access,
-        }
-    }
-
     async fn pull_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
         let mut builder = Request::post(PULL)
             .header(header::AUTHORIZATION, format!("Bearer {access}"))
@@ -76,21 +58,6 @@ impl Fixture {
             Some("cashier-android"),
             &till.body(cursor, limit),
         )
-        .await
-    }
-
-    // The tenant of the first account.
-    async fn tenant(&mut self) -> String {
-        self.scalar(&format!(
-            "select tenant_id::text from account where email = '{EMAIL}'"
-        ))
-        .await
-    }
-
-    async fn last_contact(&mut self, device: &str) -> String {
-        self.scalar(&format!(
-            "select last_contact_at::text from device where id = '{device}'"
-        ))
         .await
     }
 }
@@ -316,7 +283,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     let mut local = Local::default();
     local.sync(&s.f, &s.till, 500).await;
     let tenant = s.f.tenant().await;
-    let before = version(&mut s.f, &tenant).await;
+    let before = s.f.version(&tenant).await;
 
     // A change twice in the window is one change, and a record made and deleted inside it is one
     // delete.
@@ -584,7 +551,7 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
     let tenant = s.f.tenant().await;
     let mut local = Local::default();
     local.sync(&s.f, &s.till, 7).await;
-    let start = version(&mut s.f, &tenant).await;
+    let start = s.f.version(&tenant).await;
 
     let (f, owner, till, cashier) = (&s.f, &s.owner, &s.till, &s.cashier);
     let done = AtomicBool::new(false);
@@ -662,7 +629,7 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
     // The rolled back version was given to the next writer, so the counter moved by one for each
     // stamp that was committed: 6 for the role, 6 for profile 10, and 2 scopes for each of the 6
     // moves of profile 11.
-    assert_eq!(version(&mut s.f, &tenant).await - start, 24);
+    assert_eq!(s.f.version(&tenant).await - start, 24);
 
     // Every record changed during the run ends in the till at the version of its last change.
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
@@ -687,13 +654,6 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
     }
     assert_eq!(local.body("role", cashier)["name"], "Kasir 5");
     assert_eq!(local.body("staff_profile", &id(10))["name"], "Agus 5");
-}
-
-async fn version(f: &mut Fixture, tenant: &str) -> i64 {
-    f.scalar(&format!(
-        "select coalesce(max(v), 0) from tenant_change_seq where tenant_id = '{tenant}'"
-    ))
-    .await
 }
 
 #[tokio::test]
@@ -967,7 +927,7 @@ async fn a_cursor_the_server_does_not_accept_starts_a_full_download() {
     );
 
     let tenant = s.f.tenant().await;
-    let ahead = version(&mut s.f, &tenant).await + 100;
+    let ahead = s.f.version(&tenant).await + 100;
     let fingerprint = good.split('.').nth(1).unwrap().to_owned();
     let epoch = &s.till.device.epoch;
     let other_print = good.replacen(&fingerprint, "00000000", 1);

@@ -2,7 +2,9 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
+use sea_orm::prelude::TimeDateTimeWithTimeZone;
 
+use super::DRAIN_WINDOW;
 use crate::{
     api::{
         bearer, cookie,
@@ -27,21 +29,69 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        // A request with a cookie and a bearer token has two claims to who it is, and is refused
-        // as it is for a user (`principal.rs`).
-        let (None, Some(raw)) = (cookie::token(&parts.headers), bearer::value(&parts.headers))
-        else {
-            return Err(ApiError::NotSignedIn);
-        };
-        let token = DeviceAccessToken::parse(raw).ok_or(ApiError::NotSignedIn)?;
-        let session = Identity::from_ref(state)
-            .find_device_session(&token)
-            .await
-            .map_err(identity_error)?
-            .ok_or(ApiError::NotSignedIn)?;
+        let session = find_session(parts, state).await?;
         if session.revoked_at.is_some() {
             return Err(ApiError::DeviceRevoked);
         }
         Ok(Self { session })
+    }
+}
+
+/// The device of the bearer token, revoked or not. A request with a cookie and a bearer token has
+/// two claims to who it is, and is refused as it is for a user (`principal.rs`).
+pub(in crate::api) async fn find_session<S>(
+    parts: &Parts,
+    state: &S,
+) -> Result<DeviceSession, ApiError>
+where
+    Identity: FromRef<S>,
+{
+    let (None, Some(raw)) = (cookie::token(&parts.headers), bearer::value(&parts.headers)) else {
+        return Err(ApiError::NotSignedIn);
+    };
+    let token = DeviceAccessToken::parse(raw).ok_or(ApiError::NotSignedIn)?;
+    Identity::from_ref(state)
+        .find_device_session(&token)
+        .await
+        .map_err(identity_error)?
+        .ok_or(ApiError::NotSignedIn)
+}
+
+/// Whether a device may no longer push: it is revoked and has confirmed an empty queue, or the
+/// window after the revoke is over. The same rule is in `identity_refresh_device_credential`, so a
+/// device that cannot push cannot refresh either.
+pub(in crate::api) fn push_closed(
+    revoked_at: Option<TimeDateTimeWithTimeZone>,
+    drained_at: Option<TimeDateTimeWithTimeZone>,
+    now: TimeDateTimeWithTimeZone,
+) -> bool {
+    revoked_at.is_some_and(|revoked_at| drained_at.is_some() || revoked_at + DRAIN_WINDOW <= now)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sea_orm::prelude::TimeDateTimeWithTimeZone;
+
+    use super::{DRAIN_WINDOW, push_closed};
+
+    #[test]
+    fn a_revoked_device_pushes_until_it_drains_or_the_window_ends() {
+        let now = TimeDateTimeWithTimeZone::now_utc();
+        let revoked = |ago: Duration| Some(now - ago);
+        assert!(!push_closed(None, None, now));
+        assert!(!push_closed(revoked(Duration::from_secs(60)), None, now));
+        assert!(!push_closed(
+            revoked(DRAIN_WINDOW - Duration::from_secs(1)),
+            None,
+            now
+        ));
+        assert!(push_closed(revoked(DRAIN_WINDOW), None, now));
+        assert!(push_closed(
+            revoked(Duration::from_secs(60)),
+            Some(now),
+            now
+        ));
     }
 }

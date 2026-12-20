@@ -8834,6 +8834,218 @@
         ]
       }
     },
+    "/api/sync/push": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Push the queued operations of the device",
+        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. Every call that passes authentication is contact, a refused one included: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 pushes run at once in all. Another gets 429 `E-100007` with `Retry-After`, and its body is not read. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+        "operationId": "pushOperations",
+        "parameters": [
+          {
+            "name": "x-lumio-app",
+            "in": "header",
+            "description": "The app that calls: `cashier-android` or `cashier-desktop`.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ClientApp"
+            },
+            "example": "cashier-android"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The enrolment, the app version, the operations and how many stay unsent.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncPushRequest"
+              },
+              "example": {
+                "deviceEpoch": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30",
+                "clientVersion": "1.4.2",
+                "operations": [
+                  {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                    "createdEpoch": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30",
+                    "sequence": 7,
+                    "type": "staff_lock.report",
+                    "version": 1,
+                    "createdAt": "2026-12-20T09:00:00.000Z",
+                    "staffLockReport": {
+                      "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f02",
+                      "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                      "event": "hard_lock",
+                      "failedAttempts": 5,
+                      "occurredAt": "2026-12-20T09:00:00.000Z"
+                    }
+                  }
+                ],
+                "pendingOperationCount": 0
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One result per operation.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of the request or of the envelope of one operation (`E-100005`, which names the field), or the `x-lumio-app` header is missing or not one of the two values (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidApp": {
+                    "summary": "The `x-lumio-app` header is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The device is revoked and its push window is over: it confirmed an empty outbox, or 7 days passed since the revoke (`E-170005`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The device is revoked.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-170005",
+                      "field": "_root",
+                      "message": "The device is revoked."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `deviceEpoch` is not the current enrolment of the device (`E-200001`). The device was reset or enrolled again, so it stops and asks for a new enrolment.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The device epoch is not the current enrolment of the device. Ask for a new enrolment.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-200001",
+                      "field": "_root",
+                      "message": "The device epoch is not the current enrolment of the device. Ask for a new enrolment."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "device": []
+          }
+        ]
+      }
+    },
     "/api/tenant": {
       "get": {
         "tags": [
@@ -13707,6 +13919,77 @@
           }
         }
       },
+      "StaffLockEvent": {
+        "type": "string",
+        "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began. A manager must release it online.",
+        "enum": [
+          "timed_lock",
+          "hard_lock"
+        ],
+        "examples": [
+          "hard_lock"
+        ]
+      },
+      "StaffLockReportPayload": {
+        "type": "object",
+        "description": "The payload of a `staff_lock.report` operation: a staff profile was locked on the device.",
+        "required": [
+          "id",
+          "staffId",
+          "event",
+          "failedAttempts",
+          "occurredAt"
+        ],
+        "properties": {
+          "event": {
+            "type": "string",
+            "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began. A manager must release it online.",
+            "enum": [
+              "timed_lock",
+              "hard_lock"
+            ],
+            "examples": [
+              "hard_lock"
+            ]
+          },
+          "failedAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wrong PINs counted on this device.",
+            "examples": [
+              5
+            ],
+            "maximum": 10,
+            "minimum": 1
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Event id made on the device.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f02"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The device clock when the lock began, in UTC.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff profile that was locked.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
       "StaffPinSet": {
         "type": "object",
         "description": "Request body of `setStaffPin`.",
@@ -14025,6 +14308,218 @@
             ]
           }
         }
+      },
+      "SyncOperation": {
+        "type": "object",
+        "description": "One operation of the outbox of a device. Every operation type has the same fields, and only the payload field of its `type` is filled. The server reads `type`, `version`, `createdAt` and the payload leniently, so an operation it cannot read is quarantined and does not fail the request.",
+        "required": [
+          "id",
+          "createdEpoch",
+          "sequence",
+          "type",
+          "version",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The device clock when the operation was queued. Informational: the server never orders by it.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          },
+          "createdEpoch": {
+            "type": "string",
+            "description": "The `deviceEpoch` the operation was created under, as the enrolment issued it. It never changes, also when the operation is pushed under a later epoch. The server books the operation to the outlet of that enrolment. An epoch that is no enrolment of this device is quarantined with `E-200003` and not acknowledged.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Operation id made on the device, any valid UUID. An id is applied once in a tenant.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Counter per device and `createdEpoch`, from 1, without a gap, assigned when the operation is queued and never reused.",
+            "examples": [
+              7
+            ],
+            "minimum": 1
+          },
+          "staffLockReport": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StaffLockReportPayload"
+              }
+            ],
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filled when `type` is `staff_lock.report`, else null.",
+            "examples": [
+              null
+            ]
+          },
+          "type": {
+            "type": "string",
+            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.",
+            "enum": [
+              "staff_lock.report"
+            ],
+            "examples": [
+              "staff_lock.report"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version of the payload. The only version is 1.",
+            "examples": [
+              1
+            ],
+            "minimum": 1
+          }
+        }
+      },
+      "SyncOperationError": {
+        "type": "object",
+        "description": "One reason an operation was not applied.",
+        "required": [
+          "field",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.\n- `E-200005`: the operation was not processed because an earlier sequence is missing.",
+            "enum": [
+              "E-200002",
+              "E-200003",
+              "E-200004",
+              "E-200005"
+            ],
+            "examples": [
+              "E-200004"
+            ]
+          },
+          "field": {
+            "type": "string",
+            "description": "Dot path of the part of the operation the reason is about, such as `staffLockReport.failedAttempts`, or `_root` when it is about the operation as a whole.",
+            "examples": [
+              "_root"
+            ],
+            "minLength": 1
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "An earlier sequence is missing, so the operation was not processed. Send it again once the gap is filled."
+            ],
+            "minLength": 1
+          }
+        }
+      },
+      "SyncOperationErrorCode": {
+        "type": "string",
+        "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.\n- `E-200005`: the operation was not processed because an earlier sequence is missing.",
+        "enum": [
+          "E-200002",
+          "E-200003",
+          "E-200004",
+          "E-200005"
+        ],
+        "examples": [
+          "E-200004"
+        ]
+      },
+      "SyncOperationResult": {
+        "type": "object",
+        "description": "The outcome of one operation of the request.",
+        "required": [
+          "id",
+          "sequence",
+          "status",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncOperationError"
+            },
+            "description": "Why the operation was not applied. Empty unless the status is `quarantined` or `not_processed`. A replay of a quarantined operation lists the reason it was quarantined for.",
+            "examples": [
+              []
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The `id` of the operation.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The `sequence` of the operation.",
+            "examples": [
+              7
+            ],
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "What happened to one operation.\n\n- `applied`: stored now.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+            "enum": [
+              "applied",
+              "duplicate",
+              "quarantined",
+              "not_processed"
+            ],
+            "examples": [
+              "applied"
+            ]
+          }
+        }
+      },
+      "SyncOperationStatus": {
+        "type": "string",
+        "description": "What happened to one operation.\n\n- `applied`: stored now.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+        "enum": [
+          "applied",
+          "duplicate",
+          "quarantined",
+          "not_processed"
+        ],
+        "examples": [
+          "applied"
+        ]
+      },
+      "SyncOperationType": {
+        "type": "string",
+        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.",
+        "enum": [
+          "staff_lock.report"
+        ],
+        "examples": [
+          "staff_lock.report"
+        ]
       },
       "SyncPullBody": {
         "type": "object",
@@ -14394,6 +14889,254 @@
             "description": "True when the device must delete all its local reference data before it applies `changes`. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it.",
             "examples": [
               false
+            ]
+          },
+          "serverTime": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The server clock when the answer was made.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "SyncPushBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the results of a push.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SyncPushResult"
+              }
+            ],
+            "type": "object",
+            "description": "The result of each operation, the acknowledged sequence and the state of the device.",
+            "examples": [
+              {
+                "results": [
+                  {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                    "sequence": 7,
+                    "status": "applied",
+                    "errors": []
+                  }
+                ],
+                "lastAckedSequence": 7,
+                "serverTime": "2026-12-20T09:00:00.000Z",
+                "deviceState": {
+                  "status": "active",
+                  "subscription": {
+                    "state": "trial",
+                    "sellingAllowed": true,
+                    "stateEndsAt": "2027-01-18T09:00:00.000Z",
+                    "changedAt": "2026-12-19T09:00:00.000Z"
+                  },
+                  "deviceSellingAllowed": true,
+                  "offlineLockAt": "2026-12-27T09:00:00.000Z",
+                  "minClientVersion": "1.4.0",
+                  "updateRequired": false
+                }
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "SyncPushRequest": {
+        "type": "object",
+        "description": "Request body of `pushOperations`.",
+        "required": [
+          "deviceEpoch",
+          "clientVersion",
+          "operations",
+          "pendingOperationCount"
+        ],
+        "properties": {
+          "clientVersion": {
+            "type": "string",
+            "description": "The version of the app, such as `1.4.2`: 1 to 4 numbers of up to 9 digits, separated by dots.",
+            "examples": [
+              "1.4.2"
+            ],
+            "maxLength": 39,
+            "minLength": 1
+          },
+          "deviceEpoch": {
+            "type": "string",
+            "description": "The enrolment the device holds, as `enrolDevice` returned it in `deviceEpoch`. A value that is not the current enrolment answers 409 `E-200001`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncOperation"
+            },
+            "description": "The operations of the outbox, oldest enrolment first and then in ascending `sequence`. An empty list is a contact ping, and the confirmation of a revoked device that its outbox is empty.",
+            "examples": [
+              []
+            ],
+            "maxItems": 50
+          },
+          "pendingOperationCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many operations stay in the outbox after this request. 0 means the device holds nothing unsent.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "SyncPushResult": {
+        "type": "object",
+        "description": "What the server holds after a push: one result per operation, the acknowledged sequence and the state the device must obey.",
+        "required": [
+          "results",
+          "lastAckedSequence",
+          "serverTime",
+          "deviceState"
+        ],
+        "properties": {
+          "deviceState": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SyncDeviceState"
+              }
+            ],
+            "type": "object",
+            "description": "The state the device must obey: its status, the subscription, whether it may sell, when it locks and whether the app must be updated.",
+            "examples": [
+              {
+                "status": "active",
+                "subscription": {
+                  "state": "trial",
+                  "sellingAllowed": true,
+                  "stateEndsAt": "2027-01-18T09:00:00.000Z",
+                  "changedAt": "2026-12-19T09:00:00.000Z"
+                },
+                "deviceSellingAllowed": true,
+                "offlineLockAt": "2026-12-27T09:00:00.000Z",
+                "minClientVersion": "1.4.0",
+                "updateRequired": false
+              }
+            ]
+          },
+          "lastAckedSequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest sequence the server holds as processed (applied, duplicate or quarantined) for the `createdEpoch` of the last operation of the request, or for `deviceEpoch` when the request has no operation.",
+            "examples": [
+              7
+            ],
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncOperationResult"
+            },
+            "description": "One result per operation of the request, in the same order.",
+            "examples": [
+              []
             ]
           },
           "serverTime": {

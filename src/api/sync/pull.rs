@@ -27,6 +27,7 @@ use utoipa::{
 use super::{
     body::{self, Body, DeviceOutletConfig, DeviceStaffProfile, Puller, Which},
     change::{SyncChangeAction, SyncEntityType},
+    contact,
     cursor::{self, Cursor},
     state::SyncDeviceState,
 };
@@ -51,7 +52,7 @@ const X_LUMIO_APP: &str = "x-lumio-app";
 // file keeps them equal to these.
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 500;
-const DEVICE_EPOCH_MAX_LEN: usize = 64;
+pub(super) const DEVICE_EPOCH_MAX_LEN: usize = 64;
 const CURSOR_MAX_LEN: usize = 512;
 
 /// The app that makes the call, which decides the minimum version it is held to.
@@ -68,7 +69,7 @@ pub(in crate::api) enum ClientApp {
 }
 
 impl ClientApp {
-    fn from_headers(headers: &HeaderMap) -> Result<Self, Response> {
+    pub(super) fn from_headers(headers: &HeaderMap) -> Result<Self, Response> {
         match headers
             .get(X_LUMIO_APP)
             .and_then(|value| value.to_str().ok())
@@ -79,7 +80,7 @@ impl ClientApp {
         }
     }
 
-    fn minimum(self, versions: &MinVersions) -> &ClientVersion {
+    pub(super) fn minimum(self, versions: &MinVersions) -> &ClientVersion {
         match self {
             Self::CashierAndroid => &versions.cashier_android,
             Self::CashierDesktop => &versions.cashier_desktop,
@@ -117,20 +118,30 @@ struct Checked {
     limit: usize,
 }
 
+// The rules of the two fields that a pull and a push both take.
+pub(super) fn check_device_epoch(device_epoch: &str) -> Result<(), Response> {
+    if (1..=DEVICE_EPOCH_MAX_LEN).contains(&device_epoch.chars().count()) {
+        return Ok(());
+    }
+    Err(invalid_field(
+        "deviceEpoch",
+        format!("`deviceEpoch` is 1 to {DEVICE_EPOCH_MAX_LEN} characters."),
+    ))
+}
+
+pub(super) fn check_client_version(client_version: &str) -> Result<ClientVersion, Response> {
+    ClientVersion::parse(client_version).ok_or_else(|| {
+        invalid_field(
+            "clientVersion",
+            "`clientVersion` is 1 to 4 numbers of up to 9 digits, separated by dots, such as `1.4.2`.".to_owned(),
+        )
+    })
+}
+
 impl SyncPullRequest {
     fn check(self) -> Result<Checked, Response> {
-        if !(1..=DEVICE_EPOCH_MAX_LEN).contains(&self.device_epoch.chars().count()) {
-            return Err(invalid_field(
-                "deviceEpoch",
-                format!("`deviceEpoch` is 1 to {DEVICE_EPOCH_MAX_LEN} characters."),
-            ));
-        }
-        let client_version = ClientVersion::parse(&self.client_version).ok_or_else(|| {
-            invalid_field(
-                "clientVersion",
-                "`clientVersion` is 1 to 4 numbers of up to 9 digits, separated by dots, such as `1.4.2`.".to_owned(),
-            )
-        })?;
+        check_device_epoch(&self.device_epoch)?;
+        let client_version = check_client_version(&self.client_version)?;
         if self
             .cursor
             .as_ref()
@@ -188,7 +199,7 @@ pub(in crate::api) struct SyncPullChange {
     staff_profile: Option<DeviceStaffProfile>,
 }
 
-fn device_state_example() -> serde_json::Value {
+pub(super) fn device_state_example() -> serde_json::Value {
     json!({
         "status": "active",
         "subscription": subscription::example(),
@@ -216,7 +227,7 @@ fn changes() -> Schema {
 }
 
 // A body is a reference or null, and a reference cannot carry a description of its own.
-fn nullable_body(name: &str, description: &str) -> Schema {
+pub(super) fn nullable_body(name: &str, description: &str) -> Schema {
     AllOfBuilder::new()
         .item(Ref::from_schema_name(name))
         .schema_type(SchemaType::Array(vec![Type::Object, Type::Null]))
@@ -348,7 +359,7 @@ response_type!(
 );
 
 response_type!(
-    StaleEpoch,
+    pub(super) StaleEpoch,
     ApiError::StaleDeviceEpoch,
     "The `deviceEpoch` is not the current enrolment of the device (`E-200001`). The device was reset or enrolled again, so it stops and asks for a new enrolment."
 );
@@ -431,17 +442,11 @@ pub(in crate::api) async fn pull_changes(
     )))
 }
 
-// A pull is contact. The write is skipped when the last contact is within the minute, so a device
-// that pulls in a loop does not write on every page.
+// A pull is contact.
 async fn touch(tx: &TenantTx, device_id: Uuid, epoch: Uuid) -> Result<device::Model, Response> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "update device set last_contact_at = now()
-         where tenant_id = $1 and id = $2 and last_contact_at <= now() - interval '1 minute'",
-        [tx.tenant_id().into(), device_id.into()],
-    ))
-    .await
-    .map_err(database_error)?;
+    contact::record(tx, device_id)
+        .await
+        .map_err(database_error)?;
     let device = device::Entity::find_by_id((tx.tenant_id(), device_id))
         .one(tx)
         .await
