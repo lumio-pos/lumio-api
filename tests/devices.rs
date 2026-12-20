@@ -10,7 +10,7 @@ use common::{
         DEVICES, Enrolled, KEY_A, KEY_B, TestKey, codes_path, device_path, enrol_proof,
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
-    fixture::{Fixture, column, created, id, ok},
+    fixture::{Fixture, column, commit_later, created, id, ok},
     is_token, key_der, post_json, request, send, sign_up,
 };
 
@@ -1189,4 +1189,27 @@ async fn a_revoke_keeps_the_credential_and_ends_the_codes_of_the_device() {
     let new = Enrolled::of(&f.enrol(&for_new, &KEY_B, None).await);
     assert_eq!(new.letter, "A");
     assert_ne!(new.device, device.device);
+}
+
+#[tokio::test]
+async fn a_profile_deactivated_while_the_request_ran_leaves_no_live_code() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    // The deactivation has not committed when the request authenticates, so the session still
+    // works. The request must then wait for it and refuse.
+    let mut other = f
+        .hold(&format!(
+            "update staff set deactivated_at = now()
+             where account_id = (select id from account where email = '{MANAGER_EMAIL}')"
+        ))
+        .await;
+
+    let (path, body) = (codes_path(1), json!({}));
+    let create = f.post(&path, &manager, &body);
+    let (reply, ()) = tokio::join!(create, commit_later(&mut other));
+    assert_error(&reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
+    assert_eq!(f.count("device_enrolment_code").await, 0);
+    assert_eq!(f.audit_entries("enrolment_code.create").await, 0);
 }
