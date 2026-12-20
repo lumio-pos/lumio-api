@@ -27,6 +27,8 @@ pub enum JobError {
     Task(#[from] JoinError),
     #[error("photo storage error: {0}")]
     Photo(#[from] PhotoStorageError),
+    #[error("decoding a photo took too long")]
+    DecodeTimeout,
 }
 
 /// A sweep that runs every `interval`. It gets the database and returns how many rows it changed.
@@ -69,6 +71,13 @@ struct Scheduled {
     next_due: Instant,
 }
 
+fn due_now(jobs: Vec<Job>) -> Vec<Scheduled> {
+    let now = Instant::now();
+    jobs.into_iter()
+        .map(|job| Scheduled { job, next_due: now })
+        .collect()
+}
+
 pub struct Runner {
     database: Database,
     jobs: Vec<Scheduled>,
@@ -77,13 +86,9 @@ pub struct Runner {
 impl Runner {
     /// Every job is due at once.
     pub fn new(database: Database, jobs: Vec<Job>) -> Self {
-        let now = Instant::now();
         Self {
             database,
-            jobs: jobs
-                .into_iter()
-                .map(|job| Scheduled { job, next_due: now })
-                .collect(),
+            jobs: due_now(jobs),
         }
     }
 
@@ -93,14 +98,9 @@ impl Runner {
     }
 
     /// Adds the jobs that make the thumbnails of the item photos and delete the blobs of replaced
-    /// and removed ones. Both are due at once, like the others.
+    /// and removed ones.
     pub fn with_photos(mut self, storage: PhotoStorage) -> Self {
-        let now = Instant::now();
-        self.jobs.extend(
-            photos::jobs(storage)
-                .into_iter()
-                .map(|job| Scheduled { job, next_due: now }),
-        );
+        self.jobs.extend(due_now(photos::jobs(storage)));
         self
     }
 

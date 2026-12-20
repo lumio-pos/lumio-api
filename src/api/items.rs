@@ -29,7 +29,7 @@ use super::{
         invalid_query, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, uuid},
-    item_photos::{ItemPhoto, photo_of, photo_rows, photo_schema},
+    item_photos::{ItemPhoto, photo_of, photo_of_item, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::Principal,
@@ -1031,7 +1031,7 @@ pub(super) async fn create_item(
                 let outlets = unavailable_outlets_of(&tx, id).await?;
                 let groups = groups_of_item_id(&tx, id).await?;
                 // The item may have a photo by now.
-                let photo = photo_of(photo_rows(&tx, &[id]).await?.get(&id), urls.as_ref())?;
+                let photo = photo_of_item(&tx, id, urls.as_ref()).await?;
                 (StatusCode::OK, row, outlets, groups, photo)
             }
         };
@@ -1079,10 +1079,7 @@ pub(super) async fn get_item(
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
     let unavailable = unavailable_outlets_of(&tx, item_id).await?;
     let groups = groups_of_item_id(&tx, item_id).await?;
-    let photo = photo_of(
-        photo_rows(&tx, &[item_id]).await?.get(&item_id),
-        urls.as_ref(),
-    )?;
+    let photo = photo_of_item(&tx, item_id, urls.as_ref()).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
         Item::new(row, &unavailable, &groups, photo),
@@ -1272,10 +1269,7 @@ pub(super) async fn update_item(
         }
         updated
     };
-    let photo = photo_of(
-        photo_rows(&tx, &[item_id]).await?.get(&item_id),
-        urls.as_ref(),
-    )?;
+    let photo = photo_of_item(&tx, item_id, urls.as_ref()).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
         Item::new(

@@ -55,13 +55,13 @@ grant update (status, width, height) on item_photo to lumio_app;
 
 -- An upload whose blobs are to be deleted at due_at. A row is made before a file is written, so a
 -- file whose photo row never committed is found and removed, and again when a photo is replaced or
--- deleted. The hour of grace lets a page or a till that read the old URL a moment ago still load
--- it.
+-- deleted. The two hours of grace let a page or a till that read the old URL a moment ago still
+-- load it, and are longer than the wait of the thumbnail job after a storage outage (63 minutes).
 create table photo_blob_deletion (
     tenant_id uuid not null,
     upload_id uuid not null default uuidv7(),
     item_id uuid not null,
-    due_at timestamptz not null default now() + interval '1 hour',
+    due_at timestamptz not null default now() + interval '2 hours',
     constraint photo_blob_deletion_pkey primary key (tenant_id, upload_id),
     constraint photo_blob_deletion_tenant_id_fkey foreign key (tenant_id)
         references tenant (id) on delete restrict,

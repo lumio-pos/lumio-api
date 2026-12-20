@@ -496,18 +496,31 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     }
 }
 
+// A nullable object is the one property that may have no `type`: a `oneOf` of exactly the null type
+// and a reference.
+fn is_nullable_reference(definition: &Value) -> bool {
+    match definition["oneOf"].as_array().map(Vec::as_slice) {
+        Some([first, second]) => {
+            *first == json!({"type": "null"})
+                && second
+                    .as_object()
+                    .is_some_and(|only| only.len() == 1 && only.contains_key("$ref"))
+        }
+        _ => false,
+    }
+}
+
 fn assert_property_documented(at: &str, definition: &Value) {
     assert!(
         non_empty_str(&definition["description"]),
         "{at}: no description"
     );
     assert!(has_example(definition), "{at}: no example");
-    // A nullable object is the one property that is a `oneOf` of null and a reference.
     assert!(
         definition.get("type").is_some()
             || definition.get("$ref").is_some()
-            || definition.get("oneOf").is_some(),
-        "{at}: no type, $ref or oneOf"
+            || is_nullable_reference(definition),
+        "{at}: no type, $ref or nullable reference"
     );
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);

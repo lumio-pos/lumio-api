@@ -448,6 +448,8 @@ fn a_photo_sas_that_is_not_a_container_sas_with_all_four_rights_is_refused() {
         "sv=2023-11-03&sr=c&sp=racwd",
         "?sv=2023-11-03&sr=c&sp=racwd&sig=abc",
         "sv=2023-11-03&sr=c&sp=racwd&sig=a bc",
+        // A `#` would end the URL, so every request would go out without the signature.
+        "sv=2023-11-03&sr=c&sp=racwd&sig=abc#frag",
     ] {
         let error =
             photos_of(&[DEVELOPMENT, PHOTO_URL, ("LUMIO_PHOTO_CONTAINER_SAS", sas)]).unwrap_err();

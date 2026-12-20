@@ -1,7 +1,8 @@
 // A stand-in for an Azure blob container on a loopback port, so no test reaches the internet. It
 // keeps the blobs in memory and answers Put Blob, Get Blob and Delete Blob the way the service
 // does for the parts the API uses: it refuses a request whose query is not the configured SAS
-// (403) and a Put Blob without the headers the service requires (400).
+// (403), and a Put Blob without the headers the service requires (400) or without a
+// `Content-Length` that matches the body (411).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -16,7 +17,7 @@ use axum::{
     response::Response,
 };
 use lumio_api::{PhotoConfig, PhotoContainerUrl, PhotoSas, PhotoStorage};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Notify};
 
 // A container SAS of the shape the API accepts. The signature is a marker the tests look for.
 pub const SAS: &str =
@@ -25,18 +26,35 @@ pub const SAS_SIGNATURE: &str = "Tm90QVJlYWxTaWc";
 
 const CONTAINER: &str = "photos";
 
+#[derive(Clone)]
 pub struct Stored {
     pub content_type: String,
     pub cache_control: String,
     pub bytes: Vec<u8>,
 }
 
-// One request the stand-in got: the blob name and the whole query, which holds the SAS.
+// One request the stand-in got: the method and the whole query, which holds the SAS.
 #[derive(Clone, Debug)]
 pub struct Recorded {
     pub method: Method,
-    pub name: String,
     pub query: String,
+}
+
+// Holds the next Get Blob until the test lets it go, so a test can write while a job is reading.
+pub struct Gate {
+    arrived: Notify,
+    release: Notify,
+}
+
+impl Gate {
+    // Returns when a Get Blob is waiting at the gate.
+    pub async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
 }
 
 #[derive(Default)]
@@ -45,6 +63,9 @@ struct Blobs {
     requests: Vec<Recorded>,
     // A status that answers every request of the method, in place of the work.
     failing: HashMap<Method, StatusCode>,
+    // The same for the blobs whose name holds the text.
+    failing_names: Vec<(Method, String, StatusCode)>,
+    gate: Option<Arc<Gate>>,
 }
 
 #[derive(Clone)]
@@ -81,31 +102,8 @@ impl BlobStandIn {
         self.blobs.lock().unwrap().stored.keys().cloned().collect()
     }
 
-    pub fn names_ending(&self, suffix: &str) -> Vec<String> {
-        self.names()
-            .into_iter()
-            .filter(|name| name.ends_with(suffix))
-            .collect()
-    }
-
     pub fn get(&self, name: &str) -> Option<Stored> {
-        let blobs = self.blobs.lock().unwrap();
-        blobs.stored.get(name).map(|stored| Stored {
-            content_type: stored.content_type.clone(),
-            cache_control: stored.cache_control.clone(),
-            bytes: stored.bytes.clone(),
-        })
-    }
-
-    pub fn put(&self, name: &str, content_type: &str, bytes: Vec<u8>) {
-        self.blobs.lock().unwrap().stored.insert(
-            name.to_owned(),
-            Stored {
-                content_type: content_type.to_owned(),
-                cache_control: String::new(),
-                bytes,
-            },
-        );
+        self.blobs.lock().unwrap().stored.get(name).cloned()
     }
 
     // Answers every request of the method with the status, or with its work again for `None`.
@@ -115,6 +113,24 @@ impl BlobStandIn {
             Some(status) => blobs.failing.insert(method, status),
             None => blobs.failing.remove(&method),
         };
+    }
+
+    pub fn fail_names(&self, method: Method, containing: &str, status: StatusCode) {
+        self.blobs
+            .lock()
+            .unwrap()
+            .failing_names
+            .push((method, containing.to_owned(), status));
+    }
+
+    // Holds the next Get Blob, once.
+    pub fn gate_next_get(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate {
+            arrived: Notify::new(),
+            release: Notify::new(),
+        });
+        self.blobs.lock().unwrap().gate = Some(gate.clone());
+        gate
     }
 
     pub fn requests(&self) -> Vec<Recorded> {
@@ -149,16 +165,35 @@ async fn blob_endpoint(
         .unwrap_or_default()
         .to_owned();
     let query = uri.query().unwrap_or_default().to_owned();
+    let gate = {
+        let mut blobs = blobs.lock().unwrap();
+        blobs.requests.push(Recorded {
+            method: method.clone(),
+            query: query.clone(),
+        });
+        if method == Method::GET {
+            blobs.gate.take()
+        } else {
+            None
+        }
+    };
+    // The lock is not held while the request waits.
+    if let Some(gate) = gate {
+        gate.arrived.notify_one();
+        gate.release.notified().await;
+    }
     let mut blobs = blobs.lock().unwrap();
-    blobs.requests.push(Recorded {
-        method: method.clone(),
-        name: name.clone(),
-        query: query.clone(),
-    });
     if query != SAS || name.is_empty() {
         return answer(StatusCode::FORBIDDEN);
     }
     if let Some(status) = blobs.failing.get(&method) {
+        return answer(*status);
+    }
+    if let Some((_, _, status)) = blobs
+        .failing_names
+        .iter()
+        .find(|(failing, text, _)| *failing == method && name.contains(text.as_str()))
+    {
         return answer(*status);
     }
     let header = |key: &str| {
@@ -172,6 +207,9 @@ async fn blob_endpoint(
         Method::PUT => {
             if header("x-ms-blob-type") != "BlockBlob" || header("x-ms-version").is_empty() {
                 return answer(StatusCode::BAD_REQUEST);
+            }
+            if header("content-length") != body.len().to_string() {
+                return answer(StatusCode::LENGTH_REQUIRED);
             }
             blobs.stored.insert(
                 name,

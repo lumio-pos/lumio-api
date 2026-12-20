@@ -340,7 +340,7 @@ async fn an_image_over_the_pixel_limits_is_refused_before_it_is_decoded() {
 }
 
 #[tokio::test]
-async fn a_replaced_photo_keeps_its_files_for_an_hour_and_never_reaches_a_till() {
+async fn a_replaced_photo_keeps_its_files_for_two_hours_and_never_reaches_a_till() {
     let mut shop = Shop::open().await;
     ok(&shop.upload(201, "image/png", png(640, 480)).await);
     let first = shop.upload_id().await;
@@ -359,7 +359,7 @@ async fn a_replaced_photo_keeps_its_files_for_an_hour_and_never_reaches_a_till()
     assert_eq!(shop.blob.names().len(), 4);
     assert_eq!(shop.f.count("photo_blob_deletion").await, 1);
 
-    // Before the hour is over the cleanup removes nothing. The same run makes the new thumbnails,
+    // Before the grace is over the cleanup removes nothing. The same run makes the new thumbnails,
     // because the runner runs every job that is due.
     assert_eq!(shop.run_jobs("delete_photo_blobs").await, Ok(0));
     assert_eq!(shop.blob.names().len(), 6);
@@ -401,7 +401,7 @@ async fn a_photo_replaced_while_it_is_processing_is_never_made_into_thumbnails()
 }
 
 #[tokio::test]
-async fn deleting_a_photo_stamps_the_item_once_and_removes_the_files_after_the_hour() {
+async fn deleting_a_photo_stamps_the_item_once_and_removes_the_files_after_the_grace() {
     let mut shop = Shop::open().await;
     ok(&shop.upload(201, "image/png", png(640, 480)).await);
     shop.make_thumbnails().await;
@@ -507,6 +507,12 @@ async fn a_storage_that_cannot_be_reached_keeps_the_photo_processing_and_the_job
     let attempts: i16 = shop.f.scalar("select attempts from item_photo").await;
     assert_eq!(attempts, 1);
     assert_eq!(shop.version().await, version);
+    // The first wait is 1 minute.
+    let wait: f64 = shop
+        .f
+        .scalar::<f64>("select extract(epoch from next_attempt_at - now())::float8 from item_photo")
+        .await;
+    assert!((30.0..=60.0).contains(&wait), "{wait}");
 
     // The claim has set the wait, so the next run has nothing due.
     shop.blob.fail(Method::GET, None);
@@ -654,4 +660,138 @@ async fn the_signature_goes_only_in_the_requests_to_the_storage() {
             .all(|request| request.query.contains(SAS_SIGNATURE)),
         "{requests:?}"
     );
+}
+
+#[tokio::test]
+async fn a_photo_replaced_while_the_job_reads_it_gets_its_own_thumbnails_and_nothing_of_the_old_one()
+ {
+    let mut shop = Shop::open().await;
+    ok(&shop.upload(201, "image/png", png(640, 480)).await);
+    let first = shop.upload_id().await;
+    let version = shop.version().await;
+
+    // The job has claimed the first upload and waits for its file when the second one replaces it.
+    let gate = shop.blob.gate_next_get();
+    let job = shop.run_jobs("make_photo_thumbnails");
+    let rival = async {
+        gate.arrived().await;
+        let reply = shop.upload(201, "image/png", png(100, 100)).await;
+        gate.release();
+        reply
+    };
+    let (rows, reply) = tokio::join!(job, rival);
+    ok(&reply);
+    // The first claim ends without a write, and the same run then makes the second photo.
+    assert_eq!(rows, Ok(2));
+    let second = shop.upload_id().await;
+    assert_ne!(first, second);
+    assert_eq!(shop.status().await, "ready");
+    // Only the thumbnails of the second photo reach the item, and one stamp says so.
+    assert_eq!(
+        shop.item(201).await["photo"]["thumbnails"],
+        json!([
+            {"width": 100, "height": 100, "url": shop.url(&second, "160.jpg")},
+            {"width": 100, "height": 100, "url": shop.url(&second, "320.jpg")},
+        ])
+    );
+    assert_eq!(shop.version().await, version + 1);
+    // The files the job wrote for the first upload are queued with it and deleted later.
+    assert_eq!(shop.clean_up().await, 1);
+    assert!(
+        shop.blob.names().iter().all(|name| !name.contains(&first)),
+        "{:?}",
+        shop.blob.names()
+    );
+}
+
+#[tokio::test]
+async fn a_photo_deleted_while_the_job_reads_it_is_not_brought_back() {
+    let mut shop = Shop::open().await;
+    ok(&shop.upload(201, "image/png", png(640, 480)).await);
+    let version = shop.version().await;
+
+    let gate = shop.blob.gate_next_get();
+    let job = shop.run_jobs("make_photo_thumbnails");
+    let rival = async {
+        gate.arrived().await;
+        let reply = shop.f.delete(&photo_path(201), &shop.owner).await;
+        gate.release();
+        reply
+    };
+    let (rows, reply) = tokio::join!(job, rival);
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(rows, Ok(1));
+    assert_eq!(shop.f.count("item_photo").await, 0);
+    assert_eq!(shop.item(201).await["photo"], Value::Null);
+    // The stamp is the delete's own, and the job added none.
+    assert_eq!(shop.version().await, version + 1);
+}
+
+#[tokio::test]
+async fn a_photo_the_storage_failed_on_every_try_ends_failed_without_a_read() {
+    let mut shop = Shop::open().await;
+    ok(&shop.upload(201, "image/png", png(64, 64)).await);
+    let version = shop.version().await;
+    // The claim counts the seventh try, which is the one that gives up.
+    shop.f
+        .run("update item_photo set attempts = 6, next_attempt_at = now()")
+        .await;
+    assert_eq!(shop.make_thumbnails().await, 1);
+    assert_eq!(shop.status().await, "failed");
+    assert_eq!(shop.blob.count(Method::GET), 0);
+    assert_eq!(shop.version().await, version + 1);
+
+    // The sixth try still reads.
+    ok(&shop.upload(201, "image/png", png(64, 64)).await);
+    shop.f
+        .run("update item_photo set attempts = 5, next_attempt_at = now()")
+        .await;
+    assert_eq!(shop.make_thumbnails().await, 1);
+    assert_eq!(shop.status().await, "ready");
+    assert_eq!(shop.blob.count(Method::GET), 1);
+}
+
+#[tokio::test]
+async fn a_file_the_storage_will_not_delete_does_not_block_the_ones_after_it() {
+    let mut shop = Shop::open().await;
+    for size in [32, 48, 64] {
+        ok(&shop.upload(201, "image/png", png(size, size)).await);
+    }
+    let kept = shop.upload_id().await;
+    let queued: Vec<String> =
+        sqlx::query_scalar("select upload_id::text from photo_blob_deletion order by upload_id")
+            .fetch_all(&mut shop.f.superuser)
+            .await
+            .unwrap();
+    assert_eq!(queued.len(), 2);
+    // The oldest due row answers 409, as a file under a lease or a legal hold does.
+    shop.f
+        .run(&format!(
+            "update photo_blob_deletion set due_at = now() - interval '3 hours'
+             where upload_id = '{}'",
+            queued[0]
+        ))
+        .await;
+    shop.f
+        .run(&format!(
+            "update photo_blob_deletion set due_at = now() - interval '2 hours'
+             where upload_id = '{}'",
+            queued[1]
+        ))
+        .await;
+    shop.blob
+        .fail_names(Method::DELETE, &queued[0], StatusCode::CONFLICT);
+
+    assert_eq!(shop.run_jobs("delete_photo_blobs").await, Ok(1));
+    assert_eq!(shop.f.count("photo_blob_deletion").await, 1);
+    let left = shop.blob.names();
+    assert!(
+        left.iter().any(|name| name.contains(&queued[0])),
+        "{left:?}"
+    );
+    assert!(
+        left.iter().all(|name| !name.contains(&queued[1])),
+        "{left:?}"
+    );
+    assert!(left.iter().any(|name| name.contains(&kept)), "{left:?}");
 }

@@ -87,12 +87,11 @@ fn decoder(bytes: &[u8], format: PhotoFormat) -> Result<impl ImageDecoder + '_, 
     reader.into_decoder()
 }
 
+// The side limits are in `limits()`, which `into_decoder` applies to the header of all three
+// formats, so only what a side limit cannot say is checked here.
 fn within_bounds(decoder: &impl ImageDecoder) -> bool {
     let (width, height) = decoder.dimensions();
-    width <= MAX_SIDE
-        && height <= MAX_SIDE
-        && u64::from(width) * u64::from(height) <= MAX_PIXELS
-        && decoder.total_bytes() <= MAX_DECODED_BYTES
+    u64::from(width) * u64::from(height) <= MAX_PIXELS && decoder.total_bytes() <= MAX_DECODED_BYTES
 }
 
 /// Reads the signature and the header, without decoding a pixel, and refuses what the thumbnail

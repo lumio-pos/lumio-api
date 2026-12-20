@@ -319,6 +319,15 @@ pub(super) fn photo_of(
     }
 }
 
+/// The photo of one item, read in the transaction of the caller.
+pub(super) async fn photo_of_item(
+    tx: &TenantTx,
+    item_id: Uuid,
+    urls: Option<&PhotoUrls>,
+) -> Result<Option<ItemPhoto>, ApiError> {
+    photo_of(photo_rows(tx, &[item_id]).await?.get(&item_id), urls)
+}
+
 fn queue_deletion(
     tx: &TenantTx,
     item_id: Uuid,
@@ -364,7 +373,7 @@ async fn read_body(request: Request) -> Result<Bytes, Response> {
     operation_id = "uploadItemPhoto",
     tag = super::CATALOGUE_TAG,
     summary = "Upload the photo of an item",
-    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006`, bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage an hour later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006`, bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         description = "The image file, with its own `Content-Type`.",
@@ -395,6 +404,7 @@ pub(super) async fn upload_item_photo(
     request: Request,
 ) -> Result<Json<ItemPhotoBody>, Response> {
     principal.require(Permission::CatalogueManage)?;
+    principal.require_all_outlets()?;
     let item_id = path_uuid(&item_id, "itemId")?;
     let storage = storage.ok_or(ApiError::PhotoStorageUnavailable)?;
     ensure_declared_type(request.headers())?;
@@ -406,23 +416,9 @@ pub(super) async fn upload_item_photo(
         InspectError::Unreadable => ApiError::PhotoUnreadable,
         InspectError::TooLarge => ApiError::PhotoTooLarge,
     })?;
-    principal.require_all_outlets()?;
-
-    // The first transaction names the upload before its file exists. If the process dies, or the
-    // second transaction fails, the cleanup job removes what the file left behind.
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    ensure_writable(&tx).await?;
-    super::create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
-    let upload_id = queue_deletion(&tx, item_id, None)
-        .insert(&tx)
-        .await
-        .map_err(database_error)?
-        .upload_id;
-    tx.commit().await.map_err(database_error)?;
 
     let tenant_id = principal.session.tenant_id;
+    let upload_id = reserve_upload(&database, tenant_id, item_id).await?;
     let size_bytes = bytes.len();
     storage
         .put(
@@ -435,8 +431,54 @@ pub(super) async fn upload_item_photo(
             tracing::warn!(%error, %tenant_id, %item_id, %upload_id, "the photo was not stored");
             ApiError::PhotoStorageUnavailable
         })?;
+    let row = publish_upload(
+        &database,
+        &principal,
+        item_id,
+        upload_id,
+        format.content_type(),
+        size_bytes,
+    )
+    .await?;
+    Ok(Json(ItemPhotoBody::new(
+        view(&row, &storage.urls())?,
+        Meta::default(),
+    )))
+}
 
-    let tx = TenantTx::begin(&database, tenant_id)
+// The first transaction names the upload before its file exists. If the process dies, or the
+// second transaction fails, the cleanup job removes what the file left behind.
+async fn reserve_upload(
+    database: &Database,
+    tenant_id: Uuid,
+    item_id: Uuid,
+) -> Result<Uuid, Response> {
+    let tx = TenantTx::begin(database, tenant_id)
+        .await
+        .map_err(database_error)?;
+    ensure_writable(&tx).await?;
+    super::create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
+    let upload_id = queue_deletion(&tx, item_id, None)
+        .insert(&tx)
+        .await
+        .map_err(database_error)?
+        .upload_id;
+    tx.commit().await.map_err(database_error)?;
+    Ok(upload_id)
+}
+
+// The second transaction swaps the photo row for the new upload. It locks the item, then the photo
+// row, as every writer of the photo does, so none can wait on the other.
+async fn publish_upload(
+    database: &Database,
+    principal: &Principal,
+    item_id: Uuid,
+    upload_id: Uuid,
+    content_type: &str,
+    size_bytes: usize,
+) -> Result<item_photo::Model, Response> {
+    let tenant_id = principal.session.tenant_id;
+    let tx = TenantTx::begin(database, tenant_id)
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
@@ -457,7 +499,7 @@ pub(super) async fn upload_item_photo(
         tenant_id: Set(tenant_id),
         item_id: Set(item_id),
         upload_id: Set(upload_id),
-        content_type: Set(format.content_type().to_owned()),
+        content_type: Set(content_type.to_owned()),
         ..Default::default()
     }
     .insert(&tx)
@@ -475,14 +517,9 @@ pub(super) async fn upload_item_photo(
     .await
     .map_err(database_error)?;
     // No stamp: the tills keep the thumbnails of the replaced photo until the job makes the new
-    // ones, and the replaced blobs wait an hour for that.
+    // ones, and the replaced blobs wait out their grace for that.
     tx.commit().await.map_err(database_error)?;
-
-    let urls = storage.urls();
-    Ok(Json(ItemPhotoBody::new(
-        view(&row, &urls)?,
-        Meta::default(),
-    )))
+    Ok(row)
 }
 
 // The photo row of the item, locked until commit.
@@ -494,7 +531,7 @@ async fn lock_photo(tx: &TenantTx, item_id: Uuid) -> Result<Option<item_photo::M
         .map_err(database_error)
 }
 
-// The old row goes, and its blobs are queued: they are deleted after the grace hour.
+// The old row goes, and its blobs are queued: they are deleted after their grace.
 async fn remove_photo(tx: &TenantTx, photo: &item_photo::Model) -> Result<(), ApiError> {
     item_photo::Entity::delete_by_id((tx.tenant_id(), photo.item_id))
         .exec(tx)
@@ -517,7 +554,7 @@ fn summary(photo: &item_photo::Model) -> serde_json::Value {
     operation_id = "deleteItemPhoto",
     tag = super::CATALOGUE_TAG,
     summary = "Remove the photo of an item",
-    description = "Removes the photo of the item. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. It succeeds when the item has no photo, and then changes and records nothing. An unknown item answers 404 `E-210009`. The files are deleted from the storage an hour later by a background job. An item that is on sale reaches the tills without its thumbnails at their next pull. It works when the photo storage is not set up. The write is recorded as `item_photo.delete`.",
+    description = "Removes the photo of the item. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. It succeeds when the item has no photo, and then changes and records nothing. An unknown item answers 404 `E-210009`. The files are deleted from the storage two hours later by a background job. An item that is on sale reaches the tills without its thumbnails at their next pull. It works when the photo storage is not set up. The write is recorded as `item_photo.delete`.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -536,8 +573,8 @@ pub(super) async fn delete_item_photo(
     Path(item_id): Path<String>,
 ) -> Result<Json<EmptySuccessBody>, Response> {
     principal.require(Permission::CatalogueManage)?;
-    let item_id = path_uuid(&item_id, "itemId")?;
     principal.require_all_outlets()?;
+    let item_id = path_uuid(&item_id, "itemId")?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await

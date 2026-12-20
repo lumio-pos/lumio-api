@@ -56,9 +56,13 @@ pub struct PhotoSas(String);
 impl PhotoSas {
     /// A container SAS (`sr=c`) with a signature, whose permissions hold `r`, `c`, `w` and `d`.
     /// An account SAS (`srt=`) is refused: it would reach the other containers of the account too,
-    /// such as the backups. The text has no leading `?` and is printable ASCII with no space.
+    /// such as the backups. The text has no leading `?`, no `#` (a URL would cut the token there) and is printable ASCII with no space.
     pub fn parse(raw: String) -> Option<Self> {
-        if raw.is_empty() || raw.starts_with('?') || !raw.chars().all(|c| c.is_ascii_graphic()) {
+        if raw.is_empty()
+            || raw.starts_with('?')
+            || raw.contains('#')
+            || !raw.chars().all(|c| c.is_ascii_graphic())
+        {
             return None;
         }
         let (mut resource, mut permissions, mut signed) = (None, None, false);

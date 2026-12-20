@@ -28,11 +28,16 @@ const INTERVAL: Duration = Duration::from_secs(60);
 const THUMBNAIL_BATCH: i64 = 10;
 const THUMBNAIL_BUDGET: Duration = Duration::from_secs(45);
 
+// A decoder that hangs would stall the runner, so the wait for it ends. The photo is then tried
+// again later like after a storage failure, and the thread itself runs on until it ends.
+const DECODE_TIMEOUT: Duration = Duration::from_secs(30);
+
 // A photo is claimed again after a storage failure, with a longer wait each time. A claim above
-// this count gives up, about an hour after the upload.
+// this count gives up, about an hour after the upload, inside the two hours of grace of a replaced photo.
 const MAX_ATTEMPTS: i16 = 6;
 
 const DELETION_BATCH: i32 = 100;
+const DELETION_BUDGET: Duration = Duration::from_secs(45);
 
 pub(super) fn jobs(storage: PhotoStorage) -> Vec<Job> {
     let for_thumbnails = storage.clone();
@@ -98,8 +103,8 @@ async fn make_one(
     storage: &PhotoStorage,
     claim: &Claim,
 ) -> Result<(), JobError> {
-    let outcome = match decode(storage, claim).await? {
-        Ok(made) => {
+    let outcome = match load(storage, claim).await? {
+        Source::Made(made) => {
             let (width, height) = (made.width, made.height);
             for file in made.files {
                 storage
@@ -112,7 +117,7 @@ async fn make_one(
             }
             PhotoOutcome::Ready { width, height }
         }
-        Err(reason) => {
+        Source::Never(reason) => {
             tracing::warn!(
                 tenant_id = %claim.tenant_id,
                 item_id = %claim.item_id,
@@ -134,17 +139,22 @@ async fn make_one(
     Ok(())
 }
 
-// The thumbnails, or the reason this photo can never have them. A storage failure is the outer
-// error, which a later try may get past.
-async fn decode(
-    storage: &PhotoStorage,
-    claim: &Claim,
-) -> Result<Result<MadeThumbnails, String>, JobError> {
+// What the original gave: its thumbnails, or the reason this photo can never have them. A storage
+// failure or a decode that did not end is an error instead, which a later try may get past.
+enum Source {
+    Made(MadeThumbnails),
+    Never(String),
+}
+
+async fn load(storage: &PhotoStorage, claim: &Claim) -> Result<Source, JobError> {
     if claim.attempts > MAX_ATTEMPTS {
-        return Ok(Err("storage failed on every try".to_owned()));
+        return Ok(Source::Never("storage failed on every try".to_owned()));
     }
     let Some(format) = PhotoFormat::from_content_type(&claim.content_type) else {
-        return Ok(Err(format!("unknown content type {}", claim.content_type)));
+        return Ok(Source::Never(format!(
+            "unknown content type {}",
+            claim.content_type
+        )));
     };
     let original = match storage
         .get(
@@ -155,23 +165,30 @@ async fn decode(
     {
         Ok(bytes) => bytes,
         Err(error @ (PhotoStorageError::NotFound | PhotoStorageError::TooLarge)) => {
-            return Ok(Err(error.to_string()));
+            return Ok(Source::Never(error.to_string()));
         }
         Err(error) => return Err(error.into()),
     };
     // The decode holds the whole image in memory and takes seconds on the one vCPU, so it runs on
     // the blocking pool, which the runtime caps.
-    let made = tokio::task::spawn_blocking(move || make_thumbnails(&original, format)).await;
+    let decode = tokio::task::spawn_blocking(move || make_thumbnails(&original, format));
+    let made = tokio::time::timeout(DECODE_TIMEOUT, decode)
+        .await
+        .map_err(|_| JobError::DecodeTimeout)?;
     Ok(match made {
-        Ok(Ok(made)) => Ok(made),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(format!("the decode did not finish: {error}")),
+        Ok(Ok(made)) => Source::Made(made),
+        Ok(Err(error)) => Source::Never(error.to_string()),
+        Err(error) => Source::Never(format!("the decode did not finish: {error}")),
     })
 }
 
 // The functions are in migrations/20261220000011_create_item_photos.sql. The row is forgotten only
-// after the three blobs are deleted, so a failure leaves it for the next run.
+// after the three blobs are deleted, so a failure leaves it for the next run. A run stops at the
+// same budget as the thumbnail job. A status the storage answers for one blob, such as a lease or a
+// legal hold, skips that row and goes on, or the oldest such row would block every later one. A
+// timeout or a lost connection ends the run, because it holds for every row.
 async fn delete_photo_blobs(database: Database, storage: PhotoStorage) -> Result<i64, JobError> {
+    let started = Instant::now();
     let due = database
         .identity_call_all(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -181,10 +198,18 @@ async fn delete_photo_blobs(database: Database, storage: PhotoStorage) -> Result
         .await?;
     let mut deleted = 0;
     for row in due {
+        if started.elapsed() >= DELETION_BUDGET {
+            break;
+        }
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
         let upload_id: Uuid = row.try_get("", "upload_id")?;
-        for name in blob_names(tenant_id, upload_id) {
-            storage.delete(&name).await?;
+        match delete_blobs(&storage, tenant_id, upload_id).await {
+            Ok(()) => {}
+            Err(PhotoStorageError::Status(status)) => {
+                tracing::warn!(%tenant_id, %upload_id, %status, "the photo files were not deleted");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         }
         database
             .identity_call(Statement::from_sql_and_values(
@@ -196,4 +221,15 @@ async fn delete_photo_blobs(database: Database, storage: PhotoStorage) -> Result
         deleted += 1;
     }
     Ok(deleted)
+}
+
+async fn delete_blobs(
+    storage: &PhotoStorage,
+    tenant_id: Uuid,
+    upload_id: Uuid,
+) -> Result<(), PhotoStorageError> {
+    for name in blob_names(tenant_id, upload_id) {
+        storage.delete(&name).await?;
+    }
+    Ok(())
 }
