@@ -144,12 +144,12 @@ pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
     )
 }
 
-// The log transport: for tests that do not read the emails.
 // For a test of `updateRequired`.
 pub fn app_with_min_versions(database: Database, min_versions: MinVersions) -> Router {
     app_with_pin_iterations(database, MailTransport::log(), PIN_ITERATIONS, min_versions)
 }
 
+// The log transport: for tests that do not read the emails.
 pub fn app(database: Database) -> Router {
     app_with_transport(database, MailTransport::log())
 }

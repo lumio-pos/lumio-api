@@ -7,11 +7,9 @@ use utoipa::ToSchema;
 
 use crate::db::{TenantTx, entity::staff};
 
-/// What a change means for a device: the record exists in its copy, or it is gone from it. The
-/// writer says what it saw, and the pull says it again from the current record.
-///
-/// - `upsert`: the record exists and its body field holds its full current state.
-/// - `delete`: the record is gone for this device, because it was deleted, archived, deactivated or the device lost access. Every body field is null.
+/// Whether the record exists in the copy of the device (`upsert`) or is gone from it (`delete`).
+// The writer says what it saw, and the pull says it again from the current record. A delete
+// means the record was deleted, archived or deactivated, or the device lost access to it.
 #[derive(Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("upsert"))]
@@ -29,11 +27,8 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about. Its value is also the `entity` of `sync_change`.
-///
-/// - `outlet`: the outlet of the device, with what the till bills and prints with.
-/// - `role`: a role of the tenant, with its permissions and version.
-/// - `staff_profile`: a staff member who works in the outlet of the device.
+/// The kind of record a change is about: an outlet, a role or a staff profile.
+// The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -174,6 +169,8 @@ pub(in crate::api) async fn stamp_staff(
     stamp(tx, &changes).await
 }
 
+// tests/sync_stamps.rs copies the statement below, so a change to it changes that test too.
+//
 // Gives each change the next version of the tenant and replaces the row of its record and scope.
 //
 // The statement locks the counter row of the tenant until the transaction commits. Every reference

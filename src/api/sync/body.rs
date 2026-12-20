@@ -90,7 +90,7 @@ pub(super) enum Which<'a> {
     /// These ids, the ones the device may see, in any order.
     Ids(&'a [Uuid]),
     /// The next `limit` records after `after`, in the order of their ids.
-    After { after: Option<Uuid>, limit: i64 },
+    After { after: Option<Uuid>, limit: usize },
 }
 
 /// The records of `entity` that the device may see now, among those `which` names. An id that is
@@ -155,7 +155,7 @@ async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, Api
                 Some(after) => select.filter(role::Column::Id.gt(after)),
                 None => select,
             };
-            select.limit(u64::try_from(limit).unwrap_or(0))
+            select.limit(limit as u64)
         }
     };
     Ok(select
@@ -189,12 +189,9 @@ async fn staff_profiles(
         // The nil UUID sorts before every id, so it stands for no start.
         Which::After { after, limit } => Statement::from_sql_and_values(
             DbBackend::Postgres,
-            format!("{SELECT} and s.id > $2 order by s.id limit $3"),
-            [
-                puller.outlet_id.into(),
-                after.unwrap_or(Uuid::nil()).into(),
-                limit.into(),
-            ],
+            // An integer, so formatted in rather than bound.
+            format!("{SELECT} and s.id > $2 order by s.id limit {limit}"),
+            [puller.outlet_id.into(), after.unwrap_or(Uuid::nil()).into()],
         ),
     };
     let rows = tx.query_all_raw(statement).await.map_err(database_error)?;

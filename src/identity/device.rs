@@ -46,7 +46,7 @@ pub struct DeviceSession {
     pub outlet_id: Uuid,
     /// The enrolment the token belongs to.
     pub epoch: Uuid,
-    /// Set when a manager revoked the device or it was enrolled again.
+    /// Set when a manager revoked the device (`revokeDevice`). Enrolling it again does not set it.
     pub revoked_at: Option<TimeDateTimeWithTimeZone>,
 }
 

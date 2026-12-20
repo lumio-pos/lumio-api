@@ -14,6 +14,9 @@ pub struct ClientVersion {
 }
 
 impl ClientVersion {
+    /// The longest text `parse` accepts: all the digits and the dots between the parts.
+    pub const MAX_LEN: usize = MAX_PARTS * MAX_DIGITS + MAX_PARTS - 1;
+
     pub fn parse(text: &str) -> Option<Self> {
         let mut parts = [0; MAX_PARTS];
         for (count, part) in text.split('.').enumerate() {

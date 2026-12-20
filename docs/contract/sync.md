@@ -213,7 +213,7 @@ On a `hard_lock` the server locks the profile under the conditions of `staff.md`
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
 | `deviceEpoch` | string | required | 1 to 64 chars | As in the push. It is the `deviceEpoch` that `enrolDevice` returned, compared as text with the enrolment of the credential. A value that is not that text, of any spelling, is `E-200001`, never `invalid_body`. Settled by the session on 20 December 2026 (LUM-48). |
-| `clientVersion` | string | required | 1 to 32 chars | As in the push. It must be a version in the format of `minClientVersion`, else `invalid_body` on `clientVersion`. Settled by the session on 20 December 2026 (LUM-48). |
+| `clientVersion` | string | required | 1 to 39 chars | As in the push. It must be a version in the format of `minClientVersion`, else `invalid_body` on `clientVersion`. Settled by the session on 20 December 2026 (LUM-48). |
 | `cursor` | string | nullable | opaque, max 512 | The `nextCursor` of the last page applied. Null for the first sync. A cursor the server does not accept is not an error: it starts a full download (see Rules). |
 | `limit` | integer int32 | optional | 1 to 500, default 200 (proposal) | Max changes per page. |
 

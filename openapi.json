@@ -14188,7 +14188,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What a change means for a device: the record exists in its copy, or it is gone from it. The\nwriter says what it saw, and the pull says it again from the current record.\n\n- `upsert`: the record exists and its body field holds its full current state.\n- `delete`: the record is gone for this device, because it was deleted, archived, deactivated or the device lost access. Every body field is null.",
+            "description": "Whether the record exists in the copy of the device (`upsert`) or is gone from it (`delete`).",
             "enum": [
               "upsert",
               "delete"
@@ -14199,7 +14199,7 @@
           },
           "entity": {
             "type": "string",
-            "description": "The kind of record a change is about. Its value is also the `entity` of `sync_change`.\n\n- `outlet`: the outlet of the device, with what the till bills and prints with.\n- `role`: a role of the tenant, with its permissions and version.\n- `staff_profile`: a staff member who works in the outlet of the device.",
+            "description": "The kind of record a change is about: an outlet, a role or a staff profile.",
             "enum": [
               "outlet",
               "role",
@@ -14288,7 +14288,7 @@
             "examples": [
               "1.4.2"
             ],
-            "maxLength": 32,
+            "maxLength": 39,
             "minLength": 1
           },
           "cursor": {

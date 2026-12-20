@@ -109,11 +109,13 @@ $$;
 revoke all on function identity_find_device_session(bytea) from public;
 grant execute on function identity_find_device_session(bytea) to lumio_app;
 
--- A tombstone goes 30 days after its change, longer than the 7 days a device may sell offline. It
--- is found through platform_read, which sees every tenant, and removed under the tenant's own
--- policy, as in identity_purge_invitation. The counter row is locked first, the order a writer
--- locks in (the counter, then the change row), so the purge and a writer cannot deadlock. A till
--- whose cursor is below purged_through downloads everything again, so no delete is missed.
+-- A tombstone goes 30 days after its change, longer than the 7 days a device may sell offline. The
+-- candidates of all tenants are found through platform_read, at most p_batch of them in all, and
+-- each tenant's are removed under that tenant's own policy, as in identity_purge_invitation. The
+-- counter row is locked first, the order a writer locks in (the counter, then the change row), so
+-- the purge and a writer cannot deadlock. The predicate is checked again after the lock, because a
+-- writer may have replaced a tombstone since it was picked. A till whose cursor is below
+-- purged_through downloads everything again, so no delete is missed.
 create function identity_purge_sync_change(p_batch integer)
 returns integer
 language plpgsql
@@ -122,26 +124,31 @@ set search_path = pg_catalog, public, pg_temp
 as $$
 declare
     v_tenant uuid;
-    v_deleted integer;
+    v_entities text[];
+    v_records uuid[];
+    v_scopes uuid[];
     v_max bigint;
+    v_deleted integer;
     v_total integer := 0;
 begin
-    for v_tenant in
-        select distinct tenant_id from sync_change
-        where action = 'delete' and changed_at <= now() - interval '30 days'
-        limit least(greatest(coalesce(p_batch, 1), 1), 1000)
+    for v_tenant, v_entities, v_records, v_scopes in
+        select e.tenant_id, array_agg(e.entity), array_agg(e.record_id), array_agg(e.scope_outlet_id)
+        from (
+            select c.tenant_id, c.entity, c.record_id, c.scope_outlet_id from sync_change c
+            where c.action = 'delete' and c.changed_at <= now() - interval '30 days'
+            limit least(greatest(coalesce(p_batch, 1), 1), 1000)
+        ) e
+        group by e.tenant_id
     loop
         perform set_config('app.tenant_id', v_tenant::text, true);
         perform 1 from tenant_change_seq where tenant_id = v_tenant for update;
         with gone as (
-            delete from sync_change
-            where (tenant_id, entity, record_id, scope_outlet_id) in (
-                select tenant_id, entity, record_id, scope_outlet_id from sync_change
-                where tenant_id = v_tenant and action = 'delete'
-                    and changed_at <= now() - interval '30 days'
-                limit least(greatest(coalesce(p_batch, 1), 1), 1000)
-            )
-            returning version
+            delete from sync_change c
+            using unnest(v_entities, v_records, v_scopes) as k (entity, record_id, scope_outlet_id)
+            where c.tenant_id = v_tenant and c.entity = k.entity
+                and c.record_id = k.record_id and c.scope_outlet_id = k.scope_outlet_id
+                and c.action = 'delete' and c.changed_at <= now() - interval '30 days'
+            returning c.version
         )
         select count(*), max(version) into v_deleted, v_max from gone;
         if v_deleted > 0 then
@@ -150,6 +157,8 @@ begin
         end if;
         v_total := v_total + v_deleted;
     end loop;
+    -- Transaction-local, so a purge called inside a TenantTx would otherwise leave the rest of that
+    -- transaction without a tenant, which fails closed.
     perform set_config('app.tenant_id', '', true);
     return v_total;
 end

@@ -47,8 +47,12 @@ use crate::{
 };
 
 const X_LUMIO_APP: &str = "x-lumio-app";
-const DEFAULT_LIMIT: i32 = 200;
-const MAX_LIMIT: i32 = 500;
+// The schema attributes of `SyncPullRequest` take literals only, so the test at the end of this
+// file keeps them equal to these.
+const DEFAULT_LIMIT: usize = 200;
+const MAX_LIMIT: usize = 500;
+const DEVICE_EPOCH_MAX_LEN: usize = 64;
+const CURSOR_MAX_LEN: usize = 512;
 
 /// The app that makes the call, which decides the minimum version it is held to.
 ///
@@ -95,7 +99,7 @@ pub(in crate::api) struct SyncPullRequest {
     )]
     device_epoch: String,
     /// The version of the app, such as `1.4.2`: 1 to 4 numbers of up to 9 digits, separated by dots.
-    #[schema(min_length = 1, max_length = 32, examples("1.4.2"))]
+    #[schema(min_length = 1, max_length = 39, examples("1.4.2"))]
     client_version: String,
     /// The `nextCursor` of the last page applied. Null for the first sync. A cursor the server does not accept starts a full download, so a client never needs to read it.
     #[schema(max_length = 512, examples(json!(null)))]
@@ -107,25 +111,20 @@ pub(in crate::api) struct SyncPullRequest {
 
 // A request whose fields passed their rules.
 struct Checked {
+    device_epoch: String,
     client_version: ClientVersion,
     cursor: Option<String>,
     limit: usize,
 }
 
 impl SyncPullRequest {
-    fn check(&self) -> Result<Checked, Response> {
-        let length = |value: &str, field: &'static str, max: usize| {
-            if (1..=max).contains(&value.chars().count()) {
-                Ok(())
-            } else {
-                Err(invalid_field(
-                    field,
-                    format!("`{field}` is 1 to {max} characters."),
-                ))
-            }
-        };
-        length(&self.device_epoch, "deviceEpoch", 64)?;
-        length(&self.client_version, "clientVersion", 32)?;
+    fn check(self) -> Result<Checked, Response> {
+        if !(1..=DEVICE_EPOCH_MAX_LEN).contains(&self.device_epoch.chars().count()) {
+            return Err(invalid_field(
+                "deviceEpoch",
+                format!("`deviceEpoch` is 1 to {DEVICE_EPOCH_MAX_LEN} characters."),
+            ));
+        }
         let client_version = ClientVersion::parse(&self.client_version).ok_or_else(|| {
             invalid_field(
                 "clientVersion",
@@ -135,25 +134,30 @@ impl SyncPullRequest {
         if self
             .cursor
             .as_ref()
-            .is_some_and(|cursor| cursor.chars().count() > 512)
+            .is_some_and(|cursor| cursor.chars().count() > CURSOR_MAX_LEN)
         {
             return Err(invalid_field(
                 "cursor",
-                "`cursor` is at most 512 characters.".to_owned(),
+                format!("`cursor` is at most {CURSOR_MAX_LEN} characters."),
             ));
         }
-        let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
-        if !(1..=MAX_LIMIT).contains(&limit) {
-            return Err(invalid_field(
-                "limit",
-                format!("`limit` is a whole number from 1 to {MAX_LIMIT}."),
-            ));
-        }
+        let limit = match self.limit {
+            None => DEFAULT_LIMIT,
+            Some(limit) => usize::try_from(limit)
+                .ok()
+                .filter(|limit| (1..=MAX_LIMIT).contains(limit))
+                .ok_or_else(|| {
+                    invalid_field(
+                        "limit",
+                        format!("`limit` is a whole number from 1 to {MAX_LIMIT}."),
+                    )
+                })?,
+        };
         Ok(Checked {
+            device_epoch: self.device_epoch,
             client_version,
-            cursor: self.cursor.clone(),
-            // In 1 to 500, so the conversion cannot fail.
-            limit: usize::try_from(limit).unwrap_or(1),
+            cursor: self.cursor,
+            limit,
         })
     }
 }
@@ -244,26 +248,23 @@ fn staff_profile_body() -> Schema {
 
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
-        let mut change = Self {
+        let (action, outlet, role, staff_profile) = match body {
+            Some(Body::Outlet(outlet)) => (SyncChangeAction::Upsert, Some(outlet), None, None),
+            Some(Body::Role(role)) => (SyncChangeAction::Upsert, None, Some(role), None),
+            Some(Body::StaffProfile(profile)) => {
+                (SyncChangeAction::Upsert, None, None, Some(profile))
+            }
+            None => (SyncChangeAction::Delete, None, None, None),
+        };
+        Self {
             entity,
-            action: if body.is_some() {
-                SyncChangeAction::Upsert
-            } else {
-                SyncChangeAction::Delete
-            },
+            action,
             id: id.to_string(),
             version,
-            outlet: None,
-            role: None,
-            staff_profile: None,
-        };
-        match body {
-            Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
-            Some(Body::Role(role)) => change.role = Some(role),
-            Some(Body::StaffProfile(profile)) => change.staff_profile = Some(profile),
-            None => {}
+            outlet,
+            role,
+            staff_profile,
         }
-        change
     }
 }
 
@@ -395,14 +396,14 @@ pub(in crate::api) async fn pull_changes(
     let session = &principal.session;
     // Compared as text on purpose: a device that sends an epoch in any other spelling does not
     // hold the enrolment it names.
-    if request.device_epoch != session.epoch.to_string() {
+    if checked.device_epoch != session.epoch.to_string() {
         return Err(ApiError::StaleDeviceEpoch.into());
     }
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let device = touch(&tx, session.device_id).await?;
+    let device = touch(&tx, session.device_id, session.epoch).await?;
     let cursor = cursor::parse(checked.cursor.as_deref(), session.epoch);
     let puller = Puller {
         outlet_id: session.outlet_id,
@@ -432,7 +433,7 @@ pub(in crate::api) async fn pull_changes(
 
 // A pull is contact. The write is skipped when the last contact is within the minute, so a device
 // that pulls in a loop does not write on every page.
-async fn touch(tx: &TenantTx, device_id: Uuid) -> Result<device::Model, Response> {
+async fn touch(tx: &TenantTx, device_id: Uuid, epoch: Uuid) -> Result<device::Model, Response> {
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update device set last_contact_at = now()
@@ -446,6 +447,10 @@ async fn touch(tx: &TenantTx, device_id: Uuid) -> Result<device::Model, Response
         .await
         .map_err(database_error)?
         .ok_or(ApiError::NotSignedIn)?;
+    // An enrolment that committed after the credential was read: the token belongs to the old one.
+    if device.epoch != epoch {
+        return Err(ApiError::NotSignedIn.into());
+    }
     // A revoke that committed after the credential was read.
     if device.revoked_at.is_some() {
         return Err(ApiError::DeviceRevoked.into());
@@ -476,7 +481,9 @@ async fn read(
                 return changes_page(tx, puller, epoch, version, rows, limit).await;
             }
         }
-        Cursor::Snapshot { at, last } if at <= version => {
+        // A snapshot reads no change row, so its own horizon check needs no order. One taken before
+        // a purge is started again, as a cursor of changes is: it would end on a cursor that resets.
+        Cursor::Snapshot { at, last } if at <= version && at >= purged_through(tx).await? => {
             return snapshot_page(tx, puller, epoch, at, Some(last), limit).await;
         }
         _ => {}
@@ -526,23 +533,27 @@ async fn change_rows(
     up_to: i64,
     limit: usize,
 ) -> Result<Vec<ChangeRow>, ApiError> {
+    // One row more than the page, to tell whether another follows. An integer, so it is formatted
+    // into the statement and not bound.
+    let fetch = limit + 1;
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select entity, record_id, version from (
-                 select distinct on (entity, record_id) entity, record_id, version
-                 from sync_change
-                 where scope_outlet_id in ($1, $2) and version > $3 and version <= $4
-                 order by entity, record_id, version desc
-             ) latest
-             order by version
-             limit $5",
+            format!(
+                "select entity, record_id, version from (
+                     select distinct on (entity, record_id) entity, record_id, version
+                     from sync_change
+                     where scope_outlet_id in ($1, $2) and version > $3 and version <= $4
+                     order by entity, record_id, version desc
+                 ) latest
+                 order by version
+                 limit {fetch}"
+            ),
             [
                 Uuid::nil().into(),
                 outlet_id.into(),
                 after.into(),
                 up_to.into(),
-                i64::try_from(limit + 1).unwrap_or(i64::MAX).into(),
             ],
         ))
         .await
@@ -626,7 +637,7 @@ async fn snapshot_page(
             continue;
         }
         let after = last.and_then(|(done, id)| (done == entity).then_some(id));
-        let want = i64::try_from(limit + 1 - rows.len()).unwrap_or(i64::MAX);
+        let want = limit + 1 - rows.len();
         let loaded = body::load(tx, puller, entity, Which::After { after, limit: want }).await?;
         rows.extend(loaded.into_iter().map(|(id, body)| (entity, id, body)));
         if rows.len() > limit {
@@ -648,4 +659,25 @@ async fn snapshot_page(
         next_cursor,
         has_more,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use utoipa::PartialSchema;
+
+    use super::*;
+
+    #[test]
+    fn the_schema_states_the_limits_of_the_check() {
+        let schema = serde_json::to_value(SyncPullRequest::schema()).unwrap();
+        let property = |name: &str, key: &str| schema["properties"][name][key].clone();
+        assert_eq!(property("deviceEpoch", "maxLength"), DEVICE_EPOCH_MAX_LEN);
+        assert_eq!(
+            property("clientVersion", "maxLength"),
+            ClientVersion::MAX_LEN
+        );
+        assert_eq!(property("cursor", "maxLength"), CURSOR_MAX_LEN);
+        assert_eq!(property("limit", "maximum"), MAX_LIMIT);
+        assert_eq!(property("limit", "default"), DEFAULT_LIMIT);
+    }
 }

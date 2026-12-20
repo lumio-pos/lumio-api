@@ -501,6 +501,12 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
     behind.sync(&s.f, &s.till, 500).await;
     let old_cursor = behind.cursor.clone().unwrap();
     assert!(behind.ids("staff_profile").contains(&id(20)));
+    // A download that stopped after its first page, before the deletion below.
+    let mid_download = ok(&s.f.pull(&s.till, None, 3).await)["nextCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(mid_download.contains(".s."), "{mid_download:?}");
 
     ok(&s
         .f
@@ -533,6 +539,10 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
         ok(&s.f.pull(&s.till, Some(&old_cursor), 500).await)["reset"],
         false
     );
+    assert_eq!(
+        ok(&s.f.pull(&s.till, Some(&mid_download), 3).await)["reset"],
+        false
+    );
 
     s.f.run(
         "update sync_change set changed_at = now() - interval '31 days' where action = 'delete'",
@@ -552,6 +562,11 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
     assert_eq!(result["reset"], true);
     let mut redone = Local::default();
     redone.apply(result);
+    // A download that began before the purge starts again as well.
+    assert_eq!(
+        ok(&s.f.pull(&s.till, Some(&mid_download), 3).await)["reset"],
+        true
+    );
     assert!(redone.ids("staff_profile").contains(&id(12)));
     assert!(!redone.ids("staff_profile").contains(&id(20)));
     assert_eq!(

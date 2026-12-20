@@ -331,6 +331,41 @@ async fn a_purge_repeats_until_no_expired_row_is_left() {
 }
 
 #[tokio::test]
+async fn one_tombstone_purge_deletes_at_most_its_batch_across_tenants() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let mut app = test_db.connect("lumio_app").await;
+    let a = tenant(&mut superuser, "Warung A").await;
+    let b = tenant(&mut superuser, "Warung B").await;
+    for version in 1..=5 {
+        a.change(&mut superuser, version, "delete", "-40 days")
+            .await;
+    }
+    for version in 1..=4 {
+        b.change(&mut superuser, version, "delete", "-40 days")
+            .await;
+    }
+
+    let first: i32 = scalar(&mut app, "select identity_purge_sync_change(6)").await;
+    let left_after_first: i64 = scalar(&mut superuser, "select count(*) from sync_change").await;
+    let second: i32 = scalar(&mut app, "select identity_purge_sync_change(6)").await;
+
+    assert_eq!((first, left_after_first, second), (6, 3, 3));
+    assert_eq!(
+        scalar::<i64>(&mut superuser, "select count(*) from sync_change").await,
+        0
+    );
+    assert_eq!(
+        texts(
+            &mut superuser,
+            "select purged_through::text from tenant_change_seq order by purged_through"
+        )
+        .await,
+        ["4", "5"]
+    );
+}
+
+#[tokio::test]
 async fn the_app_role_cannot_delete_a_tenant_row_itself() {
     let test_db = TestDb::start().await;
     let mut app = test_db.connect("lumio_app").await;
