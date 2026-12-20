@@ -35,6 +35,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
+    sync::change::{Action, stamp_outlet},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -640,6 +641,9 @@ pub(super) async fn create_outlet(
             )
             .await
             .map_err(database_error)?;
+            stamp_outlet(&tx, new.id, Action::Upsert)
+                .await
+                .map_err(database_error)?;
             StatusCode::CREATED
         }
         Created::Repeat(_) => StatusCode::OK,
@@ -814,6 +818,9 @@ pub(super) async fn update_outlet(
             )
             .await
             .map_err(database_error)?;
+        stamp_outlet(&tx, outlet_id, Action::Upsert)
+            .await
+            .map_err(database_error)?;
         updated
     };
     let outlet = one(&tx, row).await?;
@@ -887,6 +894,9 @@ pub(super) async fn archive_outlet(
                 "outlet",
                 outlet_id,
             )
+            .await
+            .map_err(database_error)?;
+        stamp_outlet(&tx, outlet_id, Action::Delete)
             .await
             .map_err(database_error)?;
     }

@@ -33,6 +33,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
+    sync::change::{Action, stamp_role},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -634,6 +635,9 @@ pub(super) async fn create_role(
             )
             .await
             .map_err(database_error)?;
+            stamp_role(&tx, id, Action::Upsert)
+                .await
+                .map_err(database_error)?;
             StatusCode::CREATED
         }
         Created::Repeat(_) => StatusCode::OK,
@@ -775,6 +779,9 @@ pub(super) async fn update_role(
             )
             .await
             .map_err(database_error)?;
+        stamp_role(&tx, role_id, Action::Upsert)
+            .await
+            .map_err(database_error)?;
         updated
     };
     tx.commit().await.map_err(database_error)?;
@@ -838,6 +845,9 @@ pub(super) async fn delete_role(
     )
     .await
     .map_err(database_error)?;
+    stamp_role(&tx, role_id, Action::Delete)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(EmptySuccessBody::ok()))
 }

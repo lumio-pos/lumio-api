@@ -26,6 +26,7 @@ mod roles;
 mod session;
 mod staff;
 mod subscription;
+mod sync;
 mod tenant;
 
 use std::any::Any;
@@ -347,6 +348,17 @@ fn base_document() -> OpenApi {
                         "x-csrf-token",
                         "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
                     ))),
+                )
+                .security_scheme(
+                    "device",
+                    SecurityScheme::Http({
+                        let mut http = Http::new(HttpAuthScheme::Bearer);
+                        http.bearer_format = Some("opaque".to_owned());
+                        http.description = Some(
+                            "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005`.".to_owned(),
+                        );
+                        http
+                    }),
                 )
                 .security_scheme(
                     "bearer",

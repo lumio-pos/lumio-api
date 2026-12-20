@@ -40,6 +40,7 @@ use super::{
     read_only::ensure_writable,
     roles::STAFF_ROLE_KEY,
     subscription::utc_text,
+    sync::change::{Reach, stamp_staff},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -796,7 +797,7 @@ pub(super) async fn create_staff(
     };
     let created = create::insert::<staff::Entity>(&tx, new.id, row, &hash).await?;
     let status = match &created {
-        Created::New(_) => {
+        Created::New(row) => {
             // Only for a new row: a repeat of a create must answer 200 also after its outlet was
             // archived. The transaction is dropped without a commit when this refuses.
             scope::refuse_archived_additions(&outlets, &[])?;
@@ -809,6 +810,14 @@ pub(super) async fn create_staff(
                 new.id,
                 None,
                 Some(values),
+            )
+            .await
+            .map_err(database_error)?;
+            stamp_staff(
+                &tx,
+                new.id,
+                &Reach::none(),
+                &Reach::of(row, &new.outlet_ids),
             )
             .await
             .map_err(database_error)?;
@@ -940,6 +949,14 @@ pub(super) async fn update_staff(
             )
             .await
             .map_err(database_error)?;
+        stamp_staff(
+            &tx,
+            staff_id,
+            &Reach::of(&target.row, &target.outlet_ids),
+            &Reach::of(&updated, &outlet_ids),
+        )
+        .await
+        .map_err(database_error)?;
         updated
     };
     let staff = view(session, row, &outlet_ids);
@@ -986,6 +1003,7 @@ pub(super) async fn deactivate_staff(
     guard::ensure_within_rights(session, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
     if target.row.deactivated_at.is_none() {
+        let before = Reach::of(&target.row, &target.outlet_ids);
         target.row = staff::Entity::update_many()
             .col_expr(staff::Column::DeactivatedAt, Expr::current_timestamp())
             .filter(staff::Column::Id.eq(staff_id))
@@ -1004,6 +1022,10 @@ pub(super) async fn deactivate_staff(
         invitations::cancel_pending(&tx, session.staff_id, staff_id).await?;
         enrolment_code::end_codes_made_by(&tx, staff_id, now).await?;
         record_activity(&tx, session, staff_id, false).await?;
+        let after = Reach::of(&target.row, &target.outlet_ids);
+        stamp_staff(&tx, staff_id, &before, &after)
+            .await
+            .map_err(database_error)?;
     }
     let Target {
         row, outlet_ids, ..
@@ -1077,6 +1099,10 @@ pub(super) async fn reactivate_staff(
         active.deactivated_at = Set(None);
         target.row = active.update(&tx).await.map_err(database_error)?;
         record_activity(&tx, session, staff_id, true).await?;
+        let after = Reach::of(&target.row, &target.outlet_ids);
+        stamp_staff(&tx, staff_id, &Reach::none(), &after)
+            .await
+            .map_err(database_error)?;
     }
     let Target {
         row, outlet_ids, ..
@@ -1147,6 +1173,14 @@ pub(super) async fn delete_staff(
         staff_id,
         Some(describe(&target.row, &target.outlet_ids)),
         None,
+    )
+    .await
+    .map_err(database_error)?;
+    stamp_staff(
+        &tx,
+        staff_id,
+        &Reach::of(&target.row, &target.outlet_ids),
+        &Reach::none(),
     )
     .await
     .map_err(database_error)?;

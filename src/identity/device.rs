@@ -38,6 +38,13 @@ pub struct DeviceRefreshKey {
     pub public_key: DevicePublicKey,
 }
 
+/// The device a live access token belongs to, with what a route needs to decide on it.
+pub struct DeviceSession {
+    pub tenant_id: Uuid,
+    /// Set when a manager revoked the device or it was enrolled again.
+    pub revoked_at: Option<TimeDateTimeWithTimeZone>,
+}
+
 pub enum DeviceRefreshOutcome {
     Refreshed(DeviceTokens),
     /// The token is unknown, expired or reused. A reuse has revoked the family.
@@ -102,6 +109,27 @@ impl Identity {
             device_id: row.try_get("", "device_id")?,
             refresh_token_id: row.try_get("", "refresh_token_id")?,
             public_key,
+        }))
+    }
+
+    /// The device of an access token, revoked or not, before any tenant is known. None for a token
+    /// that is unknown or expired, or of an epoch the device has left.
+    pub async fn find_device_session(
+        &self,
+        token: &DeviceAccessToken,
+    ) -> Result<Option<DeviceSession>, IdentityError> {
+        let Some(row) = self
+            .call_row(
+                "select tenant_id, revoked_at from identity_find_device_session($1)",
+                [token.hash().into()],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(DeviceSession {
+            tenant_id: row.try_get("", "tenant_id")?,
+            revoked_at: row.try_get("", "revoked_at")?,
         }))
     }
 

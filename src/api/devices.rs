@@ -5,6 +5,7 @@ pub(super) mod enrol;
 pub(super) mod enrolment_code;
 mod letter;
 pub(super) mod manage;
+pub(super) mod principal;
 pub(super) mod refresh;
 mod state;
 

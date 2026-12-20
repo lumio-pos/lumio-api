@@ -27,7 +27,7 @@ const NAMED_TABLES: [&str; 6] = [
     "role",
     "staff",
 ];
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 15] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -41,6 +41,8 @@ const TABLES: [&str; 13] = [
     "invitation",
     "device_enrolment_code",
     "device_enrolment",
+    "tenant_change_seq",
+    "sync_change",
 ];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -51,7 +53,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 27] = [
+const IDENTITY_FUNCTIONS: [&str; 28] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
@@ -65,6 +67,7 @@ const IDENTITY_FUNCTIONS: [&str; 27] = [
     "identity_find_account",
     "identity_find_app_session",
     "identity_find_device_refresh",
+    "identity_find_device_session",
     "identity_find_session",
     "identity_issue_device_credentials",
     "identity_purge_credential",
@@ -120,10 +123,16 @@ impl TestDb {
                          select tenant_id, id, '-infinity', 'Asia/Jakarta', '00:00' from o
                          returning tenant_id),
                   so as (insert into staff_outlet (tenant_id, staff_id, outlet_id)
-                         select s.tenant_id, s.id, o.id from s, o returning tenant_id)
+                         select s.tenant_id, s.id, o.id from s, o returning tenant_id),
+                  cs as (insert into tenant_change_seq (tenant_id, v)
+                         select id, 1 from t returning tenant_id),
+                  sc as (insert into sync_change
+                             (tenant_id, entity, record_id, scope_outlet_id, action, version)
+                         select tenant_id, 'outlet', id, id, 'upsert', 1 from o
+                         returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event
-             from t, l, o, d, r, s, a, sub, bd, so",
+             from t, l, o, d, r, s, a, sub, bd, so, cs, sc",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -846,10 +855,12 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         assert!(others.is_empty(), "{table}");
     }
 
-    // These two have no id of their own, so each names the column that holds one.
+    // These have no id of their own, so each names the column that holds one.
     for (table, column, own) in [
         ("outlet_business_day", "outlet_id", a.outlet),
         ("staff_outlet", "staff_id", a.staff),
+        ("tenant_change_seq", "tenant_id", a.tenant),
+        ("sync_change", "record_id", a.outlet),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -922,6 +933,9 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
          values ($1, $2, now(), 'Asia/Jakarta', '00:00')",
         "insert into staff_outlet (tenant_id, staff_id, outlet_id) values ($1, $3, $2)",
+        "insert into tenant_change_seq (tenant_id, v) values ($1, 1)",
+        "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+         values ($1, 'outlet', $2, $2, 'upsert', 2)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -988,6 +1002,17 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update audit_event set action = 'x'",
         "delete from audit_event",
         "truncate audit_event",
+        // The change log is written by the stamp of a route: it keeps its rows, and a record keeps
+        // its key and its entity.
+        "delete from sync_change",
+        "truncate sync_change",
+        "update sync_change set tenant_id = tenant_id",
+        "update sync_change set entity = 'role'",
+        "update sync_change set record_id = record_id",
+        "update sync_change set scope_outlet_id = scope_outlet_id",
+        "delete from tenant_change_seq",
+        "truncate tenant_change_seq",
+        "update tenant_change_seq set tenant_id = tenant_id",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
