@@ -573,6 +573,11 @@ struct ChangeRow {
 // The latest version of each record of this device in the window, oldest first, one row more than
 // `limit` so the caller can tell whether another page follows. A record that has a row in the nil
 // scope and in the scope of the outlet appears once, at its highest version.
+// `distinct on` sorts every row after the cursor before it takes a page. Items and categories sit
+// in the nil scope, so every device reads them, and that sort is cheap at release 1 scale. Look at
+// it again when a pull of a tenant with more than about 20,000 `sync_change` rows after its oldest
+// live cursor takes over 100 ms. The fix would read the two scopes apart, each in order of version,
+// join them with `union all` and drop the older row of a record in Rust.
 async fn change_rows(
     tx: &TenantTx,
     outlet_id: Uuid,

@@ -8,38 +8,16 @@ mod common;
 use common::{
     EMAIL,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, created, id, ok},
+    fixture::{
+        CATEGORIES, Fixture, ITEMS, category_path, created, id, item, item_path, ok, replace_of,
+    },
     sync::{first_cursor, outlet_changes},
 };
 
-const CATEGORIES: &str = "/api/categories";
-const ITEMS: &str = "/api/items";
 const NIL: &str = "00000000-0000-0000-0000-000000000000";
-
-fn category_path(number: u32) -> String {
-    format!("{CATEGORIES}/{}", id(number))
-}
-
-fn item_path(number: u32) -> String {
-    format!("{ITEMS}/{}", id(number))
-}
 
 fn category(number: u32, name: &str) -> Value {
     json!({"id": id(number), "name": name, "sortOrder": 1, "isActive": true})
-}
-
-fn item(number: u32, name: &str) -> Value {
-    json!({
-        "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
-        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
-        "isActive": true, "unavailableOutletIds": [],
-    })
-}
-
-fn replace_of(body: &Value) -> Value {
-    let mut body = body.clone();
-    body.as_object_mut().unwrap().remove("id");
-    body
 }
 
 // The number of a test id, `nil` for the tenant-wide scope.
@@ -398,4 +376,51 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
     let seen = since(&s, &mut cursors).await;
     assert_eq!(seen.first[0]["action"], "delete");
     assert_eq!(seen.first[0]["category"], Value::Null);
+}
+
+// A snapshot filters what a till may not hold before it takes a page, so an ingredient, an archived
+// item or an item turned off at the outlet between two items never makes a short or an empty page.
+#[tokio::test]
+async fn a_full_download_in_small_pages_skips_what_the_till_may_not_hold_without_gaps() {
+    let s = shop().await;
+    let f = &s.f;
+    for number in 201..=209 {
+        let mut body = item(number, &format!("Item {number}"));
+        match number {
+            202 | 206 => {
+                body["isIngredient"] = json!(true);
+                body["price"] = Value::Null;
+            }
+            203 => body["isActive"] = json!(false),
+            204 | 208 => body["unavailableOutletIds"] = json!([id(1)]),
+            _ => {}
+        }
+        created(&f.post(ITEMS, &s.owner, &body).await);
+    }
+    let total = download(f, &s.first).await.len();
+
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let reply = f.pull(&s.first, cursor.as_deref(), 2).await;
+        let result = ok(&reply);
+        let changes = result["changes"].as_array().unwrap();
+        let more = result["hasMore"] == true;
+        assert_eq!(changes.len() == 2, more, "page {pages}");
+        items.extend(
+            changes
+                .iter()
+                .filter(|change| change["entity"] == "item")
+                .map(|change| change["id"].as_str().unwrap().to_owned()),
+        );
+        cursor = Some(result["nextCursor"].as_str().unwrap().to_owned());
+        pages += 1;
+        if !more {
+            break;
+        }
+    }
+    let expected: Vec<String> = [201, 205, 207, 209].into_iter().map(id).collect();
+    assert_eq!(items, expected);
+    assert_eq!(pages, total.div_ceil(2));
 }

@@ -424,20 +424,6 @@ impl Item {
     }
 }
 
-/// The fields of an item as a body gives them, before any check.
-struct Raw {
-    name: String,
-    category_id: Option<String>,
-    barcode: Option<String>,
-    price: Option<i64>,
-    unit: String,
-    is_stocked: bool,
-    is_ingredient: bool,
-    is_taxed: bool,
-    is_active: bool,
-    unavailable_outlet_ids: Vec<String>,
-}
-
 /// The fields of an item that passed every check that needs no read, in the form that is stored.
 struct Fields {
     name: String,
@@ -451,6 +437,8 @@ struct Fields {
     is_active: bool,
     // In ascending order, so the same set is one value for the hash, the audit and the response.
     unavailable_outlet_ids: Vec<Uuid>,
+    // As the body sent them, so a missing outlet is named by its position in the body.
+    outlet_ids_as_sent: Vec<Uuid>,
 }
 
 fn barcode_field(raw: String) -> Result<String, Response> {
@@ -475,6 +463,7 @@ fn price_field(price: Option<i64>, is_ingredient: bool) -> Result<Option<i64>, R
     }
 }
 
+// The ids in the order of the body.
 fn outlet_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     let mut ids = Vec::with_capacity(raw.len());
     for (position, text) in raw.iter().enumerate() {
@@ -486,8 +475,9 @@ fn outlet_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
         })?;
         ids.push(id);
     }
-    ids.sort();
-    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+    let mut sorted = ids.clone();
+    sorted.sort();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(invalid_field(
             "unavailableOutletIds",
             "`unavailableOutletIds` holds each outlet once.".to_owned(),
@@ -496,23 +486,49 @@ fn outlet_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     Ok(ids)
 }
 
-impl Raw {
+impl From<ItemCreate> for ItemInput {
+    fn from(body: ItemCreate) -> Self {
+        Self {
+            name: body.name,
+            category_id: body.category_id,
+            barcode: body.barcode,
+            price: body.price,
+            unit: body.unit,
+            is_stocked: body.is_stocked,
+            is_ingredient: body.is_ingredient.unwrap_or(false),
+            is_taxed: body.is_taxed.unwrap_or(true),
+            is_active: body.is_active,
+            unavailable_outlet_ids: body.unavailable_outlet_ids,
+        }
+    }
+}
+
+impl ItemInput {
     fn check(self) -> Result<Fields, Response> {
+        let name = display_text(self.name, "name", NAME_MAX)?;
+        let category_id = self
+            .category_id
+            .as_deref()
+            .map(|id| body_uuid(id, "categoryId"))
+            .transpose()?;
+        let barcode = self.barcode.map(barcode_field).transpose()?;
+        let price = price_field(self.price, self.is_ingredient)?;
+        let unit = display_text(self.unit, "unit", UNIT_MAX)?;
+        let outlet_ids_as_sent = outlet_ids_field(&self.unavailable_outlet_ids)?;
+        let mut unavailable_outlet_ids = outlet_ids_as_sent.clone();
+        unavailable_outlet_ids.sort();
         Ok(Fields {
-            name: display_text(self.name, "name", NAME_MAX)?,
-            category_id: self
-                .category_id
-                .as_deref()
-                .map(|id| body_uuid(id, "categoryId"))
-                .transpose()?,
-            barcode: self.barcode.map(barcode_field).transpose()?,
-            price: price_field(self.price, self.is_ingredient)?,
-            unit: display_text(self.unit, "unit", UNIT_MAX)?,
+            name,
+            category_id,
+            barcode,
+            price,
+            unit,
             is_stocked: self.is_stocked,
             is_ingredient: self.is_ingredient,
             is_taxed: self.is_taxed,
             is_active: self.is_active,
-            unavailable_outlet_ids: outlet_ids_field(&self.unavailable_outlet_ids)?,
+            unavailable_outlet_ids,
+            outlet_ids_as_sent,
         })
     }
 }
@@ -570,8 +586,9 @@ async fn check_category(
     Ok(())
 }
 
-/// Checks that every outlet of the list exists in the tenant. An archived outlet counts: it is
-/// still an outlet, and a body that a client read back must not fail.
+/// Checks that every outlet of the list exists in the tenant, with the list in the order of the
+/// body, so the error names the position the client sent. An archived outlet counts: it is still
+/// an outlet, and a body that a client read back must not fail.
 async fn check_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) -> Result<(), Response> {
     if outlet_ids.is_empty() {
         return Ok(());
@@ -607,6 +624,14 @@ async fn unavailable_outlets(
         by_item.entry(row.item_id).or_default().push(row.outlet_id);
     }
     Ok(by_item)
+}
+
+/// The outlets where one item is not sold, in ascending order of id.
+async fn unavailable_outlets_of(tx: &TenantTx, item_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
+    Ok(unavailable_outlets(tx, &[item_id])
+        .await?
+        .remove(&item_id)
+        .unwrap_or_default())
 }
 
 async fn add_unavailable_outlets(
@@ -769,19 +794,7 @@ pub(super) async fn create_item(
     principal.require(Permission::CatalogueManage)?;
     let ApiJson(body) = body?;
     let id = body_uuid(&body.id, "id")?;
-    let fields = Raw {
-        name: body.name,
-        category_id: body.category_id,
-        barcode: body.barcode,
-        price: body.price,
-        unit: body.unit,
-        is_stocked: body.is_stocked,
-        is_ingredient: body.is_ingredient.unwrap_or(false),
-        is_taxed: body.is_taxed.unwrap_or(true),
-        is_active: body.is_active,
-        unavailable_outlet_ids: body.unavailable_outlet_ids,
-    }
-    .check()?;
+    let fields = ItemInput::from(body).check()?;
     principal.require_all_outlets()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -790,7 +803,7 @@ pub(super) async fn create_item(
     ensure_writable(&tx).await?;
     // The category before the item, as in `updateItem`.
     check_category(&tx, fields.category_id, fields.is_active).await?;
-    check_outlets(&tx, &fields.unavailable_outlet_ids).await?;
+    check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
     let values = fields.values();
     let hash = create::hash(&values);
     let row = item::ActiveModel {
@@ -808,35 +821,35 @@ pub(super) async fn create_item(
         create_hash: Set(hash.clone()),
         ..Default::default()
     };
-    let (status, row) = match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
-        Created::New(row) => {
-            add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
-            audit::record(
-                &tx,
-                Actor::Staff(principal.session.staff_id),
-                "item.create",
-                "item",
-                id,
-                None,
-                Some(values),
-            )
-            .await
-            .map_err(database_error)?;
-            // An item that is not on sale is in no copy of a device, so there is nothing to
-            // stamp. The stamp is the last statement.
-            if is_sellable(&row) {
-                stamp_tenant_wide(&tx, SyncEntityType::Item, id, SyncChangeAction::Upsert)
-                    .await
-                    .map_err(database_error)?;
+    let (status, row, unavailable) =
+        match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
+            Created::New(row) => {
+                add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
+                audit::record(
+                    &tx,
+                    Actor::Staff(principal.session.staff_id),
+                    "item.create",
+                    "item",
+                    id,
+                    None,
+                    Some(values),
+                )
+                .await
+                .map_err(database_error)?;
+                // An item that is not on sale is in no copy of a device, so there is nothing to
+                // stamp. The stamp is the last statement.
+                if is_sellable(&row) {
+                    stamp_tenant_wide(&tx, SyncEntityType::Item, id, SyncChangeAction::Upsert)
+                        .await
+                        .map_err(database_error)?;
+                }
+                (StatusCode::CREATED, row, fields.unavailable_outlet_ids)
             }
-            (StatusCode::CREATED, row)
-        }
-        Created::Repeat(row) => (StatusCode::OK, row),
-    };
-    let unavailable = unavailable_outlets(&tx, &[id])
-        .await?
-        .remove(&id)
-        .unwrap_or_default();
+            Created::Repeat(row) => {
+                let outlets = unavailable_outlets_of(&tx, id).await?;
+                (StatusCode::OK, row, outlets)
+            }
+        };
     tx.commit().await.map_err(database_error)?;
     Ok((
         status,
@@ -875,10 +888,7 @@ pub(super) async fn get_item(
         .map_err(database_error)?;
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
-    let unavailable = unavailable_outlets(&tx, &[item_id])
-        .await?
-        .remove(&item_id)
-        .unwrap_or_default();
+    let unavailable = unavailable_outlets_of(&tx, item_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
         Item::new(row, &unavailable),
@@ -892,7 +902,7 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, and turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, and turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = ItemInput,
@@ -932,19 +942,7 @@ pub(super) async fn update_item(
     principal.require(Permission::CatalogueManage)?;
     let ApiJson(body) = body?;
     let item_id = path_uuid(&item_id, "itemId")?;
-    let fields = Raw {
-        name: body.name,
-        category_id: body.category_id,
-        barcode: body.barcode,
-        price: body.price,
-        unit: body.unit,
-        is_stocked: body.is_stocked,
-        is_ingredient: body.is_ingredient,
-        is_taxed: body.is_taxed,
-        is_active: body.is_active,
-        unavailable_outlet_ids: body.unavailable_outlet_ids,
-    }
-    .check()?;
+    let fields = body.check()?;
     principal.require_all_outlets()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -955,19 +953,14 @@ pub(super) async fn update_item(
     check_category(&tx, fields.category_id, fields.is_active).await?;
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, true, ApiError::ItemNotFound).await?;
-    check_outlets(&tx, &fields.unavailable_outlet_ids).await?;
-    let before_outlets = unavailable_outlets(&tx, &[item_id])
-        .await?
-        .remove(&item_id)
-        .unwrap_or_default();
+    check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
+    let before_outlets = unavailable_outlets_of(&tx, item_id).await?;
 
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
-    let mut row_changed = false;
     if fields.name != row.name {
         changes.record("name", row.name.clone(), fields.name.clone());
         active.name = Set(fields.name.clone());
-        row_changed = true;
     }
     if fields.category_id != row.category_id {
         changes.record(
@@ -976,42 +969,34 @@ pub(super) async fn update_item(
             fields.category_id.map(|id| id.to_string()),
         );
         active.category_id = Set(fields.category_id);
-        row_changed = true;
     }
     if fields.barcode != row.barcode {
         changes.record("barcode", row.barcode.clone(), fields.barcode.clone());
         active.barcode = Set(fields.barcode.clone());
-        row_changed = true;
     }
     if fields.price != row.price {
         changes.record("price", row.price, fields.price);
         active.price = Set(fields.price);
-        row_changed = true;
     }
     if fields.unit != row.unit {
         changes.record("unit", row.unit.clone(), fields.unit.clone());
         active.unit = Set(fields.unit.clone());
-        row_changed = true;
     }
     if fields.is_stocked != row.is_stocked {
         changes.record("isStocked", row.is_stocked, fields.is_stocked);
         active.is_stocked = Set(fields.is_stocked);
-        row_changed = true;
     }
     if fields.is_ingredient != row.is_ingredient {
         changes.record("isIngredient", row.is_ingredient, fields.is_ingredient);
         active.is_ingredient = Set(fields.is_ingredient);
-        row_changed = true;
     }
     if fields.is_taxed != row.is_taxed {
         changes.record("isTaxed", row.is_taxed, fields.is_taxed);
         active.is_taxed = Set(fields.is_taxed);
-        row_changed = true;
     }
     if fields.is_active != row.is_active {
         changes.record("isActive", row.is_active, fields.is_active);
         active.is_active = Set(fields.is_active);
-        row_changed = true;
     }
     if fields.unavailable_outlet_ids != before_outlets {
         changes.record(
@@ -1024,7 +1009,7 @@ pub(super) async fn update_item(
     let item = if changes.is_empty() {
         row
     } else {
-        let updated = if row_changed {
+        let updated = if active.is_changed() {
             active.update(&tx).await.map_err(write_error)?
         } else {
             row.clone()

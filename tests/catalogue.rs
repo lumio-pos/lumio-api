@@ -7,42 +7,19 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     EMAIL, Reply, assert_error, denied,
-    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
+    fixture::{
+        CATEGORIES, Fixture, ITEMS, archive_path, category_path, column, commit_later, created, id,
+        item, item_path, ok, replace_of,
+    },
     out_of_scope, run, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const CATEGORIES: &str = "/api/categories";
-const ITEMS: &str = "/api/items";
-
-fn category_path(number: u32) -> String {
-    format!("{CATEGORIES}/{}", id(number))
-}
-
-fn item_path(number: u32) -> String {
-    format!("{ITEMS}/{}", id(number))
-}
 
 fn category(number: u32, name: &str, sort_order: i32) -> Value {
     json!({"id": id(number), "name": name, "sortOrder": sort_order, "isActive": true})
-}
-
-// An item with every field a replace needs, so `put` of it is valid too.
-fn item(number: u32, name: &str) -> Value {
-    json!({
-        "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
-        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
-        "isActive": true, "unavailableOutletIds": [],
-    })
-}
-
-// The body of a replace: the same fields without the `id`.
-fn replace_of(body: &Value) -> Value {
-    let mut body = body.clone();
-    body.as_object_mut().unwrap().remove("id");
-    body
 }
 
 async fn add_category(f: &Fixture, who: &common::SignedIn, number: u32, name: &str) -> Value {
@@ -533,6 +510,18 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
         StatusCode::BAD_REQUEST,
         "E-210007",
         "unavailableOutletIds.1",
+    );
+    // The position is the one in the body, not the one after the ids are sorted.
+    assert_error(
+        &f.post(
+            ITEMS,
+            &owner,
+            &with("unavailableOutletIds", json!([id(999), id(1)])),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "E-210007",
+        "unavailableOutletIds.0",
     );
     assert_eq!(f.count("item").await, count);
     assert_eq!(f.count("item_unavailable_outlet").await, 2);

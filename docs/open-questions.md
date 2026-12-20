@@ -16,7 +16,7 @@ Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a Q
 id with the letter O. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
-The team items still open are 1, 2, 7, 8, 9, 10, 13, 14, 21, 27, 29, 30 and 31. Each one names what
+The team items still open are 1, 2, 7, 8, 9, 10, 13, 14, 21, 27, 29 and 30. Each one names what
 is still open inside it. The answers to the other team items are in `contract/questions.md` under
 their ids, except items 4, 6, 11 and 12, which `stack.md` answers in layers 3, 11, 13 and 17, and
 item 19, which `.claude/rules/openapi.md` answers.
@@ -150,12 +150,3 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **In the code.** Sign-up: a code lives 10 minutes, the fifth wrong code ends the sign-up, 100 wrong codes in 24 hours drop further starts (LUM-13). Sign-in: 30 minutes idle, 12 hours absolute, five wrong passwords lock for 15 minutes (LUM-37). Reset: a link lives 30 minutes, an account has one live link, and a password change drops it (LUM-38). Sign-up and reset mail: an address gets at most one code or link per 2 minutes (LUM-14, settled by the session).
 - **In the code (LUM-39, settled by the session on 19 December 2026, an assessment the owner can overturn).** Per client address: sign-up start and confirm 20 an hour together, web and app sign-in 60 in 10 minutes together, app token refresh 300 in 10 minutes (LUM-15), password reset request, reset confirm and password change 20 an hour together, and staff PIN sets (`setStaffPin`, PUT only) 60 in 10 minutes. Per address: 3 sign-up starts an hour and 3 reset requests in 15 minutes, answered with the same 200 and no work. The API sends at most 8 emails at once, at most 150 sign-up codes an hour, at most 150 other emails an hour (resets and account notices) and at most 60 invitations an hour. `createInvitation` has a budget per tenant besides: 20 invitations an hour, counted by the `invitation.create` audit entries, settled by the session on 20 December 2026 (LUM-16). The device routes have a budget each, per client address: `enrolDevice` 20 requests an hour and `refreshDeviceToken` 300 in 10 minutes, settled by the session on 20 December 2026 (LUM-45). An IPv6 client counts as its /48, and the aliases of one mailbox with a `+` suffix share one per-address budget. 72 starts a day give at most 76 wrong codes, so no third party can reach the 100 in 24 hours. `contract/auth.md`, "Operations", has the rules.
 - **What waits on it.** Nothing in the API. The numbers are checked against real traffic after launch.
-
-### 31. The change query of the sync pull at a large change log
-
-- **Question.** When does the query that picks the latest change of each record in `pullChanges` need a different shape?
-- **Options.** Keep `distinct on (entity, record_id)` over the rows of the nil scope and of the outlet. Or read the two scopes apart, each in order of version, join them with `union all` and drop the older row of a record in Rust.
-- **Working default.** Keep `distinct on`. Settled by the session on 20 December 2026 (LUM-53).
-- **Reason.** Assessment. Since LUM-53 an item and a category have one row in the nil scope, so every device reads them. A tenant with many items and many edits makes the log grow faster than before, and the query sorts every row after the cursor before it takes a page. At the scale of release 1 (one VM, tenants of a few thousand items) the sort is small. The point to watch is a tenant whose `sync_change` rows pass about 20,000 after the oldest live cursor.
-- **In the code.** `change_rows` in `src/api/sync/pull.rs`. The trigger is a pull that takes more than 100 ms in the logs for such a tenant. The fix touches only that function.
-- **What waits on it.** Nothing. It is a trigger to revisit, not a block.

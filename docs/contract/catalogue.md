@@ -79,7 +79,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 
 A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient` and `isTaxed`, and the defaults apply. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
 
-`Item` and `ItemInput` have no `modifierGroupIds`, `currentRecipeVersionId` or `photo` yet, and there is no `item_modifier_group` table. The modifier issue (LUM-54), the recipe issue (LUM-55) and the photo issue add them with their routes. Until then an `Item` has the other fields of the table above, and `unavailableOutletIds` is sorted by id. `Item.updatedAt` moves when a field of the item changes and does not move when only `unavailableOutletIds` changes. Settled by the session on 20 December 2026 (LUM-53).
+`Item` and `ItemInput` have no `modifierGroupIds`, `currentRecipeVersionId` or `photo` yet, and there is no `item_modifier_group` table. LUM-54 adds `modifierGroupIds`, the `item_modifier_group` table and `currentRecipeVersionId` with the modifier groups and recipes. LUM-55 adds `photo`. Until then an `Item` has the other fields of the table above, and `unavailableOutletIds` is sorted by id. `Item.updatedAt` moves when a field of the item changes and does not move when only `unavailableOutletIds` changes. Settled by the session on 20 December 2026 (LUM-53).
 
 ### ItemPhoto
 
@@ -174,7 +174,7 @@ A create body is the Input schema plus a required `id` (`uuid`), made by the cli
 
 Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
 
-- Category: `id`, `name`, `sortOrder`, `isActive`.
+- Category: `id`, `name`, `sortOrder`, `isActive`, `createdAt`, `updatedAt` (the full `Category`).
 - Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far (LUM-53), as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`. The other fields come with the issues of their area. Settled by the session on 20 December 2026 (LUM-53).
 - ModifierGroup: `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record: `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `ingredientDeltas`.
 
@@ -273,7 +273,7 @@ Every operation below:
 - Request: path `itemId`, body `ItemInput`. The whole resource is replaced. `photo` and `currentRecipeVersionId` are not touched.
 - Response: `200`, `result` is `Item`.
 - Errors: `404` `E-210009`. `409` `E-210006` and `400` `E-210007` as in `createItem`.
-- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets alone does not move `updatedAt`. The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active.
+- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets alone does not move `updatedAt`. The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active. Because of that order the category is checked before the item is looked up, so an unknown item sent with a category that does not exist or is archived answers `E-210007` or `E-210005`, not `E-210009`. `E-210007` on `unavailableOutletIds.<n>` counts `n` in the order of the body, not in the sorted order.
 - Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### uploadItemPhoto
