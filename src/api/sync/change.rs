@@ -115,6 +115,25 @@ pub(in crate::api) async fn stamp_outlet(
     .await
 }
 
+/// Stamps a change of several outlets that still exist, each in its own scope, in the one statement
+/// that takes their versions. An empty list takes no version. Call it after the last write of the
+/// transaction.
+pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) -> Result<(), DbErr> {
+    let mut outlet_ids = outlet_ids.to_vec();
+    outlet_ids.sort();
+    outlet_ids.dedup();
+    let changes: Vec<Change> = outlet_ids
+        .into_iter()
+        .map(|outlet_id| Change {
+            entity: SyncEntityType::Outlet,
+            record_id: outlet_id,
+            scope_outlet_id: outlet_id,
+            action: SyncChangeAction::Upsert,
+        })
+        .collect();
+    stamp(tx, &changes).await
+}
+
 /// Stamps a change of a role, which every device of the tenant pulls.
 pub(in crate::api) async fn stamp_role(
     tx: &TenantTx,
@@ -172,33 +191,59 @@ pub(in crate::api) async fn stamp_staff(
 // tests/sync_stamps.rs copies the statement below, so a change to it changes that test too.
 //
 // Gives each change the next version of the tenant and replaces the row of its record and scope.
+// All the versions are taken in one statement, so the counter row is updated once.
 //
 // The statement locks the counter row of the tenant until the transaction commits. Every reference
 // write of the tenant waits there, so versions commit in order and the committed ones are always
 // a prefix, which is what the gap-free cursor of the pull relies on. So a writer calls this after
 // its last write, and the lock is held as short as it can be.
+//
+// The changes must name distinct records and scopes: one statement cannot update a row twice.
 async fn stamp(tx: &TenantTx, changes: &[Change]) -> Result<(), DbErr> {
-    for change in changes {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "with next as (
-                 insert into tenant_change_seq (tenant_id, v) values ($1, 1)
-                 on conflict (tenant_id) do update set v = tenant_change_seq.v + 1
-                 returning v
-             )
-             insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
-             select $1, $2, $3, $4, $5, next.v from next
-             on conflict (tenant_id, entity, record_id, scope_outlet_id)
-             do update set action = excluded.action, version = excluded.version, changed_at = now()",
-            [
-                tx.tenant_id().into(),
-                change.entity.name().into(),
-                change.record_id.into(),
-                change.scope_outlet_id.into(),
-                change.action.name().into(),
-            ],
-        ))
-        .await?;
+    if changes.is_empty() {
+        return Ok(());
     }
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "with c as (
+             select * from unnest($2::text[], $3::uuid[], $4::uuid[], $5::text[])
+                 with ordinality as c (entity, record_id, scope_outlet_id, action, n)
+         ),
+         next as (
+             insert into tenant_change_seq (tenant_id, v) values ($1, $6::bigint)
+             on conflict (tenant_id) do update set v = tenant_change_seq.v + $6::bigint
+             returning v
+         )
+         insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+         select $1, c.entity, c.record_id, c.scope_outlet_id, c.action, next.v - $6::bigint + c.n
+         from c, next
+         on conflict (tenant_id, entity, record_id, scope_outlet_id)
+         do update set action = excluded.action, version = excluded.version, changed_at = now()",
+        [
+            tx.tenant_id().into(),
+            changes
+                .iter()
+                .map(|change| change.entity.name().to_owned())
+                .collect::<Vec<_>>()
+                .into(),
+            changes
+                .iter()
+                .map(|change| change.record_id)
+                .collect::<Vec<_>>()
+                .into(),
+            changes
+                .iter()
+                .map(|change| change.scope_outlet_id)
+                .collect::<Vec<_>>()
+                .into(),
+            changes
+                .iter()
+                .map(|change| change.action.name().to_owned())
+                .collect::<Vec<_>>()
+                .into(),
+            (changes.len() as i64).into(),
+        ],
+    ))
+    .await?;
     Ok(())
 }

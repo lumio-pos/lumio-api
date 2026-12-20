@@ -72,6 +72,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
 /// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
+/// - `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
+/// - `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.
+/// - `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.
+/// - `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.
+/// - `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.
+/// - `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
@@ -159,6 +165,18 @@ pub enum ApiError {
     LastOwner,
     #[serde(rename = "E-130008")]
     RolePermissionForbidden,
+    #[serde(rename = "E-140001")]
+    TenderNameTaken,
+    #[serde(rename = "E-140002")]
+    CashTenderCreate,
+    #[serde(rename = "E-140003")]
+    TenderNotFound,
+    #[serde(rename = "E-140004")]
+    CashTenderInactive,
+    #[serde(rename = "E-140005")]
+    OutletTendersInvalid,
+    #[serde(rename = "E-140006")]
+    PbjtRateTooHigh,
     #[serde(rename = "E-160001")]
     StaffNotFound,
     #[serde(rename = "E-160002")]
@@ -352,6 +370,27 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "`roles.manage` is held by the Owner role only, so no other role can list it.",
             ),
+            Self::TenderNameTaken => (
+                StatusCode::CONFLICT,
+                "A tender with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::CashTenderCreate => (
+                StatusCode::BAD_REQUEST,
+                "A cash tender cannot be created, because every tenant has one.",
+            ),
+            Self::TenderNotFound => (StatusCode::NOT_FOUND, "The tender is not found."),
+            Self::CashTenderInactive => (
+                StatusCode::CONFLICT,
+                "The cash tender cannot be made inactive.",
+            ),
+            Self::OutletTendersInvalid => (
+                StatusCode::BAD_REQUEST,
+                "The list must hold the cash tender and only active tenders of the tenant.",
+            ),
+            Self::PbjtRateTooHigh => (
+                StatusCode::BAD_REQUEST,
+                "The PBJT rate is above 10 percent, the statutory maximum.",
+            ),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
             Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
             Self::PinTooEasy => (
@@ -415,6 +454,11 @@ impl ApiError {
             Self::InvalidCursor => "cursor",
             Self::InvalidPin | Self::PinTooEasy => "pin",
             Self::RoleNameTaken => "name",
+            Self::TenderNameTaken => "name",
+            Self::CashTenderCreate => "kind",
+            Self::CashTenderInactive => "isActive",
+            Self::OutletTendersInvalid => "tenderIds",
+            Self::PbjtRateTooHigh => "pbjtRate",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
             _ => ROOT_FIELD,
@@ -587,6 +631,17 @@ response_examples!(
     [
         ("crossSite", "The request comes from another site.", ApiError::CrossSiteRequest),
         ("permission", "The user lacks the permission.", ApiError::PermissionDenied),
+        ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
+    ]
+);
+
+response_examples!(
+    pub(super) TenantSettingWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        ("crossSite", "The request comes from another site.", ApiError::CrossSiteRequest),
+        ("permission", "The user lacks the permission.", ApiError::PermissionDenied),
+        ("outOfScope", "The user does not work in all outlets.", ApiError::OutletOutOfScope),
         ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
     ]
 );

@@ -1,7 +1,7 @@
 // The cursor of `pullChanges`, which a client keeps and sends back unchanged.
 //
-// `v1.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
-// `v1.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
+// `v2.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
+// `v2.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
 // at the snapshot version has sent every record up to the one named, in the order of `ALL`.
 //
 // A cursor that does not parse, that names another epoch or fingerprint, or whose version the
@@ -10,8 +10,8 @@
 // The log only holds what a writer stamped. A change that no writer stamps would never reach a
 // device with a live cursor: the permissions of the Owner role grow with the code, and a pulled
 // body that gains a field grows for every record at once. The fingerprint of the permission names
-// covers the first. For the second, bump the `v1` prefix by hand in the commit that adds the field,
-// so every cursor of the older shape downloads everything again.
+// covers the first. For the second, bump the prefix by hand in the commit that adds the field, so
+// every cursor of the older shape downloads everything again.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use super::change::SyncEntityType;
 use crate::{api::fields::uuid, permission};
 
-const PREFIX: &str = "v1";
+const PREFIX: &str = "v2";
 
 /// Where a pull continues from.
 pub(super) enum Cursor {
@@ -127,15 +127,15 @@ mod tests {
         let good = changes(epoch(), 1);
         let other_epoch = changes(Uuid::from_u128(8), 1);
         let other_print = good.replacen(&fingerprint(), "00000000", 1);
-        let other_prefix = good.replacen("v1", "v0", 1);
+        let older_prefix = good.replacen(PREFIX, "v1", 1);
         for text in [
             None,
             Some(""),
             Some("garbage"),
             Some(other_epoch.as_str()),
             Some(other_print.as_str()),
-            Some(other_prefix.as_str()),
-            Some("v1"),
+            Some(older_prefix.as_str()),
+            Some(PREFIX),
         ] {
             assert!(matches!(parse(text, epoch()), Cursor::Start), "{text:?}");
         }
@@ -151,7 +151,7 @@ mod tests {
             "c.99999999999999999999",
             "x.1",
         ] {
-            let text = format!("v1.{}.{}.{tail}", fingerprint(), epoch());
+            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(), epoch());
             assert!(
                 matches!(parse(Some(&text), epoch()), Cursor::Start),
                 "{tail}"
@@ -166,7 +166,7 @@ mod tests {
             "s.1.role.not-a-uuid",
             "s.1.role",
         ] {
-            let text = format!("v1.{}.{}.{tail}", fingerprint(), epoch());
+            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(), epoch());
             assert!(
                 matches!(parse(Some(&text), epoch()), Cursor::Start),
                 "{tail}"

@@ -2,6 +2,7 @@ mod app_session;
 mod audit_events;
 mod auth;
 mod bearer;
+mod bill_settings;
 mod business_day;
 mod client_key;
 mod cookie;
@@ -28,6 +29,7 @@ mod staff;
 mod subscription;
 mod sync;
 mod tenant;
+mod tenders;
 
 use std::any::Any;
 
@@ -76,6 +78,7 @@ use rate_limit::RateLimiter;
 const API_PREFIX: &str = "/api";
 const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
+const BILL_SETTINGS_TAG: &str = "bill-settings";
 const BILLING_TAG: &str = "billing";
 const DEVICES_TAG: &str = "devices";
 const HEALTH_TAG: &str = "health";
@@ -86,6 +89,7 @@ const ROLES_TAG: &str = "roles";
 const STAFF_TAG: &str = "staff";
 const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
+const TENDERS_TAG: &str = "tenders";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
@@ -242,6 +246,20 @@ fn api_router() -> OpenApiRouter<AppState> {
             legal_entities::create_legal_entity
         ))
         .routes(routes!(legal_entities::update_legal_entity))
+        .routes(routes!(
+            bill_settings::get_bill_settings,
+            bill_settings::update_bill_settings
+        ))
+        .routes(routes!(
+            bill_settings::get_outlet_bill_settings,
+            bill_settings::update_outlet_bill_settings
+        ))
+        .routes(routes!(tenders::list_tenders, tenders::create_tender))
+        .routes(routes!(tenders::update_tender))
+        .routes(routes!(
+            tenders::list_outlet_tenders,
+            tenders::replace_outlet_tenders
+        ))
         .routes(routes!(roles::list_permissions))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(
@@ -307,6 +325,10 @@ fn base_document() -> OpenApi {
                 .description(Some("Sign-up of a business owner with an emailed code, sign-in to the back office with a session cookie and to the owner app with access and refresh tokens, and password reset and change."))
                 .build(),
             TagBuilder::new()
+                .name(BILL_SETTINGS_TAG)
+                .description(Some("How a bill is built: the PBJT rate of the tenant, the rate an outlet sets for itself, and the switch that says whether item prices include PBJT. The tills bill with these values after their next pull."))
+                .build(),
+            TagBuilder::new()
                 .name(BILLING_TAG)
                 .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
                 .build(),
@@ -339,6 +361,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The business that holds the account: its name."))
                 .build(),
             TagBuilder::new()
+                .name(TENDERS_TAG)
+                .description(Some("The ways a customer can pay: cash plus the non-cash tenders that a cashier confirms by hand, and which of them each outlet accepts, in the order a cashier sees them."))
+                .build(),
+            TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
@@ -353,6 +379,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<tenant::Tenant>()
                 .schema_from::<outlets::Outlet>()
                 .schema_from::<legal_entities::LegalEntity>()
+                .schema_from::<bill_settings::BillSettings>()
+                .schema_from::<bill_settings::OutletBillSettings>()
+                .schema_from::<tenders::Tender>()
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
@@ -369,6 +398,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::ClientApp>()
                 .schema_from::<sync::SyncDeviceState>()
                 .schema_from::<sync::DeviceOutletConfig>()
+                .schema_from::<sync::DeviceTender>()
                 .schema_from::<sync::DeviceStaffProfile>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()

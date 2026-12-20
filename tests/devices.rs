@@ -11,7 +11,7 @@ use common::{
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
     fixture::{Fixture, column, commit_later, created, id, ok},
-    is_token, key_der, post_json, request, send, sign_up,
+    is_token, key_der, out_of_scope, post_json, request, send, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -21,10 +21,6 @@ const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 fn not_found(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-170001", "_root");
-}
-
-fn out_of_scope(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-180002", "_root");
 }
 
 impl Fixture {

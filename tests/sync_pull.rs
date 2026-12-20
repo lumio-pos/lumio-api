@@ -139,7 +139,7 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(result["reset"], true);
     assert_eq!(result["hasMore"], false);
     assert!(
-        result["nextCursor"].as_str().unwrap().starts_with("v1."),
+        result["nextCursor"].as_str().unwrap().starts_with("v2."),
         "{result}"
     );
     let mut local = Local::default();
@@ -160,6 +160,17 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(outlet["businessDayCutoff"], "00:00");
     assert_eq!(outlet["businessDayEffectiveFrom"], Value::Null);
     assert_eq!(outlet["deviceLetter"], s.till.device.letter);
+
+    // A new outlet bills with the tenant defaults and accepts the cash tender only.
+    let cash: String =
+        s.f.scalar("select id::text from tender where kind = 'cash'")
+            .await;
+    assert_eq!(outlet["pbjtRate"], "0");
+    assert_eq!(outlet["isTaxInclusive"], false);
+    assert_eq!(
+        outlet["tenders"],
+        json!([{"id": cash, "kind": "cash", "name": "Cash"}])
+    );
 
     let with_pin = local.body("staff_profile", &id(10));
     assert_eq!(with_pin["name"], "Profile 10");
@@ -894,18 +905,19 @@ async fn a_cursor_the_server_does_not_accept_starts_a_full_download() {
     let epoch = &s.till.device.epoch;
     let other_print = good.replacen(&fingerprint, "00000000", 1);
     let other_epoch = good.replacen(epoch, &id(77), 1);
-    let beyond = format!("v1.{fingerprint}.{epoch}.c.{ahead}");
+    let beyond = format!("v2.{fingerprint}.{epoch}.c.{ahead}");
     for cursor in [
         "garbage".to_owned(),
         String::new(),
-        "v1".to_owned(),
-        good.replacen("v1", "v2", 1),
+        "v2".to_owned(),
+        // The prefix before the outlet body gained the rate and the tenders.
+        good.replacen("v2", "v1", 1),
         other_print,
         other_epoch,
         beyond,
-        format!("v1.{fingerprint}.{epoch}.c.-1"),
-        format!("v1.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
-        format!("v1.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
+        format!("v2.{fingerprint}.{epoch}.c.-1"),
+        format!("v2.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
+        format!("v2.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
     ] {
         let reply = s.f.pull(&s.till, Some(&cursor), 500).await;
         let result = ok(&reply);

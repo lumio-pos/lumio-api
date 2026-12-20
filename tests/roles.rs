@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     APP_SIGN_IN, EMAIL, GET_SESSION, PASSWORD, Reply, assert_error, assert_not_signed_in, bearer,
+    denied,
     fixture::{Fixture, column, commit_later, created, id, ok},
     post_json, request, send,
 };
@@ -19,10 +20,6 @@ fn role_path(role: &str) -> String {
 
 fn clone_body(number: u32, name: &str, source: &str) -> Value {
     json!({"id": id(number), "name": name, "sourceRoleId": source})
-}
-
-fn denied(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-110011", "_root");
 }
 
 fn permissions_of(role: &Value) -> Vec<&str> {

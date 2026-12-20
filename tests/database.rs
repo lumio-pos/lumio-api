@@ -19,15 +19,16 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 6] = [
+const NAMED_TABLES: [&str; 7] = [
     "tenant",
     "legal_entity",
     "outlet",
     "device",
     "role",
     "staff",
+    "tender",
 ];
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 20] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -44,6 +45,10 @@ const TABLES: [&str; 16] = [
     "tenant_change_seq",
     "sync_change",
     "sync_operation",
+    "tender",
+    "outlet_tender",
+    "bill_settings",
+    "outlet_bill_settings",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -96,6 +101,7 @@ struct Hierarchy {
     role: Uuid,
     staff: Uuid,
     audit_event: Uuid,
+    tender: Uuid,
 }
 
 impl TestDb {
@@ -144,6 +150,14 @@ impl TestDb {
                           select tenant_id, id, epoch, 1, gen_random_uuid(), 'staff_lock.report', 1,
                                  decode(repeat('00', 32), 'hex'), 'applied'
                           from d returning tenant_id),
+                  te as (insert into tender (tenant_id, kind, name)
+                         select id, 'cash', 'Tunai' from t returning tenant_id, id),
+                  ot as (insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+                         select o.tenant_id, o.id, te.id, 0 from o, te returning tenant_id),
+                  bs as (insert into bill_settings (tenant_id)
+                         select id from t returning tenant_id),
+                  obs as (insert into outlet_bill_settings (tenant_id, outlet_id)
+                          select tenant_id, id from o returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -151,8 +165,8 @@ impl TestDb {
                                 outlet_id, '{}'
                          from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
-                    r.id as role, s.id as staff, a.id as audit_event
-             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, sq",
+                    r.id as role, s.id as staff, a.id as audit_event, te.id as tender
+             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, ot, bs, obs, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -167,6 +181,7 @@ impl TestDb {
             role: row.get("role"),
             staff: row.get("staff"),
             audit_event: row.get("audit_event"),
+            tender: row.get("tender"),
         }
     }
 }
@@ -428,7 +443,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -859,6 +874,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("role", a.role),
         ("staff", a.staff),
         ("audit_event", a.audit_event),
+        ("tender", a.tender),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -882,6 +898,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("tenant_change_seq", "tenant_id", a.tenant),
         ("sync_change", "record_id", a.outlet),
         ("sync_operation", "device_id", a.device),
+        ("outlet_tender", "tender_id", a.tender),
+        ("bill_settings", "tenant_id", a.tenant),
+        ("outlet_bill_settings", "outlet_id", a.outlet),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -964,6 +983,10 @@ async fn inserts_for_another_tenant_are_rejected() {
         "insert into sync_quarantine
              (tenant_id, device_id, created_epoch, sequence, op_id, code, operation)
          values ($1, gen_random_uuid(), 'x', 1, gen_random_uuid(), 'E-200003', '{}')",
+        "insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'EDC')",
+        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+         values ($1, $2, gen_random_uuid(), 1)",
+        "insert into outlet_bill_settings (tenant_id, outlet_id) values ($1, $2)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1063,6 +1086,30 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
              (tenant_id, id, device_id, created_epoch, sequence, op_id, code, operation)
          select tenant_id, gen_random_uuid(), id, 'x', 1, gen_random_uuid(), 'E-200003', '{}'
          from device",
+        // The cash tender and the bill settings are made by sign-up. A tender keeps its kind, its
+        // key and its hash, and is never deleted, because an old sale names it.
+        "insert into bill_settings (tenant_id) values ($1)",
+        "delete from bill_settings",
+        "truncate bill_settings",
+        "update bill_settings set tenant_id = tenant_id",
+        "update bill_settings set updated_at = now()",
+        "update tender set kind = 'cash'",
+        "update tender set id = gen_random_uuid()",
+        "update tender set tenant_id = tenant_id",
+        "update tender set create_hash = null",
+        "update tender set created_at = now()",
+        "delete from tender",
+        "truncate tender",
+        // A selection is replaced as a whole, and an override row is made with its outlet.
+        "update outlet_tender set position = 1",
+        "update outlet_tender set outlet_id = outlet_id",
+        "truncate outlet_tender",
+        "insert into outlet_bill_settings (tenant_id, outlet_id, pbjt_rate_bp)
+         select tenant_id, id, 100 from outlet",
+        "update outlet_bill_settings set outlet_id = outlet_id",
+        "update outlet_bill_settings set updated_at = now()",
+        "delete from outlet_bill_settings",
+        "truncate outlet_bill_settings",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -1138,6 +1185,152 @@ async fn the_app_role_can_only_read_the_subscription() {
         subscription::Entity::find().all(&tx).await.unwrap().len(),
         1
     );
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_tenders_and_bill_settings() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let card: Uuid = sqlx::query_scalar(
+        "insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'BCA EDC') returning id",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position) values ($1, $2, $3, 1)",
+    )
+    .bind(a.tenant)
+    .bind(a.outlet)
+    .bind(card)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+
+    // $1 is the tenant, $2 its outlet, $3 the card tender selected in it and $4 a tender of the
+    // other tenant.
+    for (sql, state, constraint) in [
+        (
+            "insert into tender (tenant_id, kind, name) values ($1, 'cash', 'Tunai Dua')",
+            "23505",
+            "tender_tenant_id_cash_key",
+        ),
+        // Names are compared ignoring letter case, inside one tenant.
+        (
+            "insert into tender (tenant_id, kind, name) values ($1, 'edc_qris', 'bca edc')",
+            "23505",
+            "tender_tenant_id_lower_name_key",
+        ),
+        (
+            "insert into tender (tenant_id, kind, name) values ($1, 'gateway', 'Gerbang')",
+            "23514",
+            "tender_kind_check",
+        ),
+        (
+            "insert into tender (tenant_id, kind, name) values ($1, 'edc_qris', '')",
+            "23514",
+            "tender_name_check",
+        ),
+        (
+            "insert into tender (tenant_id, kind, name) values ($1, 'edc_qris', repeat('a', 41))",
+            "23514",
+            "tender_name_check",
+        ),
+        (
+            "insert into tender (tenant_id, kind, name, sort_order) values ($1, 'edc_qris', 'QRIS', -1)",
+            "23514",
+            "tender_sort_order_check",
+        ),
+        (
+            "insert into tender (tenant_id, kind, name, create_hash)
+             values ($1, 'edc_qris', 'QRIS', decode('00', 'hex'))",
+            "23514",
+            "tender_create_hash_check",
+        ),
+        (
+            "update tender set is_active = false where tenant_id = $1 and kind = 'cash'",
+            "23514",
+            "tender_cash_is_active_check",
+        ),
+        (
+            "update bill_settings set pbjt_rate_bp = 1001 where tenant_id = $1",
+            "23514",
+            "bill_settings_pbjt_rate_bp_check",
+        ),
+        (
+            "update bill_settings set pbjt_rate_bp = -1 where tenant_id = $1",
+            "23514",
+            "bill_settings_pbjt_rate_bp_check",
+        ),
+        (
+            "update outlet_bill_settings set pbjt_rate_bp = 1001 where tenant_id = $1",
+            "23514",
+            "outlet_bill_settings_pbjt_rate_bp_check",
+        ),
+        (
+            "with t as (
+                 insert into tender (tenant_id, kind, name) values ($1, 'edc_qris', 'QRIS')
+                 returning id)
+             insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+             select $1, $2, id, 1 from t",
+            "23505",
+            "outlet_tender_tenant_id_outlet_id_position_key",
+        ),
+        (
+            "update outlet_tender set position = 20 where tender_id = $3",
+            "23514",
+            "outlet_tender_position_check",
+        ),
+        // A link cannot name a tender of another tenant, even for a role that skips row-level security.
+        (
+            "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+             values ($1, $2, $4, 2)",
+            "23503",
+            "outlet_tender_tenant_id_tender_id_fkey",
+        ),
+        // A tender that an outlet holds is not deleted.
+        (
+            "delete from tender where id = $3",
+            "23001",
+            "outlet_tender_tenant_id_tender_id_fkey",
+        ),
+    ] {
+        let error = sqlx::query(sql)
+            .bind(a.tenant)
+            .bind(a.outlet)
+            .bind(card)
+            .bind(b.tender)
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+        assert_sqlstate(&error, state);
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+
+    // The same name is free in another tenant, and the rate takes its ends.
+    sqlx::query("insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'BCA EDC')")
+        .bind(b.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    sqlx::query("update bill_settings set pbjt_rate_bp = 1000 where tenant_id = $1")
+        .bind(a.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    sqlx::query("update outlet_bill_settings set pbjt_rate_bp = 0 where tenant_id = $1")
+        .bind(a.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
 }
 
 // A change of the business day schedule deletes the rows that have not started and adds one, so
@@ -1693,7 +1886,7 @@ async fn updates_and_deletes_cannot_touch_another_tenant() {
         .await
         .unwrap();
     assert_eq!(deleted.rows_affected(), 0);
-    for table in ["outlet_business_day", "staff_outlet"] {
+    for table in ["outlet_business_day", "staff_outlet", "outlet_tender"] {
         let deleted = tx
             .execute_raw(raw(
                 &format!("delete from {table} where tenant_id = $1"),
@@ -1702,6 +1895,14 @@ async fn updates_and_deletes_cannot_touch_another_tenant() {
             .await
             .unwrap();
         assert_eq!(deleted.rows_affected(), 0, "{table}");
+    }
+    for sql in [
+        "update tender set name = 'taken' where tenant_id = $1",
+        "update bill_settings set is_tax_inclusive = true where tenant_id = $1",
+        "update outlet_bill_settings set pbjt_rate_bp = 100 where tenant_id = $1",
+    ] {
+        let updated = tx.execute_raw(raw(sql, [b.tenant.into()])).await.unwrap();
+        assert_eq!(updated.rows_affected(), 0, "{sql}");
     }
     tx.commit().await.unwrap();
 
