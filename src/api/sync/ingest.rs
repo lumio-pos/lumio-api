@@ -9,8 +9,9 @@
 // the only way the server drops one (`docs/research/sync.md`, "Safe-build checklist", rule 2): a
 // device that is refused for good would hold its outbox forever. Three things quarantine an
 // operation: an unsupported type or version, a payload that does not fit its type, and an id or a
-// sequence that is already held with other content. An operation from an epoch that is no
-// enrolment of the device has no place in any sequence, so it is quarantined and not acknowledged.
+// sequence that is already held with other content, which for a shift or a cash movement is the id
+// of the shift or of the movement. An operation from an epoch that is no enrolment of the device
+// has no place in any sequence, so it is quarantined and not acknowledged.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -23,10 +24,17 @@ use super::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationResult, SyncOperationStatus,
         SyncOperationType,
     },
+    shift::{
+        self, CLOSE_FIELD, CashMovementCreate, CashMovementCreatePayload, Effect, MOVEMENT_FIELD,
+        OPEN_FIELD, ShiftClose, ShiftClosePayload, ShiftOpen, ShiftOpenPayload,
+    },
     staff_lock::{self, PAYLOAD_FIELD, StaffLockReport, StaffLockReportPayload},
 };
 use crate::{
-    api::error::{ApiError, constraint, database_error, sqlstate},
+    api::{
+        error::{ApiError, constraint, database_error, sqlstate},
+        shifts::ShiftFlag,
+    },
     db::TenantTx,
 };
 
@@ -36,9 +44,9 @@ const SUPPORTED_VERSION: i64 = 1;
 // is told from a field the server does not know.
 const PAYLOAD_FIELDS: [&str; 5] = [
     "saleCreate",
-    "shiftOpen",
-    "shiftClose",
-    "cashMovementCreate",
+    OPEN_FIELD,
+    CLOSE_FIELD,
+    MOVEMENT_FIELD,
     PAYLOAD_FIELD,
 ];
 const OP_ID_INDEX: &str = "sync_operation_tenant_id_op_id_key";
@@ -141,16 +149,15 @@ impl Ingest<'_> {
         }
         let refusal = match read(op) {
             Ok(action) => match self.apply(op, epoch, &action).await? {
-                None => {
+                Verdict::Applied(flags) => {
                     self.acknowledge(epoch, op.sequence);
-                    return Ok(Some(SyncOperationResult::new(
+                    return Ok(Some(SyncOperationResult::applied(
                         op.id,
                         op.sequence,
-                        SyncOperationStatus::Applied,
-                        None,
+                        flags,
                     )));
                 }
-                Some(refusal) => refusal,
+                Verdict::Refused(refusal) => refusal,
             },
             Err(refusal) => refusal,
         };
@@ -248,63 +255,80 @@ impl Ingest<'_> {
 
     // Applies the operation and stores it as applied, in a savepoint of its own so that what it
     // wrote goes with it when it fails. A failure of the data of the operation, which the database
-    // says with an error of class 22 (data) or 23 (constraint), is a refusal and the batch goes on.
-    // Any other failure, such as a lost connection or a statement that ran too long, is no fault of
-    // the operation: it is returned and ends the batch.
+    // says with an error of class 22 (data) or 23 (constraint), is a refusal and the batch goes on,
+    // and so is an id of a shift or a movement that is held with other values. Any other failure,
+    // such as a lost connection or a statement that ran too long, is no fault of the operation: it
+    // is returned and ends the batch.
     async fn apply(
         &mut self,
         op: &PushedOp,
         epoch: Epoch,
         action: &Action,
-    ) -> Result<Option<Refusal>, ApiError> {
+    ) -> Result<Verdict, ApiError> {
         self.tx
             .execute_unprepared("savepoint op")
             .await
             .map_err(database_error)?;
-        let refusal = match self.write(op, epoch, action).await {
-            Ok(locked) => {
+        let verdict = match self.write(op, epoch, action).await {
+            Ok(Written::Applied { flags, locked }) => {
                 self.locked_staff.extend(locked);
-                None
+                Verdict::Applied(flags)
+            }
+            Ok(Written::Clash) => {
+                Verdict::Refused(Refusal::root(SyncOperationErrorCode::ContentClash))
             }
             Err(error) => {
-                let refusal = refusal_of(&error).ok_or_else(|| database_error(error))?;
-                self.tx
-                    .execute_unprepared("rollback to savepoint op")
-                    .await
-                    .map_err(database_error)?;
-                Some(refusal)
+                Verdict::Refused(refusal_of(&error).ok_or_else(|| database_error(error))?)
             }
         };
+        if matches!(verdict, Verdict::Refused(_)) {
+            self.tx
+                .execute_unprepared("rollback to savepoint op")
+                .await
+                .map_err(database_error)?;
+        }
         // Released on both paths, so the savepoints do not nest from one operation to the next.
         self.tx
             .execute_unprepared("release savepoint op")
             .await
             .map_err(database_error)?;
-        Ok(refusal)
+        Ok(verdict)
     }
 
     // The row that acknowledges the operation goes in first, so an id that is applied already
     // fails here, before the effect takes a lock or changes anything, and that is a clash. Returns
-    // the profile the operation locked.
-    async fn write(
-        &self,
-        op: &PushedOp,
-        epoch: Epoch,
-        action: &Action,
-    ) -> Result<Option<Uuid>, DbErr> {
+    // the profile the operation locked and the flags it raised.
+    async fn write(&self, op: &PushedOp, epoch: Epoch, action: &Action) -> Result<Written, DbErr> {
         self.store(op, epoch, "applied", None).await?;
-        match action {
-            Action::StaffLockReport(report) => {
-                staff_lock::apply(
+        let done = |effect: Effect| match effect {
+            Effect::Done(flags) => Written::Applied {
+                flags,
+                locked: None,
+            },
+            Effect::Clash => Written::Clash,
+        };
+        Ok(match action {
+            Action::StaffLockReport(report) => Written::Applied {
+                flags: Vec::new(),
+                locked: staff_lock::apply(
                     self.tx,
                     self.device_id,
                     self.device_revoked,
                     epoch.outlet_id,
                     report,
                 )
-                .await
+                .await?,
+            },
+            Action::ShiftOpen(open) => {
+                done(shift::open(self.tx, self.device_id, epoch.outlet_id, open).await?)
             }
-        }
+            Action::ShiftClose(close) => {
+                done(shift::close(self.tx, self.device_id, epoch.outlet_id, op.id, close).await?)
+            }
+            Action::CashMovementCreate(movement) => done(
+                shift::movement(self.tx, self.device_id, epoch.outlet_id, op.id, movement).await?,
+            ),
+        })
     }
 
     async fn store(
@@ -458,13 +482,33 @@ fn clean_text(value: &Value) -> Option<String> {
 // What an operation asks for, once its type, version and payload have passed.
 enum Action {
     StaffLockReport(StaffLockReport),
+    ShiftOpen(ShiftOpen),
+    ShiftClose(ShiftClose),
+    CashMovementCreate(CashMovementCreate),
+}
+
+// What the effect of an operation wrote.
+enum Written {
+    Applied {
+        // What the operation raised on a shift.
+        flags: Vec<ShiftFlag>,
+        // The profile it locked, which the caller stamps after everything else.
+        locked: Option<Uuid>,
+    },
+    // The id of a shift or a movement is held with other values.
+    Clash,
+}
+
+// How an operation ended, once its savepoint is closed.
+enum Verdict {
+    Applied(Vec<ShiftFlag>),
+    Refused(Refusal),
 }
 
 type ReadPayload = fn(&PushedOp) -> Result<Action, Refusal>;
 
 // Whether the operation can be applied as it is: the dispatch on its type, and the checks of its
-// version and payload that do not need the database. The next operation types add a line to the
-// dispatch.
+// version and payload that do not need the database. An operation type adds a line to the dispatch.
 fn read(op: &PushedOp) -> Result<Action, Refusal> {
     let unsupported = |field: &str| {
         Refusal::new(
@@ -488,6 +532,16 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
         SyncOperationType::StaffLockReport => (PAYLOAD_FIELD, |op| {
             StaffLockReportPayload::parse(&op.operation.staff_lock_report)
                 .map(Action::StaffLockReport)
+        }),
+        SyncOperationType::ShiftOpen => (OPEN_FIELD, |op| {
+            ShiftOpenPayload::parse(&op.operation.shift_open).map(Action::ShiftOpen)
+        }),
+        SyncOperationType::ShiftClose => (CLOSE_FIELD, |op| {
+            ShiftClosePayload::parse(&op.operation.shift_close).map(Action::ShiftClose)
+        }),
+        SyncOperationType::CashMovementCreate => (MOVEMENT_FIELD, |op| {
+            CashMovementCreatePayload::parse(&op.operation.cash_movement_create)
+                .map(Action::CashMovementCreate)
         }),
     };
     // Exactly one payload field is filled, the one of the type.

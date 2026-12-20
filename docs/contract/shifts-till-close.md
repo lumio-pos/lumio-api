@@ -25,7 +25,7 @@ Who did something. Shared with the staff area.
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
 | id | string, uuid | required | | Staff profile id. |
-| name | string | required | 1 to 100 chars | Display name now, not a snapshot. |
+| name | string | nullable | 1 to 100 chars | Display name now, not a snapshot. Null when the tenant holds no profile with this id, because a till can push an id the server never had. Settled by the session on 20 December 2026 (LUM-56). |
 
 ### ShiftStatus (enum)
 
@@ -44,7 +44,9 @@ A flag marks a fact the server accepted but that the owner should look at.
 - `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
 - `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement counts in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
 - `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when it was made (C10). Spelled as in `SaleFlag`.
-- `clock_out_of_range`: the device time of the op is in the future or older than the 7-day lock (C68). Spelled as in `SaleFlag`.
+- `clock_out_of_range`: the device time of the op is more than 5 minutes after the time the server received it, or more than 7 days before (C68). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
+- `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
+- `value_out_of_range`: an amount or a note is outside what a till is meant to send (`E-150011`). The value is kept as sent. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 
 ### Shift
 
@@ -61,13 +63,13 @@ One shift of one till. It lags the device by the time the device has not synced.
 | openedAt | string, date-time | required | device clock | When the device opened it. |
 | openReceivedAt | string, date-time | required | server clock | When the server received the open op. |
 | openedBy | StaffRef | required | | Who opened it. |
-| openingFloat | integer, int64 | required | min 0 | Cash in the drawer at open. |
+| openingFloat | integer, int64 | required | | Cash in the drawer at open. A negative value is kept and flagged `value_out_of_range`. |
 | expectedCash | integer, int64 | required | | Opening float plus cash sales, minus cash refunds, plus pay-ins, minus pay-outs. Kept on the shift and updated when a sale, refund or cash movement of the shift is ingested. |
 | closedAt | string, date-time | nullable | null while open | Device clock at close. For `back_office` it is the server clock. |
 | closeReceivedAt | string, date-time | nullable | | Server clock when the close was received. |
 | closedBy | StaffRef | nullable | | Who closed it. |
 | closeSource | ShiftCloseSource | nullable | | Where the close came from. |
-| countedCash | integer, int64 | nullable | min 0 | Cash counted at close. |
+| countedCash | integer, int64 | nullable | | Cash counted at close. A negative value is kept and flagged `value_out_of_range`. |
 | cashDifference | integer, int64 | nullable | | `countedCash` minus `expectedCash`. Negative is a shortage. Null while open. |
 | flags | array of ShiftFlag | required | empty when none | Facts the server accepted and flagged. |
 
@@ -77,10 +79,10 @@ The parts of `expectedCash`.
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| cashSales | integer, int64 | required | min 0 | Cash tendered for sales, less change given. |
-| cashRefunds | integer, int64 | required | min 0 | Cash paid back in refunds. |
-| payIns | integer, int64 | required | min 0 | Sum of pay-ins. |
-| payOuts | integer, int64 | required | min 0 | Sum of pay-outs. |
+| cashSales | integer, int64 | required | | Cash tendered for sales, less change given. |
+| cashRefunds | integer, int64 | required | | Cash paid back in refunds. |
+| payIns | integer, int64 | required | | Sum of pay-ins. A pay-in below 1 that a till sent is kept and added as sent. |
+| payOuts | integer, int64 | required | | Sum of pay-outs. A pay-out below 1 that a till sent is kept and added as sent. |
 
 ### TenderTotal
 
@@ -117,8 +119,8 @@ Totals of one tender. Shared with the sales and tender areas.
 | id | string, uuid | required | made on the device, or by the server for a refund | Movement id. |
 | shiftId | string, uuid | required | | Shift. |
 | kind | CashMovementKind | required | | Kind. |
-| amount | integer, int64 | required | min 1 | Always positive. The kind gives the direction. |
-| note | string | nullable | max 200 chars | Reason typed by the cashier. Required for `pay_in` and `pay_out`, because it is the only record of why cash moved. Null for `cash_refund`. Proposal (C32). |
+| amount | integer, int64 | required | | Positive when the till is right. The kind gives the direction. An amount below 1 that a till sent is kept and flags the shift `value_out_of_range`. |
+| note | string | nullable | | Reason typed by the cashier, 1 to 200 characters when the till is right. Required for `pay_in` and `pay_out`, because it is the only record of why cash moved. Null for `cash_refund`. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`. Proposal (C32). |
 | createdBy | StaffRef | required | | Staff member signed in. |
 | createdAt | string, date-time | required | device clock | When it was made. |
 | receivedAt | string, date-time | required | server clock | When the server received it. |
@@ -220,7 +222,7 @@ One row of the day list.
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| countedCash | integer, int64 | nullable | min 0 | Cash counted by the manager. Null when nothing was counted, and then `cashDifference` stays null. |
+| countedCash | integer, int64 | nullable | 0 to 10000000000000 | Cash counted by the manager. Null when nothing was counted, and then `cashDifference` stays null. |
 | note | string | required | 1 to 200 chars | Why the shift was closed here. |
 
 ### Sync operations and payloads
@@ -234,7 +236,7 @@ The device sends `shift.open`, `shift.close` and `cash_movement.create` as opera
 | shiftId | string, uuid | required | unique per tenant | Id made on the device. Ingest upserts by it. |
 | openedAt | string, date-time | required | device clock | When opened. |
 | openedByStaffId | string, uuid | required | | Staff member who opened. |
-| openingFloat | integer, int64 | required | min 0 | Cash in the drawer. |
+| openingFloat | integer, int64 | required | -10000000000000 to 10000000000000 | Cash in the drawer. Below 0 is kept and flagged `value_out_of_range`. |
 
 `ShiftClosePayload`, op type `shift.close`:
 
@@ -243,7 +245,7 @@ The device sends `shift.open`, `shift.close` and `cash_movement.create` as opera
 | shiftId | string, uuid | required | | Shift to close. |
 | closedAt | string, date-time | required | device clock | When closed. |
 | closedByStaffId | string, uuid | required | | Staff member who closed. |
-| countedCash | integer, int64 | required | min 0 | Cash counted. A count is required to close. Proposal (C31). |
+| countedCash | integer, int64 | required | -10000000000000 to 10000000000000 | Cash counted. A count is required to close. Below 0 is kept and flagged `value_out_of_range`. Proposal (C31). |
 
 `CashMovementCreatePayload`, op type `cash_movement.create`:
 
@@ -251,18 +253,25 @@ The device sends `shift.open`, `shift.close` and `cash_movement.create` as opera
 |---|---|---|---|---|
 | movementId | string, uuid | required | unique per tenant | Id made on the device. |
 | shiftId | string, uuid | required | | Open shift. |
-| kind | CashMovementKind | required | `pay_in` or `pay_out` only | Direction. |
-| amount | integer, int64 | required | min 1 | Amount. |
-| note | string | required | 1 to 200 chars | Reason. |
+| kind | CashMovementKind | required | `pay_in` or `pay_out` only | Direction. `cash_refund` is written by the server and is `E-200003` in a pushed op. |
+| amount | integer, int64 | required | -10000000000000 to 10000000000000 | Amount. Below 1 is kept and flagged `value_out_of_range`. |
+| note | string | required | up to 1000 chars, no NUL | Reason. The till sends 1 to 200 characters. A note that is empty, blank, 201 to 1000 characters or holds a control character is kept and flagged `value_out_of_range`. A longer note, or one with a NUL, is `E-200003`. |
 | createdAt | string, date-time | required | device clock | When made. |
 | createdByStaffId | string, uuid | required | | Staff member signed in. |
 
 Ingest rules for the three operations:
 
-- Each is idempotent: by `shiftId` for open and close, by `movementId` for a movement. A repeat acknowledges and changes nothing.
+- Each is idempotent: by `shiftId` for open and close, by `movementId` for a movement. A repeat acknowledges and changes nothing. An id that the server holds with other values is a clash: the op is quarantined with `E-200004` and nothing it wrote stays. The values compared are the ones the payload holds, and a repeat of the same values under another op id is `applied` with no flags and no audit entry. Settled by the session on 20 December 2026 (LUM-56).
+- A payload that is no JSON object of its type, a missing field, an id or an instant that is not valid, an amount beyond 10000000000000 in either direction or not an integer, a `kind` other than `pay_in` or `pay_out`, and a note with a NUL or over 1000 characters are `E-200003` and name the field as `<payload>.<field>`. Every other value problem is stored and flagged. Settled by the session on 20 December 2026 (LUM-56).
 - The role permission (`shifts.open`, `shifts.close`, `shifts.cash-movement`) is checked on the device from its role snapshot. A pushed op made by a staff member whose role lacked the permission is accepted and flagged, because it is a fact that already happened. Proposal (C10).
 - An op is never quarantined for a payload problem, so the sales of a shift are never held back. The sync area quarantines an op only when it cannot read it (`E-200002`, `E-200003`).
-- The server derives `businessDate` and `openReceivedAt` on open. It stores `countedCash` on close and computes `cashDifference` from the ops it has, so a lost op shows as a difference.
+- The server derives `businessDate` and `openReceivedAt` on open. `businessDate` is the day of `openedAt` in the zone and with the cut-off that the outlet had at that instant, and it is kept, so a shift is never split by a later change. It stores `countedCash` on close and computes `cashDifference` from the ops it has, so a lost op shows as a difference. Settled by the session on 20 December 2026 (LUM-56).
+- The outlet of a shift is the outlet of the enrolment named by `createdEpoch` of the op, which is not always the outlet of the till now.
+- A `shift.close` or `cash_movement.create` that names a shift the server does not know is kept aside as the server read it (`E-150010`), and the result is `applied` with `unknown_reference`. A movement also counts at once, so the `shift.open` that follows starts with the cash that moved, and gets `unknown_reference` when an op was kept aside for its id. A kept close is not applied again, because its shift did not exist when it arrived. Settled by the session on 20 December 2026 (LUM-56).
+- A staff member the tenant does not hold (`E-150012`) flags `unknown_reference`, and a role without the permission flags `staff_lacked_permission`. The role is the one the profile holds when the op is ingested, and a profile that was deactivated since still counts. The Owner role holds every permission. Settled by the session on 20 December 2026 (LUM-56).
+- A `shift.close` of a shift that was closed by the till already, with the same values, changes nothing. With other values the first close stays, the shift gets `ops_after_close`, and the values of the second are kept in the audit log. A close from the till after a force close replaces the count of the manager, keeps the force-close columns and flags `ops_after_close`. A close or a movement from another device than the one that opened the shift is applied with no flag of its own. Settled by the session on 20 December 2026 (LUM-56).
+- `forceCloseShift` sets the close columns (`closedAt` and `closedBy` as the server clock and the user, `closeSource` `back_office`, the count) and adds no flag. It is recorded as the audit action `shift.force_close`. Settled by the session on 20 December 2026 (LUM-56).
+- A shift op never takes a change version and never stamps a change, because no till pulls a shift.
 - A `shift.open` that arrives while the device has an open shift is kept, and the later shift gets `second_open_on_device`.
 - A `shift.close` or movement for a shift that is already closed, also by `forceCloseShift`, is kept and counted, and the shift gets `ops_after_close`. When a device `shift.close` follows a force close, the shift shows the device's count, because it is the counted drawer. Proposal (C82).
 - The owner app gets a push when a shift closes (team item 24, push area).
@@ -285,8 +294,9 @@ Area error codes:
 
 Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
 
-- `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`.
-- `E-150011`: an amount is out of range. Reported for `openingFloat` below 0, `countedCash` below 0 and a movement `amount` below 1.
+- `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`, and for a `shift.open` whose id such an op named earlier. Flag `unknown_reference`.
+- `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1 and a movement `note` that is empty, blank, over 200 characters or holds a control character. Flag `value_out_of_range`.
+- `E-150012`: the staff member is not in the tenant. Reported for any of the three ops. Flag `unknown_reference`. Settled by the session on 20 December 2026 (LUM-56).
 
 A day that is closed and complete is read from the daily rollup that `reports-owner-app.md` names. Only the current day is computed from the synced data.
 

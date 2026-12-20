@@ -98,6 +98,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
 /// - `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.
 /// - `E-180005`: status 404. The legal entity is not found.
+/// - `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
+/// - `E-150003`: status 409. The shift is closed already, so it cannot be closed again.
 /// - `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.
 /// - `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.
 /// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
@@ -238,6 +240,10 @@ pub enum ApiError {
     OutletArchived,
     #[serde(rename = "E-180005")]
     LegalEntityNotFound,
+    #[serde(rename = "E-150001")]
+    ShiftNotFound,
+    #[serde(rename = "E-150003")]
+    ShiftClosed,
     #[serde(rename = "E-200001")]
     StaleDeviceEpoch,
     #[serde(rename = "E-210003")]
@@ -510,6 +516,11 @@ impl ApiError {
                 "The outlet is archived and cannot be changed or given to a staff profile.",
             ),
             Self::LegalEntityNotFound => (StatusCode::NOT_FOUND, "The legal entity is not found."),
+            Self::ShiftNotFound => (StatusCode::NOT_FOUND, "The shift is not found."),
+            Self::ShiftClosed => (
+                StatusCode::CONFLICT,
+                "The shift is closed already, so it cannot be closed again.",
+            ),
             Self::StaleDeviceEpoch => (
                 StatusCode::CONFLICT,
                 "The device epoch is not the current enrolment of the device. Ask for a new enrolment.",

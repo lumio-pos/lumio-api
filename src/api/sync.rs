@@ -10,6 +10,7 @@ mod ingest;
 mod instant;
 pub(super) mod pull;
 pub(super) mod push;
+mod shift;
 mod staff_lock;
 mod state;
 
@@ -21,6 +22,9 @@ pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
 pub(super) use push::{
     SyncOperation, SyncOperationError, SyncOperationErrorCode, SyncOperationResult,
     SyncOperationStatus, SyncOperationType, SyncPushResult,
+};
+pub(super) use shift::{
+    CashMovementCreatePayload, CashMovementPayloadKind, ShiftClosePayload, ShiftOpenPayload,
 };
 pub(super) use staff_lock::{StaffLockEvent, StaffLockReportPayload};
 pub(super) use state::SyncDeviceState;

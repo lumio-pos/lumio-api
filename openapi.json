@@ -14173,6 +14173,884 @@
         ]
       }
     },
+    "/api/shifts": {
+      "get": {
+        "tags": [
+          "shifts"
+        ],
+        "summary": "List the shifts of the outlets the user can see",
+        "description": "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+        "operationId": "listShifts",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Where the page starts: the `meta.nextCursor` of the previous page, sent unchanged, with the same `sort`. Absent starts at the first shift.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many shifts a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`openedAt`, or `-openedAt` for the newest first. Default `-openedAt`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-openedAt"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only the shifts of this outlet.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "deviceId",
+            "in": "query",
+            "description": "Only the shifts of this till.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only the shifts in this state.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Whether a shift is still open.\n\n- `open`: opened and not closed.\n- `closed`: closed by the till or by the back office.",
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "examples": [
+                "open"
+              ]
+            },
+            "example": "open"
+          },
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "Only the shifts whose business date is this day or later, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "Only the shifts whose business date is this day or earlier, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of shifts.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidCursor": {
+                    "summary": "The cursor is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100011",
+                          "field": "cursor",
+                          "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `shifts.view` (`E-110011`), or `outletId` is not an outlet the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/shifts/{shiftId}": {
+      "get": {
+        "tags": [
+          "shifts"
+        ],
+        "summary": "Get a shift with the parts of its expected cash",
+        "description": "Returns one shift, open or closed, as the tills have pushed it. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `expectedCash` is the figure kept as the operations of the shift were received, so a shift that is still open shows the figure so far. `tenderTotals` is empty for now. It works when the tenant is `read_only`.",
+        "operationId": "getShift",
+        "parameters": [
+          {
+            "name": "shiftId",
+            "in": "path",
+            "description": "The shift.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The shift.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftDetailBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shift does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-150001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The shift is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-150001",
+                      "field": "_root",
+                      "message": "The shift is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/shifts/{shiftId}/cash-movements": {
+      "get": {
+        "tags": [
+          "shifts"
+        ],
+        "summary": "List the cash movements of a shift",
+        "description": "Returns one page of the pay-ins, pay-outs and cash refunds of a shift, with the total. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `kind` filters before the page is cut. The order is `sort`, then `id`. It works when the tenant is `read_only`.",
+        "operationId": "listShiftCashMovements",
+        "parameters": [
+          {
+            "name": "shiftId",
+            "in": "path",
+            "description": "The shift.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many movements a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`createdAt`, or `-createdAt` for the newest first. Default `createdAt`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "createdAt"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only the movements of this kind.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a cash movement is.\n\n- `pay_in`: cash put in the drawer, made on the till.\n- `pay_out`: cash taken out of the drawer, made on the till.\n- `cash_refund`: cash paid back for a refund, written by the server.",
+              "enum": [
+                "pay_in",
+                "pay_out",
+                "cash_refund"
+              ],
+              "examples": [
+                "pay_in"
+              ]
+            },
+            "example": "pay_in"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of cash movements.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashMovementListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shift does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-150001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The shift is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-150001",
+                      "field": "_root",
+                      "message": "The shift is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/shifts/{shiftId}/close": {
+      "post": {
+        "tags": [
+          "shifts"
+        ],
+        "summary": "Close a shift from the back office",
+        "description": "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close or a cash movement that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
+        "operationId": "forceCloseShift",
+        "parameters": [
+          {
+            "name": "shiftId",
+            "in": "path",
+            "description": "The shift.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The count of the manager and the reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShiftForceCloseRequest"
+              },
+              "example": {
+                "countedCash": 745000,
+                "note": "The till was lost"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The shift after the close.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftDetailBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a path parameter is malformed (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shift does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-150001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The shift is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-150001",
+                      "field": "_root",
+                      "message": "The shift is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The shift is closed already (`E-150003`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The shift is closed already, so it cannot be closed again.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-150003",
+                      "field": "_root",
+                      "message": "The shift is closed already, so it cannot be closed again."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/staff": {
       "get": {
         "tags": [
@@ -18202,6 +19080,314 @@
           }
         }
       },
+      "CashMovement": {
+        "type": "object",
+        "description": "Cash put in or taken out of a drawer during a shift.",
+        "required": [
+          "id",
+          "shiftId",
+          "kind",
+          "amount",
+          "note",
+          "createdBy",
+          "createdAt",
+          "receivedAt"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount in rupiah, positive when the till follows its rules. The kind gives the direction. A till that sent 0 or a negative number is flagged `value_out_of_range` on the shift, and the number stays.",
+            "examples": [
+              10000
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the movement was made.",
+            "examples": [
+              "2026-12-20T10:15:00.000Z"
+            ]
+          },
+          "createdBy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StaffRef"
+              }
+            ],
+            "type": "object",
+            "description": "The staff member who was signed in on the till.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "name": "Siti"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Movement id, made on the till, or by the server for a cash refund.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What a cash movement is.\n\n- `pay_in`: cash put in the drawer, made on the till.\n- `pay_out`: cash taken out of the drawer, made on the till.\n- `cash_refund`: cash paid back for a refund, written by the server.",
+            "enum": [
+              "pay_in",
+              "pay_out",
+              "cash_refund"
+            ],
+            "examples": [
+              "pay_in"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.",
+            "examples": [
+              "Change for the parking attendant"
+            ]
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The server clock when it received the movement.",
+            "examples": [
+              "2026-12-20T10:15:02.000Z"
+            ]
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "CashMovementCreatePayload": {
+        "type": "object",
+        "description": "The payload of a `cash_movement.create` operation: cash went in or out of the drawer of a shift.",
+        "required": [
+          "movementId",
+          "shiftId",
+          "kind",
+          "amount",
+          "note",
+          "createdAt",
+          "createdByStaffId"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount in rupiah, positive, up to 10000000000000. The kind gives the direction. A number below 1 is kept as sent and flags the shift `value_out_of_range`.",
+            "examples": [
+              10000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the movement was made, in UTC.",
+            "examples": [
+              "2026-12-20T10:15:00.000Z"
+            ]
+          },
+          "createdByStaffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who was signed in.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What a pushed cash movement is.\n\n- `pay_in`: cash put in the drawer.\n- `pay_out`: cash taken out of the drawer.",
+            "enum": [
+              "pay_in",
+              "pay_out"
+            ],
+            "examples": [
+              "pay_in"
+            ]
+          },
+          "movementId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Movement id made on the till. An operation that creates a movement the server holds already, with the same values, changes nothing.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "note": {
+            "type": "string",
+            "description": "The reason the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.",
+            "examples": [
+              "Change for the parking attendant"
+            ],
+            "maxLength": 1000
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The shift the cash moved in. The movement counts also when the shift is closed, or not known yet.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "CashMovementListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of cash movements.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CashMovement"
+            },
+            "description": "The cash movements of the page.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
+                  "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "kind": "pay_in",
+                  "amount": 10000,
+                  "note": "Change for the parking attendant",
+                  "createdBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "createdAt": "2026-12-20T10:15:00.000Z",
+                  "receivedAt": "2026-12-20T10:15:02.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "CashMovementPayloadKind": {
+        "type": "string",
+        "description": "What a pushed cash movement is.\n\n- `pay_in`: cash put in the drawer.\n- `pay_out`: cash taken out of the drawer.",
+        "enum": [
+          "pay_in",
+          "pay_out"
+        ],
+        "examples": [
+          "pay_in"
+        ]
+      },
       "Category": {
         "type": "object",
         "description": "A group of items on the cashier grid and in the back office. It applies in every outlet.",
@@ -21426,7 +22612,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -21488,6 +22674,8 @@
               "E-180003",
               "E-180004",
               "E-180005",
+              "E-150001",
+              "E-150003",
               "E-200001",
               "E-210003",
               "E-210004",
@@ -26258,6 +27446,780 @@
           }
         }
       },
+      "Shift": {
+        "type": "object",
+        "description": "One shift of one till. It is as old as the last push of the till.",
+        "required": [
+          "id",
+          "outletId",
+          "deviceId",
+          "deviceName",
+          "status",
+          "businessDate",
+          "openedAt",
+          "openReceivedAt",
+          "openedBy",
+          "openingFloat",
+          "expectedCash",
+          "closedAt",
+          "closeReceivedAt",
+          "closedBy",
+          "closeSource",
+          "countedCash",
+          "cashDifference",
+          "flags"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date of `openedAt` by the cut-off and the time zone the outlet had then. A shift that stays open across the cut-off keeps this date and is not split.",
+            "examples": [
+              "2026-12-20"
+            ]
+          },
+          "cashDifference": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`countedCash` minus `expectedCash`, in rupiah. Negative is a shortage. Null while `countedCash` is null.",
+            "examples": [
+              -5000
+            ]
+          },
+          "closeReceivedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The server clock when it received the close. Null while open.",
+            "examples": [
+              "2026-12-20T17:00:04.000Z"
+            ]
+          },
+          "closeSource": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ShiftCloseSource"
+              }
+            ],
+            "description": "Where the close came from. Null while the shift is open.",
+            "examples": [
+              "device"
+            ]
+          },
+          "closedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the shift was closed: the till clock for a close from the till, and the server clock for a close from the back office. Null while open.",
+            "examples": [
+              "2026-12-20T17:00:00.000Z"
+            ]
+          },
+          "closedBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StaffRef"
+              }
+            ],
+            "description": "Who closed the shift: the staff member signed in on the till, or the manager who closed it from the back office. Null while the shift is open.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "name": "Siti"
+              }
+            ]
+          },
+          "countedCash": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Cash counted at the close, in rupiah. Null while open, and null when a manager closed the shift without a count.",
+            "examples": [
+              745000
+            ]
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The till.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The name of the till now.",
+            "examples": [
+              "Till A"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "expectedCash": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Opening float plus cash sales, minus cash refunds, plus pay-ins, minus pay-outs, in rupiah. It is kept as the operations of the shift are received, so a shift that is still open shows the figure so far.",
+            "examples": [
+              750000
+            ]
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShiftFlag"
+            },
+            "description": "What the server found odd about the operations of the shift, in a fixed order. Empty when nothing.",
+            "examples": [
+              [
+                "ops_after_close"
+              ]
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Shift id, made on the till.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "openReceivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The server clock when it received the operation that opened the shift.",
+            "examples": [
+              "2026-12-20T09:00:03.000Z"
+            ]
+          },
+          "openedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when it opened the shift.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          },
+          "openedBy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StaffRef"
+              }
+            ],
+            "type": "object",
+            "description": "Who opened the shift.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "name": "Siti"
+              }
+            ]
+          },
+          "openingFloat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash in the drawer when the shift opened, in rupiah. A till that sent a negative number is flagged `value_out_of_range`, and the number stays.",
+            "examples": [
+              500000
+            ]
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet the till was enrolled to when it opened the shift. A till that is enrolled to another outlet later does not move its shifts.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "status": {
+            "type": "string",
+            "description": "Whether a shift is still open.\n\n- `open`: opened and not closed.\n- `closed`: closed by the till or by the back office.",
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "examples": [
+              "open"
+            ]
+          }
+        }
+      },
+      "ShiftCashBreakdown": {
+        "type": "object",
+        "description": "The parts of the expected cash of a shift.",
+        "required": [
+          "cashSales",
+          "cashRefunds",
+          "payIns",
+          "payOuts"
+        ],
+        "properties": {
+          "cashRefunds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash paid back in refunds, in rupiah.",
+            "examples": [
+              20000
+            ]
+          },
+          "cashSales": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash tendered for sales, less the change given, in rupiah.",
+            "examples": [
+              300000
+            ]
+          },
+          "payIns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the pay-ins, in rupiah.",
+            "examples": [
+              10000
+            ]
+          },
+          "payOuts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the pay-outs, in rupiah.",
+            "examples": [
+              40000
+            ]
+          }
+        }
+      },
+      "ShiftClosePayload": {
+        "type": "object",
+        "description": "The payload of a `shift.close` operation: a till closed a shift.",
+        "required": [
+          "shiftId",
+          "closedAt",
+          "closedByStaffId",
+          "countedCash"
+        ],
+        "properties": {
+          "closedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the shift was closed, in UTC.",
+            "examples": [
+              "2026-12-20T17:00:00.000Z"
+            ]
+          },
+          "closedByStaffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who closed the shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "countedCash": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The cash counted in the drawer, in rupiah, from -10000000000000 to 10000000000000. A count is required to close. A negative number is kept as sent and flags the shift `value_out_of_range`.",
+            "examples": [
+              745000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The shift to close. A shift the server does not know is kept aside and flags the result `unknown_reference`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "ShiftCloseSource": {
+        "type": "string",
+        "description": "Where the close of a shift came from.\n\n- `device`: closed on the till and pushed.\n- `back_office`: closed by a manager with `forceCloseShift`.",
+        "enum": [
+          "device",
+          "back_office"
+        ],
+        "examples": [
+          "device"
+        ]
+      },
+      "ShiftDetail": {
+        "type": "object",
+        "description": "A shift with the parts of its expected cash.",
+        "required": [
+          "shift",
+          "cashBreakdown",
+          "tenderTotals"
+        ],
+        "properties": {
+          "cashBreakdown": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftCashBreakdown"
+              }
+            ],
+            "type": "object",
+            "description": "The parts of `expectedCash`.",
+            "examples": [
+              {
+                "cashSales": 300000,
+                "cashRefunds": 20000,
+                "payIns": 10000,
+                "payOuts": 40000
+              }
+            ]
+          },
+          "shift": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Shift"
+              }
+            ],
+            "type": "object",
+            "description": "The shift.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                "deviceName": "Till A",
+                "status": "closed",
+                "businessDate": "2026-12-20",
+                "openedAt": "2026-12-20T09:00:00.000Z",
+                "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                "openedBy": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "name": "Siti"
+                },
+                "openingFloat": 500000,
+                "expectedCash": 750000,
+                "closedAt": "2026-12-20T17:00:00.000Z",
+                "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                "closedBy": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "name": "Siti"
+                },
+                "closeSource": "device",
+                "countedCash": 745000,
+                "cashDifference": -5000,
+                "flags": [
+                  "ops_after_close"
+                ]
+              }
+            ]
+          },
+          "tenderTotals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderTotal"
+            },
+            "description": "The totals per tender used in the shift. Always empty for now.",
+            "examples": [
+              []
+            ]
+          }
+        }
+      },
+      "ShiftDetailBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one shift.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftDetail"
+              }
+            ],
+            "type": "object",
+            "description": "The shift.",
+            "examples": [
+              {
+                "shift": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
+                  "status": "closed",
+                  "businessDate": "2026-12-20",
+                  "openedAt": "2026-12-20T09:00:00.000Z",
+                  "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                  "openedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "openingFloat": 500000,
+                  "expectedCash": 750000,
+                  "closedAt": "2026-12-20T17:00:00.000Z",
+                  "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                  "closedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "closeSource": "device",
+                  "countedCash": 745000,
+                  "cashDifference": -5000,
+                  "flags": [
+                    "ops_after_close"
+                  ]
+                },
+                "cashBreakdown": {
+                  "cashSales": 300000,
+                  "cashRefunds": 20000,
+                  "payIns": 10000,
+                  "payOuts": 40000
+                },
+                "tenderTotals": []
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "ShiftFlag": {
+        "type": "string",
+        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close or a cash movement arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement still counts in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
+        "enum": [
+          "second_open_on_device",
+          "ops_after_close",
+          "staff_lacked_permission",
+          "clock_out_of_range",
+          "unknown_reference",
+          "value_out_of_range"
+        ],
+        "examples": [
+          "ops_after_close"
+        ]
+      },
+      "ShiftForceCloseRequest": {
+        "type": "object",
+        "description": "Request body of `forceCloseShift`.",
+        "required": [
+          "note"
+        ],
+        "properties": {
+          "countedCash": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cash the manager counted, in rupiah, 0 to 10000000000000. Null or absent when nothing was counted, and then the shift has no `cashDifference`.",
+            "examples": [
+              745000
+            ],
+            "maximum": 10000000000000,
+            "minimum": 0
+          },
+          "note": {
+            "type": "string",
+            "description": "Why the shift was closed here, 1 to 200 characters with no blank at either end and no control character.",
+            "examples": [
+              "The till was lost"
+            ],
+            "maxLength": 200,
+            "minLength": 1
+          }
+        }
+      },
+      "ShiftListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of shifts.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Shift"
+            },
+            "description": "The shifts of the page.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
+                  "status": "closed",
+                  "businessDate": "2026-12-20",
+                  "openedAt": "2026-12-20T09:00:00.000Z",
+                  "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                  "openedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "openingFloat": 500000,
+                  "expectedCash": 750000,
+                  "closedAt": "2026-12-20T17:00:00.000Z",
+                  "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                  "closedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "closeSource": "device",
+                  "countedCash": 745000,
+                  "cashDifference": -5000,
+                  "flags": [
+                    "ops_after_close"
+                  ]
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "ShiftOpenPayload": {
+        "type": "object",
+        "description": "The payload of a `shift.open` operation: a till opened a shift.",
+        "required": [
+          "shiftId",
+          "openedAt",
+          "openedByStaffId",
+          "openingFloat"
+        ],
+        "properties": {
+          "openedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the shift was opened, in UTC.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          },
+          "openedByStaffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who opened the shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "openingFloat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cash in the drawer when the shift opened, in rupiah, from -10000000000000 to 10000000000000. A negative number is kept as sent and flags the shift `value_out_of_range`.",
+            "examples": [
+              500000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Shift id made on the till. An operation that opens a shift the server holds already, with the same values, changes nothing.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
       "Staff": {
         "type": "object",
         "description": "A person who works in the tenant: a name, one role and the outlets they work in.",
@@ -26784,6 +28746,37 @@
           }
         }
       },
+      "StaffRef": {
+        "type": "object",
+        "description": "Who did something: a staff profile.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Staff profile id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name of the profile now, not when it acted. Null when the tenant has no profile with this `id`, as when a till sends an id it should not know.",
+            "examples": [
+              "Siti"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          }
+        }
+      },
       "StaffUpdate": {
         "type": "object",
         "description": "Request body of `updateStaff`. A field that is absent or null stays as it is.",
@@ -27098,6 +29091,21 @@
           "createdAt"
         ],
         "properties": {
+          "cashMovementCreate": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CashMovementCreatePayload"
+              }
+            ],
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filled when `type` is `cash_movement.create`, else null.",
+            "examples": [
+              null
+            ]
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time",
@@ -27133,6 +29141,36 @@
             ],
             "minimum": 1
           },
+          "shiftClose": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftClosePayload"
+              }
+            ],
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filled when `type` is `shift.close`, else null.",
+            "examples": [
+              null
+            ]
+          },
+          "shiftOpen": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftOpenPayload"
+              }
+            ],
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filled when `type` is `shift.open`, else null.",
+            "examples": [
+              null
+            ]
+          },
           "staffLockReport": {
             "allOf": [
               {
@@ -27150,9 +29188,12 @@
           },
           "type": {
             "type": "string",
-            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.",
+            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
             "enum": [
-              "staff_lock.report"
+              "staff_lock.report",
+              "shift.open",
+              "shift.close",
+              "cash_movement.create"
             ],
             "examples": [
               "staff_lock.report"
@@ -27229,7 +29270,8 @@
           "id",
           "sequence",
           "status",
-          "errors"
+          "errors",
+          "flags"
         ],
         "properties": {
           "errors": {
@@ -27238,6 +29280,16 @@
               "$ref": "#/components/schemas/SyncOperationError"
             },
             "description": "Why the operation was not applied. Empty unless the status is `quarantined` or `not_processed`. A replay of a quarantined operation lists the reason it was quarantined for.",
+            "examples": [
+              []
+            ]
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShiftFlag"
+            },
+            "description": "What the server found odd about this operation and flagged on the shift: a shift operation can set one, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
             "examples": [
               []
             ]
@@ -27262,7 +29314,7 @@
           },
           "status": {
             "type": "string",
-            "description": "What happened to one operation.\n\n- `applied`: stored now.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+            "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
             "enum": [
               "applied",
               "duplicate",
@@ -27277,7 +29329,7 @@
       },
       "SyncOperationStatus": {
         "type": "string",
-        "description": "What happened to one operation.\n\n- `applied`: stored now.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+        "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
         "enum": [
           "applied",
           "duplicate",
@@ -27290,9 +29342,12 @@
       },
       "SyncOperationType": {
         "type": "string",
-        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.",
+        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
         "enum": [
-          "staff_lock.report"
+          "staff_lock.report",
+          "shift.open",
+          "shift.close",
+          "cash_movement.create"
         ],
         "examples": [
           "staff_lock.report"
@@ -27865,7 +29920,8 @@
                     "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                     "sequence": 7,
                     "status": "applied",
-                    "errors": []
+                    "errors": [],
+                    "flags": []
                   }
                 ],
                 "lastAckedSequence": 7,
@@ -28573,6 +30629,87 @@
           }
         }
       },
+      "TenderTotal": {
+        "type": "object",
+        "description": "The totals of one tender in a shift.",
+        "required": [
+          "tenderId",
+          "tenderName",
+          "kind",
+          "paymentCount",
+          "paidAmount",
+          "refundedAmount",
+          "netAmount"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "What kind of payment a tender stands for. Every kind but `cash` is one that the cashier confirms by hand.\n\n- `cash`: cash. One per tenant, made with the tenant.\n- `edc_card`: a card paid on an EDC terminal.\n- `edc_qris`: a QRIS paid on an EDC terminal.\n- `static_qris`: the merchant's printed QRIS code.\n- `bank_transfer`: a bank transfer.",
+            "enum": [
+              "cash",
+              "edc_card",
+              "edc_qris",
+              "static_qris",
+              "bank_transfer"
+            ],
+            "examples": [
+              "edc_qris"
+            ]
+          },
+          "netAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`paidAmount` minus `refundedAmount`, in rupiah.",
+            "examples": [
+              280000
+            ]
+          },
+          "paidAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the payments, in rupiah. For cash it is net of the change given.",
+            "examples": [
+              300000
+            ],
+            "minimum": 0
+          },
+          "paymentCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many payments.",
+            "examples": [
+              12
+            ],
+            "minimum": 0
+          },
+          "refundedAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum paid back to this tender, in rupiah.",
+            "examples": [
+              20000
+            ],
+            "minimum": 0
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderName": {
+            "type": "string",
+            "description": "The name of the tender when the payment was taken.",
+            "examples": [
+              "Tunai"
+            ],
+            "minLength": 1
+          }
+        }
+      },
       "TenderUpdate": {
         "type": "object",
         "description": "Request body of `updateTender`. A field that is absent or null stays as it is.",
@@ -29071,6 +31208,10 @@
     {
       "name": "roles",
       "description": "The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."
+    },
+    {
+      "name": "shifts",
+      "description": "The shifts of the tills: a till opens a shift, adds the cash that goes in and out of its drawer and closes it, and the back office reads them with the expected cash and the flags the server set. A manager can close a shift on a till that is lost."
     },
     {
       "name": "staff",

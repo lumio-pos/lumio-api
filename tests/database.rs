@@ -34,7 +34,7 @@ const NAMED_TABLES: [&str; 13] = [
     "modifier_group",
     "modifier_option",
 ];
-const TABLES: [&str; 34] = [
+const TABLES: [&str; 37] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -69,6 +69,9 @@ const TABLES: [&str; 34] = [
     "recipe_line",
     "item_photo",
     "photo_blob_deletion",
+    "shift",
+    "cash_movement",
+    "shift_orphan_op",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -132,6 +135,9 @@ struct Hierarchy {
     modifier_group: Uuid,
     modifier_option: Uuid,
     recipe_version: Uuid,
+    shift: Uuid,
+    cash_movement: Uuid,
+    shift_orphan_op: Uuid,
 }
 
 impl TestDb {
@@ -241,6 +247,22 @@ impl TestDb {
                          returning tenant_id),
                   pd as (insert into photo_blob_deletion (tenant_id, item_id, upload_id)
                          select tenant_id, id, gen_random_uuid() from it returning tenant_id),
+                  sh as (insert into shift
+                             (tenant_id, id, outlet_id, device_id, business_date, opened_at,
+                              opened_by, opening_float)
+                         select d.tenant_id, gen_random_uuid(), d.outlet_id, d.id,
+                                date '2026-12-20', now(), s.id, 100000
+                         from d, s returning tenant_id, id),
+                  cm as (insert into cash_movement
+                             (tenant_id, id, shift_id, kind, amount, note, created_by, created_at)
+                         select sh.tenant_id, gen_random_uuid(), sh.id, 'pay_in', 5000, 'Kembalian',
+                                s.id, now()
+                         from sh, s returning tenant_id, id),
+                  soo as (insert into shift_orphan_op
+                              (tenant_id, op_id, device_id, outlet_id, shift_id, op_type, payload)
+                          select tenant_id, gen_random_uuid(), id, outlet_id, gen_random_uuid(),
+                                 'shift.close', '{}'
+                          from d returning tenant_id, id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -250,9 +272,10 @@ impl TestDb {
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
-                    mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version
+                    mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
+                    sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -275,6 +298,9 @@ impl TestDb {
             modifier_group: row.get("modifier_group"),
             modifier_option: row.get("modifier_option"),
             recipe_version: row.get("recipe_version"),
+            shift: row.get("shift"),
+            cash_movement: row.get("cash_movement"),
+            shift_orphan_op: row.get("shift_orphan_op"),
         }
     }
 }
@@ -533,11 +559,16 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relkind in ('r', 'p')
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
-           and (a.attname in ('created_at', 'updated_at')
+           and ((a.attname in ('created_at', 'updated_at')
+                 -- The movement time is the till clock, and `received_at` is the server's.
+                 and not (c.relname = 'cash_movement' and a.attname = 'created_at'
+                          and p.privilege = 'INSERT'))
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement')))
+                -- A generated column would refuse the write anyway, and a grant on it is a mistake.
+                or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -597,9 +628,11 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             is_identity,
             "{name}"
         );
+        // `business_date` only reads the business day of an outlet, as the caller, so it stays
+        // under row-level security.
         assert_eq!(
             function.get::<bool, _>("app_can_execute"),
-            is_identity,
+            is_identity || name == "business_date",
             "{name}"
         );
         if is_identity {
@@ -976,6 +1009,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("modifier_group", a.modifier_group),
         ("modifier_option", a.modifier_option),
         ("recipe_version", a.recipe_version),
+        ("shift", a.shift),
+        ("cash_movement", a.cash_movement),
+        ("shift_orphan_op", a.shift_orphan_op),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1121,6 +1157,15 @@ async fn inserts_for_another_tenant_are_rejected() {
          values ($1, gen_random_uuid(), gen_random_uuid(), 1, decode(repeat('00', 32), 'hex'))",
         "insert into recipe_line (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
          values ($1, gen_random_uuid(), gen_random_uuid(), 1)",
+        "insert into shift
+             (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by, opening_float)
+         values ($1, gen_random_uuid(), $2, gen_random_uuid(), date '2026-12-20', now(), $3, 0)",
+        "insert into cash_movement (tenant_id, id, shift_id, kind, amount, created_by, created_at)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 'pay_in', 1, $3, now())",
+        "insert into shift_orphan_op
+             (tenant_id, op_id, device_id, outlet_id, shift_id, op_type, payload)
+         values ($1, gen_random_uuid(), gen_random_uuid(), $2, gen_random_uuid(), 'shift.close',
+                 '{}')",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1319,6 +1364,50 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "insert into photo_blob_deletion (tenant_id, item_id, upload_id, due_at)
          select tenant_id, id, gen_random_uuid(), now() from item",
         "truncate photo_blob_deletion",
+        // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
+        // The sums of the cash sales and refunds are written by the sales operations.
+        "update shift set id = gen_random_uuid()",
+        "update shift set tenant_id = tenant_id",
+        "update shift set outlet_id = outlet_id",
+        "update shift set device_id = device_id",
+        "update shift set business_date = business_date",
+        "update shift set opened_at = now()",
+        "update shift set open_received_at = now()",
+        "update shift set opened_by = opened_by",
+        "update shift set opening_float = 1",
+        "update shift set cash_sales = 1",
+        "update shift set cash_refunds = 1",
+        "insert into shift
+             (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
+              opening_float, cash_sales)
+         select tenant_id, gen_random_uuid(), outlet_id, id, date '2026-12-20', now(), $3, 0, 5
+         from device",
+        "delete from shift",
+        "truncate shift",
+        // A movement is never changed or deleted, and the server sets the time it arrived.
+        "update cash_movement set amount = 1",
+        "update cash_movement set shift_id = shift_id",
+        "update cash_movement set received_at = now()",
+        "delete from cash_movement",
+        "truncate cash_movement",
+        "insert into cash_movement
+             (tenant_id, id, shift_id, kind, amount, created_by, created_at, received_at)
+         select tenant_id, gen_random_uuid(), id, 'pay_in', 1, $3, now(), now() from shift",
+        // A kept operation is never changed, and the server sets its id and its reason.
+        "update shift_orphan_op set payload = '{}'",
+        "update shift_orphan_op set shift_id = shift_id",
+        "delete from shift_orphan_op",
+        "truncate shift_orphan_op",
+        "insert into shift_orphan_op
+             (tenant_id, id, op_id, device_id, outlet_id, shift_id, op_type, payload)
+         select tenant_id, gen_random_uuid(), gen_random_uuid(), id, outlet_id, gen_random_uuid(),
+                'shift.close', '{}'
+         from device",
+        "insert into shift_orphan_op
+             (tenant_id, op_id, device_id, outlet_id, shift_id, op_type, payload, reason)
+         select tenant_id, gen_random_uuid(), id, outlet_id, gen_random_uuid(), 'shift.close',
+                '{}', 'E-150010'
+         from device",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",

@@ -1,6 +1,6 @@
 use axum::response::Response;
 use sea_orm::{
-    ExprTrait,
+    ExprTrait, Order,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::{Expr, Iden, SimpleExpr},
 };
@@ -15,9 +15,9 @@ use super::{
 const MICROS_TO_NANOS: i128 = 1_000;
 
 /// The place a page of a cursor list ends: the time and the id of its last row. The list is
-/// ordered by time and then id, newest first, so the pair names one place even when rows share a
-/// time. The text carries no tenant data and is not trusted, because the tenant always comes from
-/// the transaction.
+/// ordered by time and then id, both in the same direction, so the pair names one place even when
+/// rows share a time. The text carries no tenant data and is not trusted, because the tenant
+/// always comes from the transaction.
 #[derive(Clone, Copy)]
 pub(super) struct Cursor {
     at: TimeDateTimeWithTimeZone,
@@ -29,7 +29,8 @@ impl Cursor {
         Self { at, id }
     }
 
-    // Microseconds, which is all the precision PostgreSQL keeps, so the text names the exact row.
+    // Microseconds, which is all the precision PostgreSQL keeps, so the text names the exact row. A
+    // time before 1970, which a device clock can send, is negative.
     fn text(self) -> String {
         format!(
             "{}~{}",
@@ -40,7 +41,8 @@ impl Cursor {
 
     fn parse(text: &str) -> Option<Self> {
         let (micros, id) = text.split_once('~')?;
-        if micros.is_empty() || !micros.bytes().all(|byte| byte.is_ascii_digit()) {
+        let digits = micros.strip_prefix('-').unwrap_or(micros);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         let nanos = i128::from(micros.parse::<i64>().ok()?) * MICROS_TO_NANOS;
@@ -50,11 +52,20 @@ impl Cursor {
         })
     }
 
-    /// The rows after this place in the order `at` descending, then `id` descending. A row
-    /// comparison, so rows with the same `at` neither repeat nor go missing between pages.
-    pub(super) fn rows_after(self, at: impl Iden + 'static, id: impl Iden + 'static) -> SimpleExpr {
-        Expr::tuple([Expr::col(at), Expr::col(id)])
-            .lt(Expr::tuple([Expr::value(self.at), Expr::value(self.id)]))
+    /// The rows after this place in the order `at`, then `id`, both in the direction `order`. A
+    /// row comparison, so rows with the same `at` neither repeat nor go missing between pages.
+    pub(super) fn rows_after(
+        self,
+        order: Order,
+        at: impl Iden + 'static,
+        id: impl Iden + 'static,
+    ) -> SimpleExpr {
+        let rows = Expr::tuple([Expr::col(at), Expr::col(id)]);
+        let place = Expr::tuple([Expr::value(self.at), Expr::value(self.id)]);
+        match order {
+            Order::Desc => rows.lt(place),
+            _ => rows.gt(place),
+        }
     }
 }
 
@@ -111,8 +122,11 @@ mod tests {
 
     #[test]
     fn a_cursor_text_parses_back_to_the_same_text() {
-        let text = format!("1797674400123456~{ID}");
-        assert_eq!(Cursor::parse(&text).unwrap().text(), text);
+        // The last one is a device clock before 1970.
+        for micros in ["1797674400123456", "0", "-1", "-86400000000"] {
+            let text = format!("{micros}~{ID}");
+            assert_eq!(Cursor::parse(&text).unwrap().text(), text);
+        }
     }
 
     #[test]
@@ -122,7 +136,8 @@ mod tests {
             "~",
             ID,
             &format!("~{ID}"),
-            &format!("-1~{ID}"),
+            &format!("-~{ID}"),
+            &format!("--1~{ID}"),
             &format!("+1~{ID}"),
             &format!("1.5~{ID}"),
             &format!("99999999999999999999~{ID}"),

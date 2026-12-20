@@ -34,6 +34,7 @@ mod receipt_settings;
 mod recipe_versions;
 mod roles;
 mod session;
+mod shifts;
 mod staff;
 mod subscription;
 mod sync;
@@ -101,6 +102,7 @@ const OUTLETS_TAG: &str = "outlets";
 const PRINTERS_TAG: &str = "printers";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const ROLES_TAG: &str = "roles";
+const SHIFTS_TAG: &str = "shifts";
 const STAFF_TAG: &str = "staff";
 const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
@@ -373,6 +375,10 @@ fn api_router() -> OpenApiRouter<AppState> {
             routes!(sync::push::push_operations)
                 .layer(DefaultBodyLimit::max(sync::budget::BODY_LIMIT)),
         )
+        .routes(routes!(shifts::list_shifts))
+        .routes(routes!(shifts::get_shift))
+        .routes(routes!(shifts::list_shift_cash_movements))
+        .routes(routes!(shifts::force_close_shift))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -442,6 +448,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
             TagBuilder::new()
+                .name(SHIFTS_TAG)
+                .description(Some("The shifts of the tills: a till opens a shift, adds the cash that goes in and out of its drawer and closes it, and the back office reads them with the expected cash and the flags the server set. A manager can close a shift on a till that is lost."))
+                .build(),
+            TagBuilder::new()
                 .name(STAFF_TAG)
                 .description(Some("The staff profiles of a tenant: the people who work in it, each with one role and the outlets they work in. A profile is deactivated, never lost, and deleted only when no record names it."))
                 .build(),
@@ -493,6 +503,14 @@ fn base_document() -> OpenApi {
                 .schema_from::<roles::Role>()
                 .schema_from::<staff::Staff>()
                 .schema_from::<staff::invitations::Invitation>()
+                .schema_from::<shifts::StaffRef>()
+                .schema_from::<shifts::Shift>()
+                .schema_from::<shifts::ShiftFlag>()
+                .schema_from::<shifts::ShiftCloseSource>()
+                .schema_from::<shifts::ShiftCashBreakdown>()
+                .schema_from::<shifts::TenderTotal>()
+                .schema_from::<shifts::ShiftDetail>()
+                .schema_from::<shifts::CashMovement>()
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
                 .schema_from::<app_session::AppTokens>()
@@ -515,6 +533,10 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::SyncOperation>()
                 .schema_from::<sync::StaffLockEvent>()
                 .schema_from::<sync::StaffLockReportPayload>()
+                .schema_from::<sync::ShiftOpenPayload>()
+                .schema_from::<sync::ShiftClosePayload>()
+                .schema_from::<sync::CashMovementCreatePayload>()
+                .schema_from::<sync::CashMovementPayloadKind>()
                 .schema_from::<sync::SyncOperationStatus>()
                 .schema_from::<sync::SyncOperationErrorCode>()
                 .schema_from::<sync::SyncOperationError>()
