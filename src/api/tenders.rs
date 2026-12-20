@@ -6,7 +6,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, IntoActiveModel,
-    Order, QueryFilter, QueryOrder, QuerySelect, Set, SqlErr, Statement, prelude::Uuid,
+    Order, QueryFilter, QueryOrder, QuerySelect, Set, Statement, prelude::Uuid,
     sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
@@ -368,14 +368,9 @@ response_examples!(
     ]
 );
 
-// A tender insert or update that the unique index on the lowercase name refuses. The primary key
-// is never the cause: an insert names it as its conflict target, and an update never changes it,
-// and the one-cash-tender index is not reachable because `createTender` refuses `cash`.
 fn write_error(error: DbErr) -> ApiError {
-    match error.sql_err() {
-        Some(SqlErr::UniqueConstraintViolation(_)) => ApiError::TenderNameTaken,
-        _ => database_error(error),
-    }
+    // The one-cash-tender index is not reachable, because `createTender` refuses `cash`.
+    create::name_taken(error, ApiError::TenderNameTaken)
 }
 
 impl CreateHash for tender::Model {
@@ -414,21 +409,6 @@ pub(super) fn kind_of(row: &tender::Model) -> Result<TenderKind, ApiError> {
 
 fn views(rows: Vec<tender::Model>) -> Result<Vec<Tender>, ApiError> {
     rows.into_iter().map(Tender::try_from).collect()
-}
-
-/// The tender `id` of the tenant. Another tenant's tender is not found, because row-level security
-/// hides it from the transaction. A write locks the row until it commits, so two writes of one
-/// tender run one after the other. `NO KEY UPDATE` leaves the selections that point at it alone.
-async fn find(tx: &TenantTx, id: Uuid, lock: bool) -> Result<tender::Model, ApiError> {
-    let mut select = tender::Entity::find_by_id((tx.tenant_id(), id));
-    if lock {
-        select = select.lock(LockType::NoKeyUpdate);
-    }
-    select
-        .one(tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::TenderNotFound)
 }
 
 fn sort_order_field(value: i32) -> Result<i32, Response> {
@@ -726,7 +706,8 @@ pub(super) async fn update_tender(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = find(&tx, tender_id, true).await?;
+    let row = create::find_locked::<tender::Entity>(&tx, tender_id, true, ApiError::TenderNotFound)
+        .await?;
     if body.is_active == Some(false) && row.kind == TenderKind::Cash.name() {
         return Err(ApiError::CashTenderInactive.into());
     }

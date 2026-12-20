@@ -99,6 +99,12 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.
 /// - `E-180005`: status 404. The legal entity is not found.
 /// - `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.
+/// - `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.
+/// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
+/// - `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
+/// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
+/// - `E-210007`: status 400, the field names which. A category or outlet that the body refers to does not exist.
+/// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -224,6 +230,18 @@ pub enum ApiError {
     LegalEntityNotFound,
     #[serde(rename = "E-200001")]
     StaleDeviceEpoch,
+    #[serde(rename = "E-210003")]
+    CategoryNameTaken,
+    #[serde(rename = "E-210004")]
+    CategoryNotFound,
+    #[serde(rename = "E-210005")]
+    CategoryHoldsActiveItem,
+    #[serde(rename = "E-210006")]
+    BarcodeTaken,
+    #[serde(rename = "E-210007")]
+    CatalogueReferenceMissing,
+    #[serde(rename = "E-210009")]
+    ItemNotFound,
 }
 
 /// One reason the request failed.
@@ -466,6 +484,24 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "The device epoch is not the current enrolment of the device. Ask for a new enrolment.",
             ),
+            Self::CategoryNameTaken => (
+                StatusCode::CONFLICT,
+                "A category with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::CategoryNotFound => (StatusCode::NOT_FOUND, "The category is not found."),
+            Self::CategoryHoldsActiveItem => (
+                StatusCode::CONFLICT,
+                "A category cannot be archived while it holds an active item, and an active item cannot be in an archived category.",
+            ),
+            Self::BarcodeTaken => (
+                StatusCode::CONFLICT,
+                "Another active item has this barcode.",
+            ),
+            Self::CatalogueReferenceMissing => (
+                StatusCode::BAD_REQUEST,
+                "A category or outlet that the body names does not exist.",
+            ),
+            Self::ItemNotFound => (StatusCode::NOT_FOUND, "The item is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -490,6 +526,11 @@ impl ApiError {
             Self::PbjtRateTooHigh => "pbjtRate",
             Self::DiscountNameTaken => "name",
             Self::DiscountValueInvalid => "percent",
+            Self::CategoryNameTaken => "name",
+            Self::CategoryHoldsActiveItem => "isActive",
+            Self::BarcodeTaken => "barcode",
+            // The handler names an outlet by its position, as `unavailableOutletIds.2`.
+            Self::CatalogueReferenceMissing => "categoryId",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
             _ => ROOT_FIELD,

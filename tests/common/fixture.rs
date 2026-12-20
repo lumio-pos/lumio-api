@@ -247,6 +247,33 @@ pub fn archive_path(number: u32) -> String {
     format!("/api/outlets/{}/archive", id(number))
 }
 
+pub const CATEGORIES: &str = "/api/categories";
+pub const ITEMS: &str = "/api/items";
+
+pub fn category_path(number: u32) -> String {
+    format!("{CATEGORIES}/{}", id(number))
+}
+
+pub fn item_path(number: u32) -> String {
+    format!("{ITEMS}/{}", id(number))
+}
+
+// An item body with every field a replace needs, so `replace_of` of it is valid too.
+pub fn item(number: u32, name: &str) -> Value {
+    json!({
+        "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
+        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
+        "isActive": true, "unavailableOutletIds": [],
+    })
+}
+
+// The body of a replace: the same fields without the `id`.
+pub fn replace_of(body: &Value) -> Value {
+    let mut body = body.clone();
+    body.as_object_mut().unwrap().remove("id");
+    body
+}
+
 // An id of the tests: the same shape as the ones clients make, and distinct per number.
 pub fn id(number: u32) -> String {
     format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")

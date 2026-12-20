@@ -1,6 +1,6 @@
 use sea_orm::{
-    ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait, TryInsertResult,
-    prelude::Uuid,
+    ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait, QuerySelect, SqlErr,
+    TryInsertResult, prelude::Uuid, sea_query::LockType,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,6 +47,35 @@ impl CreateHash for outlet::Model {
 impl CreateHash for legal_entity::Model {
     fn create_hash(&self) -> Option<&[u8]> {
         self.create_hash.as_deref()
+    }
+}
+
+/// The record `id` of the tenant, or `missing`. Row-level security hides another tenant's row.
+/// With `lock`, the row is locked `FOR NO KEY UPDATE` until commit, so two writes of one record
+/// run one after the other and rows that point at it can still be inserted.
+pub(super) async fn find_locked<E>(
+    tx: &TenantTx,
+    id: Uuid,
+    lock: bool,
+    missing: ApiError,
+) -> Result<E::Model, ApiError>
+where
+    E: EntityTrait,
+    (Uuid, Uuid): Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
+{
+    let mut select = E::find_by_id((tx.tenant_id(), id));
+    if lock {
+        select = select.lock(LockType::NoKeyUpdate);
+    }
+    select.one(tx).await.map_err(database_error)?.ok_or(missing)
+}
+
+/// A write that a unique index besides the primary key refused is `taken`. The primary key is
+/// never the cause: an insert names it as its conflict target, and an update never changes it.
+pub(super) fn name_taken(error: DbErr, taken: ApiError) -> ApiError {
+    match error.sql_err() {
+        Some(SqlErr::UniqueConstraintViolation(_)) => taken,
+        _ => database_error(error),
     }
 }
 

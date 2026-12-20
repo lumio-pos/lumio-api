@@ -1,5 +1,5 @@
 // The writers' side of the change log that a till pulls: every write of an outlet, a role, a staff
-// profile or a discount stamps the records it changed in its own transaction.
+// profile, a discount, a category or an item stamps the records it changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde::Serialize;
@@ -27,9 +27,10 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role, a staff profile or a discount.
+/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category or an item.
 // The value is also the `entity` column of `sync_change`.
-// The order of the variants is the order of a snapshot.
+// The order of the variants is the order of a snapshot. A new entity goes last, and a parent comes
+// before its children.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("outlet"))]
@@ -38,12 +39,20 @@ pub(in crate::api) enum SyncEntityType {
     Role,
     StaffProfile,
     Discount,
+    Category,
+    Item,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 4] =
-        [Self::Outlet, Self::Role, Self::StaffProfile, Self::Discount];
+    pub(super) const ALL: [Self; 6] = [
+        Self::Outlet,
+        Self::Role,
+        Self::StaffProfile,
+        Self::Discount,
+        Self::Category,
+        Self::Item,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -51,6 +60,8 @@ impl SyncEntityType {
             Self::Role => "role",
             Self::StaffProfile => "staff_profile",
             Self::Discount => "discount",
+            Self::Category => "category",
+            Self::Item => "item",
         }
     }
 
@@ -137,35 +148,18 @@ pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) ->
     stamp(tx, &changes).await
 }
 
-/// Stamps a change of a role, which every device of the tenant pulls.
-pub(in crate::api) async fn stamp_role(
+/// Stamps a change of a record that every device of the tenant pulls (the nil scope).
+pub(in crate::api) async fn stamp_tenant_wide(
     tx: &TenantTx,
-    role_id: Uuid,
+    entity: SyncEntityType,
+    record_id: Uuid,
     action: SyncChangeAction,
 ) -> Result<(), DbErr> {
     stamp(
         tx,
         &[Change {
-            entity: SyncEntityType::Role,
-            record_id: role_id,
-            scope_outlet_id: Uuid::nil(),
-            action,
-        }],
-    )
-    .await
-}
-
-/// Stamps a change of a discount, which every device of the tenant pulls while it is active.
-pub(in crate::api) async fn stamp_discount(
-    tx: &TenantTx,
-    discount_id: Uuid,
-    action: SyncChangeAction,
-) -> Result<(), DbErr> {
-    stamp(
-        tx,
-        &[Change {
-            entity: SyncEntityType::Discount,
-            record_id: discount_id,
+            entity,
+            record_id,
             scope_outlet_id: Uuid::nil(),
             action,
         }],

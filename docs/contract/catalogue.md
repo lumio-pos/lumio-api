@@ -1,6 +1,6 @@
 # Catalogue contract draft
 
-Design draft for the owner. Nothing here is built. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
+Design draft for the owner. Categories and items are built (LUM-53). The modifier groups, recipes and photos are not. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
 
 ## Scope
 
@@ -26,7 +26,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `id` | `uuid` | required | | Category id. |
-| `name` | `string` | required | 1 to 60 chars, unique per tenant, case-insensitive | Name shown on the grid. |
+| `name` | `string` | required | 1 to 60 chars, no space at either end, no control character, unique per tenant, case-insensitive | Name shown on the grid. An archived category keeps its name. |
 | `sortOrder` | `integer`, `int32` | required | min 0 | Position on the cashier grid, lowest first. Ties sort by name. |
 | `isActive` | `boolean` | required | | `false` means archived: hidden from the grid, kept for history. |
 | `createdAt` | `date-time` | required | | |
@@ -47,7 +47,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `id` | `uuid` | required | | Item id. |
 | `name` | `string` | required | 1 to 120 chars | Name on the grid and the receipt. Not unique. |
 | `categoryId` | `uuid` | nullable | | Category of the item. `null` means uncategorised. |
-| `barcode` | `string` | nullable | 1 to 64 chars, no whitespace, unique among active items of the tenant | The one barcode of the item, scanned at the till. `null` means none. The API does not check an EAN checksum. |
+| `barcode` | `string` | nullable | 1 to 64 printable ASCII characters (`!` to `~`, so no space), unique among active items of the tenant, compared exactly (case counts) | The one barcode of the item, scanned at the till. `null` means none. The API does not check an EAN checksum. The character set is stricter than "no whitespace" so that a full-width or invisible character cannot make two barcodes that look the same. Settled by the session on 20 December 2026 (LUM-53). |
 | `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | List price in whole rupiah, as the tenant types it. Whether it includes PBJT is the tenant switch `isTaxInclusive` of the bill settings (owner decision of 18 December 2026, selling settings). The API stores the number and never converts it, also when the tenant flips the switch. Proposal (C98). |
 | `unit` | `string` | required | 1 to 16 chars | The one unit the item is sold in, such as `pcs`. For an ingredient it is the base unit of its quantities. Free text in release 1. |
 | `isStocked` | `boolean` | required | | `true` when the item keeps its own stock level. A sale of a stocked item that has no recipe deducts the item itself. An item with a recipe, meaning a current recipe version with lines, deducts its ingredients whatever this flag says (stock area). The flag is also kept for the prep items of phase 2. |
@@ -67,15 +67,19 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 |---|---|---|---|---|
 | `name` | `string` | required | 1 to 120 chars | |
 | `categoryId` | `uuid` | nullable | must exist | |
-| `barcode` | `string` | nullable | 1 to 64 chars, no whitespace | |
+| `barcode` | `string` | nullable | 1 to 64 printable ASCII characters, as `Item.barcode` | |
 | `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | |
 | `unit` | `string` | required | 1 to 16 chars | |
 | `isStocked` | `boolean` | required | | |
-| `isIngredient` | `boolean` | required | default `false` | See `Item.isIngredient`. |
-| `isTaxed` | `boolean` | required | default `true` | See `Item.isTaxed`. |
+| `isIngredient` | `boolean` | required on update, optional on create | default `false` | See `Item.isIngredient`. |
+| `isTaxed` | `boolean` | required on update, optional on create | default `true` | See `Item.isTaxed`. |
 | `isActive` | `boolean` | required | | |
 | `modifierGroupIds` | `array` of `uuid` | required | unique, each must exist | Modifier groups offered on this item, in display order. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique, each must exist | |
+
+A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient` and `isTaxed`, and the defaults apply. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
+
+`Item` and `ItemInput` have no `modifierGroupIds`, `currentRecipeVersionId` or `photo` yet, and there is no `item_modifier_group` table. LUM-54 adds `modifierGroupIds`, the `item_modifier_group` table and `currentRecipeVersionId` with the modifier groups and recipes. LUM-55 adds `photo`. Until then an `Item` has the other fields of the table above, and `unavailableOutletIds` is sorted by id. `Item.updatedAt` moves when a field of the item changes and does not move when only `unavailableOutletIds` changes. Settled by the session on 20 December 2026 (LUM-53).
 
 ### ItemPhoto
 
@@ -170,8 +174,8 @@ A create body is the Input schema plus a required `id` (`uuid`), made by the cli
 
 Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
 
-- Category: `id`, `name`, `sortOrder`, `isActive`.
-- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet.
+- Category: `id`, `name`, `sortOrder`, `isActive`, `createdAt`, `updatedAt` (the full `Category`).
+- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far (LUM-53), as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`. The other fields come with the issues of their area. Settled by the session on 20 December 2026 (LUM-53).
 - ModifierGroup: `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record: `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `ingredientDeltas`.
 
 The device does not need recipe lines. The sale line carries the version as `recipeVersionId` and the server works out stock from it. The sale line also copies the `ingredientDeltas` of each option picked, so a late sync never uses changed deltas. Proposal (C62).
@@ -179,7 +183,8 @@ The device does not need recipe lines. The sale line carries the version as `rec
 How a change reaches the device:
 
 - Archived categories, items, modifier groups and modifier options (`isActive` false) travel as a `delete`, as sync's `SyncChangeAction.delete` covers archived rows. They are never deleted from the database (C53). An archived row that is made active again travels as an `upsert`.
-- An item that becomes unavailable at an outlet arrives as a `delete` change for the devices of that outlet, because losing access is a delete in sync. When it is made available again it arrives as an `upsert`. Changing `unavailableOutletIds` therefore stamps the item once for each outlet it enters or leaves. A new item that is unavailable at an outlet is simply not sent to it.
+- An item that becomes unavailable at an outlet arrives as a `delete` change for the devices of that outlet, because losing access is a delete in sync. When it is made available again it arrives as an `upsert`. A new item that is unavailable at an outlet is simply not sent to it.
+- The log holds one row for each item and each category, for every outlet (the nil scope), never one for each outlet. The pull decides for each device what the row means: an `upsert` when the item is active, is not an ingredient and is not unavailable in the outlet of the device, and a `delete` otherwise. A write stamps the record once, and last, when the record was or is on sale (active and not an ingredient) and something about it changed, `unavailableOutletIds` included. An item that is made as an ingredient or as archived is not stamped, and an item that stops being on sale is stamped once, which each device reads as a delete. A category is stamped when it was or is active. A write that changes nothing stamps nothing. The cursor prefix does not change for the new entities. Settled by the session on 20 December 2026 (LUM-53).
 - A device whose cursor is older than the tombstone horizon gets a reset and a full download, as sync describes.
 
 ## Operations
@@ -200,8 +205,8 @@ Every operation below:
 - Permission: `catalogue.view`
 - Request: query `page`, `pageSize`, `sort` (`sortOrder` default, `name`, `-sortOrder`, `-name`), `isActive` (boolean, omit for both).
 - Response: `200`, `result` is an array of `Category`.
-- Rules: archived categories are listed unless `isActive=true`.
-- Status: Proposal (O1.CAT).
+- Rules: archived categories are listed unless `isActive=true`. The order is `sortOrder`, then `name`, then `id`, and a `sort` of `name` orders by name, then `id`.
+- Status: Built (LUM-53).
 
 ### createCategory
 
@@ -210,8 +215,8 @@ Every operation below:
 - Request: body `CategoryCreate`.
 - Response: `201`, `result` is `Category`.
 - Errors: `409` `E-210003` the name is already used by another category.
-- Rules: the name check ignores case and surrounding spaces.
-- Status: Proposal (O1.CAT).
+- Rules: the name check ignores case and covers archived categories too. A name with a space at either end is refused as `invalid_body`. Audit entry `category.create`. Like every create, it answers 200 with the stored category on a repeat and `E-100009` on the same `id` with other values.
+- Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### getCategory
 
@@ -221,7 +226,7 @@ Every operation below:
 - Response: `200`, `result` is `Category`.
 - Errors: `404` `E-210004` no category with this id in the tenant.
 - Rules: another tenant's id also answers `E-210004`, so ids do not leak across tenants.
-- Status: Proposal (O1.CAT).
+- Status: Built (LUM-53).
 
 ### updateCategory
 
@@ -229,18 +234,18 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: path `categoryId`, body `CategoryInput`. The whole resource is replaced.
 - Response: `200`, `result` is `Category`.
-- Errors: `404` `E-210004`. `409` `E-210003` name used. `409` `E-210005` the category is archived while it still holds an active item.
-- Rules: there is no delete route. Archive with `isActive: false` (C53).
-- Status: Proposal (O1.CAT).
+- Errors: `404` `E-210004`. `409` `E-210003` name used. `409` `E-210005` on `isActive`: the category is archived while it still holds an active item, an ingredient included.
+- Rules: there is no delete route. Archive with `isActive: false` (C53). The archive locks the category and looks for an active item, and every item write reads its category under a shared lock first, so an archive and an item write never pass each other: the one that comes second is refused. A body that changes nothing is answered and writes no audit entry and no change. Audit entry `category.update` with the changed fields. A user who works in some outlets only is refused with `E-180002` on every write of a category.
+- Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### listItems
 
 - Method and path: `GET /api/items`
 - Permission: `catalogue.view`
-- Request: query `page`, `pageSize`, `sort` (`name` default, `price`, `createdAt`, each with an optional `-`), `categoryId` (`uuid`), `isActive` (boolean), `isIngredient` (boolean), `search` (string, 1 to 120 chars, matches the name by prefix or part and the barcode by exact value), `barcode` (string, exact match).
+- Request: query `page`, `pageSize`, `sort` (`name` default, `price`, `createdAt`, each with an optional `-`), `categoryId` (`uuid`), `isActive` (boolean), `isIngredient` (boolean), `search` (string, 1 to 120 chars, matches the name anywhere in it, in any letter case, and the barcode by exact value; `%`, `_` and `\` in it are only themselves), `barcode` (string, exact match).
 - Response: `200`, `result` is an array of `Item`.
-- Rules: with no `isActive` filter, archived items are listed. `categoryId` with an unknown id returns an empty list, not an error.
-- Status: Proposal (O1.CAT, C52).
+- Rules: with no `isActive` filter, archived items are listed. `categoryId` with an unknown id returns an empty list, not an error. The filters combine. An item with no price (an ingredient) sorts last when `sort` is `price` and first when it is `-price`. Every sort ends with `id`. A `search` that is empty or longer than 120 characters is `invalid_query`. A `categoryId` that is not a UUID is `invalid_query`.
+- Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### createItem
 
@@ -248,9 +253,9 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: body `ItemCreate`.
 - Response: `201`, `result` is `Item`. `photo` and `currentRecipeVersionId` are `null`.
-- Errors: `409` `E-210006` the barcode is used by another active item. `400` `E-210007` a referenced category, modifier group or outlet does not exist (the `field` names which). `price` that is `null` while `isIngredient` is `false` is `invalid_body`.
-- Rules: the barcode rule applies only while the item is active. A new item can reuse the barcode of an archived one.
-- Status: Proposal (O1.CAT). Scope fixed by Q22 (11 December 2026). `isTaxed` decided: owner, 18 December 2026.
+- Errors: `409` `E-210006` the barcode is used by another active item. `400` `E-210007` a referenced category, modifier group or outlet does not exist (the `field` names which: `categoryId`, or `unavailableOutletIds.<n>` with the position). `409` `E-210005` on `categoryId`: the category is archived and the item is active. `price` that is `null` while `isIngredient` is `false` is `invalid_body`.
+- Rules: the barcode rule applies only while the item is active. A new item can reuse the barcode of an archived one. The database holds the rule with a unique index on the active items, so two writes at once cannot both win. An archived outlet is still an outlet, so it is accepted in `unavailableOutletIds`. An outlet of another tenant is `E-210007`. Audit entry `item.create`. A user who works in some outlets only is refused with `E-180002`, because an item applies in every outlet.
+- Status: Built (LUM-53). Scope fixed by Q22 (11 December 2026). `isTaxed` decided: owner, 18 December 2026. Settled by the session on 20 December 2026 (LUM-53).
 
 ### getItem
 
@@ -259,7 +264,7 @@ Every operation below:
 - Request: path `itemId`.
 - Response: `200`, `result` is `Item`.
 - Errors: `404` `E-210009` no item with this id in the tenant.
-- Status: Proposal (O1.CAT).
+- Status: Built (LUM-53).
 
 ### updateItem
 
@@ -268,8 +273,8 @@ Every operation below:
 - Request: path `itemId`, body `ItemInput`. The whole resource is replaced. `photo` and `currentRecipeVersionId` are not touched.
 - Response: `200`, `result` is `Item`.
 - Errors: `404` `E-210009`. `409` `E-210006` and `400` `E-210007` as in `createItem`.
-- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53).
-- Status: Proposal (O1.CAT).
+- Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets alone does not move `updatedAt`. The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active. Because of that order the category is checked before the item is looked up, so an unknown item sent with a category that does not exist or is archived answers `E-210007` or `E-210005`, not `E-210009`. `E-210007` on `unavailableOutletIds.<n>` counts `n` in the order of the body, not in the sorted order.
+- Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
 
 ### uploadItemPhoto
 

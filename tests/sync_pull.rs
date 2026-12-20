@@ -50,6 +50,8 @@ impl Local {
                     "outlet" => &change["outlet"],
                     "role" => &change["role"],
                     "discount" => &change["discount"],
+                    "category" => &change["category"],
+                    "item" => &change["item"],
                     _ => &change["staffProfile"],
                 };
                 self.records
@@ -194,12 +196,15 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(first["role"], Value::Null);
     assert_eq!(first["staffProfile"], Value::Null);
     assert_eq!(first["discount"], Value::Null);
+    assert_eq!(first["category"], Value::Null);
+    assert_eq!(first["item"], Value::Null);
 }
 
 #[tokio::test]
 async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_only() {
     let s = shop().await;
-    // Two discounts that are on and one that is off, so a download ends with the discounts.
+    // Two discounts that are on and one that is off, then a category and an item, so a download
+    // ends with the catalogue.
     for (number, active) in [(101, true), (102, true), (103, false)] {
         let body = json!({
             "id": id(number), "name": format!("Discount {number}"), "kind": "percent",
@@ -207,6 +212,13 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
         });
         created(&s.f.post("/api/discounts", &s.owner, &body).await);
     }
+    let category = json!({"id": id(111), "name": "Drinks", "sortOrder": 1, "isActive": true});
+    created(&s.f.post("/api/categories", &s.owner, &category).await);
+    let item = json!({
+        "id": id(211), "name": "Tea", "categoryId": id(111), "price": 8000, "unit": "glass",
+        "isStocked": false, "isActive": true, "unavailableOutletIds": [],
+    });
+    created(&s.f.post("/api/items", &s.owner, &item).await);
     let whole = ok(&s.f.pull(&s.till, None, 500).await).clone();
     let total = whole["changes"].as_array().unwrap().len();
     assert!(total >= 7, "{total}");
@@ -239,7 +251,7 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
     let unique: BTreeSet<_> = seen.iter().collect();
     assert_eq!(unique.len(), total);
     assert_eq!(seen.len(), total);
-    // The discounts that are on come last, one body each, and the one that is off is not there.
+    // The discounts that are on come one body each, and the one that is off is not there.
     let discounts: Vec<&String> = seen
         .iter()
         .filter(|line| line.starts_with("discount "))
@@ -258,9 +270,16 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
         .collect();
     let mut sorted = order.clone();
     sorted.sort_by_key(|kind| {
-        ["outlet", "role", "staff_profile", "discount"]
-            .iter()
-            .position(|k| k == kind)
+        [
+            "outlet",
+            "role",
+            "staff_profile",
+            "discount",
+            "category",
+            "item",
+        ]
+        .iter()
+        .position(|k| k == kind)
     });
     assert_eq!(order, sorted);
     // After the download the cursor continues with changes, and there are none.

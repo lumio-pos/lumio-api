@@ -19,7 +19,7 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 9] = [
+const NAMED_TABLES: [&str; 11] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -29,8 +29,10 @@ const NAMED_TABLES: [&str; 9] = [
     "tender",
     "discount",
     "device_printer",
+    "category",
+    "item",
 ];
-const TABLES: [&str; 23] = [
+const TABLES: [&str; 26] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -54,6 +56,9 @@ const TABLES: [&str; 23] = [
     "outlet_bill_settings",
     "receipt_settings",
     "device_printer",
+    "category",
+    "item",
+    "item_unavailable_outlet",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -109,6 +114,8 @@ struct Hierarchy {
     tender: Uuid,
     discount: Uuid,
     printer: Uuid,
+    category: Uuid,
+    item: Uuid,
 }
 
 impl TestDb {
@@ -178,6 +185,17 @@ impl TestDb {
                          select tenant_id, gen_random_uuid(), id, 'Kasir', 'bluetooth',
                                 '66:22:AA:10:4B:07', true, decode(repeat('00', 32), 'hex')
                          from d returning tenant_id, id),
+                  ca as (insert into category (tenant_id, id, name, sort_order, create_hash)
+                         select id, gen_random_uuid(), 'Minuman', 0, decode(repeat('00', 32), 'hex')
+                         from t returning tenant_id, id),
+                  it as (insert into item
+                             (tenant_id, id, category_id, name, barcode, price, unit, is_stocked,
+                              is_active, create_hash)
+                         select tenant_id, gen_random_uuid(), id, 'Es teh', '8991234567890', 5000,
+                                'gelas', false, true, decode(repeat('00', 32), 'hex')
+                         from ca returning tenant_id, id),
+                  iuo as (insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
+                          select it.tenant_id, it.id, o.id from it, o returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -186,9 +204,9 @@ impl TestDb {
                          from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
-                    di.id as discount, dp.id as printer
+                    di.id as discount, dp.id as printer, ca.id as category, it.id as item
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  sq",
+                  ca, it, iuo, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -206,6 +224,8 @@ impl TestDb {
             tender: row.get("tender"),
             discount: row.get("discount"),
             printer: row.get("printer"),
+            category: row.get("category"),
+            item: row.get("item"),
         }
     }
 }
@@ -467,7 +487,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -901,6 +921,8 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("tender", a.tender),
         ("discount", a.discount),
         ("device_printer", a.printer),
+        ("category", a.category),
+        ("item", a.item),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -928,6 +950,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("bill_settings", "tenant_id", a.tenant),
         ("outlet_bill_settings", "outlet_id", a.outlet),
         ("receipt_settings", "outlet_id", a.outlet),
+        ("item_unavailable_outlet", "item_id", a.item),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1022,6 +1045,13 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, id, device_id, name, connection, address, create_hash)
          values ($1, gen_random_uuid(), gen_random_uuid(), 'Kasir', 'usb', 'usb-1',
                  decode(repeat('00', 32), 'hex'))",
+        "insert into category (tenant_id, id, name, sort_order, create_hash)
+         values ($1, gen_random_uuid(), 'Makanan', 1, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Roti', 8000, 'pcs', true, true,
+                 decode(repeat('00', 32), 'hex'))",
+        "insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
+         values ($1, gen_random_uuid(), $2)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1144,6 +1174,22 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update discount set created_at = now()",
         "delete from discount",
         "truncate discount",
+        // A category and an item keep their key and their hash and are never deleted, because an
+        // old sale names its items. The set of outlets of an item is replaced by delete and insert.
+        "update category set id = gen_random_uuid()",
+        "update category set tenant_id = tenant_id",
+        "update category set create_hash = decode(repeat('01', 32), 'hex')",
+        "update category set created_at = now()",
+        "delete from category",
+        "truncate category",
+        "update item set id = gen_random_uuid()",
+        "update item set tenant_id = tenant_id",
+        "update item set create_hash = decode(repeat('01', 32), 'hex')",
+        "update item set created_at = now()",
+        "delete from item",
+        "truncate item",
+        "update item_unavailable_outlet set outlet_id = outlet_id",
+        "truncate item_unavailable_outlet",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",
@@ -1493,14 +1539,6 @@ async fn the_schema_holds_the_rules_of_discounts() {
             "23505",
             "discount_tenant_id_lower_name_key",
         ),
-        // The change log takes the entity, and still refuses one it does not know.
-        (
-            "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
-             values ($1, 'item', gen_random_uuid(), '00000000-0000-0000-0000-000000000000',
-                     'upsert', 9)",
-            "23514",
-            "sync_change_entity_check",
-        ),
     ] {
         let error = sqlx::query(sql)
             .bind(a.tenant)
@@ -1515,8 +1553,7 @@ async fn the_schema_holds_the_rules_of_discounts() {
         );
     }
 
-    // The same name is free in another tenant, the ends of the percent and the amount are valid,
-    // and the change log takes a discount.
+    // The same name is free in another tenant, and the ends of the percent and the amount are valid.
     for sql in [
         "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
          values ($1, gen_random_uuid(), 'Full', 'percent', 10000, 'order', decode(repeat('00', 32), 'hex'))",
@@ -1524,9 +1561,6 @@ async fn the_schema_holds_the_rules_of_discounts() {
          values ($1, gen_random_uuid(), 'Tiny', 'percent', 1, 'line', decode(repeat('00', 32), 'hex'))",
         "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
          values ($1, gen_random_uuid(), 'Large', 'amount', 9223372036854775807, 'line', decode(repeat('00', 32), 'hex'))",
-        "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
-         values ($1, 'discount', gen_random_uuid(), '00000000-0000-0000-0000-000000000000',
-                 'upsert', 9)",
     ] {
         sqlx::query(sql)
             .bind(a.tenant)
@@ -1542,6 +1576,258 @@ async fn the_schema_holds_the_rules_of_discounts() {
     .execute(&mut superuser)
     .await
     .unwrap();
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_categories_and_items() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // $1 is tenant A, $2 the category of tenant B and $3 the outlet of tenant B. The seed made the
+    // category `Minuman` and the active item `Es teh` with the barcode 8991234567890 in each tenant.
+    for (sql, state, constraint) in [
+        (
+            "insert into category (tenant_id, id, name, sort_order, create_hash)
+             values ($1, gen_random_uuid(), 'minuman', 1, decode(repeat('00', 32), 'hex'))",
+            "23505",
+            "category_tenant_id_lower_name_key",
+        ),
+        (
+            "insert into category (tenant_id, id, name, sort_order, create_hash)
+             values ($1, gen_random_uuid(), '', 1, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "category_name_check",
+        ),
+        (
+            "insert into category (tenant_id, id, name, sort_order, create_hash)
+             values ($1, gen_random_uuid(), repeat('a', 61), 1, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "category_name_check",
+        ),
+        (
+            "insert into category (tenant_id, id, name, sort_order, create_hash)
+             values ($1, gen_random_uuid(), 'Negative', -1, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "category_sort_order_check",
+        ),
+        (
+            "insert into category (tenant_id, id, name, sort_order, create_hash)
+             values ($1, gen_random_uuid(), 'Short', 1, decode('00', 'hex'))",
+            "23514",
+            "category_create_hash_check",
+        ),
+        // An item names a category of its own tenant only, with the key and not just the id.
+        (
+            "insert into item (tenant_id, id, category_id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Stray', 1000, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23503",
+            "item_tenant_id_category_id_fkey",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), '', 1000, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_name_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), repeat('a', 121), 1000, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_name_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Unitless', 1000, '', false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_unit_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Long unit', 1000, repeat('u', 17), false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_unit_check",
+        ),
+        // A price is whole rupiah of 0 or more, and null only for an ingredient.
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Negative', -1, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_price_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Free', null, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_price_ingredient_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Short', 1000, 'pcs', false, true, decode('00', 'hex'))",
+            "23514",
+            "item_create_hash_check",
+        ),
+        // A barcode is 1 to 64 printable ASCII characters without a space.
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Blank', '', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_barcode_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Spaced', '8991 234', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_barcode_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Wide', U&'\\FF18\\FF19\\FF19', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_barcode_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Newline', E'8991\\n', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_barcode_check",
+        ),
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Long', repeat('9', 65), 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_barcode_check",
+        ),
+        // A barcode belongs to one active item of the tenant.
+        (
+            "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+             values ($1, gen_random_uuid(), 'Twin', '8991234567890', 1000, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+            "23505",
+            "item_tenant_id_barcode_key",
+        ),
+        // An item is not made unavailable in an outlet of another tenant.
+        (
+            "insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
+             select $1, id, $3 from item where tenant_id = $1",
+            "23503",
+            "item_unavailable_outlet_tenant_id_outlet_id_fkey",
+        ),
+        (
+            "insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
+             select $1, gen_random_uuid(), id from outlet where tenant_id = $1",
+            "23503",
+            "item_unavailable_outlet_tenant_id_item_id_fkey",
+        ),
+        (
+            "insert into item_unavailable_outlet (tenant_id, item_id, outlet_id)
+             select $1, item_id, outlet_id from item_unavailable_outlet where tenant_id = $1",
+            "23505",
+            "item_unavailable_outlet_pkey",
+        ),
+        // A category that holds an item is not deleted.
+        (
+            "delete from category where tenant_id = $1",
+            "23001",
+            "item_tenant_id_category_id_fkey",
+        ),
+    ] {
+        let error = sqlx::query(sql)
+            .bind(a.tenant)
+            .bind(b.category)
+            .bind(b.outlet)
+            .execute(&mut superuser)
+            .await
+            .expect_err(sql);
+        assert_sqlstate(&error, state);
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+
+    // The same name and barcode are free in another tenant (the seed did it). The ends of the
+    // ranges are valid, an archived item shares a barcode with an active one and with another
+    // archived one, an ingredient has no price, and an item without a barcode repeats.
+    for sql in [
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Free', null, 0, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Big', null, 9223372036854775807, repeat('u', 16), false, true, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), repeat('a', 120), repeat('~', 64), 1, 'pcs', false, true, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Archived', '8991234567890', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Archived twice', '8991234567890', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
+         values ($1, '0196a3f0-7b3c-7d2e-9c1a-000000000001', 'Old', '8991234567890', 1000, 'pcs', false, false, decode(repeat('00', 32), 'hex'))",
+        "insert into item (tenant_id, id, name, price, unit, is_stocked, is_ingredient, is_active, create_hash)
+         values ($1, gen_random_uuid(), 'Gula', null, 'kg', true, true, true, decode(repeat('00', 32), 'hex'))",
+    ] {
+        sqlx::query(sql)
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect(sql);
+    }
+
+    // An archived item that is turned on again meets the index of the barcode again.
+    let error = sqlx::query(
+        "update item set is_active = true where id = '0196a3f0-7b3c-7d2e-9c1a-000000000001'",
+    )
+    .execute(&mut superuser)
+    .await
+    .unwrap_err();
+    assert_sqlstate(&error, "23505");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("item_tenant_id_barcode_key")
+    );
+}
+
+// The change log takes every entity that a till pulls, and refuses a name it does not know.
+#[tokio::test]
+async fn the_change_log_takes_each_pulled_entity_and_refuses_another() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let insert = "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+                  values ($1, $2, gen_random_uuid(), '00000000-0000-0000-0000-000000000000', 'upsert', $3)";
+
+    for (version, entity) in [
+        "outlet",
+        "role",
+        "staff_profile",
+        "discount",
+        "category",
+        "item",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(insert)
+            .bind(a.tenant)
+            .bind(entity)
+            .bind(1000 + i64::try_from(version).unwrap())
+            .execute(&mut superuser)
+            .await
+            .expect(entity);
+    }
+    let error = sqlx::query(insert)
+        .bind(a.tenant)
+        .bind("sale")
+        .bind(2000_i64)
+        .execute(&mut superuser)
+        .await
+        .unwrap_err();
+    assert_sqlstate(&error, "23514");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("sync_change_entity_check")
+    );
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.

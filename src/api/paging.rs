@@ -1,5 +1,7 @@
 use axum::response::Response;
-use sea_orm::{EntityTrait, FromQueryResult, Order, PaginatorTrait, QueryOrder, Select};
+use sea_orm::{
+    ColumnTrait, EntityTrait, FromQueryResult, Order, PaginatorTrait, QueryOrder, Select,
+};
 
 use super::{
     envelope::Meta,
@@ -131,5 +133,62 @@ impl Sort {
             Order::Asc
         };
         select.order_by(column, order).order_by_asc(id)
+    }
+}
+
+/// The `sort` of a list that offers its own fields: a field name, with `-` in front for descending
+/// order. `Sort` is the form for the lists that offer `name` and `createdAt`.
+#[derive(Clone, Copy)]
+pub(super) struct SortBy<C> {
+    column: C,
+    descending: bool,
+}
+
+impl<C: ColumnTrait> SortBy<C> {
+    /// `default` is the order of a list with no `sort`.
+    pub(super) fn parse(
+        raw: Option<&str>,
+        default: (&str, C),
+        others: &[(&str, C)],
+    ) -> Result<Self, Response> {
+        let raw = raw.unwrap_or(default.0);
+        let (descending, name) = raw
+            .strip_prefix('-')
+            .map_or((false, raw), |name| (true, name));
+        std::iter::once(&default)
+            .chain(others)
+            .find(|(field, _)| *field == name)
+            .map(|(_, column)| Self {
+                column: *column,
+                descending,
+            })
+            .ok_or_else(|| {
+                let fields: Vec<String> = std::iter::once(&default)
+                    .chain(others)
+                    .map(|(field, _)| format!("`{field}`"))
+                    .collect();
+                invalid_query(format!(
+                    "`sort` is one of {}, with `-` in front for descending order.",
+                    fields.join(", ")
+                ))
+            })
+    }
+
+    /// Orders by the field, then by each column of `then`, so rows with the same value never skip
+    /// or repeat across pages.
+    pub(super) fn apply<E: EntityTrait<Column = C>>(
+        self,
+        select: Select<E>,
+        then: &[C],
+    ) -> Select<E> {
+        let order = if self.descending {
+            Order::Desc
+        } else {
+            Order::Asc
+        };
+        then.iter()
+            .fold(select.order_by(self.column, order), |select, column| {
+                select.order_by_asc(*column)
+            })
     }
 }

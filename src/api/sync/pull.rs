@@ -25,7 +25,7 @@ use utoipa::{
 };
 
 use super::{
-    body::{self, Body, DeviceOutletConfig, DeviceStaffProfile, Puller, Which},
+    body::{self, Body, DeviceItem, DeviceOutletConfig, DeviceStaffProfile, Puller, Which},
     change::{SyncChangeAction, SyncEntityType},
     contact,
     cursor::{self, Cursor},
@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{
     api::{
+        categories::Category,
         devices::principal::DevicePrincipal,
         discounts::Discount,
         envelope::{Meta, array_result, object_result, success_body},
@@ -200,6 +201,10 @@ pub(in crate::api) struct SyncPullChange {
     staff_profile: Option<DeviceStaffProfile>,
     #[schema(schema_with = discount_body)]
     discount: Option<Discount>,
+    #[schema(schema_with = category_body)]
+    category: Option<Category>,
+    #[schema(schema_with = item_body)]
+    item: Option<DeviceItem>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -267,6 +272,20 @@ fn discount_body() -> Schema {
     )
 }
 
+fn category_body() -> Schema {
+    nullable_body(
+        "Category",
+        "Filled when `entity` is `category` and `action` is `upsert`, else null.",
+    )
+}
+
+fn item_body() -> Schema {
+    nullable_body(
+        "DeviceItem",
+        "Filled when `entity` is `item` and `action` is `upsert`, else null.",
+    )
+}
+
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
         let action = if body.is_some() {
@@ -283,12 +302,16 @@ impl SyncPullChange {
             role: None,
             staff_profile: None,
             discount: None,
+            category: None,
+            item: None,
         };
         match body {
             Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
             Some(Body::Role(role)) => change.role = Some(role),
             Some(Body::StaffProfile(profile)) => change.staff_profile = Some(profile),
             Some(Body::Discount(discount)) => change.discount = Some(discount),
+            Some(Body::Category(category)) => change.category = Some(category),
+            Some(Body::Item(item)) => change.item = Some(item),
             None => {}
         }
         change
@@ -347,6 +370,8 @@ success_body!(
                 },
                 "staffProfile": null,
                 "discount": null,
+                "category": null,
+                "item": null,
             }],
             "nextCursor": "v3.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
@@ -387,7 +412,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant, every active discount of the tenant and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount and category of the tenant, the active items that the outlet sells and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,
@@ -548,6 +573,11 @@ struct ChangeRow {
 // The latest version of each record of this device in the window, oldest first, one row more than
 // `limit` so the caller can tell whether another page follows. A record that has a row in the nil
 // scope and in the scope of the outlet appears once, at its highest version.
+// `distinct on` sorts every row after the cursor before it takes a page. Items and categories sit
+// in the nil scope, so every device reads them, and that sort is cheap at release 1 scale. Look at
+// it again when a pull of a tenant with more than about 20,000 `sync_change` rows after its oldest
+// live cursor takes over 100 ms. The fix would read the two scopes apart, each in order of version,
+// join them with `union all` and drop the older row of a record in Rust.
 async fn change_rows(
     tx: &TenantTx,
     outlet_id: Uuid,
