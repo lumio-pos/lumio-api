@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -41,7 +41,9 @@ use crate::{
     audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
-        entity::{category, item, item_unavailable_outlet, outlet},
+        entity::{
+            category, item, item_modifier_group, item_unavailable_outlet, modifier_group, outlet,
+        },
     },
     permission::Permission,
 };
@@ -52,9 +54,15 @@ const BARCODE_MAX: usize = 64;
 const SEARCH_MAX: usize = 120;
 const BARCODE_KEY: &str = "item_tenant_id_barcode_key";
 const CATEGORY_KEY: &str = "item_tenant_id_category_id_fkey";
+const GROUPS_MAX: usize = 20;
 
 // The derive gives an array of strings no example and no `uuid` format on its items.
-fn outlet_ids_schema(description: &str) -> Schema {
+pub(super) fn ids_schema(
+    of: &str,
+    example: &str,
+    description: &str,
+    max_items: Option<usize>,
+) -> Schema {
     ArrayBuilder::new()
         .items(
             ObjectBuilder::new()
@@ -63,13 +71,50 @@ fn outlet_ids_schema(description: &str) -> Schema {
                 .pattern(Some(
                     "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
                 ))
-                .description(Some("Id of one outlet."))
-                .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01"]),
+                .description(Some(format!("Id of one {of}.")))
+                .examples([example]),
         )
+        .max_items(max_items)
         .unique_items(true)
         .description(Some(description))
         .examples([json!([])])
         .into()
+}
+
+fn outlet_ids_schema(description: &str) -> Schema {
+    ids_schema(
+        "outlet",
+        "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01",
+        description,
+        None,
+    )
+}
+
+pub(super) fn group_ids_schema(description: &str) -> Schema {
+    ids_schema(
+        "modifier group",
+        "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+        description,
+        Some(GROUPS_MAX),
+    )
+}
+
+fn groups_of_item() -> Schema {
+    group_ids_schema(
+        "The modifier groups the item offers, in display order. An archived group stays in the list.",
+    )
+}
+
+fn groups_of_create() -> Schema {
+    group_ids_schema(
+        "The modifier groups to offer, in display order, at most 20. Each must exist and appear once. An archived group is accepted. Absent means none.",
+    )
+}
+
+fn groups_of_update() -> Schema {
+    group_ids_schema(
+        "The modifier groups to offer, with the rules of `modifierGroupIds` in `createItem`. Needed, because leaving it out would silently remove every group from the item.",
+    )
 }
 
 fn outlets_of_item() -> Schema {
@@ -139,12 +184,22 @@ pub(super) struct Item {
     /// False when the item is archived: not sold, and kept for history and reports.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(schema_with = groups_of_item)]
+    modifier_group_ids: Vec<String>,
     #[schema(schema_with = outlets_of_item)]
     unavailable_outlet_ids: Vec<String>,
+    /// The recipe that new sales use. Null means the item has no recipe, and so does a version with no lines. It changes only when a recipe version is created.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01")
+    )]
+    current_recipe_version_id: Option<String>,
     /// When the item was created.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     created_at: String,
-    /// When the item last changed. A change of `unavailableOutletIds` alone does not move it.
+    /// When the item last changed. A change of `unavailableOutletIds` or `modifierGroupIds` alone does not move it, and a new recipe version does.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     updated_at: String,
 }
@@ -161,7 +216,9 @@ fn item_example() -> serde_json::Value {
         "isIngredient": false,
         "isTaxed": true,
         "isActive": true,
+        "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
         "unavailableOutletIds": [],
+        "currentRecipeVersionId": null,
         "createdAt": "2026-12-20T09:00:00.000Z",
         "updatedAt": "2026-12-20T09:00:00.000Z",
     })
@@ -228,6 +285,8 @@ pub(super) struct ItemCreate {
     /// False creates the item archived.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(schema_with = groups_of_create)]
+    modifier_group_ids: Option<Vec<String>>,
     #[schema(schema_with = outlets_of_create)]
     unavailable_outlet_ids: Vec<String>,
 }
@@ -272,6 +331,8 @@ pub(super) struct ItemInput {
     /// False archives the item. True turns an archived item on again, which checks its barcode and its category again.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(schema_with = groups_of_update)]
+    modifier_group_ids: Vec<String>,
     #[schema(schema_with = outlets_of_update)]
     unavailable_outlet_ids: Vec<String>,
 }
@@ -309,12 +370,12 @@ pub(super) struct ItemListQuery {
 
 response_examples!(
     CreateItemInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or the category or an outlet does not exist (`E-210007`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or the category, an outlet or a modifier group does not exist (`E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
             "referenceMissing",
-            "A category or an outlet does not exist.",
+            "A category, an outlet or a modifier group does not exist.",
             ApiError::CatalogueReferenceMissing
         ),
     ]
@@ -322,7 +383,7 @@ response_examples!(
 
 response_examples!(
     UpdateItemInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the category or an outlet does not exist (`E-210007`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the category, an outlet or a modifier group does not exist (`E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -332,7 +393,7 @@ response_examples!(
         ),
         (
             "referenceMissing",
-            "A category or an outlet does not exist.",
+            "A category, an outlet or a modifier group does not exist.",
             ApiError::CatalogueReferenceMissing
         ),
     ]
@@ -378,7 +439,7 @@ response_examples!(
 );
 
 response_type!(
-    ItemMissing,
+    pub(super) ItemMissing,
     ApiError::ItemNotFound,
     "The item does not exist, or belongs to another tenant (`E-210009`)."
 );
@@ -404,8 +465,8 @@ impl CreateHash for item::Model {
 }
 
 impl Item {
-    // `unavailable` is in ascending order of id.
-    fn new(row: item::Model, unavailable: &[Uuid]) -> Self {
+    // `unavailable` is in ascending order of id, and `groups` in display order.
+    fn new(row: item::Model, unavailable: &[Uuid], groups: &[Uuid]) -> Self {
         Self {
             id: row.id.to_string(),
             name: row.name,
@@ -417,7 +478,9 @@ impl Item {
             is_ingredient: row.is_ingredient,
             is_taxed: row.is_taxed,
             is_active: row.is_active,
-            unavailable_outlet_ids: unavailable.iter().map(Uuid::to_string).collect(),
+            modifier_group_ids: texts(groups),
+            unavailable_outlet_ids: texts(unavailable),
+            current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
         }
@@ -435,6 +498,8 @@ struct Fields {
     is_ingredient: bool,
     is_taxed: bool,
     is_active: bool,
+    // In the order of the body, which is the display order.
+    modifier_group_ids: Vec<Uuid>,
     // In ascending order, so the same set is one value for the hash, the audit and the response.
     unavailable_outlet_ids: Vec<Uuid>,
     // As the body sent them, so a missing outlet is named by its position in the body.
@@ -463,14 +528,14 @@ fn price_field(price: Option<i64>, is_ingredient: bool) -> Result<Option<i64>, R
     }
 }
 
-// The ids in the order of the body.
-fn outlet_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
+// The ids of the list `field` in the order of the body, each once.
+fn ids_field(raw: &[String], field: &'static str) -> Result<Vec<Uuid>, Response> {
     let mut ids = Vec::with_capacity(raw.len());
     for (position, text) in raw.iter().enumerate() {
         let id = uuid(text).ok_or_else(|| {
             invalid_field(
-                format!("unavailableOutletIds.{position}"),
-                "`unavailableOutletIds` holds UUIDs.".to_owned(),
+                format!("{field}.{position}"),
+                format!("`{field}` holds UUIDs."),
             )
         })?;
         ids.push(id);
@@ -479,11 +544,21 @@ fn outlet_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     sorted.sort();
     if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(invalid_field(
-            "unavailableOutletIds",
-            "`unavailableOutletIds` holds each outlet once.".to_owned(),
+            field,
+            format!("`{field}` holds each id once."),
         ));
     }
     Ok(ids)
+}
+
+fn group_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
+    if raw.len() > GROUPS_MAX {
+        return Err(invalid_field(
+            "modifierGroupIds",
+            format!("`modifierGroupIds` holds at most {GROUPS_MAX} groups."),
+        ));
+    }
+    ids_field(raw, "modifierGroupIds")
 }
 
 impl From<ItemCreate> for ItemInput {
@@ -498,6 +573,7 @@ impl From<ItemCreate> for ItemInput {
             is_ingredient: body.is_ingredient.unwrap_or(false),
             is_taxed: body.is_taxed.unwrap_or(true),
             is_active: body.is_active,
+            modifier_group_ids: body.modifier_group_ids.unwrap_or_default(),
             unavailable_outlet_ids: body.unavailable_outlet_ids,
         }
     }
@@ -514,7 +590,8 @@ impl ItemInput {
         let barcode = self.barcode.map(barcode_field).transpose()?;
         let price = price_field(self.price, self.is_ingredient)?;
         let unit = display_text(self.unit, "unit", UNIT_MAX)?;
-        let outlet_ids_as_sent = outlet_ids_field(&self.unavailable_outlet_ids)?;
+        let modifier_group_ids = group_ids_field(&self.modifier_group_ids)?;
+        let outlet_ids_as_sent = ids_field(&self.unavailable_outlet_ids, "unavailableOutletIds")?;
         let mut unavailable_outlet_ids = outlet_ids_as_sent.clone();
         unavailable_outlet_ids.sort();
         Ok(Fields {
@@ -527,6 +604,7 @@ impl ItemInput {
             is_ingredient: self.is_ingredient,
             is_taxed: self.is_taxed,
             is_active: self.is_active,
+            modifier_group_ids,
             unavailable_outlet_ids,
             outlet_ids_as_sent,
         })
@@ -547,6 +625,7 @@ impl Fields {
             "isIngredient": self.is_ingredient,
             "isTaxed": self.is_taxed,
             "isActive": self.is_active,
+            "modifierGroupIds": texts(&self.modifier_group_ids),
             "unavailableOutletIds": texts(&self.unavailable_outlet_ids),
         })
     }
@@ -557,7 +636,7 @@ fn texts(ids: &[Uuid]) -> Vec<String> {
 }
 
 // A till pulls an item that is on sale, and an ingredient is never on sale.
-fn is_sellable(row: &item::Model) -> bool {
+pub(super) fn is_sellable(row: &item::Model) -> bool {
     row.is_active && !row.is_ingredient
 }
 
@@ -593,19 +672,96 @@ async fn check_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) -> Result<(), Respons
     if outlet_ids.is_empty() {
         return Ok(());
     }
-    let found: Vec<Uuid> = outlet::Entity::find()
-        .select_only()
-        .column(outlet::Column::Id)
-        .filter(outlet::Column::Id.is_in(outlet_ids.iter().copied()))
-        .into_tuple()
-        .all(tx)
-        .await
-        .map_err(database_error)?;
+    let found =
+        create::existing_ids(tx, outlet::Entity::find(), outlet::Column::Id, outlet_ids).await?;
     match outlet_ids.iter().position(|id| !found.contains(id)) {
         None => Ok(()),
         Some(position) => Err(ApiError::CatalogueReferenceMissing
             .into_response_in_field(format!("unavailableOutletIds.{position}"))),
     }
+}
+
+/// Checks that every modifier group of the list exists in the tenant, with the list in the order
+/// of the body, so the error names the position the client sent. An archived group counts: it is
+/// still a group, and a body that a client read back must not fail.
+async fn check_groups(tx: &TenantTx, group_ids: &[Uuid]) -> Result<(), Response> {
+    if group_ids.is_empty() {
+        return Ok(());
+    }
+    let found = create::existing_ids(
+        tx,
+        modifier_group::Entity::find(),
+        modifier_group::Column::Id,
+        group_ids,
+    )
+    .await?;
+    match group_ids.iter().position(|id| !found.contains(id)) {
+        None => Ok(()),
+        Some(position) => Err(ApiError::CatalogueReferenceMissing
+            .into_response_in_field(format!("modifierGroupIds.{position}"))),
+    }
+}
+
+/// The ids among `ingredient_ids` that are items of the tenant with `isIngredient` true. An
+/// archived ingredient counts, so a body that a client read back does not fail on it.
+pub(super) async fn ingredients_among(
+    tx: &TenantTx,
+    ingredient_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, ApiError> {
+    create::existing_ids(
+        tx,
+        item::Entity::find().filter(item::Column::IsIngredient.eq(true)),
+        item::Column::Id,
+        ingredient_ids,
+    )
+    .await
+}
+
+/// The modifier groups of each of the items, in display order.
+pub(super) async fn groups_of_items(
+    tx: &TenantTx,
+    item_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Uuid>>, ApiError> {
+    let rows = item_modifier_group::Entity::find()
+        .filter(item_modifier_group::Column::ItemId.is_in(item_ids.iter().copied()))
+        .order_by_asc(item_modifier_group::Column::Position)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let mut by_item: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for row in rows {
+        by_item
+            .entry(row.item_id)
+            .or_default()
+            .push(row.modifier_group_id);
+    }
+    Ok(by_item)
+}
+
+/// The modifier groups of one item, in display order.
+async fn groups_of_item_id(tx: &TenantTx, item_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
+    Ok(groups_of_items(tx, &[item_id])
+        .await?
+        .remove(&item_id)
+        .unwrap_or_default())
+}
+
+async fn add_groups(tx: &TenantTx, item_id: Uuid, group_ids: &[Uuid]) -> Result<(), ApiError> {
+    if group_ids.is_empty() {
+        return Ok(());
+    }
+    item_modifier_group::Entity::insert_many(group_ids.iter().enumerate().map(
+        |(position, group_id)| item_modifier_group::ActiveModel {
+            tenant_id: Set(tx.tenant_id()),
+            item_id: Set(item_id),
+            modifier_group_id: Set(*group_id),
+            position: Set(position as i16),
+        },
+    ))
+    .exec(tx)
+    .await
+    .map_err(database_error)?;
+    Ok(())
 }
 
 /// The outlets where each of the items is not sold, in ascending order of id.
@@ -740,12 +896,14 @@ pub(super) async fn list_items(
     let (rows, total) = paging.fetch(&tx, select).await?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut unavailable = unavailable_outlets(&tx, &ids).await?;
+    let mut groups = groups_of_items(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
     let items = rows
         .into_iter()
         .map(|row| {
             let outlets = unavailable.remove(&row.id).unwrap_or_default();
-            Item::new(row, &outlets)
+            let item_groups = groups.remove(&row.id).unwrap_or_default();
+            Item::new(row, &outlets, &item_groups)
         })
         .collect();
     Ok(Json(ItemListBody::new(items, paging.meta(total))))
@@ -757,7 +915,7 @@ pub(super) async fn list_items(
     operation_id = "createItem",
     tag = super::CATALOGUE_TAG,
     summary = "Create an item",
-    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A category or an outlet that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `item.create`.",
+    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
     request_body(
         content = ItemCreate,
         description = "The new item.",
@@ -770,6 +928,7 @@ pub(super) async fn list_items(
             "unit": "glass",
             "isStocked": false,
             "isActive": true,
+            "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
             "unavailableOutletIds": [],
         }),
     ),
@@ -804,6 +963,7 @@ pub(super) async fn create_item(
     // The category before the item, as in `updateItem`.
     check_category(&tx, fields.category_id, fields.is_active).await?;
     check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
+    check_groups(&tx, &fields.modifier_group_ids).await?;
     let values = fields.values();
     let hash = create::hash(&values);
     let row = item::ActiveModel {
@@ -821,10 +981,11 @@ pub(super) async fn create_item(
         create_hash: Set(hash.clone()),
         ..Default::default()
     };
-    let (status, row, unavailable) =
+    let (status, row, unavailable, groups) =
         match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
             Created::New(row) => {
                 add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
+                add_groups(&tx, id, &fields.modifier_group_ids).await?;
                 audit::record(
                     &tx,
                     Actor::Staff(principal.session.staff_id),
@@ -843,17 +1004,26 @@ pub(super) async fn create_item(
                         .await
                         .map_err(database_error)?;
                 }
-                (StatusCode::CREATED, row, fields.unavailable_outlet_ids)
+                (
+                    StatusCode::CREATED,
+                    row,
+                    fields.unavailable_outlet_ids,
+                    fields.modifier_group_ids,
+                )
             }
             Created::Repeat(row) => {
                 let outlets = unavailable_outlets_of(&tx, id).await?;
-                (StatusCode::OK, row, outlets)
+                let groups = groups_of_item_id(&tx, id).await?;
+                (StatusCode::OK, row, outlets, groups)
             }
         };
     tx.commit().await.map_err(database_error)?;
     Ok((
         status,
-        Json(ItemBody::new(Item::new(row, &unavailable), Meta::default())),
+        Json(ItemBody::new(
+            Item::new(row, &unavailable, &groups),
+            Meta::default(),
+        )),
     ))
 }
 
@@ -889,9 +1059,10 @@ pub(super) async fn get_item(
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
     let unavailable = unavailable_outlets_of(&tx, item_id).await?;
+    let groups = groups_of_item_id(&tx, item_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
-        Item::new(row, &unavailable),
+        Item::new(row, &unavailable, &groups),
         Meta::default(),
     )))
 }
@@ -902,7 +1073,7 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, and turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` is needed: leaving it out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = ItemInput,
@@ -917,6 +1088,7 @@ pub(super) async fn get_item(
             "isIngredient": false,
             "isTaxed": true,
             "isActive": true,
+            "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
             "unavailableOutletIds": [],
         }),
     ),
@@ -954,7 +1126,9 @@ pub(super) async fn update_item(
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, true, ApiError::ItemNotFound).await?;
     check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
+    check_groups(&tx, &fields.modifier_group_ids).await?;
     let before_outlets = unavailable_outlets_of(&tx, item_id).await?;
+    let before_groups = groups_of_item_id(&tx, item_id).await?;
 
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
@@ -998,6 +1172,13 @@ pub(super) async fn update_item(
         changes.record("isActive", row.is_active, fields.is_active);
         active.is_active = Set(fields.is_active);
     }
+    if fields.modifier_group_ids != before_groups {
+        changes.record(
+            "modifierGroupIds",
+            texts(&before_groups),
+            texts(&fields.modifier_group_ids),
+        );
+    }
     if fields.unavailable_outlet_ids != before_outlets {
         changes.record(
             "unavailableOutletIds",
@@ -1034,6 +1215,15 @@ pub(super) async fn update_item(
                 .map_err(database_error)?;
         }
         add_unavailable_outlets(&tx, item_id, &added).await?;
+        // The order is the display order, so a list that differs is replaced whole.
+        if fields.modifier_group_ids != before_groups {
+            item_modifier_group::Entity::delete_many()
+                .filter(item_modifier_group::Column::ItemId.eq(item_id))
+                .exec(&tx)
+                .await
+                .map_err(database_error)?;
+            add_groups(&tx, item_id, &fields.modifier_group_ids).await?;
+        }
         changes
             .write(
                 &tx,
@@ -1060,7 +1250,11 @@ pub(super) async fn update_item(
     };
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
-        Item::new(item, &fields.unavailable_outlet_ids),
+        Item::new(
+            item,
+            &fields.unavailable_outlet_ids,
+            &fields.modifier_group_ids,
+        ),
         Meta::default(),
     )))
 }

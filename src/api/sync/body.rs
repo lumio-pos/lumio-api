@@ -19,7 +19,10 @@ use crate::{
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
+        items::{group_ids_schema, groups_of_items},
+        modifier_groups::deltas_of,
         outlets, printers,
+        quantity::{self, IngredientQuantity, quantities_schema},
         receipt_settings::{self, PaperWidth},
         roles::Role,
         staff::StaffLockState,
@@ -28,7 +31,10 @@ use crate::{
     },
     db::{
         TenantTx,
-        entity::{category, discount, item, item_unavailable_outlet, outlet, role, staff},
+        entity::{
+            category, discount, item, item_unavailable_outlet, modifier_group, modifier_option,
+            outlet, role, staff,
+        },
     },
 };
 
@@ -186,6 +192,87 @@ pub(in crate::api) struct DeviceItem {
     /// Always true: an archived item is sent as a delete.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(schema_with = item_groups_schema)]
+    modifier_group_ids: Vec<String>,
+    /// The recipe that a sale of the item uses. A sale line carries it, and the server works out stock from it. Null means the item has no recipe.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01")
+    )]
+    current_recipe_version_id: Option<String>,
+}
+
+fn item_groups_schema() -> Schema {
+    group_ids_schema(
+        "The modifier groups the item offers, in display order, an archived group included. The till finds each in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item.",
+    )
+}
+
+/// A modifier group that is on, which the till offers on the items that list it.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceModifierGroup {
+    /// Group id. A sale line names it.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")
+    )]
+    id: String,
+    /// Name shown to the cashier.
+    #[schema(min_length = 1, max_length = 80, examples("Size"))]
+    name: String,
+    /// The fewest options the cashier must pick. 0 means the group is optional.
+    #[schema(minimum = 0, examples(1))]
+    min_choices: i32,
+    /// The most options the cashier may pick.
+    #[schema(minimum = 1, examples(1))]
+    max_choices: i32,
+    /// Always true: an archived group is sent as a delete.
+    #[schema(examples(true))]
+    is_active: bool,
+}
+
+/// An option of a modifier group that is on, which the cashier picks when an item is sold.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceModifier {
+    /// Option id. A sale line names it.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11")
+    )]
+    id: String,
+    /// The group the option belongs to, which the till finds in its copy of the `modifier_group` records.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")
+    )]
+    modifier_group_id: String,
+    /// Name shown to the cashier.
+    #[schema(min_length = 1, max_length = 80, examples("Large"))]
+    name: String,
+    /// Whole rupiah added to the price of the line for each unit sold. May be negative.
+    #[schema(format = Int64, examples(3000))]
+    price_delta: i64,
+    /// Always true: an archived option, or an option of an archived group, is sent as a delete.
+    #[schema(examples(true))]
+    is_active: bool,
+    /// Where the option stands in its group, counted from 0. Options show in ascending order of it.
+    #[schema(minimum = 0, examples(0))]
+    position: i32,
+    #[schema(schema_with = modifier_deltas_schema)]
+    ingredient_deltas: Vec<IngredientQuantity>,
+}
+
+fn modifier_deltas_schema() -> Schema {
+    quantities_schema(
+        "What picking the option adds to the recipe, in ascending order of `ingredientId`. A minus sign takes an ingredient away. A sale line copies them, so a late sync never uses changed amounts. Empty means no effect on stock.",
+    )
 }
 
 /// The body of one pulled record.
@@ -196,6 +283,8 @@ pub(super) enum Body {
     Discount(Discount),
     Category(Category),
     Item(DeviceItem),
+    ModifierGroup(DeviceModifierGroup),
+    Modifier(DeviceModifier),
 }
 
 /// The device that pulls, which decides what it may see.
@@ -229,6 +318,8 @@ pub(super) async fn load(
         SyncEntityType::Discount => discounts(tx, which).await,
         SyncEntityType::Category => categories(tx, which).await,
         SyncEntityType::Item => items(tx, puller, which).await,
+        SyncEntityType::ModifierGroup => modifier_groups(tx, which).await,
+        SyncEntityType::Modifier => modifiers(tx, which).await,
     }
 }
 
@@ -371,19 +462,82 @@ async fn items(
         .filter(item::Column::IsActive.eq(true))
         .filter(item::Column::IsIngredient.eq(false))
         .filter(item::Column::Id.not_in_subquery(turned_off));
-    pick(select, item::Column::Id, which)
+    let rows = pick(select, item::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let mut groups = groups_of_items(tx, &ids).await?;
+    rows.into_iter()
+        .map(|row| {
+            let group_ids = groups.remove(&row.id).unwrap_or_default();
+            Ok((row.id, Body::Item(DeviceItem::new(row, &group_ids)?)))
+        })
+        .collect()
+}
+
+// Every active group of the tenant goes to every device. One that is archived is not loaded, so
+// the pull sends it as a delete.
+async fn modifier_groups(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let select = modifier_group::Entity::find().filter(modifier_group::Column::IsActive.eq(true));
+    Ok(pick(select, modifier_group::Column::Id, which)
         .all(tx)
         .await
         .map_err(database_error)?
         .into_iter()
-        .map(|row| Ok((row.id, Body::Item(DeviceItem::try_from(row)?))))
-        .collect()
+        .map(|row| {
+            (
+                row.id,
+                Body::ModifierGroup(DeviceModifierGroup {
+                    id: row.id.to_string(),
+                    name: row.name,
+                    min_choices: row.min_choices,
+                    max_choices: row.max_choices,
+                    is_active: row.is_active,
+                }),
+            )
+        })
+        .collect())
 }
 
-impl TryFrom<item::Model> for DeviceItem {
-    type Error = ApiError;
+// An option goes to every device while it is active and its group is active, so archiving a group
+// sends a delete for each of its options.
+async fn modifiers(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let active_groups = Query::select()
+        .column(modifier_group::Column::Id)
+        .from(modifier_group::Entity)
+        .and_where(modifier_group::Column::IsActive.eq(true))
+        .to_owned();
+    let select = modifier_option::Entity::find()
+        .filter(modifier_option::Column::IsActive.eq(true))
+        .filter(modifier_option::Column::GroupId.in_subquery(active_groups));
+    let rows = pick(select, modifier_option::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let mut deltas = deltas_of(tx, rows.iter().map(|row| row.id).collect()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                Body::Modifier(DeviceModifier {
+                    id: row.id.to_string(),
+                    modifier_group_id: row.group_id.to_string(),
+                    name: row.name,
+                    price_delta: row.price_delta,
+                    is_active: row.is_active,
+                    position: row.position,
+                    ingredient_deltas: quantity::lines(&deltas.remove(&row.id).unwrap_or_default()),
+                }),
+            )
+        })
+        .collect())
+}
 
-    fn try_from(row: item::Model) -> Result<Self, ApiError> {
+impl DeviceItem {
+    // `group_ids` are the groups of the item in display order.
+    fn new(row: item::Model, group_ids: &[Uuid]) -> Result<Self, ApiError> {
         // The table holds a price for every item that is not an ingredient.
         let price = row.price.ok_or_else(|| {
             tracing::error!(item_id = %row.id, "an item on sale has no price");
@@ -399,6 +553,8 @@ impl TryFrom<item::Model> for DeviceItem {
             is_stocked: row.is_stocked,
             is_taxed: row.is_taxed,
             is_active: row.is_active,
+            modifier_group_ids: group_ids.iter().map(Uuid::to_string).collect(),
+            current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
         })
     }
 }

@@ -214,6 +214,22 @@ pub(super) fn array_result(
         .into()
 }
 
+/// `array_result` for a list that the API refuses above `max_items`, so a client can check the
+/// limit before it sends.
+pub(super) fn capped_array_result(
+    name: impl Into<String>,
+    description: &str,
+    example: serde_json::Value,
+    max_items: usize,
+) -> Schema {
+    ArrayBuilder::new()
+        .items(Ref::from_schema_name(name))
+        .max_items(Some(max_items))
+        .description(Some(description))
+        .examples([example])
+        .into()
+}
+
 pub(super) fn no_errors() -> Schema {
     ArrayBuilder::new()
         .items(Ref::from_schema_name(ErrorDetail::name()))

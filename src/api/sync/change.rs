@@ -1,5 +1,6 @@
 // The writers' side of the change log that a till pulls: every write of an outlet, a role, a staff
-// profile, a discount, a category or an item stamps the records it changed in its own transaction.
+// profile, a discount, a category, an item, a modifier group or a modifier stamps the records it
+// changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde::Serialize;
@@ -27,7 +28,7 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category or an item.
+/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group or a modifier.
 // The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot. A new entity goes last, and a parent comes
 // before its children.
@@ -41,17 +42,21 @@ pub(in crate::api) enum SyncEntityType {
     Discount,
     Category,
     Item,
+    ModifierGroup,
+    Modifier,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Outlet,
         Self::Role,
         Self::StaffProfile,
         Self::Discount,
         Self::Category,
         Self::Item,
+        Self::ModifierGroup,
+        Self::Modifier,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -62,6 +67,8 @@ impl SyncEntityType {
             Self::Discount => "discount",
             Self::Category => "category",
             Self::Item => "item",
+            Self::ModifierGroup => "modifier_group",
+            Self::Modifier => "modifier",
         }
     }
 
@@ -155,16 +162,26 @@ pub(in crate::api) async fn stamp_tenant_wide(
     record_id: Uuid,
     action: SyncChangeAction,
 ) -> Result<(), DbErr> {
-    stamp(
-        tx,
-        &[Change {
+    stamp_tenant_wide_many(tx, &[(entity, record_id, action)]).await
+}
+
+/// Stamps a change of several records that every device of the tenant pulls (the nil scope), in
+/// the one statement that takes their versions, in the order given. An empty list takes no version.
+/// The records must be distinct, as `stamp` says. Call it after the last write of the transaction.
+pub(in crate::api) async fn stamp_tenant_wide_many(
+    tx: &TenantTx,
+    records: &[(SyncEntityType, Uuid, SyncChangeAction)],
+) -> Result<(), DbErr> {
+    let changes: Vec<Change> = records
+        .iter()
+        .map(|&(entity, record_id, action)| Change {
             entity,
             record_id,
             scope_outlet_id: Uuid::nil(),
             action,
-        }],
-    )
-    .await
+        })
+        .collect();
+    stamp(tx, &changes).await
 }
 
 /// Stamps a change of a staff profile in every scope that it reached before or reaches after. A

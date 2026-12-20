@@ -9,7 +9,8 @@ use common::{
     EMAIL,
     device::{KEY_A, KEY_B, Till},
     fixture::{
-        CATEGORIES, Fixture, ITEMS, category_path, created, id, item, item_path, ok, replace_of,
+        CATEGORIES, Fixture, GROUPS, ITEMS, category_path, created, group_path, id, ingredient,
+        item, item_path, ok, option, recipes_path, replace_of,
     },
     sync::{first_cursor, outlet_changes},
 };
@@ -140,9 +141,7 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     tea["name"] = json!("Tea leaf");
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
     assert!(log.next(&mut f).await.is_empty());
-    let mut sugar = item(204, "Sugar");
-    sugar["isIngredient"] = json!(true);
-    sugar["price"] = Value::Null;
+    let mut sugar = ingredient(204, "Sugar");
     created(&f.post(ITEMS, &owner, &sugar).await);
     sugar["name"] = json!("Brown sugar");
     ok(&f.put(&item_path(204), &owner, &replace_of(&sugar)).await);
@@ -248,9 +247,7 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
     tea["categoryId"] = json!(id(101));
     tea["barcode"] = json!("8991234567890");
     created(&f.post(ITEMS, &s.owner, &tea).await);
-    let mut sugar = item(202, "Sugar");
-    sugar["isIngredient"] = json!(true);
-    sugar["price"] = Value::Null;
+    let sugar = ingredient(202, "Sugar");
     created(&f.post(ITEMS, &s.owner, &sugar).await);
     let mut old = item(203, "Old");
     old["isActive"] = json!(false);
@@ -275,6 +272,7 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
         &json!({
             "id": id(201), "name": "Tea", "categoryId": id(101), "barcode": "8991234567890",
             "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "isActive": true,
+            "modifierGroupIds": [], "currentRecipeVersionId": null,
         })
     );
     let change = of_entity(&first, "item")[0];
@@ -423,4 +421,186 @@ async fn a_full_download_in_small_pages_skips_what_the_till_may_not_hold_without
     let expected: Vec<String> = [201, 205, 207, 209].into_iter().map(id).collect();
     assert_eq!(items, expected);
     assert_eq!(pages, total.div_ceil(2));
+}
+
+#[tokio::test]
+async fn a_modifier_write_stamps_the_group_and_the_options_that_a_till_holds() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    created(&f.post(ITEMS, &owner, &ingredient(301, "Sugar")).await);
+    let mut log = Log::of(&mut f).await;
+    let path = group_path(401);
+    let delta = json!({"ingredientId": id(301), "quantity": "1.5"});
+
+    // A group that is on is stamped first and its options after it, in their order.
+    let body = json!({
+        "id": id(401), "name": "Size", "minChoices": 1, "maxChoices": 1, "isActive": true,
+        "options": [option("Large", 3000, vec![delta.clone()]), option("Small", 3000, vec![])],
+    });
+    let made = created(&f.post(GROUPS, &owner, &body).await).clone();
+    let small = made["options"][1]["id"].as_str().unwrap().to_owned();
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped.len(), 3, "{stamped:?}");
+    assert_eq!(stamped[0], "modifier_group 401 nil upsert");
+    assert!(stamped[1].starts_with("modifier ") && stamped[1].ends_with(" nil upsert"));
+
+    let replace = |made: &Value| {
+        let mut body = made.clone();
+        for key in ["id", "createdAt", "updatedAt"] {
+            body.as_object_mut().unwrap().remove(key);
+        }
+        body
+    };
+
+    // A change of one option stamps that option and not the group.
+    let mut next = replace(&made);
+    next["options"][1]["priceDelta"] = json!(1000);
+    let after = ok(&f.put(&path, &owner, &next).await).clone();
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped.len(), 1, "{stamped:?}");
+    assert!(stamped[0].starts_with("modifier ") && stamped[0].ends_with(" nil upsert"));
+
+    // A body that changes nothing stamps nothing.
+    ok(&f.put(&path, &owner, &replace(&after)).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // Another order is a change of the options that moved, and a change of the group name stamps
+    // the group.
+    let mut moved = replace(&after);
+    moved["options"] = json!([after["options"][1], after["options"][0]]);
+    moved["name"] = json!("Cup size");
+    let after = ok(&f.put(&path, &owner, &moved).await).clone();
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped.len(), 3, "{stamped:?}");
+    assert_eq!(stamped[0], "modifier_group 401 nil upsert");
+    assert_eq!(after["options"][0]["id"], small);
+
+    // An option that the body leaves out is archived, so a till is told to drop it.
+    let mut fewer = replace(&after);
+    fewer["options"] = json!([after["options"][0]]);
+    ok(&f.put(&path, &owner, &fewer).await);
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped.len(), 1, "{stamped:?}");
+    assert!(stamped[0].ends_with(" nil delete"));
+    assert!(stamped[0].starts_with("modifier "));
+
+    // Archiving the group deletes it and each option that was on, and a write to an archived group
+    // stamps nothing.
+    let current = ok(&f.get(&path, &owner).await).clone();
+    let mut off = replace(&current);
+    off["isActive"] = json!(false);
+    let archived = ok(&f.put(&path, &owner, &off).await).clone();
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped.len(), 2, "{stamped:?}");
+    assert_eq!(stamped[0], "modifier_group 401 nil delete");
+    assert!(stamped[1].starts_with("modifier ") && stamped[1].ends_with(" nil delete"));
+    let mut renamed = replace(&archived);
+    renamed["name"] = json!("Old");
+    ok(&f.put(&path, &owner, &renamed).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // Turning it on again brings the group and the options that are on back.
+    let mut on = replace(&archived);
+    on["isActive"] = json!(true);
+    ok(&f.put(&path, &owner, &on).await);
+    let stamped = log.next(&mut f).await;
+    assert_eq!(stamped[0], "modifier_group 401 nil upsert");
+    assert_eq!(stamped.len(), 2, "{stamped:?}");
+}
+
+#[tokio::test]
+async fn a_new_recipe_version_stamps_the_item_that_is_on_sale_and_a_till_pulls_the_modifiers() {
+    let s = shop().await;
+    let f = &s.f;
+    created(&f.post(ITEMS, &s.owner, &ingredient(301, "Sugar")).await);
+    let mut tea = item(201, "Tea");
+    tea["modifierGroupIds"] = json!([id(401)]);
+    let delta = json!({"ingredientId": id(301), "quantity": "-0.25"});
+    let body = json!({
+        "id": id(401), "name": "Size", "minChoices": 0, "maxChoices": 2, "isActive": true,
+        "options": [option("Large", 3000, vec![delta.clone()]), option("Small", 3000, vec![])],
+    });
+    created(&f.post(GROUPS, &s.owner, &body).await);
+    created(&f.post(ITEMS, &s.owner, &tea).await);
+    let version = json!({"id": id(501), "lines": [{"ingredientId": id(301), "quantity": "20"}]});
+    let recipes = recipes_path(201);
+    created(&f.post(&recipes, &s.owner, &version).await);
+
+    // The group, its options and the item come in snapshot order, and the item names both.
+    let first = download(f, &s.first).await;
+    let order: Vec<&str> = first
+        .iter()
+        .map(|change| change["entity"].as_str().unwrap())
+        .collect();
+    let position = |entity: &str| order.iter().rposition(|kind| *kind == entity).unwrap();
+    assert!(position("item") < position("modifier_group"));
+    assert!(position("modifier_group") < position("modifier"));
+    let group = of_entity(&first, "modifier_group")[0];
+    assert_eq!(
+        group["modifierGroup"],
+        json!({"id": id(401), "name": "Size", "minChoices": 0, "maxChoices": 2, "isActive": true})
+    );
+    assert_eq!(group["item"], Value::Null);
+    let modifiers = of_entity(&first, "modifier");
+    assert_eq!(modifiers.len(), 2);
+    assert_eq!(modifiers[0]["modifier"]["name"], "Large");
+    assert_eq!(modifiers[0]["modifier"]["modifierGroupId"], id(401));
+    assert_eq!(modifiers[0]["modifier"]["position"], 0);
+    assert_eq!(modifiers[0]["modifier"]["priceDelta"], 3000);
+    assert_eq!(modifiers[0]["modifier"]["ingredientDeltas"], json!([delta]));
+    assert_eq!(modifiers[1]["modifier"]["position"], 1);
+    assert_eq!(modifiers[1]["modifier"]["ingredientDeltas"], json!([]));
+    let body = &of_entity(&first, "item")[0]["item"];
+    assert_eq!(body["modifierGroupIds"], json!([id(401)]));
+    assert_eq!(body["currentRecipeVersionId"], id(501));
+
+    // A new version tells the till the item again, and an archived or ingredient item nothing.
+    let mut cursors = [
+        first_cursor(f, &s.first).await,
+        first_cursor(f, &s.second).await,
+    ];
+    let next = json!({"id": id(502), "lines": []});
+    created(&f.post(&recipes, &s.owner, &next).await);
+    let seen = since(&s, &mut cursors).await;
+    assert_eq!(seen.first.len(), 1);
+    assert_eq!(seen.first[0]["entity"], "item");
+    assert_eq!(seen.first[0]["item"]["currentRecipeVersionId"], id(502));
+    assert_eq!(seen.second.len(), 1);
+
+    let sugar_recipes = recipes_path(301);
+    let empty = json!({"id": id(503), "lines": []});
+    created(&f.post(&sugar_recipes, &s.owner, &empty).await);
+    let seen = since(&s, &mut cursors).await;
+    assert!(seen.first.is_empty() && seen.second.is_empty());
+
+    // An archived group leaves the till with its options, and the item still lists it.
+    let current = ok(&f.get(&group_path(401), &s.owner).await).clone();
+    let mut off = current.clone();
+    for key in ["id", "createdAt", "updatedAt"] {
+        off.as_object_mut().unwrap().remove(key);
+    }
+    off["isActive"] = json!(false);
+    ok(&f.put(&group_path(401), &s.owner, &off).await);
+    let seen = since(&s, &mut cursors).await;
+    let kinds: Vec<(&str, &str)> = seen
+        .first
+        .iter()
+        .map(|c| (c["entity"].as_str().unwrap(), c["action"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("modifier_group", "delete"),
+            ("modifier", "delete"),
+            ("modifier", "delete")
+        ]
+    );
+    let after = download(f, &s.first).await;
+    assert!(of_entity(&after, "modifier_group").is_empty());
+    assert!(of_entity(&after, "modifier").is_empty());
+    assert_eq!(
+        of_entity(&after, "item")[0]["item"]["modifierGroupIds"],
+        json!([id(401)])
+    );
 }

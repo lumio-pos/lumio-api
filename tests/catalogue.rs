@@ -9,7 +9,7 @@ use common::{
     EMAIL, Reply, assert_error, denied,
     fixture::{
         CATEGORIES, Fixture, ITEMS, archive_path, category_path, column, commit_later, created, id,
-        item, item_path, ok, replace_of,
+        ingredient, item, item_path, ok, replace_of,
     },
     out_of_scope, run, sign_up,
 };
@@ -285,10 +285,8 @@ async fn a_category_with_an_active_item_is_not_archived_and_an_archived_one_take
         "E-210005",
         "isActive",
     );
-    let mut sugar = item(202, "Sugar");
+    let mut sugar = ingredient(202, "Sugar");
     sugar["categoryId"] = json!(id(101));
-    sugar["isIngredient"] = json!(true);
-    sugar["price"] = Value::Null;
     add_item(&f, &owner, &sugar).await;
     tea["isActive"] = json!(false);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
@@ -410,7 +408,9 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     assert_eq!(made["isActive"], true);
     assert_eq!(made["unavailableOutletIds"], json!([id(1), id(2)]));
     assert_eq!(made["createdAt"], made["updatedAt"]);
-    assert_eq!(made.as_object().unwrap().len(), 13, "{made}");
+    assert_eq!(made.as_object().unwrap().len(), 15, "{made}");
+    assert_eq!(made["modifierGroupIds"], json!([]));
+    assert_eq!(made["currentRecipeVersionId"], Value::Null);
     assert_eq!(ok(&f.get(&item_path(201), &owner).await), &made);
     let (before, after) = f.audit_values("item.create").await;
     assert_eq!(before, None);
@@ -419,7 +419,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
         Some(json!({
             "name": "Iced tea", "categoryId": id(101), "barcode": "8991234567890", "price": 8000,
             "unit": "glass", "isStocked": false, "isIngredient": false, "isTaxed": true,
-            "isActive": true, "unavailableOutletIds": [id(1), id(2)],
+            "isActive": true, "modifierGroupIds": [], "unavailableOutletIds": [id(1), id(2)],
         }))
     );
 
@@ -683,7 +683,7 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
     let all = json!({
         "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "unavailableOutletIds": [id(3), id(2)],
+        "modifierGroupIds": [], "unavailableOutletIds": [id(3), id(2)],
     });
     let result = ok(&f.put(&item_path(201), &owner, &all).await).clone();
     assert_eq!(result["barcode"], Value::Null);
@@ -712,7 +712,7 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
     let outlets_only = json!({
         "name": "Hot tea", "categoryId": id(102), "price": 12000, "unit": "cup",
         "isStocked": true, "isIngredient": false, "isTaxed": false, "isActive": false,
-        "unavailableOutletIds": [id(3)],
+        "modifierGroupIds": [], "unavailableOutletIds": [id(3)],
     });
     let audits = f.audit_entries("item.update").await;
     let result_after = ok(&f.put(&item_path(201), &owner, &outlets_only).await).clone();

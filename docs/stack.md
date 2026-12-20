@@ -36,7 +36,7 @@ except where a line names 19 December 2026.
 | 5 | Secrets | outside the repo and the binary | not verified |
 | 6 | OpenAPI and client code | utoipa with utoipa-axum | utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4) |
 | 7 | Database engine and version | PostgreSQL 18 on the same VM | PostgreSQL 18.7 (2026-11-12, supported until 2030-11-14) |
-| 8 | Database access layer | SeaORM 2 on SQLx 0.9 | sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02) |
+| 8 | Database access layer | SeaORM 2 on SQLx 0.9 | sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0) |
 | 9 | Migrations | sqlx migrate, a separate deploy step | sqlx and sqlx-cli 0.9.1 |
 | 10 | Tenant isolation mechanics (row-level security, per-transaction settings, database roles, pooling) | forced RLS, non-owner app role, TenantTx, no pooler | not verified (practice, not a versioned component) |
 | 11 | Background jobs and scheduling | in-house periodic jobs in the API process, systemd timers for OS tasks | not a versioned component. No apalis. |
@@ -122,11 +122,11 @@ except where a line names 19 December 2026.
 
 ### 8. Database access layer
 
-- **Pick.** SeaORM 2.0 on SQLx 0.9, with one small explicit sqlx PgPool. SeaORM is built from that pool with `SqlxPostgresConnector::from_sqlx_postgres_pool`. Raw SQL goes through the `*_raw` methods. rust_decimal is used for quantities. Money stays in integer columns or bounded NUMERIC.
-- **Version.** sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02).
+- **Pick.** SeaORM 2.0 on SQLx 0.9, with one small explicit sqlx PgPool. SeaORM is built from that pool with `SqlxPostgresConnector::from_sqlx_postgres_pool`. Raw SQL goes through the `*_raw` methods. Quantities are whole thousandths in a `bigint` and are read and written as decimal strings by a small parser in the API, so rust_decimal is not a dependency, and the amounts have no NUMERIC column. Settled by the session on 20 December 2026 (LUM-54). Money stays in integer columns or bounded NUMERIC.
+- **Version.** sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0), rust_decimal 1.43.0 (2026-09-02, not a dependency since LUM-54).
 - **Maturity.** Stable. SeaORM 2.x has been stable since 2026-07-19. SQLx is 0.x.
 - **Why.** The team already knows SeaORM. 2.0.4 sits on sqlx 0.9.x, so the job backend can share one sqlx major. SQLx 0.9.1 fixes a pool bug that could wedge maintenance in a CPU spin, which matters on 1 vCPU.
-- **Risk.** Pool defaults are not documented, so set `max_connections`, `acquire_timeout` and `idle_timeout` by hand. Decoding a NUMERIC wider than about 28 digits into Decimal fails.
+- **Risk.** Pool defaults are not documented, so set `max_connections`, `acquire_timeout` and `idle_timeout` by hand. Money stays in integer columns, so the NUMERIC decoding limit of Decimal does not apply to the catalogue amounts.
 - **Alternative.** SQLx directly with `.sql` queries.
 - **Sources.** <https://crates.io/api/v1/crates/sea-orm>, <https://docs.rs/crate/sea-orm/2.0.4/source/Cargo.toml>, <https://www.sea-ql.org/blog/2026-07-27-sea-orm-2.0/>, <https://docs.rs/sea-orm/2.0.4/sea_orm/struct.SqlxPostgresConnector.html>, <https://crates.io/api/v1/crates/sqlx>, <https://raw.githubusercontent.com/launchbadge/sqlx/main/CHANGELOG.md>, <https://docs.rs/sqlx/0.9.1/sqlx/postgres/types/index.html>, <https://crates.io/api/v1/crates/rust_decimal>
 
