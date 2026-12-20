@@ -19,7 +19,7 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 7] = [
+const NAMED_TABLES: [&str; 8] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -27,8 +27,9 @@ const NAMED_TABLES: [&str; 7] = [
     "role",
     "staff",
     "tender",
+    "discount",
 ];
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 21] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -46,6 +47,7 @@ const TABLES: [&str; 20] = [
     "sync_change",
     "sync_operation",
     "tender",
+    "discount",
     "outlet_tender",
     "bill_settings",
     "outlet_bill_settings",
@@ -102,6 +104,7 @@ struct Hierarchy {
     staff: Uuid,
     audit_event: Uuid,
     tender: Uuid,
+    discount: Uuid,
 }
 
 impl TestDb {
@@ -152,6 +155,11 @@ impl TestDb {
                           from d returning tenant_id),
                   te as (insert into tender (tenant_id, kind, name)
                          select id, 'cash', 'Tunai' from t returning tenant_id, id),
+                  di as (insert into discount
+                             (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+                         select id, gen_random_uuid(), 'Member', 'percent', 1000, 'order',
+                                decode(repeat('00', 32), 'hex')
+                         from t returning tenant_id, id),
                   ot as (insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
                          select o.tenant_id, o.id, te.id, 0 from o, te returning tenant_id),
                   bs as (insert into bill_settings (tenant_id)
@@ -165,8 +173,9 @@ impl TestDb {
                                 outlet_id, '{}'
                          from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
-                    r.id as role, s.id as staff, a.id as audit_event, te.id as tender
-             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, ot, bs, obs, sq",
+                    r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
+                    di.id as discount
+             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -182,6 +191,7 @@ impl TestDb {
             staff: row.get("staff"),
             audit_event: row.get("audit_event"),
             tender: row.get("tender"),
+            discount: row.get("discount"),
         }
     }
 }
@@ -443,7 +453,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -875,6 +885,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("staff", a.staff),
         ("audit_event", a.audit_event),
         ("tender", a.tender),
+        ("discount", a.discount),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -984,6 +995,9 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, device_id, created_epoch, sequence, op_id, code, operation)
          values ($1, gen_random_uuid(), 'x', 1, gen_random_uuid(), 'E-200003', '{}')",
         "insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'EDC')",
+        "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+         values ($1, gen_random_uuid(), 'Staff', 'percent', 1000, 'line',
+                 decode(repeat('00', 32), 'hex'))",
         "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
          values ($1, $2, gen_random_uuid(), 1)",
         "insert into outlet_bill_settings (tenant_id, outlet_id) values ($1, $2)",
@@ -1100,6 +1114,15 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update tender set created_at = now()",
         "delete from tender",
         "truncate tender",
+        // A discount keeps its kind, its key and its hash, and is never deleted, because an old
+        // sale names it.
+        "update discount set kind = 'amount'",
+        "update discount set id = gen_random_uuid()",
+        "update discount set tenant_id = tenant_id",
+        "update discount set create_hash = decode(repeat('01', 32), 'hex')",
+        "update discount set created_at = now()",
+        "delete from discount",
+        "truncate discount",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",
@@ -1331,6 +1354,157 @@ async fn the_schema_holds_the_rules_of_tenders_and_bill_settings() {
         .execute(&mut superuser)
         .await
         .unwrap();
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_discounts() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // $1 is the tenant. The seed made the percent discount `Member` of 10 percent in each tenant.
+    for (sql, state, constraint) in [
+        // A value that does not fit the kind is refused, whatever wrote it.
+        (
+            "insert into discount (tenant_id, id, name, kind, percent_bp, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Both', 'percent', 1000, 5000, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Neither', 'percent', 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Zero', 'percent', 0, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Over', 'percent', 10001, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, percent_bp, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Both', 'amount', 1000, 5000, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Neither', 'amount', 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Zero', 'amount', 0, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "update discount set amount = 5000 where tenant_id = $1",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "update discount set percent_bp = null where tenant_id = $1",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Ratio', 'ratio', 5000, 'order', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_kind_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Outlet', 'amount', 5000, 'outlet', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_scope_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), '', 'amount', 5000, 'line', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_name_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), repeat('a', 61), 'amount', 5000, 'line', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_name_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'Short', 'amount', 5000, 'line', decode('00', 'hex'))",
+            "23514",
+            "discount_create_hash_check",
+        ),
+        // Names are compared ignoring letter case, inside one tenant.
+        (
+            "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+             values ($1, gen_random_uuid(), 'member', 'amount', 5000, 'line', decode(repeat('00', 32), 'hex'))",
+            "23505",
+            "discount_tenant_id_lower_name_key",
+        ),
+        // The change log takes the entity, and still refuses one it does not know.
+        (
+            "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+             values ($1, 'item', gen_random_uuid(), '00000000-0000-0000-0000-000000000000',
+                     'upsert', 9)",
+            "23514",
+            "sync_change_entity_check",
+        ),
+    ] {
+        let error = sqlx::query(sql)
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect_err(sql);
+        assert_sqlstate(&error, state);
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+
+    // The same name is free in another tenant, the ends of the percent and the amount are valid,
+    // and the change log takes a discount.
+    for sql in [
+        "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+         values ($1, gen_random_uuid(), 'Full', 'percent', 10000, 'order', decode(repeat('00', 32), 'hex'))",
+        "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+         values ($1, gen_random_uuid(), 'Tiny', 'percent', 1, 'line', decode(repeat('00', 32), 'hex'))",
+        "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
+         values ($1, gen_random_uuid(), 'Large', 'amount', 9223372036854775807, 'line', decode(repeat('00', 32), 'hex'))",
+        "insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+         values ($1, 'discount', gen_random_uuid(), '00000000-0000-0000-0000-000000000000',
+                 'upsert', 9)",
+    ] {
+        sqlx::query(sql)
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "insert into discount (tenant_id, id, name, kind, percent_bp, scope, create_hash)
+         values ($1, gen_random_uuid(), 'Full', 'percent', 10000, 'order', decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(b.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
 }
 
 // A change of the business day schedule deletes the rows that have not started and adds one, so
@@ -1898,6 +2072,7 @@ async fn updates_and_deletes_cannot_touch_another_tenant() {
     }
     for sql in [
         "update tender set name = 'taken' where tenant_id = $1",
+        "update discount set name = 'taken' where tenant_id = $1",
         "update bill_settings set is_tax_inclusive = true where tenant_id = $1",
         "update outlet_bill_settings set pbjt_rate_bp = 100 where tenant_id = $1",
     ] {

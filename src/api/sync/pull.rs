@@ -34,6 +34,7 @@ use super::{
 use crate::{
     api::{
         devices::principal::DevicePrincipal,
+        discounts::Discount,
         envelope::{Meta, array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
@@ -197,6 +198,8 @@ pub(in crate::api) struct SyncPullChange {
     role: Option<Role>,
     #[schema(schema_with = staff_profile_body)]
     staff_profile: Option<DeviceStaffProfile>,
+    #[schema(schema_with = discount_body)]
+    discount: Option<Discount>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -257,25 +260,33 @@ fn staff_profile_body() -> Schema {
     )
 }
 
+fn discount_body() -> Schema {
+    nullable_body(
+        "Discount",
+        "Filled when `entity` is `discount` and `action` is `upsert`, else null.",
+    )
+}
+
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
-        let (action, outlet, role, staff_profile) = match body {
-            Some(Body::Outlet(outlet)) => (SyncChangeAction::Upsert, Some(outlet), None, None),
-            Some(Body::Role(role)) => (SyncChangeAction::Upsert, None, Some(role), None),
-            Some(Body::StaffProfile(profile)) => {
-                (SyncChangeAction::Upsert, None, None, Some(profile))
-            }
-            None => (SyncChangeAction::Delete, None, None, None),
-        };
-        Self {
+        let mut change = Self {
             entity,
-            action,
+            action: SyncChangeAction::Upsert,
             id: id.to_string(),
             version,
-            outlet,
-            role,
-            staff_profile,
+            outlet: None,
+            role: None,
+            staff_profile: None,
+            discount: None,
+        };
+        match body {
+            Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
+            Some(Body::Role(role)) => change.role = Some(role),
+            Some(Body::StaffProfile(profile)) => change.staff_profile = Some(profile),
+            Some(Body::Discount(discount)) => change.discount = Some(discount),
+            None => change.action = SyncChangeAction::Delete,
         }
+        change
     }
 }
 
@@ -330,6 +341,7 @@ success_body!(
                     "updatedAt": "2026-12-19T09:00:00.000Z",
                 },
                 "staffProfile": null,
+                "discount": null,
             }],
             "nextCursor": "v2.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
@@ -370,7 +382,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount of the tenant and the active staff profiles that work in the outlet, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,

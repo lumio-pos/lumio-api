@@ -1,5 +1,5 @@
-// The selling settings of a tenant: its tenders and the PBJT settings of a bill, and what a till
-// pulls of them.
+// The selling settings of a tenant: its tenders, the PBJT settings of a bill and its discounts, and
+// what a till pulls of them.
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OUTLETS: &str = "/api/outlets";
 const BILL: &str = "/api/bill-settings";
 const TENDERS: &str = "/api/tenders";
+const DISCOUNTS: &str = "/api/discounts";
 
 fn outlet_bill(number: u32) -> String {
     format!("{OUTLETS}/{}/bill-settings", id(number))
@@ -27,6 +28,10 @@ fn outlet_bill(number: u32) -> String {
 
 fn tender_path(number: u32) -> String {
     format!("{TENDERS}/{}", id(number))
+}
+
+fn discount_path(number: u32) -> String {
+    format!("{DISCOUNTS}/{}", id(number))
 }
 
 fn outlet_tenders(number: u32) -> String {
@@ -1463,4 +1468,881 @@ async fn a_rate_change_waits_for_an_outlet_that_is_being_made_and_stamps_it() {
         ))
         .await;
     assert_eq!(stamped, 1);
+}
+
+// Makes a percent discount for the whole order, 10 percent, with the id of `number`, and checks
+// that it answered 201.
+async fn add_discount(f: &Fixture, who: &common::SignedIn, number: u32, name: &str) -> Value {
+    let body = json!({
+        "id": id(number), "name": name, "kind": "percent", "percent": "10", "scope": "order",
+    });
+    created(&f.post(DISCOUNTS, who, &body).await).clone()
+}
+
+// The discount names in the default order, or in the order `query` asks for.
+async fn discount_names(f: &Fixture, who: &common::SignedIn, query: &str) -> Vec<String> {
+    let reply = f.get(&format!("{DISCOUNTS}{query}"), who).await;
+    column(ok(&reply), "name")
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let made = add_discount(&f, &owner, 101, "Member 10 percent").await;
+    assert_eq!(
+        made,
+        json!({
+            "id": id(101), "name": "Member 10 percent", "kind": "percent", "percent": "10",
+            "amount": null, "scope": "order", "requiresBeneficiary": false, "isActive": true,
+            "createdAt": made["createdAt"], "updatedAt": made["updatedAt"],
+        })
+    );
+    assert!(made["createdAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        f.audit_values("discount.create").await,
+        (
+            None,
+            Some(json!({
+                "kind": "percent", "name": "Member 10 percent", "percent": "10", "amount": null,
+                "scope": "order", "requiresBeneficiary": false, "isActive": true,
+            }))
+        )
+    );
+    let entity: String = f
+        .scalar("select entity_type || '/' || entity_id from audit_event where action = 'discount.create'")
+        .await;
+    assert_eq!(entity, format!("discount/{}", id(101)));
+
+    let employee = json!({
+        "id": id(102), "name": "Employee", "kind": "amount", "amount": 5000, "scope": "line",
+        "requiresBeneficiary": true, "isActive": false,
+    });
+    let voucher = created(&f.post(DISCOUNTS, &owner, &employee).await).clone();
+    assert_eq!(
+        (&voucher["kind"], &voucher["percent"], &voucher["amount"]),
+        (&json!("amount"), &Value::Null, &json!(5000))
+    );
+    assert_eq!(
+        (
+            &voucher["scope"],
+            &voucher["requiresBeneficiary"],
+            &voucher["isActive"]
+        ),
+        (&json!("line"), &json!(true), &json!(false))
+    );
+    assert_eq!(
+        f.audit_values("discount.create").await.1.unwrap()["amount"],
+        5000
+    );
+
+    // The ends of what a discount may be: 100 percent, a hundredth of a percent, and the largest
+    // amount a number can hold. The percent is stored in hundredths and written back as sent.
+    for (number, name, value) in [
+        (103, "Free", json!({"kind": "percent", "percent": "100"})),
+        (104, "Tiny", json!({"kind": "percent", "percent": "0.01"})),
+        (105, "Odd", json!({"kind": "percent", "percent": "7.50"})),
+        (106, "Huge", json!({"kind": "amount", "amount": i64::MAX})),
+    ] {
+        let mut body = json!({"id": id(number), "name": name, "scope": "order"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        created(&f.post(DISCOUNTS, &owner, &body).await);
+    }
+    let stored: String = f
+        .scalar("select string_agg(coalesce(percent_bp::text, 'none'), ',' order by name) from discount")
+        .await;
+    assert_eq!(stored, "none,10000,none,1000,750,1");
+    for (number, percent) in [(103, "100"), (104, "0.01"), (105, "7.5")] {
+        let reply = f.get(&discount_path(number), &owner).await;
+        assert_eq!(ok(&reply)["percent"], percent);
+    }
+    assert_eq!(
+        ok(&f.get(&discount_path(106), &owner).await)["amount"],
+        i64::MAX
+    );
+
+    // A read gives what the create gave, and a list holds both.
+    assert_eq!(ok(&f.get(&discount_path(101), &owner).await), &made);
+    let list = f.get(DISCOUNTS, &owner).await;
+    assert_eq!(list.body["meta"]["total"], 6);
+    assert_eq!(ok(&list)[0], voucher);
+
+    // Another tenant sees none of it, and may use the same id and name.
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    assert_eq!(ok(&f.get(DISCOUNTS, &other).await), &json!([]));
+    assert_error(
+        &f.get(&discount_path(101), &other).await,
+        StatusCode::NOT_FOUND,
+        "E-140009",
+        "_root",
+    );
+    let theirs = add_discount(&f, &other, 101, "Member 10 percent").await;
+    assert_ne!(theirs["createdAt"], Value::Null);
+    assert_eq!(discount_names(&f, &other, "").await, ["Member 10 percent"]);
+    assert_eq!(discount_names(&f, &owner, "").await.len(), 6);
+}
+
+#[tokio::test]
+async fn creatediscount_refuses_a_value_that_does_not_fit_its_kind_and_what_the_schema_does_not_allow()
+ {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let percent = |extra: Value| {
+        let mut body =
+            json!({"id": id(110), "name": "Member", "kind": "percent", "scope": "order"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let amount = |extra: Value| {
+        let mut body = json!({"id": id(110), "name": "Voucher", "kind": "amount", "scope": "line"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    // The value of the kind is missing, or the other one is sent: E-140008, on the field that is wrong.
+    for (body, field) in [
+        (percent(json!({})), "percent"),
+        (percent(json!({"percent": null})), "percent"),
+        (percent(json!({"percent": "10", "amount": 5000})), "amount"),
+        (percent(json!({"amount": 5000})), "amount"),
+        (amount(json!({})), "amount"),
+        (amount(json!({"amount": null})), "amount"),
+        (amount(json!({"amount": 5000, "percent": "10"})), "percent"),
+        (amount(json!({"percent": "10"})), "percent"),
+        // 0 matches the pattern of a percent and is no discount.
+        (percent(json!({"percent": "0"})), "percent"),
+        (percent(json!({"percent": "0.0"})), "percent"),
+        (percent(json!({"percent": "0.00"})), "percent"),
+        (amount(json!({"amount": 5000, "percent": "0"})), "percent"),
+    ] {
+        let reply = f.post(DISCOUNTS, &owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-140008", field);
+    }
+
+    // What the schema does not allow is E-100005, and a percent above 100 cannot match its pattern.
+    for (body, field) in [
+        (percent(json!({"percent": "101"})), "percent"),
+        (percent(json!({"percent": "100.0"})), "percent"),
+        (percent(json!({"percent": "100.00"})), "percent"),
+        (percent(json!({"percent": "100.01"})), "percent"),
+        (percent(json!({"percent": "1.234"})), "percent"),
+        (percent(json!({"percent": "-5"})), "percent"),
+        (percent(json!({"percent": "05"})), "percent"),
+        (percent(json!({"percent": ""})), "percent"),
+        (percent(json!({"percent": "1e1"})), "percent"),
+        (percent(json!({"percent": " 10"})), "percent"),
+        (percent(json!({"percent": 10})), "_root"),
+        (amount(json!({"amount": 0})), "amount"),
+        (amount(json!({"amount": -5})), "amount"),
+        (amount(json!({"amount": 12.5})), "_root"),
+        (amount(json!({"amount": "5000"})), "_root"),
+        (
+            amount(json!({"amount": 9_223_372_036_854_775_808_u64})),
+            "_root",
+        ),
+        (percent(json!({"percent": "10", "kind": "ratio"})), "_root"),
+        (
+            percent(json!({"percent": "10", "scope": "outlet"})),
+            "_root",
+        ),
+        (
+            percent(json!({"percent": "10", "isActive": "yes"})),
+            "_root",
+        ),
+        (percent(json!({"percent": "10", "name": ""})), "name"),
+        (percent(json!({"percent": "10", "name": " Member"})), "name"),
+        (
+            percent(json!({"percent": "10", "name": "a".repeat(61)})),
+            "name",
+        ),
+        (
+            percent(json!({"percent": "10", "name": "Mem\nber"})),
+            "name",
+        ),
+        (percent(json!({"percent": "10", "id": "not-a-uuid"})), "id"),
+        (
+            json!({"id": id(110), "name": "Member", "scope": "order", "percent": "10"}),
+            "_root",
+        ),
+        (
+            json!({"id": id(110), "name": "Member", "kind": "percent", "percent": "10"}),
+            "_root",
+        ),
+    ] {
+        let reply = f.post(DISCOUNTS, &owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
+    }
+    // The name is read before the value, so a bad name wins over a value that does not fit.
+    let reply = f
+        .post(DISCOUNTS, &owner, &percent(json!({"name": ""})))
+        .await;
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", "name");
+    assert_eq!(f.count("discount").await, 0);
+    assert_eq!(f.audit_entries("discount.create").await, 0);
+    assert_eq!(f.count("sync_change").await, 0);
+
+    // A name is compared ignoring letter case, a discount that is off included.
+    created(
+        &f.post(DISCOUNTS, &owner, &percent(json!({"percent": "10"})))
+            .await,
+    );
+    let off = json!({"id": id(111), "name": "Staff", "kind": "percent", "percent": "50", "scope": "order", "isActive": false});
+    created(&f.post(DISCOUNTS, &owner, &off).await);
+    for name in ["member", "MEMBER", "staff", "Staff"] {
+        let body =
+            json!({"id": id(112), "name": name, "kind": "amount", "amount": 100, "scope": "line"});
+        let reply = f.post(DISCOUNTS, &owner, &body).await;
+        assert_error(&reply, StatusCode::CONFLICT, "E-140007", "name");
+    }
+    assert_eq!(f.count("discount").await, 2);
+    assert_eq!(f.audit_entries("discount.create").await, 2);
+}
+
+#[tokio::test]
+async fn a_repeat_of_creatediscount_answers_the_stored_discount_and_a_clash_of_ids_is_refused() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let body = json!({
+        "id": id(101), "name": "Member", "kind": "percent", "percent": "10", "scope": "order",
+    });
+    let first = created(&f.post(DISCOUNTS, &owner, &body).await).clone();
+    add_discount(&f, &owner, 102, "Staff").await;
+
+    // The same values in another spelling: `10.00` is `10`, and a default sent out loud is the default.
+    let spelled = json!({
+        "id": id(101), "name": "Member", "kind": "percent", "percent": "10.00", "scope": "order",
+        "requiresBeneficiary": false, "isActive": true, "amount": null,
+    });
+    assert_eq!(ok(&f.post(DISCOUNTS, &owner, &body).await), &first);
+    assert_eq!(ok(&f.post(DISCOUNTS, &owner, &spelled).await), &first);
+    // A rename comes between, and the repeat still gets the stored discount, as a tender does.
+    ok(&f
+        .patch(&discount_path(101), &owner, &json!({"name": "Member 2"}))
+        .await);
+    let repeat = f.post(DISCOUNTS, &owner, &body).await;
+    assert_eq!(ok(&repeat)["name"], "Member 2");
+    assert_eq!(f.count("discount").await, 2);
+    assert_eq!(f.audit_entries("discount.create").await, 2);
+    assert_eq!(f.count("sync_change").await, 2);
+
+    for other in [
+        json!({"id": id(101), "name": "Member", "kind": "percent", "percent": "11", "scope": "order"}),
+        json!({"id": id(101), "name": "Member", "kind": "percent", "percent": "10", "scope": "line"}),
+        json!({"id": id(101), "name": "Member", "kind": "amount", "amount": 10, "scope": "order"}),
+        json!({"id": id(101), "name": "Member B", "kind": "percent", "percent": "10", "scope": "order"}),
+        json!({"id": id(101), "name": "Member", "kind": "percent", "percent": "10", "scope": "order", "requiresBeneficiary": true}),
+        json!({"id": id(101), "name": "Member", "kind": "percent", "percent": "10", "scope": "order", "isActive": false}),
+    ] {
+        let reply = f.post(DISCOUNTS, &owner, &other).await;
+        assert_error(&reply, StatusCode::CONFLICT, "E-100009", "_root");
+    }
+    // Another id with a name in use is a name clash, not a repeat.
+    let taken = json!({"id": id(103), "name": "Staff", "kind": "percent", "percent": "10", "scope": "order"});
+    assert_error(
+        &f.post(DISCOUNTS, &owner, &taken).await,
+        StatusCode::CONFLICT,
+        "E-140007",
+        "name",
+    );
+
+    // The id is the tenant's own: another tenant may make a discount with it.
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    created(&f.post(DISCOUNTS, &other, &body).await);
+    assert_eq!(f.count("discount").await, 3);
+}
+
+#[tokio::test]
+async fn the_discount_operations_check_permission_scope_and_the_subscription() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
+    add_discount(&f, &owner, 101, "Member").await;
+    let scoped = f
+        .add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str()])
+        .await;
+    let manager = f.add_staff("rina@warungsiti.example", "Manager", &[]).await;
+    let cashier = f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
+    let new_discount = json!({
+        "id": id(102), "name": "Staff", "kind": "amount", "amount": 5000, "scope": "line",
+    });
+    let rename = json!({"name": "Regular"});
+
+    // A cashier can do none of it, and the body is not read first.
+    denied(&f.get(DISCOUNTS, &cashier).await);
+    denied(&f.get(&discount_path(101), &cashier).await);
+    denied(&f.get(&discount_path(9), &cashier).await);
+    denied(&f.post(DISCOUNTS, &cashier, &new_discount).await);
+    denied(&f.post(DISCOUNTS, &cashier, &json!({"kind": "ratio"})).await);
+    denied(&f.patch(&discount_path(101), &cashier, &rename).await);
+    denied(
+        &f.patch(&discount_path(101), &cashier, &json!({"name": ""}))
+            .await,
+    );
+    denied(&f.patch(&discount_path(9), &cashier, &rename).await);
+
+    // A manager of every outlet reads and writes.
+    assert_eq!(discount_names(&f, &manager, "").await, ["Member"]);
+    created(&f.post(DISCOUNTS, &manager, &new_discount).await);
+    assert_eq!(
+        ok(&f
+            .patch(&discount_path(102), &manager, &json!({"amount": 6000}))
+            .await)["amount"],
+        6000
+    );
+
+    // A user of one outlet reads the discounts, and changes none, because a discount applies in
+    // every outlet. The body is read before the scope, and the scope before the discount.
+    assert_eq!(discount_names(&f, &scoped, "").await.len(), 2);
+    assert_eq!(
+        ok(&f.get(&discount_path(101), &scoped).await)["name"],
+        "Member"
+    );
+    let third =
+        json!({"id": id(103), "name": "Third", "kind": "amount", "amount": 1, "scope": "line"});
+    out_of_scope(&f.post(DISCOUNTS, &scoped, &third).await);
+    out_of_scope(&f.patch(&discount_path(101), &scoped, &rename).await);
+    out_of_scope(&f.patch(&discount_path(9), &scoped, &rename).await);
+    assert_error(
+        &f.post(
+            DISCOUNTS,
+            &scoped,
+            &json!({"id": id(103), "name": "Third", "kind": "amount", "scope": "line"}),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "E-140008",
+        "amount",
+    );
+    assert_error(
+        &f.patch(&discount_path(101), &scoped, &json!({"percent": "101"}))
+            .await,
+        StatusCode::BAD_REQUEST,
+        "E-100005",
+        "percent",
+    );
+    assert_eq!(f.count("discount").await, 2);
+
+    // A tenant in `read_only` reads and writes nothing.
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    let audit = f.count("audit_event").await;
+    assert_eq!(discount_names(&f, &owner, "").await.len(), 2);
+    assert_eq!(
+        ok(&f.get(&discount_path(101), &owner).await)["name"],
+        "Member"
+    );
+    let refused = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-100010", "_root");
+    refused(&f.post(DISCOUNTS, &owner, &third).await);
+    refused(&f.patch(&discount_path(101), &owner, &rename).await);
+    refused(&f.patch(&discount_path(101), &owner, &json!({})).await);
+    refused(&f.patch(&discount_path(9), &owner, &json!({})).await);
+    let after = f.count("audit_event").await;
+    assert_eq!(after, audit);
+    assert_eq!(f.count("discount").await, 2);
+
+    f.run("update subscription set trial_ends_at = now() + interval '1 day'")
+        .await;
+    created(&f.post(DISCOUNTS, &owner, &third).await);
+}
+
+#[tokio::test]
+async fn a_discount_is_changed_field_by_field_and_a_change_that_changes_nothing_is_not_audited() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    add_discount(&f, &owner, 101, "Member 10 percent").await;
+    let voucher = json!({"id": id(102), "name": "Voucher", "kind": "amount", "amount": 5000, "scope": "line"});
+    created(&f.post(DISCOUNTS, &owner, &voucher).await);
+    let path = discount_path(101);
+    let entity = "select entity_type || '/' || entity_id from audit_event where action = 'discount.update' order by id desc limit 1";
+
+    let renamed = ok(&f
+        .patch(
+            &path,
+            &owner,
+            &json!({"name": "Member 15 percent", "percent": "15"}),
+        )
+        .await)
+    .clone();
+    assert_eq!(
+        (&renamed["name"], &renamed["percent"], &renamed["kind"]),
+        (&json!("Member 15 percent"), &json!("15"), &json!("percent"))
+    );
+    assert_eq!(
+        f.audit_values("discount.update").await,
+        (
+            Some(json!({"name": "Member 10 percent", "percent": "10"})),
+            Some(json!({"name": "Member 15 percent", "percent": "15"}))
+        )
+    );
+    let audited: String = f.scalar(entity).await;
+    assert_eq!(audited, format!("discount/{}", id(101)));
+
+    for (body, before, after) in [
+        (
+            json!({"scope": "line"}),
+            json!({"scope": "order"}),
+            json!({"scope": "line"}),
+        ),
+        (
+            json!({"requiresBeneficiary": true}),
+            json!({"requiresBeneficiary": false}),
+            json!({"requiresBeneficiary": true}),
+        ),
+        (
+            json!({"isActive": false}),
+            json!({"isActive": true}),
+            json!({"isActive": false}),
+        ),
+        (
+            json!({"percent": "100"}),
+            json!({"percent": "15"}),
+            json!({"percent": "100"}),
+        ),
+        (
+            json!({"percent": "0.5"}),
+            json!({"percent": "100"}),
+            json!({"percent": "0.5"}),
+        ),
+        // A case-only rename is a change, and the name is still the discount's own.
+        (
+            json!({"name": "member 15 percent"}),
+            json!({"name": "Member 15 percent"}),
+            json!({"name": "member 15 percent"}),
+        ),
+    ] {
+        let reply = f.patch(&path, &owner, &body).await;
+        let result = ok(&reply);
+        for (field, value) in after.as_object().unwrap() {
+            assert_eq!(&result[field], value, "{body}");
+        }
+        assert_eq!(
+            f.audit_values("discount.update").await,
+            (Some(before), Some(after))
+        );
+    }
+    let amount = ok(&f
+        .patch(&discount_path(102), &owner, &json!({"amount": 7500}))
+        .await)
+    .clone();
+    assert_eq!(amount["amount"], 7500);
+    assert_eq!(
+        f.audit_values("discount.update").await,
+        (Some(json!({"amount": 5000})), Some(json!({"amount": 7500})))
+    );
+    assert_eq!(f.audit_entries("discount.update").await, 8);
+
+    // A body that changes nothing is answered and not audited: no field, the same values, null
+    // for every field, `10.50` for `10.5`, and a `kind` that the body cannot change.
+    let before = f.count("audit_event").await;
+    let stored = ok(&f.get(&path, &owner).await).clone();
+    for body in [
+        json!({}),
+        json!({"name": null, "percent": null, "amount": null, "scope": null, "requiresBeneficiary": null, "isActive": null}),
+        json!({"name": "member 15 percent", "percent": "0.50", "scope": "line", "requiresBeneficiary": true, "isActive": false}),
+        json!({"kind": "amount"}),
+    ] {
+        assert_eq!(ok(&f.patch(&path, &owner, &body).await), &stored, "{body}");
+    }
+    let after = f.count("audit_event").await;
+    assert_eq!(after, before);
+    let kind: String = f
+        .scalar(&format!(
+            "select kind from discount where id = '{}'",
+            id(101)
+        ))
+        .await;
+    assert_eq!(kind, "percent");
+}
+
+#[tokio::test]
+async fn updatediscount_refuses_the_other_value_a_name_in_use_and_an_unknown_discount() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    add_discount(&f, &owner, 101, "Member").await;
+    let voucher = json!({"id": id(102), "name": "Voucher", "kind": "amount", "amount": 5000, "scope": "line", "isActive": false});
+    created(&f.post(DISCOUNTS, &owner, &voucher).await);
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    add_discount(&f, &other, 103, "Theirs").await;
+    let audits = f.count("audit_event").await;
+
+    // The other value of the kind is refused, and the answer names it. Nothing is applied: the
+    // name in the same body is not either.
+    for (number, body, field) in [
+        (101, json!({"amount": 100}), "amount"),
+        (
+            101,
+            json!({"name": "Renamed", "percent": "20", "amount": 100}),
+            "amount",
+        ),
+        (101, json!({"percent": "0"}), "percent"),
+        (101, json!({"percent": "0.00"}), "percent"),
+        (102, json!({"percent": "10"}), "percent"),
+        (
+            102,
+            json!({"name": "Renamed", "amount": 100, "percent": "10"}),
+            "percent",
+        ),
+        (102, json!({"percent": "0"}), "percent"),
+    ] {
+        let reply = f.patch(&discount_path(number), &owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-140008", field);
+    }
+    for (number, body, field) in [
+        (101, json!({"percent": "101"}), "percent"),
+        (101, json!({"percent": "100.0"}), "percent"),
+        (101, json!({"percent": 10}), "_root"),
+        (101, json!({"name": ""}), "name"),
+        (101, json!({"name": "a".repeat(61)}), "name"),
+        (101, json!({"scope": "outlet"}), "_root"),
+        (101, json!({"isActive": "no"}), "_root"),
+        (102, json!({"amount": 0}), "amount"),
+        (102, json!({"amount": -1}), "amount"),
+        (102, json!({"amount": 1.5}), "_root"),
+        // The body is read before the discount is looked up.
+        (999, json!({"percent": "101"}), "percent"),
+    ] {
+        let reply = f.patch(&discount_path(number), &owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
+    }
+    let reply = f
+        .patch(&format!("{DISCOUNTS}/not-a-uuid"), &owner, &json!({}))
+        .await;
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    let reply = f.get(&format!("{DISCOUNTS}/not-a-uuid"), &owner).await;
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "_root");
+
+    // A name in use is refused ignoring letter case, a discount that is off included, and its own
+    // name in another case is its own.
+    for (number, name) in [
+        (101, "Voucher"),
+        (101, "voucher"),
+        (102, "MEMBER"),
+        (102, "member"),
+    ] {
+        let body = json!({"name": name, "scope": "order"});
+        let reply = f.patch(&discount_path(number), &owner, &body).await;
+        assert_error(&reply, StatusCode::CONFLICT, "E-140007", "name");
+    }
+    ok(&f
+        .patch(&discount_path(101), &owner, &json!({"name": "MEMBER"}))
+        .await);
+    // The discount of another tenant and one that does not exist are not found, whatever the body.
+    for number in [103, 999] {
+        for body in [
+            json!({}),
+            json!({"name": "Renamed"}),
+            json!({"amount": 5}),
+            json!({"percent": "5"}),
+        ] {
+            let reply = f.patch(&discount_path(number), &owner, &body).await;
+            assert_error(&reply, StatusCode::NOT_FOUND, "E-140009", "_root");
+        }
+        let reply = f.get(&discount_path(number), &owner).await;
+        assert_error(&reply, StatusCode::NOT_FOUND, "E-140009", "_root");
+    }
+    assert_error(
+        &f.patch(&discount_path(101), &other, &json!({"name": "Mine"}))
+            .await,
+        StatusCode::NOT_FOUND,
+        "E-140009",
+        "_root",
+    );
+
+    let after: String = f
+        .scalar("select string_agg(name || coalesce(percent_bp::text, '-') || coalesce(amount::text, '-'), ',' order by name) from discount")
+        .await;
+    assert_eq!(after, "MEMBER1000-,Theirs1000-,Voucher-5000");
+    // Only the case change of the name was audited.
+    assert_eq!(f.count("audit_event").await, audits + 1);
+}
+
+#[tokio::test]
+async fn the_list_of_discounts_is_sorted_filtered_and_paged() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    for (number, name, kind, value, scope, active) in [
+        (
+            101,
+            "Member",
+            "percent",
+            json!({"percent": "10"}),
+            "order",
+            true,
+        ),
+        (
+            102,
+            "Staff",
+            "percent",
+            json!({"percent": "50"}),
+            "line",
+            false,
+        ),
+        (
+            103,
+            "Birthday",
+            "amount",
+            json!({"amount": 5000}),
+            "line",
+            true,
+        ),
+        (
+            104,
+            "Voucher",
+            "amount",
+            json!({"amount": 10000}),
+            "order",
+            false,
+        ),
+    ] {
+        let mut body = json!({
+            "id": id(number), "name": name, "kind": kind, "scope": scope, "isActive": active,
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        created(&f.post(DISCOUNTS, &owner, &body).await);
+    }
+
+    // The default is `name`, and a discount that is off is listed.
+    let reply = f.get(DISCOUNTS, &owner).await;
+    assert_eq!(
+        column(ok(&reply), "name"),
+        ["Birthday", "Member", "Staff", "Voucher"]
+    );
+    assert_eq!(reply.body["meta"]["total"], 4);
+    assert_eq!(
+        discount_names(&f, &owner, "?sort=-name").await,
+        ["Voucher", "Staff", "Member", "Birthday"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?sort=createdAt").await,
+        ["Member", "Staff", "Birthday", "Voucher"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?sort=-createdAt").await,
+        ["Voucher", "Birthday", "Staff", "Member"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?isActive=false").await,
+        ["Staff", "Voucher"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?isActive=true").await,
+        ["Birthday", "Member"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?kind=amount").await,
+        ["Birthday", "Voucher"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?scope=line").await,
+        ["Birthday", "Staff"]
+    );
+    assert_eq!(
+        discount_names(&f, &owner, "?kind=percent&scope=order&isActive=true").await,
+        ["Member"]
+    );
+    assert!(
+        discount_names(&f, &owner, "?kind=amount&scope=line&isActive=false")
+            .await
+            .is_empty()
+    );
+
+    let page = f
+        .get(&format!("{DISCOUNTS}?page=2&pageSize=3"), &owner)
+        .await;
+    assert_eq!(column(ok(&page), "name"), ["Voucher"]);
+    assert_eq!(page.body["meta"]["page"], 2);
+    assert_eq!(page.body["meta"]["pageSize"], 3);
+    assert_eq!(page.body["meta"]["total"], 4);
+
+    for query in [
+        "?sort=kind",
+        "?sort=",
+        "?kind=ratio",
+        "?scope=outlet",
+        "?page=0",
+        "?pageSize=201",
+        "?isActive=maybe",
+    ] {
+        let reply = f.get(&format!("{DISCOUNTS}{query}"), &owner).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{query}: {}",
+            reply.body
+        );
+        assert_eq!(reply.body["errors"][0]["code"], "E-100008", "{query}");
+    }
+}
+
+// The change of a discount of the tenant reaches every till while the discount is on, and a till
+// that held it loses it when it is turned off.
+#[tokio::test]
+async fn the_tills_pull_the_discounts_that_are_on_and_lose_the_ones_that_are_turned_off() {
+    let mut s = shop().await;
+    // Another tenant's discount reaches none of these tills.
+    sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
+    let other = s.f.sign_in(OTHER_EMAIL).await;
+    let (f, owner) = (&s.f, &s.owner);
+    add_discount(f, &other, 190, "Theirs").await;
+    let discounts_of = |changes: &[Value]| -> Vec<(String, String)> {
+        changes
+            .iter()
+            .filter(|change| change["entity"] == "discount")
+            .map(|change| {
+                (
+                    change["id"].as_str().unwrap().to_owned(),
+                    change["action"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let full = ok(&f.pull(&s.first, None, 500).await).clone();
+    assert!(discounts_of(full["changes"].as_array().unwrap()).is_empty());
+    let mut one = first_cursor(f, &s.first).await;
+    let mut two = first_cursor(f, &s.second).await;
+
+    // A discount that is on reaches the tills of every outlet, with its whole body.
+    let made = add_discount(f, owner, 101, "Member").await;
+    let upsert = |number: u32| vec![(id(number), "upsert".to_owned())];
+    let delete = |number: u32| vec![(id(number), "delete".to_owned())];
+    let (changes, next) = outlet_changes(f, &s.first, &one).await;
+    one = next;
+    assert_eq!(discounts_of(&changes), upsert(101));
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["discount"], made);
+    assert_eq!(
+        (
+            &changes[0]["outlet"],
+            &changes[0]["role"],
+            &changes[0]["staffProfile"]
+        ),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+    let (changes, next) = outlet_changes(f, &s.second, &two).await;
+    two = next;
+    assert_eq!(discounts_of(&changes), upsert(101));
+
+    // A discount made off is in no till, so nothing is sent, nor for a change while it stays off.
+    let off = json!({"id": id(102), "name": "Staff", "kind": "amount", "amount": 5000, "scope": "line", "isActive": false});
+    created(&f.post(DISCOUNTS, owner, &off).await);
+    ok(&f
+        .patch(
+            &discount_path(102),
+            owner,
+            &json!({"name": "Employee", "amount": 6000}),
+        )
+        .await);
+    assert!(outlet_changes(f, &s.first, &one).await.0.is_empty());
+    assert!(outlet_changes(f, &s.second, &two).await.0.is_empty());
+
+    // Turned on, it arrives with the values it has now.
+    ok(&f
+        .patch(&discount_path(102), owner, &json!({"isActive": true}))
+        .await);
+    let (changes, next) = outlet_changes(f, &s.first, &one).await;
+    one = next;
+    assert_eq!(discounts_of(&changes), upsert(102));
+    assert_eq!(changes[0]["discount"]["name"], "Employee");
+    assert_eq!(changes[0]["discount"]["amount"], 6000);
+    assert_eq!(changes[0]["discount"]["isActive"], true);
+    two = outlet_changes(f, &s.second, &two).await.1;
+
+    // A change of an active discount arrives as an upsert of the whole body.
+    ok(&f
+        .patch(
+            &discount_path(101),
+            owner,
+            &json!({"percent": "12.5", "scope": "line"}),
+        )
+        .await);
+    let (changes, next) = outlet_changes(f, &s.first, &one).await;
+    one = next;
+    assert_eq!(discounts_of(&changes), upsert(101));
+    assert_eq!(changes[0]["discount"]["percent"], "12.5");
+    assert_eq!(changes[0]["discount"]["scope"], "line");
+    two = outlet_changes(f, &s.second, &two).await.1;
+    // A body that changes nothing sends nothing.
+    ok(&f
+        .patch(&discount_path(101), owner, &json!({"percent": "12.50"}))
+        .await);
+    assert!(outlet_changes(f, &s.first, &one).await.0.is_empty());
+
+    // Turned off, it arrives as a delete with no body, at every till.
+    ok(&f
+        .patch(&discount_path(101), owner, &json!({"isActive": false}))
+        .await);
+    for (till, cursor) in [(&s.first, &mut one), (&s.second, &mut two)] {
+        let (changes, next) = outlet_changes(f, till, cursor).await;
+        *cursor = next;
+        assert_eq!(discounts_of(&changes), delete(101));
+        assert_eq!(changes[0]["discount"], Value::Null);
+    }
+    // A full download has the discounts that are on only.
+    let full = ok(&f.pull(&s.first, None, 500).await).clone();
+    assert_eq!(
+        discounts_of(full["changes"].as_array().unwrap()),
+        upsert(102)
+    );
+
+    // Turned on again, it comes back as an upsert, and a download has both.
+    ok(&f
+        .patch(&discount_path(101), owner, &json!({"isActive": true}))
+        .await);
+    for (till, cursor) in [(&s.first, &one), (&s.second, &two)] {
+        let (changes, _) = outlet_changes(f, till, cursor).await;
+        assert_eq!(discounts_of(&changes), upsert(101));
+        assert_eq!(changes[0]["discount"]["percent"], "12.5");
+    }
+    let full = ok(&f.pull(&s.second, None, 500).await).clone();
+    let mut all = discounts_of(full["changes"].as_array().unwrap());
+    all.sort();
+    assert_eq!(all, [upsert(101), upsert(102)].concat());
+}
+
+// The write locks the row, so what it reads and what it audits is what the other write left.
+#[tokio::test]
+async fn a_change_of_a_discount_waits_for_the_write_that_holds_it_and_audits_what_it_found() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    add_discount(&f, &owner, 101, "Member").await;
+    // Another transaction has set the percent to 5 and has not committed yet.
+    let mut other = f
+        .hold(&format!(
+            "update discount set percent_bp = 500 where id = '{}'",
+            id(101)
+        ))
+        .await;
+
+    let started = Instant::now();
+    let change = async {
+        let reply = f
+            .patch(&discount_path(101), &owner, &json!({"percent": "20"}))
+            .await;
+        (reply, started.elapsed())
+    };
+    let ((reply, waited), ()) = tokio::join!(change, commit_later(&mut other));
+    assert!(waited >= Duration::from_millis(250), "{waited:?}");
+    assert_eq!(ok(&reply)["percent"], "20");
+    assert_eq!(
+        f.audit_values("discount.update").await,
+        (
+            Some(json!({"percent": "5"})),
+            Some(json!({"percent": "20"}))
+        )
+    );
 }

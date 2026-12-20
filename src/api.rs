@@ -9,6 +9,7 @@ mod cookie;
 mod create;
 mod cursor;
 mod devices;
+mod discounts;
 mod envelope;
 mod error;
 mod fields;
@@ -81,6 +82,7 @@ const AUTH_TAG: &str = "auth";
 const BILL_SETTINGS_TAG: &str = "bill-settings";
 const BILLING_TAG: &str = "billing";
 const DEVICES_TAG: &str = "devices";
+const DISCOUNTS_TAG: &str = "discounts";
 const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
@@ -260,6 +262,11 @@ fn api_router() -> OpenApiRouter<AppState> {
             tenders::list_outlet_tenders,
             tenders::replace_outlet_tenders
         ))
+        .routes(routes!(
+            discounts::list_discounts,
+            discounts::create_discount
+        ))
+        .routes(routes!(discounts::get_discount, discounts::update_discount))
         .routes(routes!(roles::list_permissions))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(
@@ -337,6 +344,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The cashier devices of a tenant: a manager makes an enrolment code for an outlet, the till exchanges it for its credential with a key of its own, and keeps the credential fresh with a signed proof."))
                 .build(),
             TagBuilder::new()
+                .name(DISCOUNTS_TAG)
+                .description(Some("The preset discounts a manager makes, as a percent or an amount of rupiah, for a line or a whole order. A cashier picks one when selling, and the tills get the ones that are on in their pull."))
+                .build(),
+            TagBuilder::new()
                 .name(INVITATIONS_TAG)
                 .description(Some("The invitation of a staff profile to the back office: a manager emails a single-use link, the invited person sets a password, and the account is linked to the profile. A manager can list and cancel invitations."))
                 .build(),
@@ -382,6 +393,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<bill_settings::BillSettings>()
                 .schema_from::<bill_settings::OutletBillSettings>()
                 .schema_from::<tenders::Tender>()
+                .schema_from::<discounts::Discount>()
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
