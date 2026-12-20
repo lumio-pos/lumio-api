@@ -4,10 +4,7 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use sea_orm::{
-    ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, QuerySelect, Set, SqlErr, prelude::Uuid,
-    sea_query::LockType,
-};
+use sea_orm::{ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
@@ -33,7 +30,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
-    sync::change::{SyncChangeAction, stamp_role},
+    sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -377,22 +374,13 @@ response_examples!(
     ]
 );
 
-// A role insert or update that the unique index on the lowercase name refuses. The primary key is
-// never the cause: an insert names it as its conflict target, and an update never changes it.
-fn write_error(error: DbErr) -> ApiError {
-    match error.sql_err() {
-        Some(SqlErr::UniqueConstraintViolation(_)) => ApiError::RoleNameTaken,
-        _ => database_error(error),
-    }
-}
-
 impl CreateHash for role::Model {
     fn create_hash(&self) -> Option<&[u8]> {
         self.create_hash.as_deref()
     }
 
     fn insert_error(error: DbErr) -> ApiError {
-        write_error(error)
+        create::name_taken(error, ApiError::RoleNameTaken)
     }
 }
 
@@ -417,22 +405,6 @@ impl From<role::Model> for Role {
             updated_at: utc_text(row.updated_at),
         }
     }
-}
-
-/// The role `id` of the tenant. Another tenant's role is not found, because row-level security
-/// hides it from the transaction. A write locks the row until it commits, so two writes of one
-/// role run one after the other and the second sees what the first wrote. `NO KEY UPDATE` leaves
-/// the inserts of staff that point at the role alone.
-async fn find(tx: &TenantTx, id: Uuid, lock: bool) -> Result<role::Model, ApiError> {
-    let mut select = role::Entity::find_by_id((tx.tenant_id(), id));
-    if lock {
-        select = select.lock(LockType::NoKeyUpdate);
-    }
-    select
-        .one(tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::RoleNotFound)
 }
 
 #[utoipa::path(
@@ -549,7 +521,8 @@ pub(super) async fn get_role(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = find(&tx, role_id, false).await?;
+    let row =
+        create::find_locked::<role::Entity>(&tx, role_id, false, ApiError::RoleNotFound).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(RoleBody::new(row.into(), Meta::default())))
 }
@@ -599,7 +572,8 @@ pub(super) async fn create_role(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let source = find(&tx, source_id, false).await?;
+    let source =
+        create::find_locked::<role::Entity>(&tx, source_id, false, ApiError::RoleNotFound).await?;
     let permissions: Vec<String> = held(&source)
         .into_iter()
         .filter(|name| name != Permission::RolesManage.name())
@@ -635,7 +609,7 @@ pub(super) async fn create_role(
             )
             .await
             .map_err(database_error)?;
-            stamp_role(&tx, id, SyncChangeAction::Upsert)
+            stamp_tenant_wide(&tx, SyncEntityType::Role, id, SyncChangeAction::Upsert)
                 .await
                 .map_err(database_error)?;
             StatusCode::CREATED
@@ -728,7 +702,8 @@ pub(super) async fn update_role(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = find(&tx, role_id, true).await?;
+    let row =
+        create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
     if row.is_owner {
         return Err(ApiError::RoleIsOwner.into());
     }
@@ -768,7 +743,10 @@ pub(super) async fn update_role(
         row
     } else {
         active.version = Set(row.version + 1);
-        let updated = active.update(&tx).await.map_err(write_error)?;
+        let updated = active
+            .update(&tx)
+            .await
+            .map_err(|error| create::name_taken(error, ApiError::RoleNameTaken))?;
         changes
             .write(
                 &tx,
@@ -779,7 +757,7 @@ pub(super) async fn update_role(
             )
             .await
             .map_err(database_error)?;
-        stamp_role(&tx, role_id, SyncChangeAction::Upsert)
+        stamp_tenant_wide(&tx, SyncEntityType::Role, role_id, SyncChangeAction::Upsert)
             .await
             .map_err(database_error)?;
         updated
@@ -820,7 +798,8 @@ pub(super) async fn delete_role(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = find(&tx, role_id, true).await?;
+    let row =
+        create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
     if row.is_owner {
         return Err(ApiError::RoleIsOwner.into());
     }
@@ -845,7 +824,7 @@ pub(super) async fn delete_role(
     )
     .await
     .map_err(database_error)?;
-    stamp_role(&tx, role_id, SyncChangeAction::Delete)
+    stamp_tenant_wide(&tx, SyncEntityType::Role, role_id, SyncChangeAction::Delete)
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;

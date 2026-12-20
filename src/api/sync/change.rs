@@ -137,35 +137,18 @@ pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) ->
     stamp(tx, &changes).await
 }
 
-/// Stamps a change of a role, which every device of the tenant pulls.
-pub(in crate::api) async fn stamp_role(
+/// Stamps a change of a record that every device of the tenant pulls (the nil scope).
+pub(in crate::api) async fn stamp_tenant_wide(
     tx: &TenantTx,
-    role_id: Uuid,
+    entity: SyncEntityType,
+    record_id: Uuid,
     action: SyncChangeAction,
 ) -> Result<(), DbErr> {
     stamp(
         tx,
         &[Change {
-            entity: SyncEntityType::Role,
-            record_id: role_id,
-            scope_outlet_id: Uuid::nil(),
-            action,
-        }],
-    )
-    .await
-}
-
-/// Stamps a change of a discount, which every device of the tenant pulls while it is active.
-pub(in crate::api) async fn stamp_discount(
-    tx: &TenantTx,
-    discount_id: Uuid,
-    action: SyncChangeAction,
-) -> Result<(), DbErr> {
-    stamp(
-        tx,
-        &[Change {
-            entity: SyncEntityType::Discount,
-            record_id: discount_id,
+            entity,
+            record_id,
             scope_outlet_id: Uuid::nil(),
             action,
         }],

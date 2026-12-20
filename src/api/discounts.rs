@@ -5,8 +5,7 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, QuerySelect,
-    Set, SqlErr, prelude::Uuid, sea_query::LockType,
+    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Set,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -31,7 +30,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
-    sync::change::{SyncChangeAction, stamp_discount},
+    sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -326,22 +325,13 @@ response_type!(
     "The discount does not exist, or belongs to another tenant (`E-140009`)."
 );
 
-// A discount insert or update that the unique index on the lowercase name refuses. The primary
-// key is never the cause: an insert names it as its conflict target, and an update never changes it.
-fn write_error(error: DbErr) -> ApiError {
-    match error.sql_err() {
-        Some(SqlErr::UniqueConstraintViolation(_)) => ApiError::DiscountNameTaken,
-        _ => database_error(error),
-    }
-}
-
 impl CreateHash for discount::Model {
     fn create_hash(&self) -> Option<&[u8]> {
         Some(&self.create_hash)
     }
 
     fn insert_error(error: DbErr) -> ApiError {
-        write_error(error)
+        create::name_taken(error, ApiError::DiscountNameTaken)
     }
 }
 
@@ -379,21 +369,6 @@ fn scope_of(row: &discount::Model) -> Result<DiscountScope, ApiError> {
         tracing::error!(discount_id = %row.id, "the discount has an unknown scope");
         ApiError::Internal
     })
-}
-
-/// The discount `id` of the tenant. Another tenant's discount is not found, because row-level
-/// security hides it from the transaction. A write locks the row until it commits, so two writes
-/// of one discount run one after the other.
-async fn find(tx: &TenantTx, id: Uuid, lock: bool) -> Result<discount::Model, ApiError> {
-    let mut select = discount::Entity::find_by_id((tx.tenant_id(), id));
-    if lock {
-        select = select.lock(LockType::NoKeyUpdate);
-    }
-    select
-        .one(tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::DiscountNotFound)
 }
 
 // The pattern of a bill rate stops at 99.99, so 100 is the one value added here.
@@ -599,7 +574,7 @@ pub(super) async fn create_discount(
             // A discount that is off is in no copy of a device, so there is nothing to stamp. The
             // stamp is the last statement.
             if row.is_active {
-                stamp_discount(&tx, id, SyncChangeAction::Upsert)
+                stamp_tenant_wide(&tx, SyncEntityType::Discount, id, SyncChangeAction::Upsert)
                     .await
                     .map_err(database_error)?;
             }
@@ -643,7 +618,13 @@ pub(super) async fn get_discount(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = find(&tx, discount_id, false).await?;
+    let row = create::find_locked::<discount::Entity>(
+        &tx,
+        discount_id,
+        false,
+        ApiError::DiscountNotFound,
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(DiscountBody::new(row.try_into()?, Meta::default())))
 }
@@ -695,7 +676,9 @@ pub(super) async fn update_discount(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = find(&tx, discount_id, true).await?;
+    let row =
+        create::find_locked::<discount::Entity>(&tx, discount_id, true, ApiError::DiscountNotFound)
+            .await?;
     refuse_other_value(kind_of(&row)?, percent.is_some(), amount.is_some())?;
 
     let mut changes = Changes::default();
@@ -734,7 +717,10 @@ pub(super) async fn update_discount(
     let discount = if changes.is_empty() {
         row
     } else {
-        let updated = active.update(&tx).await.map_err(write_error)?;
+        let updated = active
+            .update(&tx)
+            .await
+            .map_err(|error| create::name_taken(error, ApiError::DiscountNameTaken))?;
         changes
             .write(
                 &tx,
@@ -753,7 +739,7 @@ pub(super) async fn update_discount(
             } else {
                 SyncChangeAction::Delete
             };
-            stamp_discount(&tx, discount_id, action)
+            stamp_tenant_wide(&tx, SyncEntityType::Discount, discount_id, action)
                 .await
                 .map_err(database_error)?;
         }

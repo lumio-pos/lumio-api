@@ -3,7 +3,7 @@
 
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Statement, prelude::Uuid,
+    QuerySelect, Select, Statement, prelude::Uuid,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -247,21 +247,25 @@ async fn device_tenders(tx: &TenantTx, outlet_id: Uuid) -> Result<Vec<DeviceTend
         .collect()
 }
 
-// Every role of the tenant goes to every device, because a till checks the permissions of any
-// profile it holds.
-async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
-    let select = role::Entity::find().order_by_asc(role::Column::Id);
-    let select = match which {
-        Which::Ids(ids) => select.filter(role::Column::Id.is_in(ids.iter().copied())),
+// Narrows a select of records keyed by `id` to what `which` names, in id order.
+fn pick<E: EntityTrait>(select: Select<E>, id: E::Column, which: Which<'_>) -> Select<E> {
+    let select = select.order_by_asc(id);
+    match which {
+        Which::Ids(ids) => select.filter(id.is_in(ids.iter().copied())),
         Which::After { after, limit } => {
             let select = match after {
-                Some(after) => select.filter(role::Column::Id.gt(after)),
+                Some(after) => select.filter(id.gt(after)),
                 None => select,
             };
             select.limit(limit as u64)
         }
-    };
-    Ok(select
+    }
+}
+
+// Every role of the tenant goes to every device, because a till checks the permissions of any
+// profile it holds.
+async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    Ok(pick(role::Entity::find(), role::Column::Id, which)
         .all(tx)
         .await
         .map_err(database_error)?
@@ -273,20 +277,8 @@ async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, Api
 // Every active discount of the tenant goes to every device. One that is off is not loaded, so the
 // pull sends it as a delete.
 async fn discounts(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
-    let select = discount::Entity::find()
-        .filter(discount::Column::IsActive.eq(true))
-        .order_by_asc(discount::Column::Id);
-    let select = match which {
-        Which::Ids(ids) => select.filter(discount::Column::Id.is_in(ids.iter().copied())),
-        Which::After { after, limit } => {
-            let select = match after {
-                Some(after) => select.filter(discount::Column::Id.gt(after)),
-                None => select,
-            };
-            select.limit(limit as u64)
-        }
-    };
-    select
+    let select = discount::Entity::find().filter(discount::Column::IsActive.eq(true));
+    pick(select, discount::Column::Id, which)
         .all(tx)
         .await
         .map_err(database_error)?
