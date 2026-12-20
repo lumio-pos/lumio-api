@@ -28,6 +28,10 @@ use crate::{
 /// leaves room for the sum of many requests of 9 whole digits.
 const ON_HAND_MAX: i64 = 999_999_999_999_999;
 
+/// The most one movement holds in either direction, in thousandths of a unit: the check of the
+/// ledger table.
+pub(super) const MOVEMENT_MAX: i64 = 999_999_999_999;
+
 /// What a stock level holds, as read under its lock.
 pub(super) struct Level {
     pub(super) on_hand_milli: i64,
@@ -281,7 +285,6 @@ mod tests {
     use super::*;
 
     // The most a single quantity of a request holds, and the most a unit cost holds.
-    const QUANTITY_MAX: i64 = 999_999_999_999;
     const COST_MAX: i64 = 9_999_999_999_999;
 
     fn average(on_hand: i64, average: i64, received: i64, cost: i64) -> i64 {
@@ -317,14 +320,14 @@ mod tests {
     #[test]
     fn the_largest_inputs_do_not_overflow() {
         assert_eq!(
-            average(ON_HAND_MAX, COST_MAX, QUANTITY_MAX, COST_MAX),
+            average(ON_HAND_MAX, COST_MAX, MOVEMENT_MAX, COST_MAX),
             COST_MAX
         );
         assert_eq!(
-            average(ON_HAND_MAX, COST_MAX, QUANTITY_MAX, 0),
+            average(ON_HAND_MAX, COST_MAX, MOVEMENT_MAX, 0),
             9_990_009_990_009
         );
-        assert_eq!(average(1, 0, QUANTITY_MAX, COST_MAX), 9_999_999_999_989);
+        assert_eq!(average(1, 0, MOVEMENT_MAX, COST_MAX), 9_999_999_999_989);
     }
 
     #[test]
@@ -343,7 +346,7 @@ mod tests {
             assert_eq!(total_cost_e4(quantity, cost), expected, "{quantity} {cost}");
         }
         assert_eq!(
-            total_cost_e4(QUANTITY_MAX, COST_MAX),
+            total_cost_e4(MOVEMENT_MAX, COST_MAX),
             9_999_999_999_989_000_000_000
         );
     }
@@ -354,7 +357,7 @@ mod tests {
         assert_eq!(on_hand_after(ON_HAND_MAX - 5, 6), None);
         assert_eq!(on_hand_after(-ON_HAND_MAX + 5, -5), Some(-ON_HAND_MAX));
         assert_eq!(on_hand_after(-ON_HAND_MAX + 5, -6), None);
-        assert_eq!(on_hand_after(0, -QUANTITY_MAX), Some(-QUANTITY_MAX));
+        assert_eq!(on_hand_after(0, -MOVEMENT_MAX), Some(-MOVEMENT_MAX));
     }
 
     proptest! {
@@ -364,7 +367,7 @@ mod tests {
         fn the_average_is_the_nearest_whole_to_the_weighted_mean(
             on_hand in 1_i64..=ON_HAND_MAX,
             old_average in 0_i64..=COST_MAX,
-            received in 1_i64..=QUANTITY_MAX,
+            received in 1_i64..=MOVEMENT_MAX,
             cost in 0_i64..=COST_MAX,
         ) {
             let result = average(on_hand, old_average, received, cost);
@@ -378,7 +381,7 @@ mod tests {
 
         #[test]
         fn a_total_is_within_half_of_the_exact_product(
-            quantity in -QUANTITY_MAX..=QUANTITY_MAX,
+            quantity in -MOVEMENT_MAX..=MOVEMENT_MAX,
             cost in 0_i64..=COST_MAX,
         ) {
             let product = i128::from(quantity) * i128::from(cost);

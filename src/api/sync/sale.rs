@@ -1046,8 +1046,6 @@ pub(super) async fn apply(
     // it, and the movements follow them, because a movement names its line.
     let stock = plan(tx, outlet_id, &sale.sold_lines).await?;
     insert_parts(tx, sale, &stock).await?;
-    // The staff member is named on the movements only when the tenant holds the profile, as a
-    // movement keeps a key on it.
     stock
         .write(tx, outlet_id, sale.id, staff_known.then_some(sale.staff_id))
         .await?;

@@ -8,16 +8,14 @@
 // is exact in thousandths and nothing is rounded. Only the cost is, and it is rounded per movement,
 // so the cost of a line is the sum of the rows the ledger shows. Every sum runs in `i128`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde_json::{Value, json};
 
-use super::ledger::{self, Level};
+use super::ledger::{self, Level, MOVEMENT_MAX};
 use crate::db::TenantTx;
 
-/// The most one movement holds, in thousandths of a unit, as the ledger checks it.
-const MOVEMENT_MAX: i128 = 999_999_999_999;
 /// A whole unit in thousandths, for an item that is sold as itself.
 const UNIT_MILLI: i128 = 1000;
 
@@ -47,12 +45,12 @@ struct Catalogue {
 }
 
 async fn read_catalogue(tx: &TenantTx, lines: &[SoldLine]) -> Result<Catalogue, DbErr> {
-    let versions: Vec<Uuid> = lines
+    let mut versions: Vec<Uuid> = lines
         .iter()
         .filter_map(|line| line.recipe_version_id)
-        .collect::<HashSet<_>>()
-        .into_iter()
         .collect();
+    versions.sort();
+    versions.dedup();
     let mut recipes: HashMap<Uuid, Recipe> = HashMap::new();
     if !versions.is_empty() {
         let rows = tx
@@ -81,14 +79,14 @@ async fn read_catalogue(tx: &TenantTx, lines: &[SoldLine]) -> Result<Catalogue, 
                 ));
         }
     }
-    let named: Vec<Uuid> = lines
+    let mut named: Vec<Uuid> = lines
         .iter()
         .flat_map(|line| {
             std::iter::once(line.item_id).chain(line.deltas.iter().map(|(item_id, _)| *item_id))
         })
-        .collect::<HashSet<_>>()
-        .into_iter()
         .collect();
+    named.sort();
+    named.dedup();
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -113,8 +111,9 @@ struct Taken {
 
 fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
     // A line of 0 or below is stored and flagged by the sale, and takes nothing out: a negative
-    // quantity times a negative change would put stock back.
-    if line.quantity <= 0 {
+    // quantity times a negative change would put stock back. A line whose item the tenant does not
+    // hold is flagged too, and its options take nothing out with it.
+    if line.quantity <= 0 || !catalogue.stocked.contains_key(&line.item_id) {
         return Taken {
             version: None,
             amounts: BTreeMap::new(),
@@ -124,14 +123,16 @@ fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
     // A version that the server does not hold, that belongs to another item or that has no line
     // means the item has no recipe. Versions are made online and never deleted, so only a till
     // that is out of order sends one that is not there.
-    let recipe = line
-        .recipe_version_id
-        .and_then(|id| catalogue.recipes.get_key_value(&id))
-        .filter(|(_, recipe)| recipe.item_id == line.item_id);
+    let version = line.recipe_version_id.filter(|id| {
+        catalogue
+            .recipes
+            .get(id)
+            .is_some_and(|recipe| recipe.item_id == line.item_id)
+    });
     let mut amounts: BTreeMap<Uuid, i128> = BTreeMap::new();
-    match recipe {
+    match version.and_then(|id| catalogue.recipes.get(&id)) {
         // Whatever the sold item is: the ingredients are what leaves the shelf.
-        Some((_, recipe)) => {
+        Some(recipe) => {
             for (ingredient_id, milli) in &recipe.lines {
                 *amounts.entry(*ingredient_id).or_default() += quantity * i128::from(*milli);
             }
@@ -149,10 +150,7 @@ fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
     }
     // A change that outweighs the recipe leaves nothing to take out, and never puts stock back.
     amounts.retain(|_, amount| *amount > 0);
-    Taken {
-        version: recipe.map(|(id, _)| *id),
-        amounts,
-    }
+    Taken { version, amounts }
 }
 
 /// The movements a sale writes, worked out from the levels the caller holds locked.
@@ -203,10 +201,12 @@ impl Plan {
             .map_err(|error| DbErr::Custom(format!("the movements of a sale: {error}")))?;
         // The time and the business day are those of the sale, and the cost is the average at the
         // time of this write. The rows go in as one JSON text, so a sale of many lines does not
-        // reach the limit of parameters of a statement.
-        tx.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "insert into stock_movement
+        // reach the limit of parameters of a statement, and `n` makes the ids, which are the order
+        // of the ledger within one instant, follow the order the plan ran in.
+        let written = tx
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "insert into stock_movement
                  (tenant_id, outlet_id, item_id, type, quantity_delta_milli, unit_cost_e4,
                   average_cost_after_e4, is_negative_after, sale_id, sale_line_id,
                   recipe_version_id, staff_id, occurred_at, business_date)
@@ -215,18 +215,27 @@ impl Plan {
                     r.recipe_version_id, $4::uuid, s.sold_at, s.business_date
              from sale s,
                   jsonb_to_recordset($3::text::jsonb)
-                      as r (sale_line_id uuid, item_id uuid, quantity_delta_milli bigint,
-                            unit_cost_e4 bigint, is_negative_after boolean,
-                            recipe_version_id uuid)
-             where s.tenant_id = $1 and s.id = $2",
-            [
-                tx.tenant_id().into(),
-                sale_id.into(),
-                rows.into(),
-                staff_id.into(),
-            ],
-        ))
-        .await?;
+                      as r (n integer, sale_line_id uuid, item_id uuid,
+                            quantity_delta_milli bigint, unit_cost_e4 bigint,
+                            is_negative_after boolean, recipe_version_id uuid)
+             where s.tenant_id = $1 and s.id = $2
+             order by r.n",
+                [
+                    tx.tenant_id().into(),
+                    sale_id.into(),
+                    rows.into(),
+                    staff_id.into(),
+                ],
+            ))
+            .await?
+            .rows_affected();
+        // The levels change next, so a sale row that the join did not find must not pass silently.
+        if usize::try_from(written).ok() != Some(self.movements.len()) {
+            return Err(DbErr::Custom(format!(
+                "the sale {sale_id} wrote {written} of {} planned movements",
+                self.movements.len()
+            )));
+        }
         ledger::write_levels(tx, outlet_id, &self.levels).await
     }
 }
@@ -261,9 +270,10 @@ pub(in crate::api) async fn plan(
 // The rows of the movements, in the order of the lines and then of the items, and the level of each
 // item after them all.
 fn price(taken: &[(Uuid, Taken)], levels: &HashMap<Uuid, Level>) -> Result<Plan, DbErr> {
-    let mut on_hand: HashMap<Uuid, i64> = levels
+    // The quantity on hand and the average cost of each item, as the sale leaves them.
+    let mut running: HashMap<Uuid, (i64, i64)> = levels
         .iter()
-        .map(|(item_id, level)| (*item_id, level.on_hand_milli))
+        .map(|(item_id, level)| (*item_id, (level.on_hand_milli, level.average_cost_e4)))
         .collect();
     let mut plan = Plan::default();
     for (line_id, taken) in taken {
@@ -272,26 +282,29 @@ fn price(taken: &[(Uuid, Taken)], levels: &HashMap<Uuid, Level>) -> Result<Plan,
         }
         let mut cost: i128 = 0;
         for (item_id, amount) in &taken.amounts {
-            let level = levels.get(item_id).ok_or_else(|| {
+            let (on_hand, average) = running.get_mut(item_id).ok_or_else(|| {
                 DbErr::Custom(format!(
                     "the level of item {item_id} is missing after its lock"
                 ))
             })?;
-            let running = on_hand.get(item_id).copied().unwrap_or(level.on_hand_milli);
-            let delta = match i64::try_from(*amount) {
-                Ok(amount) if i128::from(amount) <= MOVEMENT_MAX => -amount,
-                _ => return Ok(Plan::too_big_to_hold()),
-            };
-            let Some(after) = ledger::on_hand_after(running, delta) else {
+            let Some(delta) = i64::try_from(*amount)
+                .ok()
+                .filter(|amount| *amount <= MOVEMENT_MAX)
+                .map(|amount| -amount)
+            else {
                 return Ok(Plan::too_big_to_hold());
             };
-            cost -= ledger::total_cost_e4(delta, level.average_cost_e4);
-            on_hand.insert(*item_id, after);
+            let Some(after) = ledger::on_hand_after(*on_hand, delta) else {
+                return Ok(Plan::too_big_to_hold());
+            };
+            cost -= ledger::total_cost_e4(delta, *average);
+            *on_hand = after;
             plan.movements.push(json!({
+                "n": plan.movements.len(),
                 "sale_line_id": line_id.to_string(),
                 "item_id": item_id.to_string(),
                 "quantity_delta_milli": delta,
-                "unit_cost_e4": level.average_cost_e4,
+                "unit_cost_e4": *average,
                 "is_negative_after": after < 0,
                 "recipe_version_id": taken.version.map(|id| id.to_string()),
             }));
@@ -301,15 +314,9 @@ fn price(taken: &[(Uuid, Taken)], levels: &HashMap<Uuid, Level>) -> Result<Plan,
         };
         plan.line_costs.insert(*line_id, cost);
     }
-    plan.levels = levels
-        .iter()
-        .map(|(item_id, level)| {
-            (
-                *item_id,
-                on_hand.get(item_id).copied().unwrap_or(level.on_hand_milli),
-                level.average_cost_e4,
-            )
-        })
+    plan.levels = running
+        .into_iter()
+        .map(|(item_id, (on_hand, average))| (item_id, on_hand, average))
         .collect();
     Ok(plan)
 }
@@ -423,6 +430,10 @@ mod tests {
                 []
             );
         }
+        // An item the tenant does not hold takes nothing out, and its options with it.
+        let mut unknown = line(1, None, &[(BEANS, 5_000)]);
+        unknown.item_id = Uuid::from_u128(77);
+        assert_eq!(amounts(&unknown), []);
         // An ingredient the tenant does not hold is skipped.
         assert_eq!(amounts(&line(1, None, &[(Uuid::from_u128(77), 5_000)])), []);
     }
@@ -524,7 +535,7 @@ mod tests {
             } else {
                 let delta = plan.movements[0]["quantity_delta_milli"].as_i64().unwrap();
                 prop_assert_eq!(i128::from(delta), -wanted);
-                prop_assert!(i128::from(delta).abs() <= MOVEMENT_MAX);
+                prop_assert!(delta.abs() <= MOVEMENT_MAX);
                 prop_assert_eq!(plan.levels[0].1, on_hand + delta);
                 prop_assert_eq!(
                     i128::from(plan.line_cost(sold.id).unwrap()),

@@ -25,7 +25,7 @@ alter table stock_movement
 
 -- A line takes an item out once, so a bug that writes a line twice fails here and parks the sale
 -- with an alert, and never takes the goods out twice. The key has the sale in it for the reason
--- above. The same index serves the refund, which reads the movements of a sale.
+-- above.
 create unique index stock_movement_tenant_id_sale_id_sale_line_id_item_id_key
     on stock_movement (tenant_id, sale_id, sale_line_id, item_id)
     where type = 'sale';

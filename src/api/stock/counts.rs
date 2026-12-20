@@ -59,9 +59,6 @@ use crate::{
 const LINES_MAX: usize = 500;
 /// The longest name of a count.
 const NAME_MAX: usize = 100;
-/// The most a movement changes the quantity by in either direction, which is the size of a
-/// quantity of a request.
-const DELTA_MAX: i64 = 999_999_999_999;
 
 impl CreateHash for stock_count::Model {
     fn create_hash(&self) -> Option<&[u8]> {
@@ -473,7 +470,7 @@ fn work_out(
         let difference_milli = line
             .counted_milli
             .checked_sub(level.on_hand_milli)
-            .filter(|difference| difference.abs() <= DELTA_MAX)
+            .filter(|difference| difference.abs() <= ledger::MOVEMENT_MAX)
             .ok_or_else(refused)?;
         let difference_cost_e4 = i64::try_from(ledger::total_cost_e4(
             difference_milli,

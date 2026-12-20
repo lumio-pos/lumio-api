@@ -47,7 +47,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 |---|---|
 | `unknown_reference` | The sale names an item, tender, staff member or shift that the server does not know. Reason codes `E-400009`, `E-400010`, `E-400011` and `E-150010`. |
 | `receipt_number_reused` | Another sale of this device already uses the receipt number. Reason code `E-400012`. |
-| `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or the stock the sale takes out is more than the stock records can hold, reason code `E-400014`, and the sale then takes no stock out. |
+| `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or its stock deduction is beyond what the ledger holds, reason code `E-400014` (stock.md, "Sale deduction at payment"). |
 | `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when it was made (C10). No reason code. |
 | `clock_out_of_range` | `soldAt` is in the future or older than the 7-day lock (C68). No reason code. |
 
@@ -78,7 +78,7 @@ Server fields on each line of `Sale`:
 
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
-| `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written: the sum of the costs of the movements the line wrote, each rounded half away from zero to 4 decimals. Null when the line moved no stock, which is also the case for every line of a sale flagged with `E-400014`, and `"0"` when it moved stock whose average cost is 0. Settled by the session on 21 December 2026 (LUM-60). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
+| `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written. Null when the line moved no stock (stock.md, "Sale deduction at payment"). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far. |
 

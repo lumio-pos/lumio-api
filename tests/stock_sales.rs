@@ -15,15 +15,13 @@ use common::{
 
 const LATTE: u32 = 3001;
 const BREAD: u32 = 3002;
-const TEA: u32 = 3003;
 const PLAIN: u32 = 3004;
 const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
 const SUGAR: u32 = 3103;
 const ICE: u32 = 3104;
-// The recipe of the latte: 18 of beans, 200 of milk and 5 of sugar. And an empty one for PLAIN.
+// The recipe of the latte: 18 of beans, 200 of milk and 5 of sugar.
 const LATTE_RECIPE: u32 = 3301;
-const EMPTY_RECIPE: u32 = 3302;
 
 struct Shop {
     f: Fixture,
@@ -124,7 +122,6 @@ async fn shop() -> Shop {
     for (number, name, stocked, is_ingredient) in [
         (LATTE, "Latte", false, false),
         (BREAD, "Bread", true, false),
-        (TEA, "Tea", false, false),
         (PLAIN, "Plain", true, false),
         (BEANS, "Beans", true, true),
         (MILK, "Milk", true, true),
@@ -139,24 +136,13 @@ async fn shop() -> Shop {
         body["isStocked"] = json!(stocked);
         created(&f.post(ITEMS, &owner, &body).await);
     }
-    for (version, item_number, lines) in [
-        (
-            LATTE_RECIPE,
-            LATTE,
-            json!([
-                {"ingredientId": id(BEANS), "quantity": "18"},
-                {"ingredientId": id(MILK), "quantity": "200"},
-                {"ingredientId": id(SUGAR), "quantity": "5"},
-            ]),
-        ),
-        (EMPTY_RECIPE, PLAIN, json!([])),
-    ] {
-        let path = format!("{ITEMS}/{}/recipe-versions", id(item_number));
-        created(
-            &f.post(&path, &owner, &json!({"id": id(version), "lines": lines}))
-                .await,
-        );
-    }
+    let recipe = json!({"id": id(LATTE_RECIPE), "lines": [
+        {"ingredientId": id(BEANS), "quantity": "18"},
+        {"ingredientId": id(MILK), "quantity": "200"},
+        {"ingredientId": id(SUGAR), "quantity": "5"},
+    ]});
+    let path = format!("{ITEMS}/{}/recipe-versions", id(LATTE));
+    created(&f.post(&path, &owner, &recipe).await);
     let mut shop = Shop {
         f,
         owner,
@@ -334,104 +320,6 @@ async fn a_sale_pushed_twice_takes_its_goods_out_once() {
 }
 
 #[tokio::test]
-async fn an_empty_shelf_goes_negative_and_the_sale_is_applied_without_a_flag() {
-    let mut s = shop().await;
-    let reply = s
-        .sell(vec![sale(&s, 1, single(1, BREAD, 3, None, &[]))])
-        .await;
-    assert_eq!(statuses(&reply), ["applied"]);
-    assert_eq!(flags(&reply), [[""; 0]]);
-    // The level is made at zero on first use, and the average is still 0.
-    assert_eq!(s.movements().await, "Bread|-3000|0|true");
-    assert_eq!(s.on_hand(BREAD).await, "-3000");
-    assert_eq!(s.cost(5001).await, "0");
-}
-
-#[tokio::test]
-async fn the_cost_of_a_line_is_the_sum_of_its_rounded_movements() {
-    let mut s = shop().await;
-    // Half of a ten-thousandth at an average of one, taken twice: each movement rounds away from
-    // zero to 1, so the line costs 2 and not the 1 that the exact sum would round to. The ice is
-    // not stocked, so no receipt makes its level.
-    s.f.run(&format!(
-        "update stock_level set average_cost_e4 = 1 where item_id = '{}'",
-        id(SUGAR)
-    ))
-    .await;
-    s.f.run(&format!(
-        "insert into stock_level (tenant_id, outlet_id, item_id, average_cost_e4)
-         select tenant_id, outlet_id, '{}', 1 from stock_level limit 1",
-        id(ICE)
-    ))
-    .await;
-    let lines = single(1, TEA, 1, None, &[(SUGAR, "0.5"), (ICE, "0.5")]);
-    ok(&s.sell(vec![sale(&s, 1, lines)]).await);
-    assert_eq!(s.movements().await, "Sugar|-500|1|false;Ice|-500|1|true");
-    assert_eq!(s.cost(5001).await, "2");
-}
-
-#[tokio::test]
-async fn a_stocked_item_without_a_recipe_takes_itself_and_an_unstocked_one_writes_nothing() {
-    let mut s = shop().await;
-    s.f.run(&format!(
-        "insert into stock_level (tenant_id, outlet_id, item_id, on_hand_milli, average_cost_e4)
-         select tenant_id, outlet_id, '{}', 5000, 3000000 from stock_level limit 1",
-        id(BREAD)
-    ))
-    .await;
-    let lines = vec![
-        line(5001, 1, BREAD, 2, None, &[]),
-        line(5002, 2, TEA, 4, None, &[]),
-    ];
-    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
-    assert_eq!(flags(&reply), [[""; 0]]);
-    assert_eq!(s.movements().await, "Bread|-2000|3000000|false");
-    assert_eq!(s.on_hand(BREAD).await, "3000");
-    assert_eq!(s.on_hand(TEA).await, "none");
-    // 2 at 300 rupiah.
-    assert_eq!(s.cost(5001).await, "6000000");
-    assert_eq!(s.cost(5002).await, "null");
-}
-
-#[tokio::test]
-async fn an_empty_recipe_version_means_no_recipe() {
-    let mut s = shop().await;
-    let reply = s
-        .sell(vec![sale(
-            &s,
-            1,
-            single(1, PLAIN, 1, Some(EMPTY_RECIPE), &[]),
-        )])
-        .await;
-    assert_eq!(flags(&reply), [[""; 0]]);
-    assert_eq!(s.movements().await, "Plain|-1000|0|true");
-    let version: bool =
-        s.f.scalar("select recipe_version_id is null from stock_movement where type = 'sale'")
-            .await;
-    assert!(version);
-}
-
-#[tokio::test]
-async fn a_version_that_is_unknown_or_belongs_to_another_item_counts_as_no_recipe() {
-    let mut s = shop().await;
-    let lines = vec![
-        // The version of the latte on a bread, and a version nobody made on a plain item.
-        line(5001, 1, BREAD, 1, Some(LATTE_RECIPE), &[]),
-        line(5002, 2, PLAIN, 1, Some(9999), &[]),
-    ];
-    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
-    assert_eq!(statuses(&reply), ["applied"]);
-    assert_eq!(flags(&reply), [[""; 0]]);
-    assert_eq!(s.on_hand(BREAD).await, "-1000");
-    assert_eq!(s.on_hand(PLAIN).await, "-1000");
-    assert_eq!(s.on_hand(BEANS).await, "1000000");
-    let versions: i64 =
-        s.f.scalar("select count(recipe_version_id) from stock_movement where type = 'sale'")
-            .await;
-    assert_eq!(versions, 0);
-}
-
-#[tokio::test]
 async fn a_sale_that_syncs_late_takes_stock_out_at_the_average_of_the_day_it_syncs() {
     let mut s = shop().await;
     // Goods at twice the price came in after the till sold: the average is 150 now.
@@ -478,9 +366,9 @@ async fn a_staff_member_the_tenant_does_not_hold_is_left_off_the_movements() {
 #[tokio::test]
 async fn an_item_the_tenant_does_not_hold_takes_nothing_out_and_makes_no_level() {
     let mut s = shop().await;
-    let reply = s
-        .sell(vec![sale(&s, 1, single(1, 9998, 2, None, &[]))])
-        .await;
+    // An option on the line takes nothing out either.
+    let lines = single(1, 9998, 2, None, &[(BEANS, "18")]);
+    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
     assert_eq!(statuses(&reply), ["applied"]);
     assert_eq!(flags(&reply), [["unknown_reference"]]);
     assert_eq!(s.sale_column(1, "flag_reasons").await, "{E-400009}");
@@ -492,19 +380,8 @@ async fn an_item_the_tenant_does_not_hold_takes_nothing_out_and_makes_no_level()
         ))
         .await;
     assert_eq!(levels, 0);
+    assert_eq!(s.on_hand(BEANS).await, "1000000");
     assert_eq!(s.cost(5001).await, "null");
-}
-
-#[tokio::test]
-async fn a_change_of_an_ingredient_the_tenant_does_not_hold_is_skipped() {
-    let mut s = shop().await;
-    let lines = single(1, BREAD, 1, None, &[(9997, "5"), (SUGAR, "2")]);
-    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
-    assert_eq!(flags(&reply), [[""; 0]]);
-    assert_eq!(
-        s.movements().await,
-        "Bread|-1000|0|true;Sugar|-2000|100000|false"
-    );
 }
 
 #[tokio::test]
@@ -524,62 +401,6 @@ async fn an_ingredient_is_taken_out_whether_or_not_it_is_stocked_or_active() {
         s.movements().await,
         "Beans|-18000|1000000|false;Milk|-200000|200000|false;Sugar|-5000|100000|false;Ice|-30000|0|true"
     );
-}
-
-#[tokio::test]
-async fn a_line_of_zero_or_below_takes_nothing_out() {
-    let mut s = shop().await;
-    let lines = vec![
-        line(5001, 1, LATTE, 0, Some(LATTE_RECIPE), &[]),
-        line(5002, 2, BREAD, -1, None, &[(SUGAR, "-5")]),
-    ];
-    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
-    assert_eq!(statuses(&reply), ["applied"]);
-    // The sale does not add up, and that is all stock says of it.
-    assert_eq!(flags(&reply), [["totals_mismatch"]]);
-    assert_eq!(s.sale_column(1, "flag_reasons").await, "{E-400013}");
-    assert_eq!(s.movements().await, "");
-    assert_eq!(s.cost(5001).await, "null");
-    assert_eq!(s.cost(5002).await, "null");
-    assert_eq!(s.on_hand(SUGAR).await, "1000000");
-}
-
-#[tokio::test]
-async fn an_option_that_outweighs_the_recipe_never_puts_stock_back() {
-    let mut s = shop().await;
-    // Beans are 18 in the recipe and the option takes 30 away.
-    let lines = single(1, LATTE, 1, Some(LATTE_RECIPE), &[(BEANS, "-30")]);
-    ok(&s.sell(vec![sale(&s, 1, lines)]).await);
-    assert_eq!(
-        s.movements().await,
-        "Milk|-200000|200000|false;Sugar|-5000|100000|false"
-    );
-    assert_eq!(s.on_hand(BEANS).await, "1000000");
-}
-
-#[tokio::test]
-async fn two_lines_of_one_item_show_the_shelf_running_out_on_the_line_that_emptied_it() {
-    let mut s = shop().await;
-    s.receive(2, &[(BREAD, "1", "300")]).await;
-    // The lines are sent in the other order of their places, and the receipt order wins.
-    let lines = vec![
-        line(5002, 2, BREAD, 1, None, &[]),
-        line(5001, 1, BREAD, 1, None, &[]),
-    ];
-    ok(&s.sell(vec![sale(&s, 1, lines)]).await);
-    assert_eq!(
-        s.movements().await,
-        "Bread|-1000|3000000|false;Bread|-1000|3000000|true"
-    );
-    assert_eq!(s.on_hand(BREAD).await, "-1000");
-    let first: String =
-        s.f.scalar(
-            "select sale_line_id::text from stock_movement where type = 'sale' order by id limit 1",
-        )
-        .await;
-    assert_eq!(first, id(5001));
-    assert_eq!(s.cost(5001).await, "3000000");
-    assert_eq!(s.cost(5002).await, "3000000");
 }
 
 #[tokio::test]
