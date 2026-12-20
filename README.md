@@ -86,6 +86,16 @@ The database tests start one `postgres:18.7` container for each test binary and 
 The container removes itself a few seconds after the test process ends, also when it is killed.
 CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml` lists.
 
+## Load test
+
+`examples/push_backlog` makes several tills come back after 7 days offline and push about 3,500 sales each through the real routes, then reports the drain time, the API's peak memory and what the owner's reads waited. It needs Docker and runs the API on one core with PostgreSQL limited to 640 MiB, so it measures a stand-in for the 1 GB VM. Run it under a memory cap, and read the pass lines at its end. A line that fails, or a row that differs from what the tills sent, makes it exit 1.
+
+```
+cargo build --release --locked --bin lumio-api --example push_backlog && target/release/examples/push_backlog --devices 5 --sales 3500
+```
+
+`--devices` is the number of tills that drain together, 1 to 16, and `--sales` the sales of each, 1 to 10,000. Both default to the values above. The results are in `docs/stack.md`, layer 3. Run it again after a change to `src/api/sync/budget.rs`.
+
 ## OpenAPI
 
 `openapi.json` is the route reference. The service also serves it at `GET /api/openapi.json`.

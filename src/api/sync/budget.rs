@@ -1,7 +1,7 @@
 // What one device may ask of `pushOperations` (`docs/contract/sync.md`, "pushOperations", Budget).
 //
-// The numbers are the working defaults of open question 5. The 7-day load test of LUM-61 settles
-// them, and each is changed here only.
+// The numbers were settled by the 7-day load test of LUM-61 (`examples/push_backlog`, results in
+// `docs/stack.md`, layer 3). Each is changed here only, and the test is run again after a change.
 
 use std::{
     collections::HashSet,
@@ -30,7 +30,8 @@ use super::contact;
 
 /// Most operations in one request. Each operation that writes holds a savepoint with its own
 /// transaction id until the commit, and PostgreSQL slows every snapshot of the server once one
-/// transaction holds more than 64, so do not raise this past 64 without the load test (LUM-61).
+/// transaction holds more than 64, so do not raise this past 64 without running the load test
+/// again (`examples/push_backlog`).
 pub(super) const MAX_OPERATIONS: usize = 50;
 /// Most bytes in one request body.
 pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
