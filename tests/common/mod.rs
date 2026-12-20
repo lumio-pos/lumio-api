@@ -455,6 +455,26 @@ pub fn out_of_scope(reply: &Reply) {
     assert_error(reply, StatusCode::FORBIDDEN, "E-180002", "_root");
 }
 
+// 400 `E-100005`: the body breaks a rule of the field.
+pub fn bad_body(reply: &Reply, field: &str) {
+    assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
+}
+
+// 400 `E-100008`: a query parameter is refused.
+pub fn invalid_query(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(
+        reply.body["errors"][0]["code"], "E-100008",
+        "{}",
+        reply.body
+    );
+}
+
+// 409 `E-100009`: the id is taken by another request.
+pub fn id_conflict(reply: &Reply) {
+    assert_error(reply, StatusCode::CONFLICT, "E-100009", "_root");
+}
+
 pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["success"], true);

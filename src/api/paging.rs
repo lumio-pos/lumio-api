@@ -82,26 +82,24 @@ impl Paging {
         Ok((rows, total))
     }
 
-    /// As `fetch`, for SQL of the caller that ends with its `order by`. The page is cut with a
-    /// `limit` of its own, because PostgreSQL does not promise that an order inside a subquery
-    /// survives the wrapper that a generic paginator puts around it.
+    /// As `fetch`, for a statement of the caller: `from_where` is the select up to its filters and
+    /// `order_by` the columns it is ordered by. The rows are counted without the order, and the page
+    /// is cut with a `limit` of its own, because PostgreSQL does not promise that an order inside a
+    /// subquery survives the wrapper that a generic paginator puts around it.
     pub(super) async fn fetch_sql<M>(
         self,
         tx: &TenantTx,
-        sql: &str,
-        values: Vec<Value>,
+        from_where: &str,
+        order_by: &str,
+        mut values: Vec<Value>,
     ) -> Result<(Vec<M>, u64), ApiError>
     where
         M: FromQueryResult + Send + Sync,
     {
-        let Some((unordered, _)) = sql.rsplit_once(" order by ") else {
-            tracing::error!("a paged statement has no order");
-            return Err(ApiError::Internal);
-        };
         let count = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                format!("select count(*) as num_items from ({unordered}) as counted"),
+                format!("select count(*) as num_items from ({from_where}) as counted"),
                 values.clone(),
             ))
             .await
@@ -109,13 +107,16 @@ impl Paging {
             .ok_or(ApiError::Internal)?
             .try_get::<i64>("", "num_items")
             .map_err(database_error)?;
-        let mut values = values;
         let offset = self.page_size.saturating_mul(self.page - 1);
         values.push(self.page_size.into());
         values.push(offset.into());
         let rows = M::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            format!("{sql} limit ${} offset ${}", values.len() - 1, values.len()),
+            format!(
+                "{from_where} order by {order_by} limit ${} offset ${}",
+                values.len() - 1,
+                values.len()
+            ),
             values,
         ))
         .all(tx)

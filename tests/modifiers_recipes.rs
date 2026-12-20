@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    EMAIL, Reply, assert_error, denied,
+    EMAIL, Reply, assert_error, bad_body, denied,
     fixture::{
         Fixture, GROUPS, ITEMS, column, created, group_path, id, ingredient, item, item_path, ok,
         option, recipes_path, replace_of,
@@ -16,10 +16,6 @@ use common::{
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-
-fn bad_body(reply: &Reply, field: &str) {
-    assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
-}
 
 fn delta(ingredient: u32, quantity: &str) -> Value {
     json!({"ingredientId": id(ingredient), "quantity": quantity})

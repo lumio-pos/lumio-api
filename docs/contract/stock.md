@@ -114,7 +114,7 @@ One row of the ledger.
 | `refundId` | string, uuid | nullable | | Refund that wrote the row, when one did. |
 | `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened. Server time for back-office writes, the sale time for sales. |
 | `businessDate` | string, date | required | `YYYY-MM-DD` | Business day of the outlet for `occurredAt`. |
-| `createdAt` | string, date-time | required | | When the server wrote the row. |
+| `createdAt` | string, date-time | required | | When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`. |
 
 ### StockReceiptCreate
 
@@ -246,7 +246,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.manage`
 - Request: path `outletId`, `itemId`. Body `LowStockThresholdUpdate`.
 - Response: 200, `result` is the updated `StockLevel`.
-- Errors: 404 `E-220001`, 409 `E-220002` the item is not stocked, 400 `E-220003` the value is negative or has too many decimals.
+- Errors: 404 `E-220001`, 409 `E-220002` the item is not stocked, 400 `E-220003` the value is negative.
 - Rules: creates the level row at zero when it does not exist. Setting a threshold at or above the current on-hand does not raise a push by itself. The push is raised only when a later movement crosses the threshold downward.
 - Status: Proposal (O1.STK).
 
@@ -257,7 +257,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.view`. Returns only outlets in the caller's scope.
 - Request: query `outletId` (optional filter), `page`, `pageSize` (default 50, max 200).
 - Response: 200, `result` is an array of `StockAlert`, offset paging with a total. Sorted by outlet name, then item name.
-- Errors: `invalid_query`.
+- Errors: `invalid_query`, 403 `E-180002` an `outletId` outside the caller's outlets, 404 `E-180001` an unknown `outletId` or one of another tenant.
 - Rules: the levels that are `isLow` or `isNegative` across the caller's outlets, for items that are stocked and active, in outlets that are not archived. This is the list the owner opens after a low-stock push. Sorted by outlet name, item name, then ids.
 - Status: Proposal (O1.STK, team item 24).
 
@@ -290,7 +290,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockAdjustmentCreate`.
 - Response: 201, `result` is one `StockMovement` of type `adjustment`. 200 on a repeat.
-- Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003` zero delta or too many decimals, 400 `E-220005` reason not allowed for an adjustment or `other` without a note.
+- Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003` zero delta, 400 `E-220005` reason not allowed for an adjustment or `other` without a note.
 - Rules: the movement uses the current average cost and does not change it. An adjustment of an item that has no average yet gets cost `"0"` (C59).
 - Status: Proposal (O1.STK).
 

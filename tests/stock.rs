@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    EMAIL, Reply, SignedIn, assert_error, denied,
+    EMAIL, SignedIn, assert_error, bad_body, denied,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
-    out_of_scope,
+    id_conflict, invalid_query, out_of_scope,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -89,27 +89,6 @@ fn wasted(number: u32, item: u32, quantity: &str, reason: &str) -> Value {
         "reason": reason,
         "note": null,
     })
-}
-
-fn bad_body(reply: &Reply, field: &str) {
-    assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
-}
-
-fn bad_request(reply: &Reply, code: &str, field: &str) {
-    assert_error(reply, StatusCode::BAD_REQUEST, code, field);
-}
-
-fn invalid_query(reply: &Reply) {
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-    assert_eq!(
-        reply.body["errors"][0]["code"], "E-100008",
-        "{}",
-        reply.body
-    );
-}
-
-fn id_conflict(reply: &Reply) {
-    assert_error(reply, StatusCode::CONFLICT, "E-100009", "_root");
 }
 
 async fn shop() -> (Fixture, SignedIn) {
@@ -443,30 +422,44 @@ async fn the_rules_of_a_receipt_name_the_field_and_the_code() {
 
     let mut empty = receipt(1, &[]);
     empty["lines"] = json!([]);
-    bad_request(&post(empty).await, "E-220006", "lines");
+    assert_error(
+        &post(empty).await,
+        StatusCode::BAD_REQUEST,
+        "E-220006",
+        "lines",
+    );
     let many: Vec<(u32, &str, &str)> = vec![(SUGAR, "1", "1"); 201];
-    bad_request(&post(receipt(1, &many)).await, "E-220006", "lines");
-    bad_request(
+    assert_error(
+        &post(receipt(1, &many)).await,
+        StatusCode::BAD_REQUEST,
+        "E-220006",
+        "lines",
+    );
+    assert_error(
         &post(receipt(
             1,
             &[(SUGAR, "1", "1"), (MILK, "1", "1"), (SUGAR, "2", "1")],
         ))
         .await,
+        StatusCode::BAD_REQUEST,
         "E-220006",
         "lines.2.itemId",
     );
-    bad_request(
+    assert_error(
         &post(receipt(1, &[(SUGAR, "0", "1")])).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "lines.0.quantity",
     );
-    bad_request(
+    assert_error(
         &post(receipt(1, &[(SUGAR, "1", "1"), (MILK, "-1", "1")])).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "lines.1.quantity",
     );
-    bad_request(
+    assert_error(
         &post(receipt(1, &[(SUGAR, "1", "-0.5")])).await,
+        StatusCode::BAD_REQUEST,
         "E-220004",
         "lines.0.unitCostAmount",
     );
@@ -525,13 +518,15 @@ async fn the_rules_of_a_receipt_name_the_field_and_the_code() {
 async fn the_rules_of_an_adjustment_and_a_waste_entry() {
     let (mut f, owner) = shop().await;
     let adjust = async |body: Value| f.post(&adjustments(1), &owner, &body).await;
-    bad_request(
+    assert_error(
         &adjust(adjustment(1, SUGAR, "0", "correction")).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantityDelta",
     );
-    bad_request(
+    assert_error(
         &adjust(adjustment(1, SUGAR, "0.000", "correction")).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantityDelta",
     );
@@ -540,14 +535,16 @@ async fn the_rules_of_an_adjustment_and_a_waste_entry() {
         "quantityDelta",
     );
     for reason in ["expired", "refund", "staff_meal"] {
-        bad_request(
+        assert_error(
             &adjust(adjustment(1, SUGAR, "1", reason)).await,
+            StatusCode::BAD_REQUEST,
             "E-220005",
             "reason",
         );
     }
-    bad_request(
+    assert_error(
         &adjust(adjustment(1, SUGAR, "1", "other")).await,
+        StatusCode::BAD_REQUEST,
         "E-220005",
         "note",
     );
@@ -575,25 +572,29 @@ async fn the_rules_of_an_adjustment_and_a_waste_entry() {
     assert_eq!(created(&made)["note"], "Counted again");
 
     let lose = async |body: Value| f.post(&waste(1), &owner, &body).await;
-    bad_request(
+    assert_error(
         &lose(wasted(3, SUGAR, "0", "expired")).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantity",
     );
-    bad_request(
+    assert_error(
         &lose(wasted(3, SUGAR, "-1", "expired")).await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantity",
     );
     for reason in ["opening_balance", "correction", "refund"] {
-        bad_request(
+        assert_error(
             &lose(wasted(3, SUGAR, "1", reason)).await,
+            StatusCode::BAD_REQUEST,
             "E-220005",
             "reason",
         );
     }
-    bad_request(
+    assert_error(
         &lose(wasted(3, SUGAR, "1", "other")).await,
+        StatusCode::BAD_REQUEST,
         "E-220005",
         "note",
     );
@@ -615,19 +616,21 @@ async fn the_quantity_on_hand_stays_inside_its_bounds() {
     );
     f.run("update stock_level set on_hand_milli = 999999999999000")
         .await;
-    bad_request(
+    assert_error(
         &f.post(&receipts(1), &owner, &receipt(2, &[(SUGAR, "1", "1")]))
             .await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "lines.0.quantity",
     );
-    bad_request(
+    assert_error(
         &f.post(
             &adjustments(1),
             &owner,
             &adjustment(3, SUGAR, "1", "correction"),
         )
         .await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantityDelta",
     );
@@ -643,9 +646,10 @@ async fn the_quantity_on_hand_stays_inside_its_bounds() {
     assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.0, "999999999999.999");
     f.run("update stock_level set on_hand_milli = -999999999999000")
         .await;
-    bad_request(
+    assert_error(
         &f.post(&waste(1), &owner, &wasted(5, SUGAR, "1", "expired"))
             .await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "quantity",
     );
@@ -1299,13 +1303,14 @@ async fn the_threshold_is_set_changed_and_removed() {
     assert_eq!(f.count("stock_level").await, 2);
     assert_eq!(f.audit_entries("stock_level.update").await, 3);
 
-    bad_request(
+    assert_error(
         &f.put(
             &threshold(1, SUGAR),
             &owner,
             &json!({"lowStockThreshold": "-1"}),
         )
         .await,
+        StatusCode::BAD_REQUEST,
         "E-220003",
         "lowStockThreshold",
     );
@@ -1435,6 +1440,17 @@ async fn alerts_list_the_low_and_negative_items_of_the_outlets_in_scope() {
     assert_eq!(
         ok(&f.get(ALERTS, &manager).await).as_array().unwrap().len(),
         1
+    );
+    out_of_scope(
+        &f.get(&format!("{ALERTS}?outletId={}", id(2)), &manager)
+            .await,
+    );
+    assert_error(
+        &f.get(&format!("{ALERTS}?outletId={}", id(99)), &manager)
+            .await,
+        StatusCode::NOT_FOUND,
+        "E-180001",
+        "_root",
     );
 
     // An item that is off the shelf, no longer stocked, or in an archived outlet is left out.

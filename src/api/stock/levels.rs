@@ -299,7 +299,6 @@ impl LevelRow {
     }
 }
 
-// One level, read inside the transaction of the caller.
 async fn find_level(tx: &TenantTx, outlet_id: Uuid, item_id: Uuid) -> Result<LevelRow, ApiError> {
     LevelRow::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -388,13 +387,15 @@ pub(in crate::api) async fn list_stock_levels(
         values.push(contains_pattern(search).into());
         sql.push_str(&format!(" and i.name ilike ${}", values.len()));
     }
-    sql.push_str(&format!(" order by {order}, l.item_id"));
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, session, outlet_id, false).await?;
-    let (rows, total) = paging.fetch_sql::<LevelRow>(&tx, &sql, values).await?;
+    let order_by = format!("{order}, l.item_id");
+    let (rows, total) = paging
+        .fetch_sql::<LevelRow>(&tx, &sql, &order_by, values)
+        .await?;
     tx.commit().await.map_err(database_error)?;
     let levels = rows.iter().map(|row| row.level(costs)).collect();
     Ok(Json(StockLevelListBody::new(levels, paging.meta(total))))
@@ -436,12 +437,7 @@ pub(in crate::api) async fn get_stock_level(
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, session, outlet_id, false).await?;
-    let row = find_level(&tx, outlet_id, item_id)
-        .await
-        .map_err(|error| match error {
-            ApiError::StockItemNotFound => error.into_response_in_field("itemId"),
-            other => other.into(),
-        })?;
+    let row = find_level(&tx, outlet_id, item_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(StockLevelBody::new(
         row.level(Costs::of(session)),
@@ -504,15 +500,9 @@ pub(in crate::api) async fn set_low_stock_threshold(
     ensure_writable(&tx).await?;
     open_outlet(&tx, session, outlet_id).await?;
     let items = ledger::items(&tx, &[item_id]).await?;
-    ledger::ensure_stocked(&items, &[("itemId".to_owned(), item_id)])?;
+    ledger::ensure_one_stocked(&items, item_id)?;
     let levels = ledger::lock_levels(&tx, outlet_id, &[item_id]).await?;
-    let before = levels
-        .get(&item_id)
-        .ok_or_else(|| {
-            tracing::error!(%item_id, "a locked level is missing");
-            ApiError::Internal
-        })?
-        .low_stock_threshold_milli;
+    let before = ledger::level_of(&levels, item_id)?.low_stock_threshold_milli;
     if before != threshold_milli {
         tx.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -559,7 +549,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
     operation_id = "listStockAlerts",
     tag = crate::api::STOCK_TAG,
     summary = "List the items that are low or negative",
-    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet, and one the user does not work in, an unknown one included, answers 403 `E-180002`. The order is the outlet name, the item name, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
     params(StockAlertListQuery),
     security(("session" = []), ("bearer" = [])),
     responses(
@@ -604,7 +594,6 @@ pub(in crate::api) async fn list_stock_alerts(
             values.len()
         ));
     }
-    sql.push_str(" order by o.name, i.name, l.outlet_id, l.item_id");
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
@@ -612,7 +601,9 @@ pub(in crate::api) async fn list_stock_alerts(
     if let Some(outlet_id) = outlet_id {
         find_in_scope(&tx, session, outlet_id, false).await?;
     }
-    let (rows, total) = paging.fetch_sql::<LevelRow>(&tx, &sql, values).await?;
+    let (rows, total) = paging
+        .fetch_sql::<LevelRow>(&tx, &sql, "o.name, i.name, l.outlet_id, l.item_id", values)
+        .await?;
     tx.commit().await.map_err(database_error)?;
     let alerts = rows.iter().map(LevelRow::alert).collect();
     Ok(Json(StockAlertListBody::new(alerts, paging.meta(total))))

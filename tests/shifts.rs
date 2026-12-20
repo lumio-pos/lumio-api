@@ -9,7 +9,7 @@ use common::{
     EMAIL, Reply, SignedIn, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, id, ok},
-    out_of_scope,
+    invalid_query, out_of_scope,
     sync::{NOW, error, results, statuses},
 };
 
@@ -185,15 +185,6 @@ impl Shop {
 
 fn not_found(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-150001", "_root");
-}
-
-fn invalid_query(reply: &Reply) {
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
-    assert_eq!(
-        reply.body["errors"][0]["code"], "E-100008",
-        "{}",
-        reply.body
-    );
 }
 
 // ---- Pushed operations ---------------------------------------------------------------------

@@ -7,8 +7,7 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, EntityTrait, ExprTrait, Order, QueryFilter, QueryOrder, QuerySelect,
-    prelude::Uuid, sea_query::Expr,
+    ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, prelude::Uuid,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -19,16 +18,16 @@ use super::{
 };
 use crate::{
     api::{
+        business_dates::{date_error, filter_range},
         cursor::{Cursor, CursorPaging},
         error::{
             DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
-            database_error, invalid_query, sqlstate,
+            database_error, invalid_query,
         },
         fields::path_uuid,
         outlets::{OutletMissing, find_in_scope},
         principal::Principal,
         query::ApiQuery,
-        shifts::{date_bound, is_date},
     },
     db::{Database, TenantTx, entity::stock_movement},
     permission::Permission,
@@ -112,15 +111,6 @@ pub(in crate::api) async fn list_stock_movements(
         .as_deref()
         .map(|id| path_uuid(id, "itemId"))
         .transpose()?;
-    if let (Some(from), Some(to)) = (&query.business_date_from, &query.business_date_to)
-        && is_date(from)
-        && is_date(to)
-        && from > to
-    {
-        return Err(invalid_query(
-            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
-        ));
-    }
     let session = &principal.session;
     let costs = Costs::of(session);
 
@@ -135,17 +125,12 @@ pub(in crate::api) async fn list_stock_movements(
     if let Some(reason) = query.reason {
         select = select.filter(stock_movement::Column::Reason.eq(reason.name()));
     }
-    if let Some(from) = &query.business_date_from {
-        select = select.filter(
-            Expr::col(stock_movement::Column::BusinessDate)
-                .gte(date_bound(from, "businessDateFrom")?),
-        );
-    }
-    if let Some(to) = &query.business_date_to {
-        select = select.filter(
-            Expr::col(stock_movement::Column::BusinessDate).lte(date_bound(to, "businessDateTo")?),
-        );
-    }
+    let mut select = filter_range(
+        select,
+        stock_movement::Column::BusinessDate,
+        query.business_date_from.as_deref(),
+        query.business_date_to.as_deref(),
+    )?;
     if let Some(after) = paging.after() {
         select = select.filter(after.rows_after(
             order.clone(),
@@ -162,18 +147,7 @@ pub(in crate::api) async fn list_stock_movements(
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, session, outlet_id, false).await?;
-    let mut rows = select.all(&tx).await.map_err(|error| {
-        // A date of the right shape that no day has, such as the 30th of February, is an error of
-        // the class 22, data exception.
-        if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-            invalid_query(
-                "`businessDateFrom` and `businessDateTo` are days that exist, such as `2026-12-20`."
-                    .to_owned(),
-            )
-        } else {
-            database_error(error).into()
-        }
-    })?;
+    let mut rows = select.all(&tx).await.map_err(date_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.occurred_at, row.id));
     let item_ids: Vec<Uuid> = rows.iter().map(|row| row.item_id).collect();
     let items = ledger::items(&tx, &item_ids).await?;

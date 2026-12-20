@@ -21,9 +21,8 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use super::{
-    COST_PLACES, Costs, NOTE_MAX, REFERENCE_MAX, StockMissing, StockMovementBody,
-    StockMovementListBody, StockMovementType, StockReason, StockWriteConflict, StockWriteRefused,
-    cost_field, decimal,
+    Costs, NOTE_MAX, REFERENCE_MAX, StockMissing, StockMovementBody, StockMovementListBody,
+    StockMovementType, StockReason, StockWriteConflict, StockWriteRefused, cost_field, cost_text,
     ledger::{self, Clock},
     movement_of, open_outlet, quantity_field, quantity_text,
 };
@@ -45,6 +44,7 @@ use crate::{
         Database, TenantTx,
         entity::{stock_movement, stock_receipt},
     },
+    identity::Session,
     permission::Permission,
 };
 
@@ -314,11 +314,11 @@ struct Receipt {
 
 // The body in the order of its fields, so the first rule it breaks is the one named. A line is
 // named by its position.
-fn read_receipt(body: &StockReceiptCreate) -> Result<Receipt, Response> {
-    let reference = optional_text(body.reference.clone(), "reference", REFERENCE_MAX)?;
-    let note = optional_text(body.note.clone(), "note", NOTE_MAX)?;
+fn read_receipt(body: StockReceiptCreate) -> Result<Receipt, Response> {
+    let reference = optional_text(body.reference, "reference", REFERENCE_MAX)?;
+    let note = optional_text(body.note, "note", NOTE_MAX)?;
     if body.lines.is_empty() || body.lines.len() > LINES_MAX {
-        return Err(ApiError::StockLinesInvalid.into_response_in_field("lines"));
+        return Err(ApiError::StockLinesInvalid.into());
     }
     let mut seen = HashSet::new();
     let mut lines = Vec::with_capacity(body.lines.len());
@@ -365,7 +365,7 @@ fn receipt_hash(outlet_id: Uuid, receipt: &Receipt) -> Vec<u8> {
             .map(|line| json!({
                 "itemId": line.item_id.to_string(),
                 "quantity": quantity_text(line.quantity_milli),
-                "unitCostAmount": decimal::text(line.unit_cost_e4.into(), COST_PLACES),
+                "unitCostAmount": cost_text(line.unit_cost_e4.into()),
             }))
             .collect::<Vec<Value>>(),
     }))
@@ -417,7 +417,7 @@ pub(in crate::api) async fn create_stock_receipt(
     let ApiJson(body) = body?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let id = body_uuid(&body.id, "id")?;
-    let receipt = read_receipt(&body)?;
+    let receipt = read_receipt(body)?;
     let session = &principal.session;
     let costs = Costs::of(session);
     let hash = receipt_hash(outlet_id, &receipt);
@@ -461,7 +461,6 @@ pub(in crate::api) async fn create_stock_receipt(
     ))
 }
 
-// The movements a receipt wrote, in the order of the lines of this request.
 async fn stored_movements(
     tx: &TenantTx,
     receipt_id: Uuid,
@@ -492,7 +491,7 @@ async fn stored_movements(
 // new levels and the audit entry written. The rows come back in the order of the lines.
 async fn write_receipt(
     tx: &TenantTx,
-    session: &crate::identity::Session,
+    session: &Session,
     outlet_id: Uuid,
     receipt_id: Uuid,
     receipt: &Receipt,
@@ -518,10 +517,7 @@ async fn write_receipt(
     let mut entries = Vec::with_capacity(receipt.lines.len());
     let mut new_levels = Vec::with_capacity(receipt.lines.len());
     for (index, line) in receipt.lines.iter().enumerate() {
-        let level = levels.get(&line.item_id).ok_or_else(|| {
-            tracing::error!(item_id = %line.item_id, "a locked level is missing");
-            ApiError::Internal
-        })?;
+        let level = ledger::level_of(&levels, line.item_id)?;
         let on_hand_after = ledger::on_hand_after(level.on_hand_milli, line.quantity_milli)
             .ok_or_else(|| {
                 ApiError::StockQuantityInvalid
@@ -632,74 +628,8 @@ async fn write_entry(
     let (status, row) = match create::find::<stock_movement::Entity>(&tx, entry.id, &hash).await? {
         Some(stored) => (StatusCode::OK, stored),
         None => {
-            ledger::ensure_stocked(&items, &[("itemId".to_owned(), entry.item_id)])?;
-            let levels = ledger::lock_levels(&tx, outlet_id, &[entry.item_id]).await?;
-            let level = levels.get(&entry.item_id).ok_or_else(|| {
-                tracing::error!(item_id = %entry.item_id, "a locked level is missing");
-                ApiError::Internal
-            })?;
-            // Only the sign is needed before the insert. The range is checked once the movement
-            // is known to be new, so a twin that arrives when the first one used up the room
-            // still gets the answer of a repeat.
-            let is_negative_after = level.on_hand_milli.saturating_add(entry.delta_milli) < 0;
-            let stamp = Stamp {
-                tenant_id: tx.tenant_id(),
-                outlet_id,
-                staff_id: session.staff_id,
-                clock: ledger::clock(&tx, outlet_id).await?,
-            };
-            let row = Entry {
-                item_id: entry.item_id,
-                kind: entry.kind,
-                reason: Some(entry.reason),
-                delta_milli: entry.delta_milli,
-                unit_cost_e4: level.average_cost_e4,
-                average_after_e4: level.average_cost_e4,
-                is_negative_after,
-                note: entry.note.clone(),
-                reference: None,
-                document_id: None,
-                client: Some((entry.id, hash.clone())),
-            }
-            .row(&stamp);
-            // A twin of this request that committed while this one waited for the level has made
-            // the movement already, and the insert then answers with it and changes no level.
-            match create::insert::<stock_movement::Entity>(&tx, entry.id, row, &hash).await? {
-                Created::New(stored) => {
-                    let on_hand_after = ledger::on_hand_after(
-                        level.on_hand_milli,
-                        entry.delta_milli,
-                    )
-                    .ok_or_else(|| {
-                        ApiError::StockQuantityInvalid.into_response_in_field(entry.quantity_field)
-                    })?;
-                    ledger::write_levels(
-                        &tx,
-                        outlet_id,
-                        &[(entry.item_id, on_hand_after, level.average_cost_e4)],
-                    )
-                    .await?;
-                    audit::record(
-                        &tx,
-                        Actor::Staff(session.staff_id),
-                        entry.action,
-                        "stock_movement",
-                        entry.id,
-                        None,
-                        Some(json!({
-                            "outletId": outlet_id.to_string(),
-                            "itemId": entry.item_id.to_string(),
-                            "quantityDelta": quantity_text(entry.delta_milli),
-                            "reason": entry.reason.name(),
-                            "note": entry.note,
-                        })),
-                    )
-                    .await
-                    .map_err(database_error)?;
-                    (StatusCode::CREATED, stored)
-                }
-                Created::Repeat(stored) => (StatusCode::OK, stored),
-            }
+            ledger::ensure_one_stocked(&items, entry.item_id)?;
+            apply_new_entry(&tx, session, outlet_id, &entry, &hash).await?
         }
     };
     tx.commit().await.map_err(database_error)?;
@@ -710,13 +640,85 @@ async fn write_entry(
     ))
 }
 
+// The write of an entry that no stored movement answers: the level is locked, the movement
+// inserted, and the level and the audit entry written. A twin that committed while this one waited
+// for the level has made the movement already, and the insert then answers with it and changes
+// no level.
+async fn apply_new_entry(
+    tx: &TenantTx,
+    session: &Session,
+    outlet_id: Uuid,
+    entry: &SingleEntry,
+    hash: &[u8],
+) -> Result<(StatusCode, stock_movement::Model), Response> {
+    let levels = ledger::lock_levels(tx, outlet_id, &[entry.item_id]).await?;
+    let level = ledger::level_of(&levels, entry.item_id)?;
+    // Only the sign is needed before the insert. The range is checked once the movement is known
+    // to be new, so a twin that arrives when the first one used up the room still gets the answer
+    // of a repeat.
+    let is_negative_after = level.on_hand_milli.saturating_add(entry.delta_milli) < 0;
+    let stamp = Stamp {
+        tenant_id: tx.tenant_id(),
+        outlet_id,
+        staff_id: session.staff_id,
+        clock: ledger::clock(tx, outlet_id).await?,
+    };
+    let row = Entry {
+        item_id: entry.item_id,
+        kind: entry.kind,
+        reason: Some(entry.reason),
+        delta_milli: entry.delta_milli,
+        unit_cost_e4: level.average_cost_e4,
+        average_after_e4: level.average_cost_e4,
+        is_negative_after,
+        note: entry.note.clone(),
+        reference: None,
+        document_id: None,
+        client: Some((entry.id, hash.to_vec())),
+    }
+    .row(&stamp);
+    match create::insert::<stock_movement::Entity>(tx, entry.id, row, hash).await? {
+        Created::New(stored) => {
+            let on_hand_after = ledger::on_hand_after(level.on_hand_milli, entry.delta_milli)
+                .ok_or_else(|| {
+                    ApiError::StockQuantityInvalid.into_response_in_field(entry.quantity_field)
+                })?;
+            ledger::write_levels(
+                tx,
+                outlet_id,
+                &[(entry.item_id, on_hand_after, level.average_cost_e4)],
+            )
+            .await?;
+            audit::record(
+                tx,
+                Actor::Staff(session.staff_id),
+                entry.action,
+                "stock_movement",
+                entry.id,
+                None,
+                Some(json!({
+                    "outletId": outlet_id.to_string(),
+                    "itemId": entry.item_id.to_string(),
+                    "quantityDelta": quantity_text(entry.delta_milli),
+                    "reason": entry.reason.name(),
+                    "note": entry.note,
+                })),
+            )
+            .await
+            .map_err(database_error)?;
+            Ok((StatusCode::CREATED, stored))
+        }
+        Created::Repeat(stored) => Ok((StatusCode::OK, stored)),
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/outlets/{outletId}/stock-adjustments",
     operation_id = "createStockAdjustment",
     tag = crate::api::STOCK_TAG,
     summary = "Correct the stock of an item in an outlet",
-    description = "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, and the average cost does not change. An item that has no average cost yet costs 0. The reason is `opening_balance`, `correction` or `other`, and `other` needs a `note`, or the answer is 400 `E-220005` on `reason` or `note`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost.",
+    description = "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, and the average cost does not change. An item that has no average cost yet costs 0. The reason is `opening_balance`, `correction` or `other`. Another listed reason, such as `expired` or `refund`, answers 400 `E-220005` on `reason`, and so does `other` with no `note`, on `note`. A value that is not a listed reason answers 400 `E-100005`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet of the stock.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = StockAdjustmentCreate,
@@ -759,7 +761,7 @@ pub(in crate::api) async fn create_stock_adjustment(
         return Err(ApiError::StockQuantityInvalid.into_response_in_field("quantityDelta"));
     }
     if !body.reason.fits_adjustment() {
-        return Err(ApiError::StockReasonInvalid.into_response_in_field("reason"));
+        return Err(ApiError::StockReasonInvalid.into());
     }
     let note = note_for(body.reason, body.note)?;
     write_entry(
@@ -786,7 +788,7 @@ pub(in crate::api) async fn create_stock_adjustment(
     operation_id = "createWasteEntry",
     tag = crate::api::STOCK_TAG,
     summary = "Record stock lost as waste in an outlet",
-    description = "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, so `totalCostAmount` is the value lost, and the average cost does not change. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only, and a request that sends it, or a reason that is not one of these, answers 400 `E-220005` on `reason`, as does `other` with no note on `note`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost.",
+    description = "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, so `totalCostAmount` is the value lost, and the average cost does not change. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only. A listed reason that does not fit a waste entry, `refund` included, answers 400 `E-220005` on `reason`, and `other` with no note answers it on `note`. A value that is not a listed reason answers 400 `E-100005`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet of the stock.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = WasteEntryCreate,
@@ -826,10 +828,10 @@ pub(in crate::api) async fn create_waste_entry(
     let item_id = body_uuid(&body.item_id, "itemId")?;
     let quantity_milli = quantity_field(&body.quantity, "quantity")?;
     if quantity_milli <= 0 {
-        return Err(ApiError::StockQuantityInvalid.into_response_in_field("quantity"));
+        return Err(ApiError::StockQuantityInvalid.into());
     }
     if !body.reason.fits_waste() {
-        return Err(ApiError::StockReasonInvalid.into_response_in_field("reason"));
+        return Err(ApiError::StockReasonInvalid.into());
     }
     let note = note_for(body.reason, body.note)?;
     write_entry(

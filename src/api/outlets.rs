@@ -359,9 +359,28 @@ pub(super) async fn find_in_scope(
     id: Uuid,
     lock: bool,
 ) -> Result<outlet::Model, ApiError> {
+    find_locked_in_scope(tx, session, id, lock.then_some(LockType::NoKeyUpdate)).await
+}
+
+/// As `find_in_scope`, with a `SHARE` lock: it waits for a write that holds the outlet, and holds
+/// off the archive and the edits that need `NO KEY UPDATE`, but not another reader that shares it.
+pub(super) async fn find_shared_in_scope(
+    tx: &TenantTx,
+    session: &identity::Session,
+    id: Uuid,
+) -> Result<outlet::Model, ApiError> {
+    find_locked_in_scope(tx, session, id, Some(LockType::Share)).await
+}
+
+async fn find_locked_in_scope(
+    tx: &TenantTx,
+    session: &identity::Session,
+    id: Uuid,
+    lock: Option<LockType>,
+) -> Result<outlet::Model, ApiError> {
     let mut select = outlet::Entity::find_by_id((tx.tenant_id(), id));
-    if lock {
-        select = select.lock(LockType::NoKeyUpdate);
+    if let Some(lock) = lock {
+        select = select.lock(lock);
     }
     let row = select
         .one(tx)

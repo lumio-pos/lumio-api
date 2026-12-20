@@ -25,8 +25,9 @@ use super::{
     decimal,
     envelope::{array_result, object_result, success_body},
     error::{ApiError, invalid_field, response_examples},
-    outlets::find_in_scope,
+    outlets::find_shared_in_scope,
     principal,
+    quantity::{field as quantity_field, text as quantity_text},
     subscription::utc_text,
 };
 use crate::{
@@ -39,7 +40,6 @@ use crate::{
 const NOTE_MAX: usize = 500;
 /// The longest reference of a goods receipt.
 const REFERENCE_MAX: usize = 100;
-const QUANTITY_PLACES: u32 = 3;
 const COST_PLACES: u32 = 4;
 
 /// Why stock moved.
@@ -174,24 +174,21 @@ impl Costs {
 
     /// A cost in ten-thousandths of a rupiah as the API writes it, or none without `costs.view`.
     pub(super) fn show(self, e4: i128) -> Option<String> {
-        self.0.then(|| decimal::text(e4, COST_PLACES))
+        self.0.then(|| cost_text(e4))
     }
 }
 
-/// The outlet of a stock write: one the user works in that is not archived. The outlet row is not
-/// locked, because the writers of stock wait on the levels, and two writes in one outlet may run
-/// together.
+/// The outlet of a stock write: one the user works in that is not archived. The row is locked
+/// `FOR SHARE` until the commit, so a write cannot land in an outlet that is archived at the same
+/// moment, because the archive needs a stronger lock. Stock writes in one outlet still run
+/// together, because shared locks do not conflict. The outlet is locked before any level, which
+/// keeps the order of locks the same for every writer.
 async fn open_outlet(tx: &TenantTx, session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
-    let outlet = find_in_scope(tx, session, outlet_id, false).await?;
+    let outlet = find_shared_in_scope(tx, session, outlet_id).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived);
     }
     Ok(())
-}
-
-/// A quantity in thousandths of the unit as the API writes it.
-fn quantity_text(milli: i64) -> String {
-    decimal::text(milli.into(), QUANTITY_PLACES)
 }
 
 // The last part of a path in a message, so `lines.0.quantity` says `quantity`.
@@ -199,16 +196,9 @@ fn field_name(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or(path)
 }
 
-/// The thousandths of a quantity text at `path` in a body, or `E-100005` on that path.
-fn quantity_field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
-    let path = path.into();
-    decimal::parse(raw, decimal::QUANTITY).ok_or_else(|| {
-        let message = format!(
-            "`{}` is a decimal number with up to 9 whole digits and up to 3 decimals, such as `1.5`.",
-            field_name(&path)
-        );
-        invalid_field(path, message)
-    })
+/// A cost in ten-thousandths of a rupiah as the API writes it.
+fn cost_text(e4: i128) -> String {
+    decimal::text(e4, COST_PLACES)
 }
 
 /// The ten-thousandths of a cost text at `path` in a body, or `E-100005` on that path.
@@ -360,7 +350,7 @@ pub(super) struct StockMovement {
     /// The business day of the outlet that holds `occurredAt`, by the cut-off and the time zone the outlet had then.
     #[schema(format = Date, examples("2026-12-21"))]
     business_date: String,
-    /// When the server wrote the row.
+    /// When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     created_at: String,
 }

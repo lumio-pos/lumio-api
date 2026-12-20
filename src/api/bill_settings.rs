@@ -516,55 +516,26 @@ pub(super) async fn update_outlet_bill_settings(
 mod tests {
     use super::*;
 
+    // The parser and the writer are tested in `decimal.rs`. This is what the wrapper adds.
     #[test]
-    fn a_rate_is_read_in_hundredths() {
-        for (raw, expected) in [
-            ("0", 0),
-            ("10", 1000),
-            ("10.0", 1000),
-            ("10.00", 1000),
-            ("8.5", 850),
-            ("8.05", 805),
-            ("0.25", 25),
-            ("0.5", 50),
-            ("9", 900),
-            ("99.99", 9999),
-        ] {
-            assert_eq!(hundredths(raw), Some(expected), "{raw}");
-        }
+    fn a_rate_is_read_and_written_in_hundredths() {
+        assert_eq!(hundredths("8.05"), Some(805));
+        assert_eq!(rate_text(850), "8.5");
     }
 
     #[test]
-    fn a_rate_that_is_not_written_as_the_schema_says_is_refused() {
-        for raw in [
-            "", ".", "5.", ".5", "-1", "+1", "01", "00", "007", "100", "1.234", "1,5", "1e1", " 1",
-            "1 ", "1.2.3", "０", "NaN",
-        ] {
+    fn a_rate_with_a_leading_zero_is_refused() {
+        for raw in ["01", "00", "007"] {
             assert_eq!(hundredths(raw), None, "{raw:?}");
         }
+        assert_eq!(hundredths("0.5"), Some(50));
     }
 
     #[test]
-    fn a_rate_is_written_without_trailing_zeros() {
-        for (hundredths, text) in [
-            (0, "0"),
-            (5, "0.05"),
-            (25, "0.25"),
-            (50, "0.5"),
-            (100, "1"),
-            (805, "8.05"),
-            (850, "8.5"),
-            (1000, "10"),
-            (1050, "10.5"),
-        ] {
-            assert_eq!(rate_text(hundredths), text);
-        }
-    }
-
-    #[test]
-    fn every_rate_survives_the_round_trip() {
+    fn every_rate_survives_the_round_trip_and_none_is_above_the_largest() {
         for rate in 0..=MAX_RATE {
             assert_eq!(hundredths(&rate_text(rate)), Some(rate));
         }
+        assert_eq!(hundredths("100"), None);
     }
 }

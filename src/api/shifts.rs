@@ -12,10 +12,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, ExprTrait, Order, QueryFilter,
-    QueryOrder, QuerySelect, Statement,
-    prelude::Uuid,
-    sea_query::{Alias, Expr, LockType, SimpleExpr},
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, Order, QueryFilter,
+    QueryOrder, QuerySelect, Statement, prelude::Uuid, sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,13 +23,14 @@ use utoipa::{
 };
 
 use super::{
+    business_dates::{date_error, filter_range},
     cursor::{Cursor, CursorPaging},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest,
         InvalidQueryOrCursorRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
         PermissionRefused, WriteRefused, database_error, invalid_field, invalid_query,
-        response_examples, response_type, sqlstate,
+        response_examples, response_type,
     },
     fields::{display_text, path_uuid},
     json::ApiJson,
@@ -736,27 +735,6 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     })
 }
 
-// A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
-// as `today` and other forms of a date, and a date that does not exist fails there.
-pub(super) fn is_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 10
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            4 | 7 => *byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-}
-
-pub(super) fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
-    if is_date(text) {
-        Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
-    } else {
-        Err(invalid_query(format!(
-            "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
-        )))
-    }
-}
-
 #[utoipa::path(
     get,
     path = "/shifts",
@@ -806,15 +784,6 @@ pub(super) async fn list_shifts(
     if outlet_id.is_some_and(|id| !session.outlet_ids.contains(&id)) {
         return Err(ApiError::OutletOutOfScope.into());
     }
-    if let (Some(from), Some(to)) = (&query.business_date_from, &query.business_date_to)
-        && is_date(from)
-        && is_date(to)
-        && from > to
-    {
-        return Err(invalid_query(
-            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
-        ));
-    }
 
     let mut select = shift::Entity::find().filter(in_scope(session));
     if let Some(outlet_id) = outlet_id {
@@ -826,15 +795,12 @@ pub(super) async fn list_shifts(
     if let Some(status) = query.status {
         select = select.filter(shift::Column::Status.eq(status.name()));
     }
-    if let Some(from) = &query.business_date_from {
-        select = select.filter(
-            Expr::col(shift::Column::BusinessDate).gte(date_bound(from, "businessDateFrom")?),
-        );
-    }
-    if let Some(to) = &query.business_date_to {
-        select = select
-            .filter(Expr::col(shift::Column::BusinessDate).lte(date_bound(to, "businessDateTo")?));
-    }
+    let mut select = filter_range(
+        select,
+        shift::Column::BusinessDate,
+        query.business_date_from.as_deref(),
+        query.business_date_to.as_deref(),
+    )?;
     if let Some(after) = paging.after() {
         select = select.filter(after.rows_after(
             order.clone(),
@@ -850,18 +816,7 @@ pub(super) async fn list_shifts(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let mut rows = select.all(&tx).await.map_err(|error| {
-        // A date of the right shape that no day has, such as the 30th of February, is an error of
-        // the class 22, data exception.
-        if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-            invalid_query(
-                "`businessDateFrom` and `businessDateTo` are days that exist, such as `2026-12-20`."
-                    .to_owned(),
-            )
-        } else {
-            database_error(error).into()
-        }
-    })?;
+    let mut rows = select.all(&tx).await.map_err(date_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.opened_at, row.id));
     let shifts = shifts_of(&tx, rows).await?;
     tx.commit().await.map_err(database_error)?;
@@ -1074,26 +1029,6 @@ mod tests {
     use utoipa::PartialSchema;
 
     use super::*;
-
-    #[test]
-    fn only_a_date_in_the_contract_shape_is_a_date() {
-        for text in ["2026-12-20", "0001-01-01", "2026-02-30"] {
-            assert!(is_date(text), "{text}");
-        }
-        for text in [
-            "",
-            "today",
-            "2026-1-20",
-            "2026/12/20",
-            "20261220",
-            "2026-12-20T00:00:00Z",
-            "2026-12-2",
-            "２026-12-20",
-            "+2026-12-20",
-        ] {
-            assert!(!is_date(text), "{text}");
-        }
-    }
 
     #[test]
     fn the_schema_states_the_limit_of_the_force_close_count() {

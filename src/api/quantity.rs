@@ -75,121 +75,33 @@ pub(super) fn capped_quantities_schema(description: &str, max_items: usize) -> S
     )
 }
 
-/// The thousandths of a quantity text, or none when the text is not one. It takes exactly what the
-/// pattern of the schema matches, which a float parser would not: `1e1` and `.5` are refused.
-pub(super) fn thousandths(raw: &str) -> Option<i64> {
-    decimal::parse(raw, decimal::QUANTITY)
-}
-
 /// A quantity as the API writes it: no trailing zero, so 1500 is `1.5`, -250 is `-0.25` and 0 is `0`.
-fn text(milli: i64) -> String {
+pub(super) fn text(milli: i64) -> String {
     decimal::text(milli.into(), PLACES)
 }
 
-/// The thousandths of the `quantity` at `path` in a body, or `E-100005` on that path.
+/// The thousandths of the quantity at `path` in a body, or `E-100005` on that path. It takes exactly
+/// what the pattern of the schema matches, which a float parser would not: `1e1` and `.5` are
+/// refused. The message names the last part of the path, such as `quantity` or `quantityDelta`.
 pub(super) fn field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
-    thousandths(raw).ok_or_else(|| {
-        invalid_field(
-            path,
-            "`quantity` is a decimal number with up to 9 whole digits and up to 3 decimals, such as `1.5`."
-                .to_owned(),
-        )
+    let path = path.into();
+    decimal::parse(raw, decimal::QUANTITY).ok_or_else(|| {
+        let name = path.rsplit('.').next().unwrap_or(&path);
+        let message = format!(
+            "`{name}` is a decimal number with up to 9 whole digits and up to 3 decimals, such as `1.5`."
+        );
+        invalid_field(path, message)
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
 
+    // The parser and the writer are tested in `decimal.rs`. This is the quantity wrapper.
     #[test]
-    fn a_text_that_matches_the_pattern_is_read_exactly() {
-        for (raw, milli) in [
-            ("0", 0),
-            ("-0", 0),
-            ("1", 1000),
-            ("1.5", 1500),
-            ("1.50", 1500),
-            ("0.001", 1),
-            ("-0.25", -250),
-            ("007", 7000),
-            ("999999999", 999_999_999_000),
-            ("999999999.999", 999_999_999_999),
-            ("-999999999.999", -999_999_999_999),
-        ] {
-            assert_eq!(thousandths(raw), Some(milli), "{raw}");
-        }
-    }
-
-    #[test]
-    fn a_text_that_the_pattern_refuses_is_refused() {
-        for raw in [
-            "",
-            "-",
-            ".",
-            ".5",
-            "5.",
-            "-.5",
-            "1e1",
-            "1.5e0",
-            "+1",
-            "1,5",
-            " 1",
-            "1 ",
-            "1.2345",
-            "1..5",
-            "--1",
-            "1.-5",
-            "0x10",
-            "\u{661}",
-            "1.\u{661}",
-            "1000000000",
-            "-1000000000",
-            "NaN",
-            "inf",
-        ] {
-            assert_eq!(thousandths(raw), None, "{raw:?}");
-        }
-    }
-
-    #[test]
-    fn a_quantity_is_written_without_a_trailing_zero() {
-        for (milli, expected) in [
-            (0, "0"),
-            (1, "0.001"),
-            (10, "0.01"),
-            (100, "0.1"),
-            (1000, "1"),
-            (1500, "1.5"),
-            (-250, "-0.25"),
-            (-1000, "-1"),
-            (999_999_999_999, "999999999.999"),
-            (-999_999_999_999, "-999999999.999"),
-        ] {
-            assert_eq!(text(milli), expected);
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn what_is_written_is_read_back(milli in -999_999_999_999_i64..=999_999_999_999) {
-            prop_assert_eq!(thousandths(&text(milli)), Some(milli));
-        }
-
-        #[test]
-        fn a_text_is_the_same_number_as_its_thousandths(
-            negative in any::<bool>(),
-            whole in 0_u32..1_000_000_000,
-            fraction in "[0-9]{0,3}",
-        ) {
-            let sign = if negative { "-" } else { "" };
-            let dot = if fraction.is_empty() { "" } else { "." };
-            let raw = format!("{sign}{whole}{dot}{fraction}");
-            let milli = thousandths(&raw).unwrap();
-            let expected = i64::from(whole) * 1000
-                + format!("{fraction:0<3}").parse::<i64>().unwrap();
-            prop_assert_eq!(milli, if negative { -expected } else { expected });
-        }
+    fn a_quantity_reads_and_writes_in_thousandths() {
+        assert_eq!(field("1.5", "quantity").ok(), Some(1500));
+        assert_eq!(text(-250), "-0.25");
     }
 }

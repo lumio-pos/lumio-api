@@ -183,6 +183,26 @@ pub(super) async fn items(
         .collect())
 }
 
+/// The locked level of an item that the caller passed to `lock_levels`.
+pub(super) fn level_of(levels: &HashMap<Uuid, Level>, item_id: Uuid) -> Result<&Level, ApiError> {
+    levels.get(&item_id).ok_or_else(|| {
+        tracing::error!(%item_id, "a locked level is missing");
+        ApiError::Internal
+    })
+}
+
+/// `ensure_stocked` for the one item of a request that has no list, so the error names `itemId`.
+pub(super) fn ensure_one_stocked(
+    items: &HashMap<Uuid, ItemInfo>,
+    item_id: Uuid,
+) -> Result<(), ApiError> {
+    match items.get(&item_id) {
+        None => Err(ApiError::StockItemNotFound),
+        Some(item) if !item.is_stocked => Err(ApiError::ItemNotStocked),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Refuses the first item that is unknown with `E-220001`, and then the first one that is not
 /// stocked with `E-220002`, each on its field. A recipe does not change the test, and an archived
 /// item passes: the leftovers of a delisted item are a real case.
@@ -310,7 +330,6 @@ mod tests {
         ] {
             assert_eq!(total_cost_e4(quantity, cost), expected, "{quantity} {cost}");
         }
-        // The largest product passes an i64.
         assert_eq!(
             total_cost_e4(QUANTITY_MAX, COST_MAX),
             9_999_999_999_989_000_000_000
