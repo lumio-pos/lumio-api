@@ -166,7 +166,6 @@ create table shift_orphan_op (
     op_type text not null,
     -- The payload as the server read it, never the text that was sent.
     payload jsonb not null,
-    reason text not null default 'E-150010',
     received_at timestamptz not null default now(),
     constraint shift_orphan_op_pkey primary key (tenant_id, id),
     constraint shift_orphan_op_tenant_id_op_id_key unique (tenant_id, op_id),
@@ -176,8 +175,7 @@ create table shift_orphan_op (
         references device (tenant_id, id) on delete restrict,
     constraint shift_orphan_op_tenant_id_outlet_id_fkey foreign key (tenant_id, outlet_id)
         references outlet (tenant_id, id) on delete restrict,
-    constraint shift_orphan_op_op_type_check check (op_type in ('shift.close', 'cash_movement.create')),
-    constraint shift_orphan_op_reason_check check (reason = 'E-150010')
+    constraint shift_orphan_op_op_type_check check (op_type in ('shift.close', 'cash_movement.create'))
 );
 
 -- The open of a shift looks for what arrived before it.

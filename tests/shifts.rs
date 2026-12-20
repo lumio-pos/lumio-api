@@ -10,7 +10,7 @@ use common::{
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, id, ok},
     out_of_scope,
-    sync::NOW,
+    sync::{NOW, error, results, statuses},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -37,11 +37,6 @@ impl Fixture {
                             'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
         ))
         .await
-    }
-
-    async fn first_staff(&mut self) -> String {
-        self.scalar("select id::text from staff order by created_at limit 1")
-            .await
     }
 
     async fn shift_column(&mut self, number: u32, column: &str) -> String {
@@ -145,7 +140,9 @@ async fn shop() -> Shop {
     f.add_outlet(&owner, 1, "Kedai 1").await;
     f.add_outlet(&owner, 2, "Kedai 2").await;
     let till = f.till(&owner, 1, &KEY_A).await;
-    let staff = f.first_staff().await;
+    let staff: String = f
+        .scalar("select id::text from staff order by created_at limit 1")
+        .await;
     let at = f.at("-1 hour").await;
     let ctx = Ctx {
         base: 0,
@@ -161,17 +158,6 @@ async fn shop() -> Shop {
     }
 }
 
-fn results(reply: &Reply) -> &Vec<Value> {
-    ok(reply)["results"].as_array().unwrap()
-}
-
-fn statuses(reply: &Reply) -> Vec<&str> {
-    results(reply)
-        .iter()
-        .map(|result| result["status"].as_str().unwrap())
-        .collect()
-}
-
 fn flags_of(result: &Value) -> Vec<&str> {
     result["flags"]
         .as_array()
@@ -184,15 +170,6 @@ fn flags_of(result: &Value) -> Vec<&str> {
 // The flags of every result of a push, which must all be applied.
 fn flags(reply: &Reply) -> Vec<Vec<&str>> {
     results(reply).iter().map(flags_of).collect()
-}
-
-fn error_of(result: &Value) -> (&str, &str) {
-    let errors = result["errors"].as_array().unwrap();
-    assert_eq!(errors.len(), 1, "{result}");
-    (
-        errors[0]["code"].as_str().unwrap(),
-        errors[0]["field"].as_str().unwrap(),
-    )
 }
 
 impl Shop {
@@ -280,12 +257,13 @@ async fn the_business_date_follows_the_cut_off_of_the_outlet() {
     let mut s = shop().await;
     s.f.run("update outlet_business_day set business_day_cutoff = '04:00'")
         .await;
-    // 00:30 in Jakarta on the 21st, which the shift of the 20th still covers.
+    // 00:30 in Jakarta on 2 June, which the shift of 1 June still covers. The instant is far in the
+    // past, so the clock flag holds whenever the test runs.
     let mut c = s.ctx.clone();
-    c.at = "2026-12-20T17:30:00.000Z".to_owned();
+    c.at = "2025-06-01T17:30:00.000Z".to_owned();
     let reply = s.push(&[c.open(1, 1, 0)]).await;
     assert_eq!(flags(&reply), [["clock_out_of_range"]]);
-    assert_eq!(s.shift(1).await["shift"]["businessDate"], "2026-12-20");
+    assert_eq!(s.shift(1).await["shift"]["businessDate"], "2025-06-01");
 }
 
 #[tokio::test]
@@ -424,6 +402,53 @@ async fn a_close_or_a_movement_before_its_open_is_kept_and_counted_when_the_open
     assert_eq!(kept, "42");
 }
 
+// Cash that moved before its open is in `expectedCash`, so a value the open cannot trust shows on
+// the shift. The other flags of the early op stay on its own result.
+#[tokio::test]
+async fn an_early_movement_out_of_range_flags_the_shift_when_it_opens() {
+    let mut s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.movement(1, 7, "pay_out", -500, "Negative"),
+            c.movement(2, 8, "pay_in", 100, "Fine"),
+            c.movement(3, 9, "pay_in", 100, "bad\u{7}note"),
+            c.movement(4, 10, "pay_in", 100, "\u{a0} "),
+            c.movement(5, 11, "pay_in", 100, &"x".repeat(201)),
+            c.open(6, 7, 0),
+            c.close(7, 7, 0),
+            c.open(8, 8, 0),
+            c.close(9, 8, 0),
+            c.open(10, 9, 0),
+            c.close(11, 9, 0),
+            c.open(12, 10, 0),
+            c.close(13, 10, 0),
+            c.open(14, 11, 0),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 14]);
+    let results = results(&reply);
+    let unknown_and_value = vec!["unknown_reference", "value_out_of_range"];
+    assert_eq!(flags_of(&results[5]), unknown_and_value);
+    assert_eq!(flags_of(&results[7]), ["unknown_reference"]);
+    assert_eq!(flags_of(&results[9]), unknown_and_value);
+    assert_eq!(flags_of(&results[11]), unknown_and_value);
+    assert_eq!(flags_of(&results[13]), unknown_and_value);
+    assert_eq!(s.shift(7).await["shift"]["expectedCash"], 500);
+    assert_eq!(
+        s.shift(7).await["shift"]["flags"],
+        json!(["unknown_reference", "value_out_of_range"])
+    );
+    assert_eq!(
+        s.shift(8).await["shift"]["flags"],
+        json!(["unknown_reference"])
+    );
+    assert_eq!(
+        s.f.shift_column(7, "flag_reasons").await,
+        "{E-150010,E-150011}"
+    );
+}
+
 #[tokio::test]
 async fn a_value_out_of_range_is_stored_as_sent_and_flagged() {
     let mut s = shop().await;
@@ -485,7 +510,7 @@ async fn a_payload_the_server_cannot_read_is_quarantined_and_writes_nothing() {
         ])
         .await;
     assert_eq!(statuses(&reply), ["quarantined"; 7]);
-    let fields: Vec<(&str, &str)> = results(&reply).iter().map(error_of).collect();
+    let fields: Vec<(&str, &str)> = results(&reply).iter().map(error).collect();
     assert_eq!(
         fields,
         [
@@ -620,8 +645,8 @@ async fn an_id_held_with_other_values_is_a_clash_and_the_same_values_change_noth
             "applied"
         ]
     );
-    assert_eq!(error_of(&results(&reply)[1]), ("E-200004", "_root"));
-    assert_eq!(error_of(&results(&reply)[4]), ("E-200004", "_root"));
+    assert_eq!(error(&results(&reply)[1]), ("E-200004", "_root"));
+    assert_eq!(error(&results(&reply)[4]), ("E-200004", "_root"));
     assert_eq!(s.f.count("cash_movement").await, 1);
     assert_eq!(s.f.audit_entries("shift.open").await, 1);
     assert_eq!(s.f.audit_entries("cash_movement.create").await, 1);

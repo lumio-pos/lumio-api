@@ -15,7 +15,7 @@ use sea_orm::{
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::LockType,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use utoipa::{
     ToSchema,
@@ -25,6 +25,7 @@ use utoipa::{
 use super::{
     budget::{MAX_OPERATIONS, PushSlot},
     canonical, contact, ingest,
+    instant::is_utc_instant,
     pull::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
         nullable_body,
@@ -672,6 +673,50 @@ pub(super) fn parse_uuid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text)
         .ok()
         .filter(|uuid| uuid.to_string() == text)
+}
+
+// The checks every payload parser shares, so the refusals of all operation types read alike. The
+// field of a refusal is the first that breaks a rule, in the order of the schema, written
+// `<payload>.<field>`. A payload that is no object, or has a missing field or a field of the wrong
+// type, is refused as a whole, under the name of the payload alone.
+pub(super) struct Reader {
+    payload: &'static str,
+}
+
+impl Reader {
+    pub(super) fn new(payload: &'static str) -> Self {
+        Self { payload }
+    }
+
+    pub(super) fn refuse(&self, field: Option<&str>) -> Refusal {
+        Refusal::new(
+            SyncOperationErrorCode::InvalidPayload,
+            field.map_or_else(
+                || self.payload.to_owned(),
+                |field| format!("{}.{field}", self.payload),
+            ),
+        )
+    }
+
+    pub(super) fn read<T: DeserializeOwned>(&self, value: &Value) -> Result<T, Refusal> {
+        // An array would also deserialise, by position, and is not the schema.
+        if !value.is_object() {
+            return Err(self.refuse(None));
+        }
+        T::deserialize(value).map_err(|_| self.refuse(None))
+    }
+
+    pub(super) fn uuid(&self, text: &str, field: &str) -> Result<Uuid, Refusal> {
+        parse_uuid(text).ok_or_else(|| self.refuse(Some(field)))
+    }
+
+    pub(super) fn instant(&self, text: String, field: &str) -> Result<String, Refusal> {
+        if is_utc_instant(&text) {
+            Ok(text)
+        } else {
+            Err(self.refuse(Some(field)))
+        }
+    }
 }
 
 // The device row, locked until the commit, so two pushes of one device run one after the other.

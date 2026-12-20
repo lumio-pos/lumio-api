@@ -25,7 +25,7 @@ use super::{
         SyncOperationType,
     },
     shift::{
-        self, CLOSE_FIELD, CashMovementCreate, CashMovementCreatePayload, Effect, MOVEMENT_FIELD,
+        self, CLOSE_FIELD, CashMovementCreate, CashMovementCreatePayload, MOVEMENT_FIELD,
         OPEN_FIELD, ShiftClose, ShiftClosePayload, ShiftOpen, ShiftOpenPayload,
     },
     staff_lock::{self, PAYLOAD_FIELD, StaffLockReport, StaffLockReportPayload},
@@ -270,11 +270,11 @@ impl Ingest<'_> {
             .await
             .map_err(database_error)?;
         let verdict = match self.write(op, epoch, action).await {
-            Ok(Written::Applied { flags, locked }) => {
+            Ok(Effect::Applied { flags, locked }) => {
                 self.locked_staff.extend(locked);
                 Verdict::Applied(flags)
             }
-            Ok(Written::Clash) => {
+            Ok(Effect::Clash) => {
                 Verdict::Refused(Refusal::root(SyncOperationErrorCode::ContentClash))
             }
             Err(error) => {
@@ -296,39 +296,30 @@ impl Ingest<'_> {
     }
 
     // The row that acknowledges the operation goes in first, so an id that is applied already
-    // fails here, before the effect takes a lock or changes anything, and that is a clash. Returns
-    // the profile the operation locked and the flags it raised.
-    async fn write(&self, op: &PushedOp, epoch: Epoch, action: &Action) -> Result<Written, DbErr> {
+    // fails here, before the effect takes a lock or changes anything, and that is a clash.
+    async fn write(&self, op: &PushedOp, epoch: Epoch, action: &Action) -> Result<Effect, DbErr> {
         self.store(op, epoch, "applied", None).await?;
-        let done = |effect: Effect| match effect {
-            Effect::Done(flags) => Written::Applied {
-                flags,
-                locked: None,
-            },
-            Effect::Clash => Written::Clash,
-        };
-        Ok(match action {
-            Action::StaffLockReport(report) => Written::Applied {
-                flags: Vec::new(),
-                locked: staff_lock::apply(
+        match action {
+            Action::StaffLockReport(report) => {
+                staff_lock::apply(
                     self.tx,
                     self.device_id,
                     self.device_revoked,
                     epoch.outlet_id,
                     report,
                 )
-                .await?,
-            },
+                .await
+            }
             Action::ShiftOpen(open) => {
-                done(shift::open(self.tx, self.device_id, epoch.outlet_id, open).await?)
+                shift::open(self.tx, self.device_id, epoch.outlet_id, open).await
             }
             Action::ShiftClose(close) => {
-                done(shift::close(self.tx, self.device_id, epoch.outlet_id, op.id, close).await?)
+                shift::close(self.tx, self.device_id, epoch.outlet_id, op.id, close).await
             }
-            Action::CashMovementCreate(movement) => done(
-                shift::movement(self.tx, self.device_id, epoch.outlet_id, op.id, movement).await?,
-            ),
-        })
+            Action::CashMovementCreate(movement) => {
+                shift::movement(self.tx, self.device_id, epoch.outlet_id, op.id, movement).await
+            }
+        }
     }
 
     async fn store(
@@ -488,11 +479,11 @@ enum Action {
 }
 
 // What the effect of an operation wrote.
-enum Written {
+pub(super) enum Effect {
     Applied {
         // What the operation raised on a shift.
         flags: Vec<ShiftFlag>,
-        // The profile it locked, which the caller stamps after everything else.
+        // The staff profile it locked, which the caller stamps after everything else.
         locked: Option<Uuid>,
     },
     // The id of a shift or a movement is held with other values.

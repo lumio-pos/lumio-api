@@ -52,7 +52,8 @@ use crate::{
     permission::Permission,
 };
 
-const NOTE_MAX: usize = 200;
+/// The longest note a till sends with a cash movement, and a manager with a force close.
+pub(super) const NOTE_MAX: usize = 200;
 /// The largest amount of money a shift operation can carry, in either direction. An amount past it
 /// is not a fact the server can add up, so the operation is not read.
 pub(super) const MAX_AMOUNT: i64 = 10_000_000_000_000;
@@ -131,7 +132,7 @@ pub(super) enum ShiftStatus {
 }
 
 impl ShiftStatus {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::Closed => "closed",
@@ -158,12 +159,17 @@ pub(super) enum ShiftCloseSource {
 }
 
 impl ShiftCloseSource {
-    fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "device" => Some(Self::Device),
-            "back_office" => Some(Self::BackOffice),
-            _ => None,
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::BackOffice => "back_office",
         }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Device, Self::BackOffice]
+            .into_iter()
+            .find(|source| source.name() == name)
     }
 }
 
@@ -644,9 +650,13 @@ fn internal(what: &str, value: &str) -> ApiError {
     ApiError::Internal
 }
 
-async fn shifts_of(tx: &TenantTx, rows: Vec<shift::Model>) -> Result<Vec<Shift>, ApiError> {
+// The names a shift shows: the till and the staff members, looked up once for a page.
+async fn lookups(
+    tx: &TenantTx,
+    rows: &[shift::Model],
+) -> Result<(HashMap<Uuid, String>, HashMap<Uuid, String>), ApiError> {
     let device_ids: BTreeSet<Uuid> = rows.iter().map(|row| row.device_id).collect();
-    let devices: HashMap<Uuid, String> = device::Entity::find()
+    let devices = device::Entity::find()
         .filter(device::Column::Id.is_in(device_ids))
         .all(tx)
         .await
@@ -660,60 +670,68 @@ async fn shifts_of(tx: &TenantTx, rows: Vec<shift::Model>) -> Result<Vec<Shift>,
             .flat_map(|row| std::iter::once(row.opened_by).chain(row.closed_by)),
     )
     .await?;
-    rows.into_iter()
-        .map(|row| {
-            let status = ShiftStatus::from_name(&row.status)
-                .ok_or_else(|| internal("shift status", &row.status))?;
-            let close_source = row
-                .close_source
-                .as_deref()
-                .map(|name| {
-                    ShiftCloseSource::from_name(name).ok_or_else(|| internal("close source", name))
-                })
-                .transpose()?;
-            let flags: BTreeSet<ShiftFlag> = row
-                .flags
-                .iter()
-                .map(|name| ShiftFlag::from_name(name).ok_or_else(|| internal("shift flag", name)))
-                .collect::<Result<_, _>>()?;
-            Ok(Shift {
-                id: row.id.to_string(),
-                outlet_id: row.outlet_id.to_string(),
-                device_id: row.device_id.to_string(),
-                device_name: devices.get(&row.device_id).cloned().unwrap_or_default(),
-                status,
-                business_date: row.business_date.to_string(),
-                opened_at: utc_text(row.opened_at),
-                open_received_at: utc_text(row.open_received_at),
-                opened_by: staff_ref(row.opened_by, &names),
-                opening_float: row.opening_float,
-                expected_cash: row.expected_cash,
-                closed_at: row.closed_at.map(utc_text),
-                close_received_at: row.close_received_at.map(utc_text),
-                closed_by: row.closed_by.map(|id| staff_ref(id, &names)),
-                close_source,
-                counted_cash: row.counted_cash,
-                cash_difference: row.cash_difference,
-                flags: flags.into_iter().collect(),
-            })
-        })
+    Ok((devices, names))
+}
+
+fn shift_of(
+    row: &shift::Model,
+    devices: &HashMap<Uuid, String>,
+    names: &HashMap<Uuid, String>,
+) -> Result<Shift, ApiError> {
+    let status =
+        ShiftStatus::from_name(&row.status).ok_or_else(|| internal("shift status", &row.status))?;
+    let close_source = row
+        .close_source
+        .as_deref()
+        .map(|name| ShiftCloseSource::from_name(name).ok_or_else(|| internal("close source", name)))
+        .transpose()?;
+    let flags: BTreeSet<ShiftFlag> = row
+        .flags
+        .iter()
+        .map(|name| ShiftFlag::from_name(name).ok_or_else(|| internal("shift flag", name)))
+        .collect::<Result<_, _>>()?;
+    let device_name = devices
+        .get(&row.device_id)
+        .ok_or_else(|| internal("device", &row.device_id.to_string()))?;
+    Ok(Shift {
+        id: row.id.to_string(),
+        outlet_id: row.outlet_id.to_string(),
+        device_id: row.device_id.to_string(),
+        device_name: device_name.clone(),
+        status,
+        business_date: row.business_date.to_string(),
+        opened_at: utc_text(row.opened_at),
+        open_received_at: utc_text(row.open_received_at),
+        opened_by: staff_ref(row.opened_by, names),
+        opening_float: row.opening_float,
+        expected_cash: row.expected_cash,
+        closed_at: row.closed_at.map(utc_text),
+        close_received_at: row.close_received_at.map(utc_text),
+        closed_by: row.closed_by.map(|id| staff_ref(id, names)),
+        close_source,
+        counted_cash: row.counted_cash,
+        cash_difference: row.cash_difference,
+        flags: flags.into_iter().collect(),
+    })
+}
+
+async fn shifts_of(tx: &TenantTx, rows: Vec<shift::Model>) -> Result<Vec<Shift>, ApiError> {
+    let (devices, names) = lookups(tx, &rows).await?;
+    rows.iter()
+        .map(|row| shift_of(row, &devices, &names))
         .collect()
 }
 
 async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiError> {
-    let cash_breakdown = ShiftCashBreakdown {
-        cash_sales: row.cash_sales,
-        cash_refunds: row.cash_refunds,
-        pay_ins: row.pay_ins,
-        pay_outs: row.pay_outs,
-    };
-    let shift = shifts_of(tx, vec![row])
-        .await?
-        .pop()
-        .ok_or(ApiError::Internal)?;
+    let (devices, names) = lookups(tx, std::slice::from_ref(&row)).await?;
     Ok(ShiftDetail {
-        shift,
-        cash_breakdown,
+        shift: shift_of(&row, &devices, &names)?,
+        cash_breakdown: ShiftCashBreakdown {
+            cash_sales: row.cash_sales,
+            cash_refunds: row.cash_refunds,
+            pay_ins: row.pay_ins,
+            pay_outs: row.pay_outs,
+        },
         tender_totals: Vec::new(),
     })
 }

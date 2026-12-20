@@ -12,16 +12,16 @@
 use std::collections::BTreeSet;
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, prelude::Uuid};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use super::{
-    instant::is_utc_instant,
-    push::{Refusal, SyncOperationErrorCode, parse_uuid},
+    ingest::Effect,
+    push::{Reader, Refusal},
 };
 use crate::{
-    api::shifts::{MAX_AMOUNT, ShiftFlag},
+    api::shifts::{MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus},
     audit::{self, Actor},
     db::TenantTx,
     permission::Permission,
@@ -37,10 +37,15 @@ pub(super) const MOVEMENT_FIELD: &str = "cashMovementCreate";
 // lock of an offline till is wrong.
 const CLOCK_AHEAD: &str = "5 minutes";
 const CLOCK_BEHIND: &str = "7 days";
-// The note a till is meant to send, and the most the server stores. A note longer than the store
-// is a payload the server cannot read, because a megabyte of text would sit in every movement page.
-const NOTE_MAX: usize = 200;
+// The most the server stores of a note. A note longer than that is a payload the server cannot
+// read, because a megabyte of text would sit in every movement page. The note a till is meant to
+// send is `NOTE_MAX`.
 const NOTE_STORE_MAX: usize = 1000;
+// A note outside what a till is meant to send, as a regular expression for the database: only
+// blanks, or a control character. The length is checked next to it. Blanks are the ones Rust calls
+// white space that the database class does not list.
+const ODD_NOTE: &str =
+    r"^[[:space:]\u00a0\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$|[\x01-\x1f\x7f-\u009f]";
 
 /// What a pushed cash movement is.
 ///
@@ -161,12 +166,37 @@ pub(super) struct ShiftOpen {
     opening_float: i64,
 }
 
+impl ShiftOpen {
+    // The payload as the server read it, for the audit entry.
+    fn payload(&self) -> Value {
+        json!({
+            "shiftId": self.shift_id.to_string(),
+            "openedAt": self.opened_at,
+            "openedByStaffId": self.opened_by.to_string(),
+            "openingFloat": self.opening_float,
+        })
+    }
+}
+
 /// What the server needs of a `shift.close` that passed its checks.
 pub(super) struct ShiftClose {
     shift_id: Uuid,
     closed_at: String,
     closed_by: Uuid,
     counted_cash: i64,
+}
+
+impl ShiftClose {
+    // The payload as the server read it, for the audit entry and for a kept op, never the text that
+    // was sent.
+    fn payload(&self) -> Value {
+        json!({
+            "shiftId": self.shift_id.to_string(),
+            "closedAt": self.closed_at,
+            "closedByStaffId": self.closed_by.to_string(),
+            "countedCash": self.counted_cash,
+        })
+    }
 }
 
 /// What the server needs of a `cash_movement.create` that passed its checks.
@@ -180,94 +210,49 @@ pub(super) struct CashMovementCreate {
     created_by: Uuid,
 }
 
-// The checks the three payloads share. The field of a refusal is the first that breaks a rule, in
-// the order of the schema. A payload that is no object, or has a missing field or a field of the
-// wrong type, is refused as a whole.
-struct Reader {
-    payload: &'static str,
-}
-
-impl Reader {
-    fn refuse(&self, field: Option<&str>) -> Refusal {
-        Refusal::new(
-            SyncOperationErrorCode::InvalidPayload,
-            field.map_or_else(
-                || self.payload.to_owned(),
-                |field| format!("{}.{field}", self.payload),
-            ),
-        )
-    }
-
-    fn read<T: DeserializeOwned>(&self, value: &Value) -> Result<T, Refusal> {
-        // An array would also deserialise, by position, and is not the schema.
-        if !value.is_object() {
-            return Err(self.refuse(None));
-        }
-        T::deserialize(value).map_err(|_| self.refuse(None))
-    }
-
-    fn uuid(&self, text: &str, field: &str) -> Result<Uuid, Refusal> {
-        parse_uuid(text).ok_or_else(|| self.refuse(Some(field)))
-    }
-
-    fn instant(&self, text: String, field: &str) -> Result<String, Refusal> {
-        if is_utc_instant(&text) {
-            Ok(text)
-        } else {
-            Err(self.refuse(Some(field)))
-        }
-    }
-
-    // An amount beyond the cap would overflow the sums of the shift, and the database would refuse
-    // it with no field to name.
-    fn amount(&self, amount: i64, field: &str) -> Result<i64, Refusal> {
-        if (-MAX_AMOUNT..=MAX_AMOUNT).contains(&amount) {
-            Ok(amount)
-        } else {
-            Err(self.refuse(Some(field)))
-        }
+// An amount beyond the cap would overflow the sums of the shift, and the database would refuse it
+// with no field to name.
+fn capped(reader: &Reader, amount: i64, field: &str) -> Result<i64, Refusal> {
+    if (-MAX_AMOUNT..=MAX_AMOUNT).contains(&amount) {
+        Ok(amount)
+    } else {
+        Err(reader.refuse(Some(field)))
     }
 }
 
 impl ShiftOpenPayload {
     pub(super) fn parse(value: &Value) -> Result<ShiftOpen, Refusal> {
-        let reader = Reader {
-            payload: OPEN_FIELD,
-        };
+        let reader = Reader::new(OPEN_FIELD);
         let payload: Self = reader.read(value)?;
         Ok(ShiftOpen {
             shift_id: reader.uuid(&payload.shift_id, "shiftId")?,
             opened_at: reader.instant(payload.opened_at, "openedAt")?,
             opened_by: reader.uuid(&payload.opened_by_staff_id, "openedByStaffId")?,
-            opening_float: reader.amount(payload.opening_float, "openingFloat")?,
+            opening_float: capped(&reader, payload.opening_float, "openingFloat")?,
         })
     }
 }
 
 impl ShiftClosePayload {
     pub(super) fn parse(value: &Value) -> Result<ShiftClose, Refusal> {
-        let reader = Reader {
-            payload: CLOSE_FIELD,
-        };
+        let reader = Reader::new(CLOSE_FIELD);
         let payload: Self = reader.read(value)?;
         Ok(ShiftClose {
             shift_id: reader.uuid(&payload.shift_id, "shiftId")?,
             closed_at: reader.instant(payload.closed_at, "closedAt")?,
             closed_by: reader.uuid(&payload.closed_by_staff_id, "closedByStaffId")?,
-            counted_cash: reader.amount(payload.counted_cash, "countedCash")?,
+            counted_cash: capped(&reader, payload.counted_cash, "countedCash")?,
         })
     }
 }
 
 impl CashMovementCreatePayload {
     pub(super) fn parse(value: &Value) -> Result<CashMovementCreate, Refusal> {
-        let reader = Reader {
-            payload: MOVEMENT_FIELD,
-        };
+        let reader = Reader::new(MOVEMENT_FIELD);
         let payload: Self = reader.read(value)?;
         let movement_id = reader.uuid(&payload.movement_id, "movementId")?;
         let shift_id = reader.uuid(&payload.shift_id, "shiftId")?;
-        let amount = reader.amount(payload.amount, "amount")?;
+        let amount = capped(&reader, payload.amount, "amount")?;
         // Text cannot hold a NUL.
         if payload.note.contains('\0') || payload.note.chars().count() > NOTE_STORE_MAX {
             return Err(reader.refuse(Some("note")));
@@ -280,6 +265,20 @@ impl CashMovementCreatePayload {
             note: payload.note,
             created_at: reader.instant(payload.created_at, "createdAt")?,
             created_by: reader.uuid(&payload.created_by_staff_id, "createdByStaffId")?,
+        })
+    }
+}
+
+impl CashMovementCreate {
+    fn payload(&self) -> Value {
+        json!({
+            "movementId": self.movement_id.to_string(),
+            "shiftId": self.shift_id.to_string(),
+            "kind": self.kind.name(),
+            "amount": self.amount,
+            "note": self.note,
+            "createdAt": self.created_at,
+            "createdByStaffId": self.created_by.to_string(),
         })
     }
 }
@@ -321,12 +320,24 @@ impl Raised {
         self.reasons.insert(reason);
     }
 
-    fn flag_names(&self) -> Vec<&'static str> {
-        self.flags.iter().map(|flag| flag.name()).collect()
+    fn flag_names(&self) -> Vec<String> {
+        self.flags
+            .iter()
+            .map(|flag| flag.name().to_owned())
+            .collect()
     }
 
-    fn reason_codes(&self) -> Vec<&'static str> {
-        self.reasons.iter().map(|reason| reason.code()).collect()
+    fn reason_codes(&self) -> Vec<String> {
+        self.reasons
+            .iter()
+            .map(|reason| reason.code().to_owned())
+            .collect()
+    }
+
+    // What the audit entry holds: the payload and what the operation raised.
+    fn audited(&self, mut payload: Value) -> Value {
+        payload["flags"] = json!(self.flag_names());
+        payload
     }
 
     fn into_flags(self) -> Vec<ShiftFlag> {
@@ -334,42 +345,38 @@ impl Raised {
     }
 }
 
-/// What the effect of an operation was.
-pub(super) enum Effect {
-    /// Applied, with the flags it raised. An operation that changed nothing raises none.
-    Done(Vec<ShiftFlag>),
-    /// The id of the shift or the movement is held already with other values.
-    Clash,
+fn applied(raised: Raised) -> Effect {
+    Effect::Applied {
+        flags: raised.into_flags(),
+        locked: None,
+    }
 }
 
 fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-fn flag_texts(names: Vec<&'static str>) -> Vec<String> {
-    names.into_iter().map(str::to_owned).collect()
-}
-
-// Whether the till clock of an operation is beyond what a synced clock gives. The one place that
-// says so, which the sales operations use too.
-pub(super) async fn clock_out_of_range(tx: &TenantTx, at: &str) -> Result<bool, DbErr> {
-    let row = tx
-        .query_one_raw(statement(
-            "select $1::timestamptz > now() + $2::interval
-                    or $1::timestamptz < now() - $3::interval as out_of_range",
-            [at.into(), CLOCK_AHEAD.into(), CLOCK_BEHIND.into()],
-        ))
-        .await?
-        .ok_or_else(|| DbErr::RecordNotFound("clock check".to_owned()))?;
-    row.try_get("", "out_of_range")
+// Two batches of two devices can carry ops of one shift at once. A movement that arrives before
+// its open locks no row, and an open that sums the movements before it inserts the shift can run
+// between the movement's insert and its commit, so the movement would never be counted. A lock on
+// the id of the shift makes the second batch wait for the first. It comes after the device row,
+// which every push holds already, and before the row of the shift, so the order never changes.
+async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
+    tx.execute_raw(statement(
+        "select pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        [shift_id.to_string().into()],
+    ))
+    .await?;
+    Ok(())
 }
 
 // What the staff member and the clock say about an operation, at the time it is ingested. The
 // role is the one the staff member holds now, which is the best the server can know of the role
 // when the till made the operation. A profile that was deactivated since still counts, because the
 // operation came before. A profile the tenant does not hold has no role to lack anything, so it
-// raises `unknown_reference`. Returns whether the profile exists, because the audit entry can name
-// it only then.
+// raises `unknown_reference`. The clock is read in the same statement, so an unknown profile still
+// gets its answer. Returns whether the profile exists, because the audit entry can name it only
+// then. The server clock is the time of the transaction, which is also `received_at`.
 async fn check(
     tx: &TenantTx,
     staff_id: Uuid,
@@ -377,29 +384,37 @@ async fn check(
     at: &str,
     raised: &mut Raised,
 ) -> Result<bool, DbErr> {
-    let role = tx
+    let row = tx
         .query_one_raw(statement(
-            "select r.is_owner, r.permissions
-             from staff s join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
-             where s.tenant_id = $1 and s.id = $2",
-            [tx.tenant_id().into(), staff_id.into()],
+            "select s.id is not null as known,
+                    coalesce(r.is_owner, false) as is_owner,
+                    coalesce(r.permissions, '{}') as permissions,
+                    $3::timestamptz > now() + $4::interval
+                        or $3::timestamptz < now() - $5::interval as out_of_range
+             from (select 1) one
+             left join (staff s join role r on r.tenant_id = s.tenant_id and r.id = s.role_id)
+                 on s.tenant_id = $1 and s.id = $2",
+            [
+                tx.tenant_id().into(),
+                staff_id.into(),
+                at.into(),
+                CLOCK_AHEAD.into(),
+                CLOCK_BEHIND.into(),
+            ],
         ))
-        .await?;
-    let known = match role {
-        Some(row) => {
-            let is_owner: bool = row.try_get("", "is_owner")?;
-            let permissions: Vec<String> = row.try_get("", "permissions")?;
-            if !is_owner && !permissions.iter().any(|held| held == permission.name()) {
-                raised.flag(ShiftFlag::StaffLackedPermission);
-            }
-            true
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("staff and clock check".to_owned()))?;
+    let known: bool = row.try_get("", "known")?;
+    if known {
+        let is_owner: bool = row.try_get("", "is_owner")?;
+        let permissions: Vec<String> = row.try_get("", "permissions")?;
+        if !is_owner && !permissions.iter().any(|held| held == permission.name()) {
+            raised.flag(ShiftFlag::StaffLackedPermission);
         }
-        None => {
-            raised.flag_for(ShiftFlag::UnknownReference, FlagReason::StaffUnknown);
-            false
-        }
-    };
-    if clock_out_of_range(tx, at).await? {
+    } else {
+        raised.flag_for(ShiftFlag::UnknownReference, FlagReason::StaffUnknown);
+    }
+    if row.try_get::<bool>("", "out_of_range")? {
         raised.flag(ShiftFlag::ClockOutOfRange);
     }
     Ok(known)
@@ -418,7 +433,7 @@ fn actor(known: bool, staff_id: Uuid, device_id: Uuid) -> Actor {
     }
 }
 
-// Whether a note is one a till is meant to send.
+// Whether a note is one a till is meant to send. `ODD_NOTE` says the same in the database.
 fn note_in_range(note: &str) -> bool {
     (1..=NOTE_MAX).contains(&note.chars().count())
         && !note.trim().is_empty()
@@ -439,8 +454,8 @@ async fn raise(tx: &TenantTx, shift_id: Uuid, raised: &Raised) -> Result<(), DbE
         [
             tx.tenant_id().into(),
             shift_id.into(),
-            flag_texts(raised.flag_names()).into(),
-            flag_texts(raised.reason_codes()).into(),
+            raised.flag_names().into(),
+            raised.reason_codes().into(),
         ],
     ))
     .await?;
@@ -475,9 +490,20 @@ async fn keep_orphan(
     Ok(())
 }
 
-fn same(row: Option<QueryResult>) -> Result<bool, DbErr> {
-    row.ok_or_else(|| DbErr::RecordNotFound("the row of a repeated id".to_owned()))?
-        .try_get("", "same")
+// The read-back after an insert that found its id taken: the row says whether it holds the values
+// of this operation, which changes nothing, or other values, which is a clash.
+fn same_or_clash(row: Option<QueryResult>) -> Result<Effect, DbErr> {
+    let same: bool = row
+        .ok_or_else(|| DbErr::RecordNotFound("the row of a repeated id".to_owned()))?
+        .try_get("", "same")?;
+    Ok(if same {
+        Effect::Applied {
+            flags: Vec::new(),
+            locked: None,
+        }
+    } else {
+        Effect::Clash
+    })
 }
 
 /// Applies a `shift.open`. A shift that the server holds already with the same values is left as it
@@ -488,6 +514,7 @@ pub(super) async fn open(
     outlet_id: Uuid,
     open: &ShiftOpen,
 ) -> Result<Effect, DbErr> {
+    lock_shift(tx, open.shift_id).await?;
     let mut raised = Raised::default();
     let known = check(
         tx,
@@ -517,20 +544,34 @@ pub(super) async fn open(
     if second {
         raised.flag(ShiftFlag::SecondOpenOnDevice);
     }
-    // What reached the server before the open: the cash that moved in the shift, and a close.
+    // What reached the server before the open: the cash that moved in the shift, whether one of
+    // those movements was out of range, and whether a close was kept aside. The other flags of an
+    // early movement stay on its own result and audit entry.
     let earlier = tx
         .query_one_raw(statement(
             "select coalesce(sum(amount) filter (where kind = 'pay_in'), 0)::bigint as pay_ins,
                     coalesce(sum(amount) filter (where kind = 'pay_out'), 0)::bigint as pay_outs,
+                    coalesce(bool_or(amount < 1
+                                     or char_length(note) not between 1 and $3
+                                     or note ~ $4)
+                             filter (where kind in ('pay_in', 'pay_out')), false) as odd,
                     exists (select 1 from shift_orphan_op
                             where tenant_id = $1 and shift_id = $2) as orphan
              from cash_movement where tenant_id = $1 and shift_id = $2",
-            [tx.tenant_id().into(), open.shift_id.into()],
+            [
+                tx.tenant_id().into(),
+                open.shift_id.into(),
+                (NOTE_MAX as i32).into(),
+                ODD_NOTE.into(),
+            ],
         ))
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("earlier operations".to_owned()))?;
     if earlier.try_get::<bool>("", "orphan")? {
         raised.flag_for(ShiftFlag::UnknownReference, FlagReason::ShiftUnknown);
+    }
+    if earlier.try_get::<bool>("", "odd")? {
+        raised.flag_for(ShiftFlag::ValueOutOfRange, FlagReason::ValueOutOfRange);
     }
     let inserted = tx
         .execute_raw(statement(
@@ -550,14 +591,14 @@ pub(super) async fn open(
                 open.opening_float.into(),
                 earlier.try_get::<i64>("", "pay_ins")?.into(),
                 earlier.try_get::<i64>("", "pay_outs")?.into(),
-                flag_texts(raised.flag_names()).into(),
-                flag_texts(raised.reason_codes()).into(),
+                raised.flag_names().into(),
+                raised.reason_codes().into(),
             ],
         ))
         .await?
         .rows_affected();
     if inserted == 0 {
-        let same = same(
+        return same_or_clash(
             tx.query_one_raw(statement(
                 "select device_id = $3 and opened_at = $4::timestamptz and opened_by = $5
                         and opening_float = $6 as same
@@ -572,12 +613,7 @@ pub(super) async fn open(
                 ],
             ))
             .await?,
-        )?;
-        return Ok(if same {
-            Effect::Done(Vec::new())
-        } else {
-            Effect::Clash
-        });
+        );
     }
     audit::record(
         tx,
@@ -586,15 +622,10 @@ pub(super) async fn open(
         "shift",
         open.shift_id,
         None,
-        Some(json!({
-            "openedAt": open.opened_at,
-            "openedBy": open.opened_by.to_string(),
-            "openingFloat": open.opening_float,
-            "flags": raised.flag_names(),
-        })),
+        Some(raised.audited(open.payload())),
     )
     .await?;
-    Ok(Effect::Done(raised.into_flags()))
+    Ok(applied(raised))
 }
 
 /// Applies a `shift.close`. A close of a shift the server does not know is kept aside. A close of a
@@ -608,10 +639,11 @@ pub(super) async fn close(
     op_id: Uuid,
     close: &ShiftClose,
 ) -> Result<Effect, DbErr> {
+    lock_shift(tx, close.shift_id).await?;
     let held = tx
         .query_one_raw(statement(
             "select status, close_source,
-                    coalesce(close_source = 'device' and device_id = $3
+                    coalesce(close_source = $7 and device_id = $3
                              and closed_at = $4::timestamptz and closed_by = $5
                              and counted_cash = $6, false) as repeat
              from shift where tenant_id = $1 and id = $2 for no key update",
@@ -622,6 +654,7 @@ pub(super) async fn close(
                 close.closed_at.clone().into(),
                 close.closed_by.into(),
                 close.counted_cash.into(),
+                ShiftCloseSource::Device.name().into(),
             ],
         ))
         .await?;
@@ -634,7 +667,7 @@ pub(super) async fn close(
         None => (None, None, false),
     };
     if repeat {
-        return Ok(Effect::Done(Vec::new()));
+        return Ok(applied(Raised::default()));
     }
     let mut raised = Raised::default();
     let known = check(
@@ -648,9 +681,11 @@ pub(super) async fn close(
     if close.counted_cash < 0 {
         raised.flag_for(ShiftFlag::ValueOutOfRange, FlagReason::ValueOutOfRange);
     }
+    let closed = status.as_deref() == Some(ShiftStatus::Closed.name());
     // The count of a close that lost to the first one is not applied.
-    let applied = status.as_deref() != Some("closed") || source.as_deref() == Some("back_office");
-    match status.as_deref() {
+    let apply = !closed || source.as_deref() == Some(ShiftCloseSource::BackOffice.name());
+    let mut after = close.payload();
+    match &status {
         None => {
             raised.flag_for(ShiftFlag::UnknownReference, FlagReason::ShiftUnknown);
             keep_orphan(
@@ -660,24 +695,19 @@ pub(super) async fn close(
                 op_id,
                 close.shift_id,
                 "shift.close",
-                &json!({
-                    "shiftId": close.shift_id.to_string(),
-                    "closedAt": close.closed_at,
-                    "closedByStaffId": close.closed_by.to_string(),
-                    "countedCash": close.counted_cash,
-                }),
+                &after,
             )
             .await?;
         }
-        Some(status) => {
-            if status == "closed" {
+        Some(_) => {
+            if closed {
                 raised.flag(ShiftFlag::OpsAfterClose);
             }
-            if applied {
+            if apply {
                 tx.execute_raw(statement(
                     "update shift
-                     set status = 'closed', closed_at = $3::timestamptz, close_received_at = now(),
-                         closed_by = $4, close_source = 'device', counted_cash = $5
+                     set status = $6, closed_at = $3::timestamptz, close_received_at = now(),
+                         closed_by = $4, close_source = $7, counted_cash = $5
                      where tenant_id = $1 and id = $2",
                     [
                         tx.tenant_id().into(),
@@ -685,6 +715,8 @@ pub(super) async fn close(
                         close.closed_at.clone().into(),
                         close.closed_by.into(),
                         close.counted_cash.into(),
+                        ShiftStatus::Closed.name().into(),
+                        ShiftCloseSource::Device.name().into(),
                     ],
                 ))
                 .await?;
@@ -692,6 +724,7 @@ pub(super) async fn close(
             raise(tx, close.shift_id, &raised).await?;
         }
     }
+    after["applied"] = json!(apply && status.is_some());
     audit::record(
         tx,
         actor(known, close.closed_by, device_id),
@@ -699,16 +732,10 @@ pub(super) async fn close(
         "shift",
         close.shift_id,
         None,
-        Some(json!({
-            "closedAt": close.closed_at,
-            "closedBy": close.closed_by.to_string(),
-            "countedCash": close.counted_cash,
-            "applied": applied && status.is_some(),
-            "flags": raised.flag_names(),
-        })),
+        Some(raised.audited(after)),
     )
     .await?;
-    Ok(Effect::Done(raised.into_flags()))
+    Ok(applied(raised))
 }
 
 /// Applies a `cash_movement.create`. The cash counts in its shift also when the shift is closed.
@@ -722,6 +749,7 @@ pub(super) async fn movement(
     op_id: Uuid,
     movement: &CashMovementCreate,
 ) -> Result<Effect, DbErr> {
+    lock_shift(tx, movement.shift_id).await?;
     let status: Option<String> = tx
         .query_one_raw(statement(
             "select status from shift where tenant_id = $1 and id = $2 for no key update",
@@ -750,7 +778,7 @@ pub(super) async fn movement(
         .await?
         .rows_affected();
     if inserted == 0 {
-        let same = same(
+        return same_or_clash(
             tx.query_one_raw(statement(
                 "select shift_id = $3 and kind = $4 and amount = $5 and note is not distinct from $6
                         and created_at = $7::timestamptz and created_by = $8 as same
@@ -767,12 +795,7 @@ pub(super) async fn movement(
                 ],
             ))
             .await?,
-        )?;
-        return Ok(if same {
-            Effect::Done(Vec::new())
-        } else {
-            Effect::Clash
-        });
+        );
     }
     let mut raised = Raised::default();
     let known = check(
@@ -796,20 +819,12 @@ pub(super) async fn movement(
                 op_id,
                 movement.shift_id,
                 "cash_movement.create",
-                &json!({
-                    "movementId": movement.movement_id.to_string(),
-                    "shiftId": movement.shift_id.to_string(),
-                    "kind": movement.kind.name(),
-                    "amount": movement.amount,
-                    "note": movement.note,
-                    "createdAt": movement.created_at,
-                    "createdByStaffId": movement.created_by.to_string(),
-                }),
+                &movement.payload(),
             )
             .await?;
         }
         Some(status) => {
-            if status == "closed" {
+            if status == ShiftStatus::Closed.name() {
                 raised.flag(ShiftFlag::OpsAfterClose);
             }
             let (pay_in, pay_out) = match movement.kind {
@@ -837,18 +852,10 @@ pub(super) async fn movement(
         "cash_movement",
         movement.movement_id,
         None,
-        Some(json!({
-            "shiftId": movement.shift_id.to_string(),
-            "kind": movement.kind.name(),
-            "amount": movement.amount,
-            "note": movement.note,
-            "createdAt": movement.created_at,
-            "createdBy": movement.created_by.to_string(),
-            "flags": raised.flag_names(),
-        })),
+        Some(raised.audited(movement.payload())),
     )
     .await?;
-    Ok(Effect::Done(raised.into_flags()))
+    Ok(applied(raised))
 }
 
 #[cfg(test)]

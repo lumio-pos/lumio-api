@@ -1393,7 +1393,7 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "insert into cash_movement
              (tenant_id, id, shift_id, kind, amount, created_by, created_at, received_at)
          select tenant_id, gen_random_uuid(), id, 'pay_in', 1, $3, now(), now() from shift",
-        // A kept operation is never changed, and the server sets its id and its reason.
+        // A kept operation is never changed, and the server sets its id.
         "update shift_orphan_op set payload = '{}'",
         "update shift_orphan_op set shift_id = shift_id",
         "delete from shift_orphan_op",
@@ -1402,11 +1402,6 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
              (tenant_id, id, op_id, device_id, outlet_id, shift_id, op_type, payload)
          select tenant_id, gen_random_uuid(), gen_random_uuid(), id, outlet_id, gen_random_uuid(),
                 'shift.close', '{}'
-         from device",
-        "insert into shift_orphan_op
-             (tenant_id, op_id, device_id, outlet_id, shift_id, op_type, payload, reason)
-         select tenant_id, gen_random_uuid(), id, outlet_id, gen_random_uuid(), 'shift.close',
-                '{}', 'E-150010'
          from device",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
