@@ -791,7 +791,7 @@ async fn an_operation_the_server_cannot_read_is_quarantined_and_its_sequence_is_
     let mut s = shop().await;
     let epoch = s.till.device.epoch.clone();
     let mut unknown_type = op(&epoch, 1, 1);
-    unknown_type["type"] = json!("sale.create");
+    unknown_type["type"] = json!("refund.create");
     let mut unknown_version = op(&epoch, 2, 2);
     unknown_version["version"] = json!(2);
     let mut text_version = op(&epoch, 3, 3);
@@ -959,7 +959,7 @@ async fn the_outbox_of_an_old_enrolment_is_acknowledged_by_its_own_epoch() {
     assert_ne!(current, old);
 
     let mut unreadable = op(&old, 3, 3);
-    unreadable["type"] = json!("sale.create");
+    unreadable["type"] = json!("refund.create");
     let batch = [
         op(&old, 1, 1),
         op(&old, 2, 2),
@@ -992,7 +992,7 @@ async fn an_operation_text_that_the_database_cannot_hold_is_kept_aside_as_a_stri
     let mut s = shop().await;
     let epoch = s.till.device.epoch.clone();
     let mut operation = op(&epoch, 1, 1);
-    operation["type"] = json!("sale.create");
+    operation["type"] = json!("refund.create");
     operation["createdAt"] = json!("2026-13-45T25:61:61Z");
     operation["saleCreate"] = json!({"note": "a\u{0}b"});
     let reply = s.f.push(&s.till, &[operation], 0).await;
@@ -1008,10 +1008,10 @@ async fn an_operation_text_that_the_database_cannot_hold_is_kept_aside_as_a_stri
     .unwrap();
     assert_eq!(created, None);
     assert!(kept.starts_with("string:"), "{kept}");
-    assert!(kept.contains("sale.create"), "{kept}");
+    assert!(kept.contains("refund.create"), "{kept}");
     // A valid instant is stored as sent.
     let mut valid = op(&epoch, 2, 2);
-    valid["type"] = json!("sale.create");
+    valid["type"] = json!("refund.create");
     ok(&s.f.push(&s.till, &[valid], 0).await);
     let created: String =
         s.f.scalar("select op_created_at::text from sync_quarantine where sequence = 2")

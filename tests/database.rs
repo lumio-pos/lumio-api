@@ -35,7 +35,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 42] = [
+const TABLES: [&str; 48] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -78,6 +78,12 @@ const TABLES: [&str; 42] = [
     "stock_receipt",
     "stock_count",
     "stock_count_line",
+    "sale",
+    "sale_line",
+    "sale_line_modifier",
+    "sale_line_discount",
+    "sale_tax",
+    "sale_tender",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -147,6 +153,9 @@ struct Hierarchy {
     stock_movement: Uuid,
     stock_receipt: Uuid,
     stock_count: Uuid,
+    sale: Uuid,
+    sale_line: Uuid,
+    sale_tender: Uuid,
 }
 
 impl TestDb {
@@ -272,6 +281,41 @@ impl TestDb {
                           select tenant_id, gen_random_uuid(), id, outlet_id, gen_random_uuid(),
                                  'shift.close', '{}'
                           from d returning tenant_id, id),
+                  sa as (insert into sale
+                             (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at,
+                              business_date, order_number, receipt_number, is_tax_inclusive,
+                              items_amount, discount_amount, tax_amount, total_amount,
+                              change_amount, payload_hash)
+                         select sh.tenant_id, gen_random_uuid(), d.outlet_id, d.id, sh.id, s.id,
+                                now(), date '2026-12-20', 'A-001', 'R-001', false, 5000, 0, 0, 5000,
+                                0, decode(repeat('00', 32), 'hex')
+                         from sh, d, s returning tenant_id, id),
+                  sal as (insert into sale_line
+                              (tenant_id, sale_id, id, position, item_id, item_name, quantity,
+                               list_unit_price, line_amount, net_amount, total_amount)
+                          select sa.tenant_id, sa.id, gen_random_uuid(), 1, it.id, 'Es teh', 1,
+                                 5000, 5000, 5000, 5000
+                          from sa, it returning tenant_id, id),
+                  salm as (insert into sale_line_modifier
+                               (tenant_id, sale_id, sale_line_id, ordinal, modifier_id,
+                                modifier_group_id, name, price_delta, ingredient_deltas)
+                           select sa.tenant_id, sa.id, sal.id, 0, mo.id, mg.id, 'Besar', 0, '[]'
+                           from sa, sal, mo, mg returning tenant_id),
+                  sald as (insert into sale_line_discount
+                               (tenant_id, sale_id, sale_line_id, ordinal, application_id, name,
+                                kind, scope, origin, amount)
+                           select sa.tenant_id, sa.id, sal.id, 0, gen_random_uuid(), 'Member',
+                                  'amount', 'line', 'preset', 0
+                           from sa, sal returning tenant_id),
+                  sat as (insert into sale_tax
+                              (tenant_id, sale_id, ordinal, tax_type, rate_bp, base_amount, amount)
+                          select tenant_id, id, 0, 'pbjt', 1000, 5000, 500
+                          from sa returning tenant_id),
+                  sate as (insert into sale_tender
+                               (tenant_id, sale_id, id, position, tender_id, kind, name, amount)
+                           select sa.tenant_id, sa.id, gen_random_uuid(), 0, te.id, 'cash',
+                                  'Tunai', 5000
+                           from sa, te returning tenant_id, id),
                   sl as (insert into stock_level
                              (tenant_id, outlet_id, item_id, on_hand_milli, average_cost_e4)
                          select it.tenant_id, o.id, it.id, 5000, 12000 from it, o
@@ -309,9 +353,11 @@ impl TestDb {
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
-                    sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count
+                    sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
+                    sa.id as sale, sal.id as sale_line, sate.id as sale_tender
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sl, sr, sm, cnt, cntl, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
+                  sate, sl, sr, sm, cnt, cntl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -340,6 +386,9 @@ impl TestDb {
             stock_movement: row.get("stock_movement"),
             stock_receipt: row.get("stock_receipt"),
             stock_count: row.get("stock_count"),
+            sale: row.get("sale"),
+            sale_line: row.get("sale_line"),
+            sale_tender: row.get("sale_tender"),
         }
     }
 }
@@ -605,7 +654,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1054,6 +1103,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("stock_movement", a.stock_movement),
         ("stock_receipt", a.stock_receipt),
         ("stock_count", a.stock_count),
+        ("sale", a.sale),
+        ("sale_line", a.sale_line),
+        ("sale_tender", a.sale_tender),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1087,6 +1139,9 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("recipe_line", "recipe_version_id", a.recipe_version),
         ("stock_level", "item_id", a.item),
         ("stock_count_line", "stock_count_id", a.stock_count),
+        ("sale_line_modifier", "sale_line_id", a.sale_line),
+        ("sale_line_discount", "sale_line_id", a.sale_line),
+        ("sale_tax", "sale_id", a.sale),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1227,6 +1282,34 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli,
               difference_milli, difference_cost_e4)
          values ($1, gen_random_uuid(), gen_random_uuid(), 'Item', 0, 0, 0, 0)",
+        "insert into sale
+             (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at, business_date,
+              order_number, receipt_number, is_tax_inclusive, items_amount, discount_amount,
+              tax_amount, total_amount, change_amount, payload_hash)
+         values ($1, gen_random_uuid(), $2, gen_random_uuid(), gen_random_uuid(), $3, now(),
+                 date '2026-12-20', 'A-001', 'R-001', false, 0, 0, 0, 0, 0,
+                 decode(repeat('00', 32), 'hex'))",
+        "insert into sale_line
+             (tenant_id, sale_id, id, position, item_id, item_name, quantity, list_unit_price,
+              line_amount, net_amount, total_amount)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 1, gen_random_uuid(), 'Item', 1, 0, 0,
+                 0, 0)",
+        "insert into sale_line_modifier
+             (tenant_id, sale_id, sale_line_id, ordinal, modifier_id, modifier_group_id, name,
+              price_delta, ingredient_deltas)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 0, gen_random_uuid(),
+                 gen_random_uuid(), 'Besar', 0, '[]')",
+        "insert into sale_line_discount
+             (tenant_id, sale_id, sale_line_id, ordinal, application_id, name, kind, scope,
+              origin, amount)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 0, gen_random_uuid(), 'Member',
+                 'amount', 'line', 'preset', 0)",
+        "insert into sale_tax (tenant_id, sale_id, ordinal, tax_type, rate_bp, base_amount, amount)
+         values ($1, gen_random_uuid(), 0, 'pbjt', 1000, 0, 0)",
+        "insert into sale_tender
+             (tenant_id, sale_id, id, position, tender_id, kind, name, amount)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 0, gen_random_uuid(), 'cash', 'Tunai',
+                 0)",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1426,7 +1509,8 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, id, gen_random_uuid(), now() from item",
         "truncate photo_blob_deletion",
         // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
-        // The sums of the cash sales and refunds are written by the sales operations.
+        // The sum of the cash refunds is written by the refunds, and the cash of the sales by the
+        // sales operations.
         "update shift set id = gen_random_uuid()",
         "update shift set tenant_id = tenant_id",
         "update shift set outlet_id = outlet_id",
@@ -1436,11 +1520,10 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update shift set open_received_at = now()",
         "update shift set opened_by = opened_by",
         "update shift set opening_float = 1",
-        "update shift set cash_sales = 1",
         "update shift set cash_refunds = 1",
         "insert into shift
              (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-              opening_float, cash_sales)
+              opening_float, cash_refunds)
          select tenant_id, gen_random_uuid(), outlet_id, id, date '2026-12-20', now(), $3, 0, 5
          from device",
         "delete from shift",
@@ -1464,6 +1547,50 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, gen_random_uuid(), gen_random_uuid(), id, outlet_id, gen_random_uuid(),
                 'shift.close', '{}'
          from device",
+        // A sale and its parts are written once and never changed or deleted. The server sets the
+        // time it arrived and the status, and the fee of a payment is zero.
+        "update sale set total_amount = 1",
+        "update sale set flags = '{}'",
+        "update sale set status = 'refunded'",
+        "update sale set received_at = now()",
+        "update sale set shift_id = shift_id",
+        "update sale set id = gen_random_uuid()",
+        "update sale set tenant_id = tenant_id",
+        "delete from sale",
+        "truncate sale",
+        "insert into sale
+             (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at, business_date,
+              order_number, receipt_number, is_tax_inclusive, items_amount, discount_amount,
+              tax_amount, total_amount, change_amount, payload_hash, status)
+         select tenant_id, gen_random_uuid(), outlet_id, device_id, shift_id, staff_id, sold_at,
+                business_date, 'x', 'y', false, 0, 0, 0, 0, 0, payload_hash, 'refunded'
+         from sale",
+        "insert into sale
+             (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at, business_date,
+              received_at, order_number, receipt_number, is_tax_inclusive, items_amount,
+              discount_amount, tax_amount, total_amount, change_amount, payload_hash)
+         select tenant_id, gen_random_uuid(), outlet_id, device_id, shift_id, staff_id, sold_at,
+                business_date, now(), 'x', 'y', false, 0, 0, 0, 0, 0, payload_hash
+         from sale",
+        "update sale_line set quantity = 9",
+        "delete from sale_line",
+        "truncate sale_line",
+        "update sale_line_modifier set price_delta = 1",
+        "delete from sale_line_modifier",
+        "truncate sale_line_modifier",
+        "update sale_line_discount set amount = 1",
+        "delete from sale_line_discount",
+        "truncate sale_line_discount",
+        "update sale_tax set amount = 1",
+        "delete from sale_tax",
+        "truncate sale_tax",
+        "update sale_tender set amount = 1",
+        "delete from sale_tender",
+        "truncate sale_tender",
+        "insert into sale_tender
+             (tenant_id, sale_id, id, position, tender_id, kind, name, amount, fee_amount)
+         select tenant_id, sale_id, gen_random_uuid(), 1, tender_id, kind, name, amount, 5
+         from sale_tender",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",

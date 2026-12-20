@@ -50,7 +50,7 @@ const MAX_PERCENT: i16 = 10_000;
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("percent"))]
-enum DiscountKind {
+pub(super) enum DiscountKind {
     Percent,
     Amount,
 }
@@ -78,7 +78,7 @@ impl DiscountKind {
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("order"))]
-enum DiscountScope {
+pub(super) enum DiscountScope {
     Line,
     Order,
 }

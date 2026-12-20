@@ -22,7 +22,7 @@ const PLACES: u32 = 3;
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IngredientQuantity {
-    /// Id of the ingredient: an item of the tenant whose `isIngredient` is true.
+    /// Id of the ingredient. A recipe or a modifier option names an item of the tenant whose `isIngredient` is true. A sale keeps the id its till sent, without a check.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

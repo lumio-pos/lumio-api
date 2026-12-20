@@ -8,8 +8,8 @@ use axum::{
 use serde_json::{Value, json};
 
 use super::{
-    Reply,
-    device::Till,
+    EMAIL, Reply, SignedIn,
+    device::{KEY_A, Till},
     fixture::{Fixture, id, ok},
     send,
 };
@@ -40,6 +40,20 @@ pub fn error(result: &Value) -> (&str, &str) {
         errors[0]["code"].as_str().unwrap(),
         errors[0]["field"].as_str().unwrap(),
     )
+}
+
+// The flags of one result, and of every result of a push, which must all be applied.
+pub fn flags_of(result: &Value) -> Vec<&str> {
+    result["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flag| flag.as_str().unwrap())
+        .collect()
+}
+
+pub fn flags(reply: &Reply) -> Vec<Vec<&str>> {
+    results(reply).iter().map(flags_of).collect()
 }
 
 // A sync request with the device credential, and the app header when there is one.
@@ -145,4 +159,92 @@ pub async fn outlet_changes(f: &Fixture, till: &Till, cursor: &str) -> (Vec<Valu
 pub async fn first_cursor(f: &Fixture, till: &Till) -> String {
     let reply = f.pull(till, None, 500).await;
     ok(&reply)["nextCursor"].as_str().unwrap().to_owned()
+}
+
+// An instant at an offset from the database clock, written as a till writes it.
+impl Fixture {
+    pub async fn at(&mut self, offset: &str) -> String {
+        self.scalar(&format!(
+            "select to_char((now() + interval '{offset}') at time zone 'utc',
+                            'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
+        ))
+        .await
+    }
+}
+
+// What the operations of one till share. The shift number `n` is the id `id(1000 + n)`, and an
+// operation is made with the number of its sequence.
+#[derive(Clone)]
+pub struct Ctx {
+    // Added to the sequence for the id of an operation, so two epochs never repeat one.
+    pub base: u32,
+    pub epoch: String,
+    pub staff: String,
+    pub at: String,
+}
+
+pub fn envelope(ctx: &Ctx, sequence: i64, kind: &str, field: &str, payload: Value) -> Value {
+    json!({
+        "id": id(ctx.base + sequence as u32),
+        "createdEpoch": ctx.epoch,
+        "sequence": sequence,
+        "type": kind,
+        "version": 1,
+        "createdAt": NOW,
+        field: payload,
+    })
+}
+
+impl Ctx {
+    pub fn open(&self, sequence: i64, shift: u32, opening_float: i64) -> Value {
+        envelope(
+            self,
+            sequence,
+            "shift.open",
+            "shiftOpen",
+            json!({
+                "shiftId": id(1000 + shift),
+                "openedAt": self.at,
+                "openedByStaffId": self.staff,
+                "openingFloat": opening_float,
+            }),
+        )
+    }
+
+    pub fn close(&self, sequence: i64, shift: u32, counted_cash: i64) -> Value {
+        envelope(
+            self,
+            sequence,
+            "shift.close",
+            "shiftClose",
+            json!({
+                "shiftId": id(1000 + shift),
+                "closedAt": self.at,
+                "closedByStaffId": self.staff,
+                "countedCash": counted_cash,
+            }),
+        )
+    }
+}
+
+// A fixture that is signed in with the outlets named, numbered from 1, and a till enrolled to the
+// first one. The staff member of the context is the owner and its clock is an hour ago.
+pub async fn till_shop(outlets: &[&str]) -> (Fixture, SignedIn, Till, Ctx) {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    for (index, name) in outlets.iter().enumerate() {
+        f.add_outlet(&owner, index as u32 + 1, name).await;
+    }
+    let till = f.till(&owner, 1, &KEY_A).await;
+    let staff: String = f
+        .scalar("select id::text from staff order by created_at limit 1")
+        .await;
+    let at = f.at("-1 hour").await;
+    let ctx = Ctx {
+        base: 0,
+        epoch: till.device.epoch.clone(),
+        staff,
+        at,
+    };
+    (f, owner, till, ctx)
 }

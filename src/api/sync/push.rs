@@ -42,6 +42,7 @@ use crate::{
             database_error, invalid_field, response_examples, response_type,
         },
         json::JsonBytes,
+        sales::SaleFlag,
         shifts::ShiftFlag,
         subscription::{self, utc_text},
     },
@@ -51,6 +52,7 @@ use crate::{
 
 /// The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.
 ///
+/// - `sale.create`: the device took a paid sale.
 /// - `staff_lock.report`: a staff PIN profile was locked on the device.
 /// - `shift.open`: the device opened a shift.
 /// - `shift.close`: the device closed a shift.
@@ -58,6 +60,8 @@ use crate::{
 #[derive(Clone, Copy, ToSchema)]
 #[schema(examples("staff_lock.report"))]
 pub(in crate::api) enum SyncOperationType {
+    #[schema(rename = "sale.create")]
+    SaleCreate,
     #[schema(rename = "staff_lock.report")]
     StaffLockReport,
     #[schema(rename = "shift.open")]
@@ -71,6 +75,7 @@ pub(in crate::api) enum SyncOperationType {
 impl SyncOperationType {
     pub(super) fn parse(text: &str) -> Option<Self> {
         match text {
+            "sale.create" => Some(Self::SaleCreate),
             "staff_lock.report" => Some(Self::StaffLockReport),
             "shift.open" => Some(Self::ShiftOpen),
             "shift.close" => Some(Self::ShiftClose),
@@ -115,6 +120,9 @@ pub(in crate::api) struct SyncOperation {
     #[schema(required = true, value_type = String, format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     pub(super) created_at: Value,
     #[serde(default)]
+    #[schema(schema_with = sale_create_body)]
+    pub(super) sale_create: Value,
+    #[serde(default)]
     #[schema(schema_with = staff_lock_report_body)]
     pub(super) staff_lock_report: Value,
     #[serde(default)]
@@ -137,6 +145,13 @@ fn operations_schema() -> Schema {
         ))
         .examples([json!([])])
         .into()
+}
+
+fn sale_create_body() -> Schema {
+    nullable_body(
+        "SaleCreatePayload",
+        "Filled when `type` is `sale.create`, else null.",
+    )
 }
 
 fn staff_lock_report_body() -> Schema {
@@ -190,7 +205,7 @@ pub(in crate::api) struct SyncPushRequest {
 
 /// What happened to one operation.
 ///
-/// - `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.
+/// - `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.
 /// - `duplicate`: stored by an earlier push, nothing changed.
 /// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.
 /// - `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.
@@ -310,6 +325,57 @@ impl Refusal {
     }
 }
 
+/// A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.
+///
+/// - `second_open_on_device`: a shift was opened while another shift of the same till was still open.
+/// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.
+/// - `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.
+/// - `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.
+/// - `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.
+/// - `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.
+/// - `receipt_number_reused`: another sale of the same till has the receipt number already.
+/// - `totals_mismatch`: the amounts of a sale do not add up.
+// One enum for both kinds of operation on purpose: the generator of the Kotlin clients cannot read
+// a union of two schemas, and the values that two kinds share are spelled the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("totals_mismatch"))]
+pub(in crate::api) enum SyncOperationFlag {
+    SecondOpenOnDevice,
+    OpsAfterClose,
+    StaffLackedPermission,
+    ClockOutOfRange,
+    UnknownReference,
+    ValueOutOfRange,
+    ReceiptNumberReused,
+    TotalsMismatch,
+}
+
+impl From<ShiftFlag> for SyncOperationFlag {
+    fn from(flag: ShiftFlag) -> Self {
+        match flag {
+            ShiftFlag::SecondOpenOnDevice => Self::SecondOpenOnDevice,
+            ShiftFlag::OpsAfterClose => Self::OpsAfterClose,
+            ShiftFlag::StaffLackedPermission => Self::StaffLackedPermission,
+            ShiftFlag::ClockOutOfRange => Self::ClockOutOfRange,
+            ShiftFlag::UnknownReference => Self::UnknownReference,
+            ShiftFlag::ValueOutOfRange => Self::ValueOutOfRange,
+        }
+    }
+}
+
+impl From<SaleFlag> for SyncOperationFlag {
+    fn from(flag: SaleFlag) -> Self {
+        match flag {
+            SaleFlag::UnknownReference => Self::UnknownReference,
+            SaleFlag::ReceiptNumberReused => Self::ReceiptNumberReused,
+            SaleFlag::TotalsMismatch => Self::TotalsMismatch,
+            SaleFlag::StaffLackedPermission => Self::StaffLackedPermission,
+            SaleFlag::ClockOutOfRange => Self::ClockOutOfRange,
+        }
+    }
+}
+
 /// The outcome of one operation of the request.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -329,13 +395,13 @@ pub(in crate::api) struct SyncOperationResult {
     #[schema(schema_with = errors_schema)]
     errors: Vec<SyncOperationError>,
     #[schema(schema_with = flags_schema)]
-    flags: Vec<ShiftFlag>,
+    flags: Vec<SyncOperationFlag>,
 }
 
 fn flags_schema() -> Schema {
     array_result(
-        "ShiftFlag",
-        "What the server found odd about this operation and flagged on the shift: a shift operation can set one, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+        "SyncOperationFlag",
+        "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale lists only the flags it raised on the sale: the `ops_after_close` it causes shows on the shift and not in its result. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
         json!([]),
     )
 }
@@ -364,7 +430,7 @@ impl SyncOperationResult {
         }
     }
 
-    pub(super) fn applied(id: Uuid, sequence: i64, flags: Vec<ShiftFlag>) -> Self {
+    pub(super) fn applied(id: Uuid, sequence: i64, flags: Vec<SyncOperationFlag>) -> Self {
         Self {
             flags,
             ..Self::new(id, sequence, SyncOperationStatus::Applied, None)
@@ -793,7 +859,10 @@ async fn write_sync(
 mod tests {
     use utoipa::PartialSchema;
 
-    use super::{super::shift, *};
+    use super::{
+        super::{sale, shift},
+        *,
+    };
 
     #[test]
     fn the_schema_states_the_limits_of_the_check() {
@@ -847,6 +916,7 @@ mod tests {
     fn the_payload_field_of_the_schema_is_the_field_that_is_read() {
         let schema = serde_json::to_value(SyncOperation::schema()).unwrap();
         for field in [
+            sale::FIELD,
             staff_lock::PAYLOAD_FIELD,
             shift::OPEN_FIELD,
             shift::CLOSE_FIELD,
@@ -860,6 +930,7 @@ mod tests {
     fn the_type_of_the_schema_is_the_type_that_is_read() {
         let schema = serde_json::to_value(SyncOperationType::schema()).unwrap();
         let types = [
+            "sale.create",
             "staff_lock.report",
             "shift.open",
             "shift.close",
@@ -869,6 +940,33 @@ mod tests {
         for text in types {
             assert!(SyncOperationType::parse(text).is_some(), "{text}");
         }
-        assert!(SyncOperationType::parse("sale.create").is_none());
+        assert!(SyncOperationType::parse("refund.create").is_none());
+    }
+
+    #[test]
+    fn a_flag_of_a_sale_or_a_shift_is_written_as_its_own_name() {
+        for flag in [
+            ShiftFlag::SecondOpenOnDevice,
+            ShiftFlag::OpsAfterClose,
+            ShiftFlag::StaffLackedPermission,
+            ShiftFlag::ClockOutOfRange,
+            ShiftFlag::UnknownReference,
+            ShiftFlag::ValueOutOfRange,
+        ] {
+            let written = serde_json::to_value(SyncOperationFlag::from(flag)).unwrap();
+            assert_eq!(written, flag.name());
+        }
+        for flag in [
+            SaleFlag::UnknownReference,
+            SaleFlag::ReceiptNumberReused,
+            SaleFlag::TotalsMismatch,
+            SaleFlag::StaffLackedPermission,
+            SaleFlag::ClockOutOfRange,
+        ] {
+            let written = serde_json::to_value(SyncOperationFlag::from(flag)).unwrap();
+            assert_eq!(written, flag.name());
+        }
+        let schema = serde_json::to_value(SyncOperationFlag::schema()).unwrap();
+        assert_eq!(schema["enum"].as_array().unwrap().len(), 8);
     }
 }

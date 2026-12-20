@@ -36,6 +36,14 @@ pub(super) const RATE: Format = Format {
     signed: false,
 };
 
+/// A percent that a discount of a sale holds: `^[0-9]{1,3}(\.[0-9]{1,2})?$`, read as hundredths. A
+/// discount has no ceiling, so a till can send more than 100.
+pub(super) const PERCENT: Format = Format {
+    whole_digits: 3,
+    places: 2,
+    signed: false,
+};
+
 /// The units of the last place of a text, or none when the text does not match the format. It
 /// takes exactly what the pattern matches, which a float parser would not: `1e1` and `.5` are
 /// refused, and so is a digit that is not ASCII.
@@ -98,6 +106,9 @@ mod tests {
             ("0", RATE, 0),
             ("8.5", RATE, 850),
             ("99.99", RATE, 9999),
+            ("100", PERCENT, 10_000),
+            ("999.99", PERCENT, 99_999),
+            ("12.5", PERCENT, 1250),
         ] {
             assert_eq!(parse(raw, format), Some(units), "{raw}");
         }
@@ -126,7 +137,7 @@ mod tests {
             "NaN",
             "inf",
         ] {
-            for format in [QUANTITY, COST, RATE] {
+            for format in [QUANTITY, COST, RATE, PERCENT] {
                 assert_eq!(parse(raw, format), None, "{raw:?}");
             }
         }
@@ -139,6 +150,9 @@ mod tests {
             ("-1", RATE),
             ("100", RATE),
             ("1.234", RATE),
+            ("1000", PERCENT),
+            ("-1", PERCENT),
+            ("1.234", PERCENT),
         ] {
             assert_eq!(parse(raw, format), None, "{raw:?}");
         }

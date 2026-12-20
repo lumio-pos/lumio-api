@@ -9,9 +9,9 @@
 // the only way the server drops one (`docs/research/sync.md`, "Safe-build checklist", rule 2): a
 // device that is refused for good would hold its outbox forever. Three things quarantine an
 // operation: an unsupported type or version, a payload that does not fit its type, and an id or a
-// sequence that is already held with other content, which for a shift or a cash movement is the id
-// of the shift or of the movement. An operation from an epoch that is no enrolment of the device
-// has no place in any sequence, so it is quarantined and not acknowledged.
+// sequence that is already held with other content, which for a sale, a shift or a cash movement
+// is the id of the sale, of the shift or of the movement. An operation from an epoch that is no
+// enrolment of the device has no place in any sequence, so it is quarantined and not acknowledged.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -21,9 +21,10 @@ use serde_json::Value;
 use super::{
     instant::is_utc_instant,
     push::{
-        PushedOp, Refusal, SyncOperationErrorCode, SyncOperationResult, SyncOperationStatus,
-        SyncOperationType,
+        PushedOp, Refusal, SyncOperationErrorCode, SyncOperationFlag, SyncOperationResult,
+        SyncOperationStatus, SyncOperationType,
     },
+    sale::{self, SaleCreate, SaleCreatePayload},
     shift::{
         self, CLOSE_FIELD, CashMovementCreate, CashMovementCreatePayload, MOVEMENT_FIELD,
         OPEN_FIELD, ShiftClose, ShiftClosePayload, ShiftOpen, ShiftOpenPayload,
@@ -31,10 +32,7 @@ use super::{
     staff_lock::{self, PAYLOAD_FIELD, StaffLockReport, StaffLockReportPayload},
 };
 use crate::{
-    api::{
-        error::{ApiError, constraint, database_error, sqlstate},
-        shifts::ShiftFlag,
-    },
+    api::error::{ApiError, constraint, database_error, sqlstate},
     db::TenantTx,
 };
 
@@ -43,7 +41,7 @@ const SUPPORTED_VERSION: i64 = 1;
 // The payload fields of the operation types the contract lists, so a field filled for another type
 // is told from a field the server does not know.
 const PAYLOAD_FIELDS: [&str; 5] = [
-    "saleCreate",
+    sale::FIELD,
     OPEN_FIELD,
     CLOSE_FIELD,
     MOVEMENT_FIELD,
@@ -255,10 +253,10 @@ impl Ingest<'_> {
 
     // Applies the operation and stores it as applied, in a savepoint of its own so that what it
     // wrote goes with it when it fails. A failure of the data of the operation, which the database
-    // says with an error of class 22 (data) or 23 (constraint), is a refusal and the batch goes on,
-    // and so is an id of a shift or a movement that is held with other values. Any other failure,
-    // such as a lost connection or a statement that ran too long, is no fault of the operation: it
-    // is returned and ends the batch.
+    // says with an error of class 22 (data), 23 (constraint) or 54000 (too big to index), is a
+    // refusal and the batch goes on, and so is an id of a sale, a shift or a movement that is held
+    // with other values. Any other failure, such as a lost connection or a statement that ran too
+    // long, is no fault of the operation: it is returned and ends the batch.
     async fn apply(
         &mut self,
         op: &PushedOp,
@@ -309,6 +307,9 @@ impl Ingest<'_> {
                     report,
                 )
                 .await
+            }
+            Action::SaleCreate(sale) => {
+                sale::apply(self.tx, self.device_id, epoch.outlet_id, &op.hash, sale).await
             }
             Action::ShiftOpen(open) => {
                 shift::open(self.tx, self.device_id, epoch.outlet_id, open).await
@@ -472,6 +473,8 @@ fn clean_text(value: &Value) -> Option<String> {
 
 // What an operation asks for, once its type, version and payload have passed.
 enum Action {
+    // Boxed because it holds the rows of a whole sale.
+    SaleCreate(Box<SaleCreate>),
     StaffLockReport(StaffLockReport),
     ShiftOpen(ShiftOpen),
     ShiftClose(ShiftClose),
@@ -481,18 +484,18 @@ enum Action {
 // What the effect of an operation wrote.
 pub(super) enum Effect {
     Applied {
-        // What the operation raised on a shift.
-        flags: Vec<ShiftFlag>,
+        // What the operation raised on a sale or a shift.
+        flags: Vec<SyncOperationFlag>,
         // The staff profile it locked, which the caller stamps after everything else.
         locked: Option<Uuid>,
     },
-    // The id of a shift or a movement is held with other values.
+    // The id of a sale, a shift or a movement is held with other values.
     Clash,
 }
 
 // How an operation ended, once its savepoint is closed.
 enum Verdict {
-    Applied(Vec<ShiftFlag>),
+    Applied(Vec<SyncOperationFlag>),
     Refused(Refusal),
 }
 
@@ -520,6 +523,10 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
     }
     // The payload field of the type, and how its payload is read.
     let (own, parse): (&str, ReadPayload) = match kind {
+        SyncOperationType::SaleCreate => (sale::FIELD, |op| {
+            SaleCreatePayload::parse(&op.operation.sale_create)
+                .map(|sale| Action::SaleCreate(Box::new(sale)))
+        }),
         SyncOperationType::StaffLockReport => (PAYLOAD_FIELD, |op| {
             StaffLockReportPayload::parse(&op.operation.staff_lock_report)
                 .map(Action::StaffLockReport)
@@ -553,7 +560,9 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
 // when the same id is applied at another sequence.
 fn refusal_of(error: &DbErr) -> Option<Refusal> {
     let state = sqlstate(error)?;
-    if !(state.starts_with("22") || state.starts_with("23")) {
+    // 54000 is a value that is too big for an index entry, which no till can fix by sending the
+    // batch again, so it parks the operation like a value that is out of range.
+    if !(state.starts_with("22") || state.starts_with("23") || state == "54000") {
         return None;
     }
     let code = if constraint(error).as_deref() == Some(OP_ID_INDEX) {

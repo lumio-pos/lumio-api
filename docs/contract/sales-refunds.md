@@ -260,7 +260,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 | `E-400012` | flag | Proposal. Flag reason `receipt_number_reused`: the receipt number is already used on this device by another sale. |
 | `E-400013` | flag | Proposal. Flag reason `totals_mismatch`: the totals do not add up. |
 
-The last five codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag value in `flags` of the result (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
+The last five codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag value in `flags` of the result, as a `SyncOperationFlag` (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
 
 ## Open questions
 

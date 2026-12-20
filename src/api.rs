@@ -35,6 +35,7 @@ mod read_only;
 mod receipt_settings;
 mod recipe_versions;
 mod roles;
+mod sales;
 mod session;
 mod shifts;
 mod staff;
@@ -560,6 +561,12 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::SyncOperation>()
                 .schema_from::<sync::StaffLockEvent>()
                 .schema_from::<sync::StaffLockReportPayload>()
+                .schema_from::<sync::SaleCreatePayload>()
+                .schema_from::<sync::SaleLine>()
+                .schema_from::<sync::SaleLineModifier>()
+                .schema_from::<sync::SaleLineDiscount>()
+                .schema_from::<sync::SaleTax>()
+                .schema_from::<sync::SaleTender>()
                 .schema_from::<sync::ShiftOpenPayload>()
                 .schema_from::<sync::ShiftClosePayload>()
                 .schema_from::<sync::CashMovementCreatePayload>()
@@ -567,6 +574,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::SyncOperationStatus>()
                 .schema_from::<sync::SyncOperationErrorCode>()
                 .schema_from::<sync::SyncOperationError>()
+                .schema_from::<sync::SyncOperationFlag>()
                 .schema_from::<sync::SyncOperationResult>()
                 .schema_from::<sync::SyncPushResult>()
                 .security_scheme(
