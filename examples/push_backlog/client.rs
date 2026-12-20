@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use base64::{
@@ -23,7 +23,10 @@ use crate::{
 const CLIENT_VERSION: &str = "1.4.2";
 // The most operations in one request (`src/api/sync/budget.rs`).
 const BATCH: usize = 50;
+// A till keeps trying, so a batch that is refused this often is a failure of the run and is said so.
 const MAX_ATTEMPTS: u32 = 100;
+// The most lines of a stock receipt (`src/api/stock/writes.rs`).
+const RECEIPT_LINES: usize = 200;
 const SERVER_ERRORS_PER_BATCH: u32 = 3;
 const SERVER_ERROR_PAUSE: Duration = Duration::from_secs(2);
 const DEFAULT_RETRY_AFTER_SECONDS: u64 = 2;
@@ -53,9 +56,7 @@ fn snippet(text: &str) -> String {
 }
 
 fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    (crate::now_ms() / 1000) as u64
 }
 
 fn text(value: &Value, what: &str) -> Result<String, LoadError> {
@@ -198,8 +199,9 @@ pub async fn build_catalogue(
         .ok_or_else(|| LoadError::Setup("an option the tills sell is missing".to_owned()))
 }
 
-// One goods receipt of what the sales will take out and a tenth more, so every level starts above
-// zero and every average cost is above zero. Returns the quantity received per item, in thousandths.
+// Goods receipts of what the sales will take out and a tenth more, so every level starts above
+// zero and every average cost is above zero. A receipt holds up to 200 lines, so there are
+// several. Returns the quantity received per item, in thousandths.
 pub async fn receive_stock(
     web: &Web,
     setup: &Setup,
@@ -219,14 +221,17 @@ pub async fn receive_stock(
             "unitCostAmount": cost,
         }));
     }
-    let body = json!({
-        "id": catalogue_id(sales::SETUP_RECEIPT), "reference": null, "note": null, "lines": lines,
-    });
     let path = format!(
         "/api/outlets/{}/stock-receipts",
         catalogue_id(sales::OUTLET)
     );
-    web.post("receive stock", &path, &body).await?;
+    for (number, chunk) in lines.chunks(RECEIPT_LINES).enumerate() {
+        let body = json!({
+            "id": sales::setup_receipt_id(number as u64), "reference": null, "note": null,
+            "lines": chunk,
+        });
+        web.post("receive stock", &path, &body).await?;
+    }
     Ok(received)
 }
 
@@ -286,10 +291,13 @@ impl Device {
             "proof": sign(key, &json!({"code": code, "iat": now_seconds()}))?,
         });
         let reply = open_post(&web.http, &web.base, "enrol", "/api/devices/enrol", &body).await?;
-        let letter = text(&reply["device"]["deviceLetter"], "deviceLetter")?;
+        let letter = text(&reply["device"]["deviceLetter"], "deviceLetter")?
+            .chars()
+            .next()
+            .ok_or_else(|| LoadError::Setup("the device letter is empty".to_owned()))?;
         Ok(Self {
             number,
-            letter: letter.chars().next().unwrap_or('A'),
+            letter,
             epoch: text(&reply["deviceEpoch"], "deviceEpoch")?,
             id: text(&reply["device"]["id"], "device id")?,
             key,
@@ -340,14 +348,19 @@ pub struct Stats {
     pub server_errors: u64,
     pub refreshes: u64,
     pub largest_body: usize,
+    // The longest a batch took from its first send to its answer, the waits after a 429 included.
+    pub longest_batch: Duration,
+    // Batches that the server stopped part way, answering the rest `not_processed`.
+    pub cut_batches: u64,
     // From sending a request that answered 200 to the end of its body.
     pub latencies: Vec<Duration>,
     pub failures: Vec<String>,
 }
 
 // Pushes the log of a device in batches, one request in flight, as a till does. It waits when it
-// is told to, resends a batch after a server error, and stops at the first answer a till could
-// not live with, which it records as a failure.
+// is told to, resends a batch after a server error, sends again from the first operation that the
+// server left `not_processed`, and stops at the first answer a till could not live with, which it
+// records as a failure.
 pub async fn drain(
     http: Client,
     base: String,
@@ -374,7 +387,8 @@ pub async fn drain(
             }
         };
         stats.largest_body = stats.largest_body.max(body.len());
-        if let Err(failure) = push_batch(
+        let batch_started = Instant::now();
+        match push_batch(
             &http,
             &base,
             &mut device,
@@ -385,12 +399,20 @@ pub async fn drain(
         )
         .await
         {
-            stats
-                .failures
-                .push(format!("device {}: {failure}", device.number));
-            break;
+            Ok(done) => {
+                stats.longest_batch = stats.longest_batch.max(batch_started.elapsed());
+                if done < end - next {
+                    stats.cut_batches += 1;
+                }
+                next += done;
+            }
+            Err(failure) => {
+                stats
+                    .failures
+                    .push(format!("device {}: {failure}", device.number));
+                break;
+            }
         }
-        next = end;
     }
     stats.elapsed = started.elapsed();
     (device, stats)
@@ -404,7 +426,7 @@ async fn push_batch(
     count: usize,
     expect: Expect,
     stats: &mut Stats,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let (mut renewed, mut server_errors) = (false, 0);
     for _ in 0..MAX_ATTEMPTS {
         let sent = Instant::now();
@@ -455,17 +477,26 @@ async fn push_batch(
             other => return Err(format!("the push answered {other}: {}", snippet(&answer))),
         }
     }
-    Err(format!("the push was refused {MAX_ATTEMPTS} times"))
+    Err(format!(
+        "the push was refused {MAX_ATTEMPTS} times, which a till would not give up on"
+    ))
 }
 
-fn check_results(results: &Value, count: usize, expect: Expect) -> Result<(), String> {
+// How many operations from the start of the batch the answer holds as the log expects. An
+// operation after them may be `not_processed`, which is a batch that the server stopped.
+fn check_results(results: &Value, count: usize, expect: Expect) -> Result<usize, String> {
     let results = results
         .as_array()
         .filter(|results| results.len() == count)
         .ok_or_else(|| format!("the answer holds no list of {count} results"))?;
-    for (n, result) in results.iter().enumerate() {
+    let holds = |result: &Value| {
         let clean = result["flags"].as_array().is_some_and(Vec::is_empty);
-        if result["status"] != expect.status() || (matches!(expect, Expect::Applied) && !clean) {
+        result["status"] == expect.status() && (matches!(expect, Expect::Duplicate) || clean)
+    };
+    let done = results.iter().take_while(|result| holds(result)).count();
+    let stopped = matches!(expect, Expect::Applied) && done > 0;
+    for (n, result) in results.iter().enumerate().skip(done) {
+        if !(stopped && result["status"] == "not_processed") {
             return Err(format!(
                 "operation {n} of the batch should be {}: {}",
                 expect.status(),
@@ -473,7 +504,7 @@ fn check_results(results: &Value, count: usize, expect: Expect) -> Result<(), St
             ));
         }
     }
-    Ok(())
+    Ok(done)
 }
 
 #[derive(Default)]
@@ -482,10 +513,13 @@ pub struct Samples {
     pub failures: Vec<String>,
     // Calls that the server accepted.
     pub accepted: u64,
+    // The longest a call took to be answered, whatever the answer.
+    pub longest: Duration,
 }
 
 impl Samples {
     fn record(&mut self, started: Instant, outcome: Result<Value, LoadError>) {
+        self.longest = self.longest.max(started.elapsed());
         match outcome {
             Ok(_) => {
                 self.latencies.push(started.elapsed());
@@ -518,8 +552,9 @@ pub async fn read_shifts(web: Web, mut stop: watch::Receiver<bool>) -> Samples {
 }
 
 // The owner receives one gram of sugar every second, so each call has to take the stock lock of the
-// outlet that a push holds. The count that was accepted goes into the check of the levels.
-pub async fn receive_sugar(web: Web, mut stop: watch::Receiver<bool>) -> Samples {
+// outlet that a push holds. The count that was accepted goes into the check of the levels. The
+// receipts of one phase number from `first`, so no two phases send the same id.
+pub async fn receive_sugar(web: Web, mut stop: watch::Receiver<bool>, first: u64) -> Samples {
     let path = format!(
         "/api/outlets/{}/stock-receipts",
         catalogue_id(sales::OUTLET)
@@ -533,7 +568,7 @@ pub async fn receive_sugar(web: Web, mut stop: watch::Receiver<bool>) -> Samples
             _ = stop.changed() => break,
         }
         let body = json!({
-            "id": sales::probe_receipt_id(samples.accepted + samples.failures.len() as u64),
+            "id": sales::probe_receipt_id(first + samples.accepted + samples.failures.len() as u64),
             "reference": null, "note": null,
             "lines": [{
                 "itemId": catalogue_id(sales::SUGAR), "quantity": "1", "unitCostAmount": "12.5",

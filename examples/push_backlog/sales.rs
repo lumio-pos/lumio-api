@@ -20,9 +20,23 @@ const OPENING_FLOAT: i64 = 200_000;
 const PBJT_PERCENT: i64 = 10;
 const ORDER_DISCOUNT: i64 = 2_000;
 const ORDER_DISCOUNT_FROM: i64 = 10_000;
-// A bigger count of ingredients or lines than a recipe or a sale holds is refused.
-pub const WORST_LINES: usize = 200;
-pub const WORST_INGREDIENTS: u64 = 100;
+// The most a sale holds: 200 lines of an item whose recipe has 100 ingredients, and on a line 20
+// modifiers with 20 ingredient changes each (`src/api/sync/sale.rs`, `LINES_MAX` and the rest).
+const WORST_LINES: u64 = 200;
+const WORST_INGREDIENTS: u64 = 100;
+const MODIFIERS_MAX: u64 = 20;
+const DELTAS_MAX: u64 = 20;
+const DELTA_INGREDIENTS: u64 = MODIFIERS_MAX * DELTAS_MAX;
+// Lines of the largest single sale that carry the 400 changes. The recipe lines take 71 KiB of a
+// body of 1 MiB, and each of these takes about 32 KiB of the rest.
+const FAT_LINES: u64 = 28;
+// A body that holds as many operations as fit under the limit of 1 MiB, with room for the fields
+// around the operations.
+const BATCH_BODY_BYTES: usize = 1_040_000;
+// The sales of the till that pushes while the worst batch holds the outlet.
+pub const BYSTANDER_SALES: usize = 200;
+// A request holds at most 50 operations: the shift opens, the sales, and the shift closes.
+const MAX_BATCH_SALES: usize = 48;
 
 // The kinds of id. An id is `0196a3f0-7b3c-7d2e-9c1a-` and 12 hex digits: kind, till, index.
 const OP: u64 = 0x01;
@@ -31,18 +45,20 @@ const LINE: u64 = 0x03;
 const PAYMENT: u64 = 0x04;
 const APPLICATION: u64 = 0x05;
 const SHIFT: u64 = 0x06;
+const MODIFIER: u64 = 0x07;
 const CATALOGUE: u64 = 0x10;
 const PROBE_RECEIPT: u64 = 0x11;
+const SETUP_RECEIPT: u64 = 0x12;
 
 // The numbers of the catalogue. An id is made from the number alone, so a sale can name an item
 // before the server has answered anything.
 pub const OUTLET: u64 = 1;
-pub const BEANS: u64 = 2;
-pub const MILK: u64 = 3;
+const BEANS: u64 = 2;
+const MILK: u64 = 3;
 pub const SUGAR: u64 = 4;
 const LATTE: u64 = 11;
 const KOPI: u64 = 12;
-pub const WATER: u64 = 13;
+const WATER: u64 = 13;
 const BAG: u64 = 14;
 const SUGAR_GROUP: u64 = 21;
 const SHOT_GROUP: u64 = 22;
@@ -54,7 +70,7 @@ const QRIS: u64 = 51;
 const MEGA: u64 = 71;
 const MEGA_RECIPE: u64 = 72;
 const MEGA_INGREDIENT: u64 = 100;
-pub const SETUP_RECEIPT: u64 = 61;
+const DELTA_INGREDIENT: u64 = 1000;
 
 fn uuid(kind: u64, till: u64, index: u64) -> String {
     format!("0196a3f0-7b3c-7d2e-9c1a-{kind:02x}{till:03x}{index:07x}")
@@ -64,8 +80,18 @@ pub fn catalogue_id(number: u64) -> String {
     uuid(CATALOGUE, 0, number)
 }
 
+// What every sale id of a till starts with.
+pub fn sale_id_prefix(till: u64) -> String {
+    format!("0196a3f0-7b3c-7d2e-9c1a-{SALE:02x}{till:03x}")
+}
+
 pub fn probe_receipt_id(number: u64) -> String {
     uuid(PROBE_RECEIPT, 0, number)
+}
+
+// The goods receipts that bring the stock in before the tills push. A receipt holds up to 200 lines.
+pub fn setup_receipt_id(number: u64) -> String {
+    uuid(SETUP_RECEIPT, 0, number)
 }
 
 // A quantity in thousandths as the API writes it: `-5`, `1.5`.
@@ -137,7 +163,8 @@ impl Deduction {
         }
     }
 
-    fn line(&mut self, amounts: &BTreeMap<u64, i128>) {
+    // One line of a sale: a movement for each item it takes.
+    pub fn line(&mut self, amounts: &BTreeMap<u64, i128>) {
         self.movements += amounts.len() as u64;
         for (item, milli) in amounts {
             *self.milli.entry(*item).or_default() += milli;
@@ -301,23 +328,26 @@ fn item(number: u64, name: &str, price: Option<i64>, stocked: bool, taxed: bool)
     })
 }
 
+// The ingredient and its quantity of each line, as a recipe or an option writes them.
+fn ingredient_lines(lines: &[(u64, i64)]) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|(ingredient, milli)| {
+            json!({
+                "ingredientId": catalogue_id(*ingredient),
+                "quantity": decimal(i128::from(*milli)),
+            })
+        })
+        .collect()
+}
+
 fn group(number: u64, name: &str, min: u32, choices: &[Choice]) -> Value {
     let options: Vec<Value> = choices
         .iter()
         .map(|choice| {
-            let deltas: Vec<Value> = choice
-                .deltas()
-                .iter()
-                .map(|(ingredient, milli)| {
-                    json!({
-                        "ingredientId": catalogue_id(*ingredient),
-                        "quantity": decimal(i128::from(*milli)),
-                    })
-                })
-                .collect();
             json!({
                 "name": choice.name(), "priceDelta": choice.price_delta(), "isActive": true,
-                "ingredientDeltas": deltas,
+                "ingredientDeltas": ingredient_lines(choice.deltas()),
             })
         })
         .collect();
@@ -328,16 +358,7 @@ fn group(number: u64, name: &str, min: u32, choices: &[Choice]) -> Value {
 }
 
 fn recipe(number: u64, lines: &[(u64, i64)]) -> Value {
-    let lines: Vec<Value> = lines
-        .iter()
-        .map(|(ingredient, milli)| {
-            json!({
-                "ingredientId": catalogue_id(*ingredient),
-                "quantity": decimal(i128::from(*milli)),
-            })
-        })
-        .collect();
-    json!({"id": catalogue_id(number), "lines": lines})
+    json!({"id": catalogue_id(number), "lines": ingredient_lines(lines)})
 }
 
 pub fn setup() -> Setup {
@@ -350,6 +371,9 @@ pub fn setup() -> Setup {
     ingredients.extend(
         (0..WORST_INGREDIENTS)
             .map(|n| ingredient(MEGA_INGREDIENT + n, &format!("Ingredient {n:03}"))),
+    );
+    ingredients.extend(
+        (0..DELTA_INGREDIENTS).map(|n| ingredient(DELTA_INGREDIENT + n, &format!("Extra {n:03}"))),
     );
     let groups = vec![
         group(
@@ -421,6 +445,7 @@ pub fn setup() -> Setup {
         (WATER, "3000"),
     ]);
     costs.extend((0..WORST_INGREDIENTS).map(|n| (MEGA_INGREDIENT + n, "10")));
+    costs.extend((0..DELTA_INGREDIENTS).map(|n| (DELTA_INGREDIENT + n, "10")));
     Setup {
         ingredients,
         groups,
@@ -442,6 +467,7 @@ pub struct Till {
 }
 
 // What stock must hold after a log is applied, and what the shifts must show.
+#[derive(Default, Clone)]
 pub struct Expected {
     pub deduction: Deduction,
     pub cash: i64,
@@ -491,17 +517,8 @@ impl Layout {
 
     fn sold_ms(&self, index: usize) -> i64 {
         let span = OLDEST_MS - NEWEST_MS;
-        let steps = i64::try_from(self.sales.saturating_sub(1).max(1)).unwrap_or(i64::MAX);
-        let index = i64::try_from(index).unwrap_or(i64::MAX);
-        self.t0_ms - OLDEST_MS + index * span / steps
-    }
-
-    pub fn total_ops(&self) -> usize {
-        self.sales + 2 * self.days.len()
-    }
-
-    pub fn shifts(&self) -> usize {
-        self.days.len()
+        let steps = self.sales.saturating_sub(1).max(1) as i64;
+        self.t0_ms - OLDEST_MS + index as i64 * span / steps
     }
 }
 
@@ -531,7 +548,7 @@ fn split(total: i64, bases: &[i64]) -> Vec<i64> {
         return vec![0; bases.len()];
     }
     let mut shares: Vec<i64> = bases.iter().map(|base| total * base / sum).collect();
-    let left = usize::try_from(total - shares.iter().sum::<i64>()).unwrap_or(0);
+    let left = (total - shares.iter().sum::<i64>()) as usize;
     let mut order: Vec<usize> = (0..bases.len()).collect();
     order.sort_by_key(|&line| (Reverse(total * bases[line] % sum), line));
     for &line in order.iter().take(left) {
@@ -563,21 +580,11 @@ fn take(product: Product, quantity: i64, choices: &[Choice]) -> BTreeMap<u64, i1
     amounts
 }
 
-// A bill of `index` for the till: one to four lines, options on the coffee, a preset discount on
-// some lines and on some bills, PBJT inside the price on even tills and on top on odd ones, and
-// cash, QRIS or both.
-fn build_sale(
-    menu: &Menu,
-    till: &Till,
-    shift_id: &str,
-    index: usize,
-    daily: usize,
-    sold_at: &str,
-) -> Sale {
-    let (number, at) = (till.number, index as u64);
-    let inclusive = number.is_multiple_of(2);
-    let line_count = 1 + mix(number, at, 0) % 4;
-    let mut lines: Vec<BuiltLine> = (0..line_count)
+// One to four lines: the product, the quantity, the options of a drink and a preset discount on
+// some lines.
+fn pick_lines(number: u64, at: u64) -> Vec<BuiltLine> {
+    let count = 1 + mix(number, at, 0) % 4;
+    (0..count)
         .map(|n| {
             let pick = |salt: u64| mix(number, at, 16 + n * 8 + salt);
             let product = match pick(0) % 10 {
@@ -597,7 +604,7 @@ fn build_sale(
                     choices.push(Choice::ExtraShot);
                 }
             }
-            let quantity = 1 + i64::try_from(pick(3) % 3).unwrap_or(0);
+            let quantity = 1 + (pick(3) % 3) as i64;
             let unit = product.price()
                 + choices
                     .iter()
@@ -620,10 +627,14 @@ fn build_sale(
                 total: 0,
             }
         })
-        .collect();
+        .collect()
+}
 
-    let items_amount: i64 = lines.iter().map(|line| line.line_amount).sum();
-    if items_amount >= ORDER_DISCOUNT_FROM && mix(number, at, 8).is_multiple_of(5) {
+// The voucher on some bills of 10,000 or more, split over the lines by what the line preset
+// discount left, and the net of each line. Returns the discount of the whole bill.
+fn discount_lines(lines: &mut [BuiltLine], number: u64, at: u64) -> i64 {
+    let items: i64 = lines.iter().map(|line| line.line_amount).sum();
+    if items >= ORDER_DISCOUNT_FROM && mix(number, at, 8).is_multiple_of(5) {
         let bases: Vec<i64> = lines
             .iter()
             .map(|line| line.line_amount - line.promo)
@@ -632,53 +643,58 @@ fn build_sale(
             line.order_share = share;
         }
     }
-    for line in &mut lines {
+    for line in lines.iter_mut() {
         line.net = line.line_amount - line.promo - line.order_share;
         line.total = line.net;
     }
-    let discount_amount: i64 = lines.iter().map(|line| line.promo + line.order_share).sum();
+    lines.iter().map(|line| line.promo + line.order_share).sum()
+}
 
+// PBJT on the lines that carry it, inside their price or on top. On top, the tax is split over
+// the taxed lines, so the total of a line is its net and its share. Returns the tax entries of
+// the sale and their sum.
+fn pbjt(lines: &mut [BuiltLine], inclusive: bool) -> (Vec<Value>, i64) {
     let taxed: Vec<usize> = (0..lines.len())
         .filter(|&n| lines[n].product.taxed())
         .collect();
-    let taxed_net: i64 = taxed.iter().map(|&n| lines[n].net).sum();
-    let mut taxes = Vec::new();
-    let mut tax_amount = 0;
-    if !taxed.is_empty() {
-        let (tax, base) = if inclusive {
-            let tax =
-                (2 * taxed_net * PBJT_PERCENT + (100 + PBJT_PERCENT)) / (2 * (100 + PBJT_PERCENT));
-            (tax, taxed_net - tax)
-        } else {
-            let tax = (2 * taxed_net * PBJT_PERCENT + 100) / 200;
-            let nets: Vec<i64> = taxed.iter().map(|&n| lines[n].net).collect();
-            for (&n, share) in taxed.iter().zip(split(tax, &nets)) {
-                lines[n].total += share;
-            }
-            (tax, taxed_net)
-        };
-        tax_amount = tax;
-        taxes.push(json!({
-            "taxType": "pbjt", "ratePercent": PBJT_PERCENT.to_string(), "baseAmount": base,
-            "amount": tax,
-        }));
+    if taxed.is_empty() {
+        return (Vec::new(), 0);
     }
-    let total_amount = items_amount - discount_amount + if inclusive { 0 } else { tax_amount };
-
-    let kind = mix(number, at, 9) % 3;
-    let split_bill = index % 5 == 4;
-    let (cash, qris) = if split_bill {
-        (total_amount / 2, total_amount - total_amount / 2)
-    } else if kind == 0 {
-        (0, total_amount)
+    let taxed_net: i64 = taxed.iter().map(|&n| lines[n].net).sum();
+    let (tax, base) = if inclusive {
+        let rate = 100 + PBJT_PERCENT;
+        let tax = (2 * taxed_net * PBJT_PERCENT + rate) / (2 * rate);
+        (tax, taxed_net - tax)
     } else {
-        (total_amount, 0)
+        let tax = (2 * taxed_net * PBJT_PERCENT + 100) / 200;
+        let nets: Vec<i64> = taxed.iter().map(|&n| lines[n].net).collect();
+        for (&n, share) in taxed.iter().zip(split(tax, &nets)) {
+            lines[n].total += share;
+        }
+        (tax, taxed_net)
+    };
+    let entry = json!({
+        "taxType": "pbjt", "ratePercent": PBJT_PERCENT.to_string(), "baseAmount": base,
+        "amount": tax,
+    });
+    (vec![entry], tax)
+}
+
+// Cash, QRIS, or both on every fifth bill. Returns the payments, the cash and the change.
+fn tenders_of(menu: &Menu, number: u64, index: usize, total: i64) -> (Vec<Value>, i64, i64) {
+    let at = index as u64;
+    let (cash, qris) = if index % 5 == 4 {
+        (total / 2, total - total / 2)
+    } else if mix(number, at, 9).is_multiple_of(3) {
+        (0, total)
+    } else {
+        (total, 0)
     };
     let mut tenders = Vec::new();
-    let mut change_amount = 0;
+    let mut change = 0;
     if cash > 0 {
         let tendered = (cash + 9_999) / 10_000 * 10_000;
-        change_amount = tendered - cash;
+        change = tendered - cash;
         tenders.push(json!({
             "id": uuid(PAYMENT, number, at * 256), "tenderId": menu.cash_tender, "kind": "cash",
             "name": "Tunai", "amount": cash, "tenderedAmount": tendered, "referenceNumber": null,
@@ -691,66 +707,79 @@ fn build_sale(
             "referenceNumber": format!("QR{index:06}"),
         }));
     }
+    (tenders, cash, change)
+}
 
-    let mut deduction = Deduction::default();
-    let line_values: Vec<Value> = lines
+fn line_json(menu: &Menu, number: u64, at: u64, n: usize, line: &BuiltLine) -> Value {
+    let mut discounts = Vec::new();
+    if line.promo > 0 {
+        discounts.push(json!({
+            "applicationId": uuid(APPLICATION, number, at * 256 + n as u64),
+            "discountId": catalogue_id(PROMO), "name": "Promo 10%", "kind": "percent",
+            "scope": "line", "origin": "preset", "percent": "10", "amount": line.promo,
+            "reason": null, "beneficiaryStaffId": null,
+        }));
+    }
+    if line.order_share > 0 {
+        discounts.push(json!({
+            "applicationId": uuid(APPLICATION, number, at * 256 + 255),
+            "discountId": catalogue_id(VOUCHER), "name": "Voucher 2000", "kind": "amount",
+            "scope": "order", "origin": "preset", "percent": null, "amount": line.order_share,
+            "reason": null, "beneficiaryStaffId": null,
+        }));
+    }
+    let modifiers: Vec<Value> = line
+        .choices
         .iter()
-        .enumerate()
-        .map(|(n, line)| {
-            deduction.line(&take(line.product, line.quantity, &line.choices));
-            let mut discounts = Vec::new();
-            if line.promo > 0 {
-                discounts.push(json!({
-                    "applicationId": uuid(APPLICATION, number, at * 256 + n as u64),
-                    "discountId": catalogue_id(PROMO), "name": "Promo 10%", "kind": "percent",
-                    "scope": "line", "origin": "preset", "percent": "10", "amount": line.promo,
-                    "reason": null, "beneficiaryStaffId": null,
-                }));
-            }
-            if line.order_share > 0 {
-                discounts.push(json!({
-                    "applicationId": uuid(APPLICATION, number, at * 256 + 255),
-                    "discountId": catalogue_id(VOUCHER), "name": "Voucher 2000", "kind": "amount",
-                    "scope": "order", "origin": "preset", "percent": null,
-                    "amount": line.order_share, "reason": null, "beneficiaryStaffId": null,
-                }));
-            }
-            let modifiers: Vec<Value> = line
-                .choices
-                .iter()
-                .map(|choice| {
-                    let deltas: Vec<Value> = choice
-                        .deltas()
-                        .iter()
-                        .map(|(ingredient, milli)| {
-                            json!({
-                                "ingredientId": catalogue_id(*ingredient),
-                                "quantity": decimal(i128::from(*milli)),
-                            })
-                        })
-                        .collect();
-                    json!({
-                        "modifierId": menu.option_id(*choice),
-                        "modifierGroupId": catalogue_id(choice.group()),
-                        "name": choice.name(), "priceDelta": choice.price_delta(),
-                        "ingredientDeltas": deltas,
-                    })
-                })
-                .collect();
+        .map(|choice| {
             json!({
-                "id": uuid(LINE, number, at * 256 + n as u64), "position": n + 1,
-                "itemId": catalogue_id(line.product.number()), "itemName": line.product.name(),
-                "barcode": null,
-                "recipeVersionId": line.product.recipe_version().map(catalogue_id),
-                "quantity": line.quantity, "listUnitPrice": line.product.price(),
-                "modifiers": modifiers, "note": null,
-                "taxRatePercent": line.product.taxed().then(|| PBJT_PERCENT.to_string()),
-                "lineAmount": line.line_amount, "discounts": discounts, "netAmount": line.net,
-                "totalAmount": line.total,
+                "modifierId": menu.option_id(*choice),
+                "modifierGroupId": catalogue_id(choice.group()),
+                "name": choice.name(), "priceDelta": choice.price_delta(),
+                "ingredientDeltas": ingredient_lines(choice.deltas()),
             })
         })
         .collect();
+    json!({
+        "id": uuid(LINE, number, at * 256 + n as u64), "position": n + 1,
+        "itemId": catalogue_id(line.product.number()), "itemName": line.product.name(),
+        "barcode": null,
+        "recipeVersionId": line.product.recipe_version().map(catalogue_id),
+        "quantity": line.quantity, "listUnitPrice": line.product.price(),
+        "modifiers": modifiers, "note": null,
+        "taxRatePercent": line.product.taxed().then(|| PBJT_PERCENT.to_string()),
+        "lineAmount": line.line_amount, "discounts": discounts, "netAmount": line.net,
+        "totalAmount": line.total,
+    })
+}
 
+// A bill of `index` for the till: PBJT inside the price on even tills and on top on odd ones.
+fn build_sale(
+    menu: &Menu,
+    till: &Till,
+    shift_id: &str,
+    index: usize,
+    daily: usize,
+    sold_at: &str,
+) -> Sale {
+    let (number, at) = (till.number, index as u64);
+    let inclusive = number.is_multiple_of(2);
+    let mut lines = pick_lines(number, at);
+    let items_amount: i64 = lines.iter().map(|line| line.line_amount).sum();
+    let discount_amount = discount_lines(&mut lines, number, at);
+    let (taxes, tax_amount) = pbjt(&mut lines, inclusive);
+    let total_amount = items_amount - discount_amount + if inclusive { 0 } else { tax_amount };
+    let (tenders, cash, change_amount) = tenders_of(menu, number, index, total_amount);
+
+    let mut deduction = Deduction::default();
+    for line in &lines {
+        deduction.line(&take(line.product, line.quantity, &line.choices));
+    }
+    let line_values: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(n, line)| line_json(menu, number, at, n, line))
+        .collect();
     let payload = json!({
         "id": uuid(SALE, number, at), "shiftId": shift_id, "staffId": till.staff,
         "soldAt": sold_at, "orderNumber": format!("{}-{daily:03}", till.letter),
@@ -780,6 +809,31 @@ fn envelope(
     })
 }
 
+fn shift_open(till: &Till, sequence: usize, shift: &str, at: &str, float: i64) -> Value {
+    let payload = json!({
+        "shiftId": shift, "openedAt": at, "openedByStaffId": till.staff, "openingFloat": float,
+    });
+    envelope(till, sequence, "shift.open", "shiftOpen", at, payload)
+}
+
+fn shift_close(till: &Till, sequence: usize, shift: &str, at: &str, counted: i64) -> Value {
+    let payload = json!({
+        "shiftId": shift, "closedAt": at, "closedByStaffId": till.staff, "countedCash": counted,
+    });
+    envelope(till, sequence, "shift.close", "shiftClose", at, payload)
+}
+
+fn sale_op(till: &Till, sequence: usize, at: &str, payload: Value) -> Value {
+    envelope(till, sequence, "sale.create", "saleCreate", at, payload)
+}
+
+// A log that is made once, with what it holds and what it must leave behind.
+struct Fixed {
+    ops: Vec<Value>,
+    sales: usize,
+    expected: Expected,
+}
+
 // Where the operations of a log come from.
 #[derive(Clone)]
 enum Source {
@@ -788,7 +842,7 @@ enum Source {
         layout: Arc<Layout>,
         menu: Arc<Menu>,
     },
-    Fixed(Arc<Vec<Value>>),
+    Fixed(Arc<Fixed>),
 }
 
 // The whole log of one till: its operations in sequence.
@@ -808,8 +862,23 @@ impl Backlog {
 
     pub fn total_ops(&self) -> usize {
         match &self.source {
-            Source::Generated { layout, .. } => layout.total_ops(),
-            Source::Fixed(ops) => ops.len(),
+            Source::Generated { layout, .. } => layout.sales + 2 * layout.days.len(),
+            Source::Fixed(log) => log.ops.len(),
+        }
+    }
+
+    pub fn sales(&self) -> usize {
+        match &self.source {
+            Source::Generated { layout, .. } => layout.sales,
+            Source::Fixed(log) => log.sales,
+        }
+    }
+
+    // Every day of a generated log is a shift, and a fixed log is one shift.
+    pub fn shifts(&self) -> usize {
+        match &self.source {
+            Source::Generated { layout, .. } => layout.days.len(),
+            Source::Fixed(_) => 1,
         }
     }
 
@@ -836,149 +905,169 @@ impl Backlog {
     pub fn op(&self, k: usize) -> Value {
         let (layout, menu) = match &self.source {
             Source::Generated { layout, menu } => (layout, menu),
-            Source::Fixed(ops) => return ops[k].clone(),
+            Source::Fixed(log) => return log.ops[k].clone(),
         };
         let day_number = layout.days.partition_point(|day| day.first_op <= k) - 1;
         let day = &layout.days[day_number];
         let (offset, sequence) = (k - day.first_op, k + 1);
-        let till = &self.till;
+        let shift = self.shift_id(day_number);
         if offset == 0 {
             let at = instant(layout.sold_ms(day.first_sale) - SHIFT_MARGIN_MS);
-            return envelope(
-                till,
-                sequence,
-                "shift.open",
-                "shiftOpen",
-                &at,
-                json!({
-                    "shiftId": self.shift_id(day_number), "openedAt": at,
-                    "openedByStaffId": till.staff, "openingFloat": OPENING_FLOAT,
-                }),
-            );
+            return shift_open(&self.till, sequence, &shift, &at, OPENING_FLOAT);
         }
         if offset <= day.sales {
             let (index, sale) = self.sale(layout, menu, day_number, offset - 1);
             let at = instant(layout.sold_ms(index));
-            return envelope(
-                till,
-                sequence,
-                "sale.create",
-                "saleCreate",
-                &at,
-                sale.payload,
-            );
+            return sale_op(&self.till, sequence, &at, sale.payload);
         }
         let at = instant(layout.sold_ms(day.first_sale + day.sales - 1) + SHIFT_MARGIN_MS);
         let cash: i64 = (0..day.sales)
             .map(|n| self.sale(layout, menu, day_number, n).1.cash)
             .sum();
-        envelope(
-            till,
-            sequence,
-            "shift.close",
-            "shiftClose",
-            &at,
-            json!({
-                "shiftId": self.shift_id(day_number), "closedAt": at,
-                "closedByStaffId": till.staff, "countedCash": OPENING_FLOAT + cash,
-            }),
-        )
+        shift_close(&self.till, sequence, &shift, &at, OPENING_FLOAT + cash)
     }
 
-    // What a generated log leaves in stock and in the cash of its shifts.
+    // What the log leaves in stock and in the cash of its shifts.
     pub fn expected(&self) -> Expected {
-        let mut expected = Expected {
-            deduction: Deduction::default(),
-            cash: 0,
+        let (layout, menu) = match &self.source {
+            Source::Generated { layout, menu } => (layout, menu),
+            Source::Fixed(log) => return log.expected.clone(),
         };
-        if let Source::Generated { layout, menu } = &self.source {
-            for (day_number, day) in layout.days.iter().enumerate() {
-                for offset in 0..day.sales {
-                    let (_, sale) = self.sale(layout, menu, day_number, offset);
-                    expected.deduction.add(&sale.deduction);
-                    expected.cash += sale.cash;
-                }
+        let mut expected = Expected::default();
+        for (day_number, day) in layout.days.iter().enumerate() {
+            for offset in 0..day.sales {
+                let (_, sale) = self.sale(layout, menu, day_number, offset);
+                expected.deduction.add(&sale.deduction);
+                expected.cash += sale.cash;
             }
         }
         expected
     }
 }
 
-// One sale of the largest size the contract allows, on a till of its own: 200 lines of an item whose
-// recipe has 100 ingredients, which is 20,000 movements in one transaction.
-pub fn worst(menu: &Menu, till: &Till, t0_ms: i64) -> (Backlog, Expected) {
-    let sold_at = instant(t0_ms - 30 * 60_000);
-    let opened = instant(t0_ms - 31 * 60_000);
-    let closed = instant(t0_ms - 29 * 60_000);
+// A sale of the largest size the contract allows by lines: `WORST_LINES` lines of the item whose
+// recipe has `WORST_INGREDIENTS` ingredients, which is 100 movements a line. The first `fat` lines
+// also carry 20 modifiers of 20 ingredient changes, which are 400 more movements on each of them.
+fn mega_sale(menu: &Menu, till: &Till, shift: &str, n: u64, fat: u64, sold_at: &str) -> Sale {
     let number = till.number;
-    let shift = uuid(SHIFT, number, 0);
-    let lines: Vec<Value> = (0..WORST_LINES as u64)
-        .map(|n| {
+    let lines: Vec<Value> = (0..WORST_LINES)
+        .map(|line| {
+            let place = n * 256 + line;
+            let modifiers: Vec<Value> = if line < fat {
+                (0..MODIFIERS_MAX)
+                    .map(|m| {
+                        let changes: Vec<(u64, i64)> = (0..DELTAS_MAX)
+                            .map(|d| (DELTA_INGREDIENT + m * DELTAS_MAX + d, 1_000))
+                            .collect();
+                        json!({
+                            "modifierId": uuid(MODIFIER, number, place * 32 + m),
+                            "modifierGroupId": catalogue_id(SUGAR_GROUP), "name": "Extra",
+                            "priceDelta": 0, "ingredientDeltas": ingredient_lines(&changes),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             json!({
-                "id": uuid(LINE, number, n), "position": n + 1, "itemId": catalogue_id(MEGA),
-                "itemName": "Mega bowl", "barcode": null,
+                "id": uuid(LINE, number, place), "position": line + 1,
+                "itemId": catalogue_id(MEGA), "itemName": "Mega bowl", "barcode": null,
                 "recipeVersionId": catalogue_id(MEGA_RECIPE), "quantity": 1,
-                "listUnitPrice": 1_000, "modifiers": [], "note": null, "taxRatePercent": null,
-                "lineAmount": 1_000, "discounts": [], "netAmount": 1_000, "totalAmount": 1_000,
+                "listUnitPrice": 1_000, "modifiers": modifiers, "note": null,
+                "taxRatePercent": null, "lineAmount": 1_000, "discounts": [],
+                "netAmount": 1_000, "totalAmount": 1_000,
             })
         })
         .collect();
     let total = 1_000 * WORST_LINES as i64;
-    let sale = json!({
-        "id": uuid(SALE, number, 0), "shiftId": shift, "staffId": till.staff, "soldAt": sold_at,
-        "orderNumber": format!("{}-001", till.letter),
-        "receiptNumber": format!("{}000001", till.letter), "orderNote": null, "lines": lines,
-        "isTaxInclusive": false, "taxes": [], "itemsAmount": total, "discountAmount": 0,
-        "taxAmount": 0, "totalAmount": total,
+    let payload = json!({
+        "id": uuid(SALE, number, n), "shiftId": shift, "staffId": till.staff, "soldAt": sold_at,
+        "orderNumber": format!("{}-{:03}", till.letter, n + 1),
+        "receiptNumber": format!("{}{:06}", till.letter, n + 1), "orderNote": null,
+        "lines": lines, "isTaxInclusive": false, "taxes": [], "itemsAmount": total,
+        "discountAmount": 0, "taxAmount": 0, "totalAmount": total,
         "tenders": [{
-            "id": uuid(PAYMENT, number, 0), "tenderId": menu.cash_tender, "kind": "cash",
+            "id": uuid(PAYMENT, number, n), "tenderId": menu.cash_tender, "kind": "cash",
             "name": "Tunai", "amount": total, "tenderedAmount": total, "referenceNumber": null,
         }],
         "changeAmount": 0,
     });
-    let ops = vec![
-        envelope(
-            till,
-            1,
-            "shift.open",
-            "shiftOpen",
-            &opened,
-            json!({
-                "shiftId": shift, "openedAt": opened, "openedByStaffId": till.staff,
-                "openingFloat": 0,
-            }),
-        ),
-        envelope(till, 2, "sale.create", "saleCreate", &sold_at, sale),
-        envelope(
-            till,
-            3,
-            "shift.close",
-            "shiftClose",
-            &closed,
-            json!({
-                "shiftId": shift, "closedAt": closed, "closedByStaffId": till.staff,
-                "countedCash": total,
-            }),
-        ),
-    ];
     let mut deduction = Deduction {
-        movements: WORST_LINES as u64 * WORST_INGREDIENTS,
+        movements: WORST_LINES * WORST_INGREDIENTS + fat * DELTA_INGREDIENTS,
         milli: BTreeMap::new(),
     };
-    for n in 0..WORST_INGREDIENTS {
+    for ingredient in 0..WORST_INGREDIENTS {
         deduction
             .milli
-            .insert(MEGA_INGREDIENT + n, WORST_LINES as i128 * 1000);
+            .insert(MEGA_INGREDIENT + ingredient, i128::from(WORST_LINES) * 1000);
     }
-    let backlog = Backlog {
-        source: Source::Fixed(Arc::new(ops)),
+    for ingredient in 0..DELTA_INGREDIENTS {
+        deduction
+            .milli
+            .insert(DELTA_INGREDIENT + ingredient, i128::from(fat) * 1000);
+    }
+    Sale {
+        payload,
+        cash: total,
+        deduction,
+    }
+}
+
+// One shift of a till of its own with sales in it, made once. `fat` is the count of lines of each
+// sale that carry modifiers. `fits` gets the count of sales so far and the bytes of the sales with
+// the next one, and says whether that sale still belongs to the log.
+fn fixed_log(
+    menu: &Menu,
+    till: &Till,
+    t0_ms: i64,
+    fat: u64,
+    fits: impl Fn(usize, usize) -> bool,
+) -> Backlog {
+    let shift = uuid(SHIFT, till.number, 0);
+    let opened = instant(t0_ms - 31 * 60_000);
+    let mut ops = vec![shift_open(till, 1, &shift, &opened, 0)];
+    let mut expected = Expected::default();
+    let mut bytes = 0;
+    while ops.len() < 1 + MAX_BATCH_SALES {
+        let n = ops.len() as u64 - 1;
+        let at = instant(t0_ms - 30 * 60_000 + n as i64 * 1000);
+        let sale = mega_sale(menu, till, &shift, n, fat, &at);
+        let op = sale_op(till, ops.len() + 1, &at, sale.payload);
+        let size = op.to_string().len() + 1;
+        if !fits(ops.len() - 1, bytes + size) {
+            break;
+        }
+        bytes += size;
+        expected.deduction.add(&sale.deduction);
+        expected.cash += sale.cash;
+        ops.push(op);
+    }
+    let closed = instant(t0_ms - 20 * 60_000);
+    ops.push(shift_close(
+        till,
+        ops.len() + 1,
+        &shift,
+        &closed,
+        expected.cash,
+    ));
+    Backlog {
+        source: Source::Fixed(Arc::new(Fixed {
+            sales: ops.len() - 2,
+            ops,
+            expected,
+        })),
         till: till.clone(),
-    };
-    (
-        backlog,
-        Expected {
-            deduction,
-            cash: total,
-        },
-    )
+    }
+}
+
+// The largest single sale: its 200 lines and as many modifiers as fit in a body of 1 MiB.
+pub fn worst_sale(menu: &Menu, till: &Till, t0_ms: i64) -> Backlog {
+    fixed_log(menu, till, t0_ms, FAT_LINES, |sales, _| sales < 1)
+}
+
+// The largest batch: as many sales of 200 recipe lines as fit in a body of 1 MiB. A recipe line
+// writes 100 movements in about 350 bytes and a modifier change one in about 80, so the recipe
+// lines give the most movements for the bytes.
+pub fn worst_batch(menu: &Menu, till: &Till, t0_ms: i64) -> Backlog {
+    fixed_log(menu, till, t0_ms, 0, |_, bytes| bytes <= BATCH_BODY_BYTES)
 }

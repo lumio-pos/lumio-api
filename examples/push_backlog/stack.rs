@@ -12,7 +12,7 @@ use std::{
 
 use lumio_api::db::{self, DatabaseUrl};
 use reqwest::Client;
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{ExecCommand, IntoContainerPort, WaitFor, wait::LogWaitStrategy},
@@ -32,8 +32,9 @@ const SHM_BYTES: u64 = 128 * 1024 * 1024;
 // A container left behind by a killed run stops itself after this many seconds.
 const LIFETIME_SECONDS: &str = "7200";
 const READY_WAIT: Duration = Duration::from_secs(30);
+const READY_REQUEST: Duration = Duration::from_secs(1);
 
-// Bytes.
+// KiB, as `Api::peak_memory_kib` gives them.
 pub struct MemoryUse {
     pub peak: u64,
     pub anonymous: u64,
@@ -110,7 +111,7 @@ impl Postgres {
     // make them.
     pub async fn prepare(&self) -> Result<(), LoadError> {
         let mut maintenance = self.superuser("postgres").await?;
-        sqlx::raw_sql("create database lumio")
+        sqlx::raw_sql(AssertSqlSafe(format!("create database {DATABASE}")))
             .execute(&mut maintenance)
             .await?;
         maintenance.close().await?;
@@ -140,7 +141,7 @@ impl Postgres {
             .ok()?;
         let output = String::from_utf8(exec.stdout_to_vec().await.ok()?).ok()?;
         let mut lines = output.lines();
-        let peak = lines.next()?.trim().parse().ok()?;
+        let peak: u64 = lines.next()?.trim().parse().ok()?;
         let stat = |name: &str| -> Option<u64> {
             output
                 .lines()
@@ -148,10 +149,10 @@ impl Postgres {
                 .and_then(|value| value.trim().parse().ok())
         };
         Some(MemoryUse {
-            peak,
-            anonymous: stat("anon")?,
-            shared: stat("shmem")?,
-            page_cache: stat("file")?,
+            peak: peak / 1024,
+            anonymous: stat("anon")? / 1024,
+            shared: stat("shmem")? / 1024,
+            page_cache: stat("file")? / 1024,
         })
     }
 
@@ -169,17 +170,19 @@ pub struct Api {
 }
 
 impl Api {
-    // `taskset` replaces itself with the API, so the process id is the API's. The log goes to a
-    // file and never to a pipe, because a pipe that nobody drains would block the API.
+    // `setpriv` and `taskset` replace themselves with the API, so the process id is the API's.
+    // `setpriv` makes the kernel kill the API when this program dies, also by SIGKILL, because the
+    // API is outside the container and would run on holding its port. The log goes to a file and
+    // never to a pipe, because a pipe that nobody drains would block the API.
     pub fn start(binary: &Path, log: &Path, database_url: &str) -> Result<Self, LoadError> {
         // The listener only finds a free port and is closed before the API binds it.
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
         let file = File::create(log)?;
-        let mut command = Command::new("taskset");
+        let mut command = Command::new("setpriv");
         command
-            .args(["-c", PINNED_CPU])
+            .args(["--pdeathsig", "KILL", "taskset", "-c", PINNED_CPU])
             .arg(binary)
             .env_clear()
             .env("LUMIO_ENV", "development")
@@ -215,7 +218,7 @@ impl Api {
                     self.log.display()
                 )));
             }
-            if let Ok(response) = http.get(&url).send().await
+            if let Ok(response) = http.get(&url).timeout(READY_REQUEST).send().await
                 && response.status().is_success()
             {
                 return Ok(());
@@ -248,7 +251,7 @@ impl Api {
             .count())
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         if let Err(error) = self.child.kill().and_then(|()| self.child.wait().map(drop)) {
             eprintln!("could not stop the API: {error}");
         }
