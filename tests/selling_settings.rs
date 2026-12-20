@@ -1472,6 +1472,14 @@ async fn a_rate_change_waits_for_an_outlet_that_is_being_made_and_stamps_it() {
 
 // Makes a percent discount for the whole order, 10 percent, with the id of `number`, and checks
 // that it answered 201.
+/// `base` with every key of `extra` added or replaced.
+fn with(mut base: Value, extra: Value) -> Value {
+    base.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    base
+}
+
 async fn add_discount(f: &Fixture, who: &common::SignedIn, number: u32, name: &str) -> Value {
     let body = json!({
         "id": id(number), "name": name, "kind": "percent", "percent": "10", "scope": "order",
@@ -1547,10 +1555,10 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
         (105, "Odd", json!({"kind": "percent", "percent": "7.50"})),
         (106, "Huge", json!({"kind": "amount", "amount": i64::MAX})),
     ] {
-        let mut body = json!({"id": id(number), "name": name, "scope": "order"});
-        body.as_object_mut()
-            .unwrap()
-            .extend(value.as_object().unwrap().clone());
+        let body = with(
+            json!({"id": id(number), "name": name, "scope": "order"}),
+            value,
+        );
         created(&f.post(DISCOUNTS, &owner, &body).await);
     }
     let stored: String = f
@@ -1594,19 +1602,16 @@ async fn creatediscount_refuses_a_value_that_does_not_fit_its_kind_and_what_the_
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
     let percent = |extra: Value| {
-        let mut body =
-            json!({"id": id(110), "name": "Member", "kind": "percent", "scope": "order"});
-        body.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        body
+        with(
+            json!({"id": id(110), "name": "Member", "kind": "percent", "scope": "order"}),
+            extra,
+        )
     };
     let amount = |extra: Value| {
-        let mut body = json!({"id": id(110), "name": "Voucher", "kind": "amount", "scope": "line"});
-        body.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        body
+        with(
+            json!({"id": id(110), "name": "Voucher", "kind": "amount", "scope": "line"}),
+            extra,
+        )
     };
 
     // The value of the kind is missing, or the other one is sent: E-140008, on the field that is wrong.
@@ -2107,12 +2112,12 @@ async fn the_list_of_discounts_is_sorted_filtered_and_paged() {
             false,
         ),
     ] {
-        let mut body = json!({
-            "id": id(number), "name": name, "kind": kind, "scope": scope, "isActive": active,
-        });
-        body.as_object_mut()
-            .unwrap()
-            .extend(value.as_object().unwrap().clone());
+        let body = with(
+            json!({
+                "id": id(number), "name": name, "kind": kind, "scope": scope, "isActive": active,
+            }),
+            value,
+        );
         created(&f.post(DISCOUNTS, &owner, &body).await);
     }
 

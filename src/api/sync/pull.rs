@@ -269,9 +269,14 @@ fn discount_body() -> Schema {
 
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
+        let action = if body.is_some() {
+            SyncChangeAction::Upsert
+        } else {
+            SyncChangeAction::Delete
+        };
         let mut change = Self {
             entity,
-            action: SyncChangeAction::Upsert,
+            action,
             id: id.to_string(),
             version,
             outlet: None,
@@ -284,7 +289,7 @@ impl SyncPullChange {
             Some(Body::Role(role)) => change.role = Some(role),
             Some(Body::StaffProfile(profile)) => change.staff_profile = Some(profile),
             Some(Body::Discount(discount)) => change.discount = Some(discount),
-            None => change.action = SyncChangeAction::Delete,
+            None => {}
         }
         change
     }

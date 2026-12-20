@@ -559,16 +559,17 @@ pub(super) async fn create_discount(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    // The percent is hashed in hundredths, so `10` and `10.00` are one body.
-    let hash = create::hash(&json!({
+    // The percent is written from the parsed value, so `10` and `10.00` are one body.
+    let values = json!({
         "kind": body.kind.name(),
         "name": name,
-        "percent": percent,
+        "percent": percent.map(rate_text),
         "amount": amount,
         "scope": body.scope.name(),
         "requiresBeneficiary": requires_beneficiary,
         "isActive": is_active,
-    }));
+    });
+    let hash = create::hash(&values);
     let row = discount::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         id: Set(id),
@@ -591,15 +592,7 @@ pub(super) async fn create_discount(
                 "discount",
                 id,
                 None,
-                Some(json!({
-                    "kind": row.kind,
-                    "name": row.name,
-                    "percent": row.percent_bp.map(rate_text),
-                    "amount": row.amount,
-                    "scope": row.scope,
-                    "requiresBeneficiary": row.requires_beneficiary,
-                    "isActive": row.is_active,
-                })),
+                Some(values),
             )
             .await
             .map_err(database_error)?;

@@ -1,6 +1,5 @@
 -- The preset discounts of a tenant that a cashier picks (docs/contract/selling-settings.md,
--- "Discount"). No backfill: FORCE row-level security hides every row from the migration role, and
--- no deployed tenant exists before the first release.
+-- "Discount"). The table starts empty, so no discount needs a sync stamp.
 
 -- percent_bp is the percent in hundredths, so 1050 is 10.5 percent and 10000 is 100 percent.
 create table discount (

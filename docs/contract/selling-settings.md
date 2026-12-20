@@ -261,11 +261,13 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listDiscounts
 
+Settled by the session on 20 December 2026 (LUM-51): the choices in the four operations below, the sync rule they link to and the error codes `E-140007` to `E-140009` are the session's, and the owner can overturn them.
+
 - Method and path: `GET /api/discounts`
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
 - Response: 200, `result` is an array of `Discount`, offset paging.
-- Rules: cashier devices get discounts through sync, not through this route. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it. Settled by the session on 20 December 2026 (LUM-51).
+- Rules: cashier devices get discounts through sync, not through this route. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL, C11).
 
 ### createDiscount
@@ -275,7 +277,18 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
 - Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
 - Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0.
-- Rules: there is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026). Settled by the session on 20 December 2026 (LUM-51): the checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values), scope, read-only. A user who does not work in all outlets is refused with `E-180002`, because a discount applies in every outlet. A `percent` above 100 cannot match the pattern of `Discount`, so it is `E-100005` on `percent`, as is a text such as `100.0` or `1.234` and a JSON number. `percent` `0`, `0.0` and `0.00` match the pattern and are `E-140008` on `percent`. An `amount` below 1 is `E-100005` on `amount`, and one beyond the 64-bit range is `E-100005` on the body. `E-140008` names the field that is wrong: kind `percent` with an `amount` is on `amount`, and without a `percent` on `percent`. Kind `amount` with a `percent` is on `percent`, and without an `amount` on `amount`. A null counts as absent. `requiresBeneficiary` defaults to false and `isActive` to true. `E-140007` is on `name`, compared ignoring letter case, a discount that is off included. A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary` and `isActive`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing. A new discount writes the audit entry `discount.create`, with its values, and stamps `discount` for the pull when it is on (`sync.md`, "pullChanges"). One that is created off stamps nothing, because no device holds it.
+- Rules:
+  - There is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
+  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values), scope, read-only.
+  - A user who does not work in all outlets is refused with `E-180002`, because a discount applies in every outlet.
+  - A JSON value of the wrong type is `E-100005` on `_root`: a number in `percent`, or `12.5` or `"5000"` in `amount`. An `amount` beyond the 64-bit range is `E-100005` on `_root` too.
+  - A text in `percent` that does not match the pattern of `Discount` is `E-100005` on `percent`. That covers a value above 100, `100.0` and `1.234`. An `amount` below 1 is `E-100005` on `amount`.
+  - `percent` `0`, `0.0` and `0.00` match the pattern and are `E-140008` on `percent`.
+  - `E-140008` names the field that is wrong. Kind `percent` with an `amount` is on `amount`, and without a `percent` on `percent`. Kind `amount` with a `percent` is on `percent`, and without an `amount` on `amount`. A null counts as absent.
+  - `requiresBeneficiary` defaults to false and `isActive` to true.
+  - `E-140007` is on `name`, compared ignoring letter case, a discount that is off included.
+  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary` and `isActive`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
+  - A new discount writes the audit entry `discount.create`, with its values, and stamps `discount` for the pull when it is on (`sync.md`, "pullChanges"). One that is created off stamps nothing, because no device holds it.
 - Status: Decided for who creates and no ceiling. Proposal for the fields (O1.SEL, C11).
 
 ### getDiscount
@@ -285,7 +298,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `discountId` (uuid).
 - Response: 200, `result` is `Discount`.
 - Errors: 404 `E-140009` discount not found.
-- Rules: returns a discount that is off as well. A discount of another tenant is not found. A user who works in some outlets only can read it. Settled by the session on 20 December 2026 (LUM-51).
+- Rules: returns a discount that is off as well. A discount of another tenant is not found. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL).
 
 ### updateDiscount
@@ -295,7 +308,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
 - Response: 200, `result` is `Discount`.
 - Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind.
-- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. Settled by the session on 20 December 2026 (LUM-51): a field that is absent or null stays as it is, so a null never empties a value, and a `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary` and `isActive`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
+- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, so a null never empties a value, and a `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary` and `isActive`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
 - Status: Proposal (O1.SEL, C11).
 
 ### getOutletReceiptSettings
