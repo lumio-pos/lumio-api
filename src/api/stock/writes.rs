@@ -468,7 +468,7 @@ async fn stored_movements(
 ) -> Result<Vec<stock_movement::Model>, ApiError> {
     let mut by_item: HashMap<Uuid, stock_movement::Model> = stock_movement::Entity::find()
         .filter(stock_movement::Column::DocumentId.eq(receipt_id))
-        // A stock count will write its rows under its own id too, and a client makes both ids.
+        // A stock count writes its rows under its own id too, and a client makes both ids.
         .filter(stock_movement::Column::Kind.eq(StockMovementType::GoodsIn.name()))
         .all(tx)
         .await

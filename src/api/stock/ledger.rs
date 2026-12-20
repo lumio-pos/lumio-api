@@ -1,9 +1,10 @@
 // The rules every writer of stock follows, so two writers never read one level and overwrite each
-// other. A writer claims its document first, then calls `lock_levels` with every item it touches,
+// other. A writer claims its document first, except a count (below), then calls `lock_levels` with every item it touches,
 // and only then works out the new quantity and average from the locked rows. The levels are
 // locked in ascending order of item, whatever the order of the request, so two writers that share
-// items wait on each other in a line and never in a cycle. The sale, the refund and the count of
-// the later issues call the same function.
+// items wait on each other in a line and never in a cycle. The sale and the refund of the later
+// issues call the same function. A count claims its document after the levels, because its header
+// holds a total that only the locked rows give, and it writes nothing before the claim.
 //
 // A quantity is in thousandths of the unit and a cost in ten-thousandths of a rupiah. The sums
 // run in `i128`, which holds the largest product with room to spare, and `decimal::text` writes

@@ -169,6 +169,10 @@ impl Fixture {
         .await
     }
 
+    pub async fn revoke(&self, device: &str, who: &SignedIn) -> Reply {
+        self.post(&revoke_path(device), who, &json!({})).await
+    }
+
     pub async fn refresh_with(&self, key: &TestKey, device: &Enrolled) -> Reply {
         let proof = refresh_proof(key, &device.device, &device.refresh_id);
         self.refresh(&device.refresh, &proof).await

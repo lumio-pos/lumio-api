@@ -127,13 +127,13 @@ pub(in crate::api) struct StockCountLine {
     #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
     item_name: String,
     /// The quantity on hand at the moment the count was applied.
-    #[schema(pattern = "^-?[0-9]{1,15}(\\.[0-9]{1,3})?$", examples("10"))]
+    #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("10"))]
     expected_quantity: String,
     /// The quantity that was entered.
     #[schema(pattern = "^[0-9]{1,9}(\\.[0-9]{1,3})?$", examples("8.5"))]
     counted_quantity: String,
     /// `countedQuantity` minus `expectedQuantity`. It is fixed when the count is applied, and a sale that syncs later does not change it.
-    #[schema(pattern = "^-?[0-9]{1,15}(\\.[0-9]{1,3})?$", examples("-1.5"))]
+    #[schema(pattern = "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$", examples("-1.5"))]
     difference: String,
     /// `difference` times the average cost of the item at that time, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
     #[schema(
@@ -263,7 +263,7 @@ success_body!(
 
 response_examples!(
     CreateCountInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), a counted quantity is negative or the difference would be larger than a movement holds (`E-220003`), or the lines are empty, more than 500, or name an item twice (`E-220006`). The `field` of a line names its position, such as `lines.2.countedQuantity`.",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), a counted quantity is negative, the difference would be larger than a movement holds, or a cost is too large to keep (`E-220003`), or the lines are empty, more than 500, or name an item twice (`E-220006`). The `field` of a line names its position, such as `lines.2.countedQuantity`.",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -273,7 +273,7 @@ response_examples!(
         ),
         (
             "quantity",
-            "A counted quantity is negative, or the difference is out of range.",
+            "A counted quantity is negative, or the difference or a cost is out of range.",
             ApiError::StockQuantityInvalid
         ),
         (
@@ -423,7 +423,8 @@ struct Found {
 // The devices of the outlet that had unsent operations at their last push and can still send
 // them. A revoked device counts while its push window is open, because after that its operations
 // can never arrive and counting it would warn for ever. A till moved to another outlet counts
-// too, because its outbox keeps the operations of the outlet they were made in.
+// too, because its outbox keeps the operations of the outlet they were made in. The query leaves
+// out a device that has drained, and `push_closed` decides the rest.
 async fn pending_device_count(
     tx: &TenantTx,
     outlet_id: Uuid,
@@ -435,6 +436,7 @@ async fn pending_device_count(
             "select d.revoked_at, d.drained_at
              from device d
              where d.tenant_id = $1 and d.last_pending_operation_count > 0
+               and (d.revoked_at is null or d.drained_at is null)
                and exists (select 1 from device_enrolment e
                            where e.tenant_id = d.tenant_id and e.device_id = d.id
                              and e.outlet_id = $2)",
@@ -473,11 +475,6 @@ fn work_out(
             .checked_sub(level.on_hand_milli)
             .filter(|difference| difference.abs() <= DELTA_MAX)
             .ok_or_else(refused)?;
-        // The movement must leave the level at the counted quantity, inside the range the API keeps.
-        if ledger::on_hand_after(level.on_hand_milli, difference_milli) != Some(line.counted_milli)
-        {
-            return Err(refused());
-        }
         let difference_cost_e4 = i64::try_from(ledger::total_cost_e4(
             difference_milli,
             level.average_cost_e4,
@@ -509,7 +506,7 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet still held unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds. Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet still held unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = StockCountCreate,
@@ -595,8 +592,8 @@ async fn apply(
     ledger::ensure_stocked(&items, &wanted)?;
 
     let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
-    let Clock { at, business_date } = ledger::clock(tx, outlet_id).await?;
-    let pending_devices = pending_device_count(tx, outlet_id, at).await?;
+    let clock = ledger::clock(tx, outlet_id).await?;
+    let pending_devices = pending_device_count(tx, outlet_id, clock.at).await?;
     let (found, total_e4) = work_out(count, &items, &levels)?;
 
     let header = stock_count::ActiveModel {
@@ -605,8 +602,8 @@ async fn apply(
         outlet_id: Set(outlet_id),
         name: Set(count.name.clone()),
         counted_by: Set(session.staff_id),
-        counted_at: Set(at),
-        business_date: Set(business_date),
+        counted_at: Set(clock.at),
+        business_date: Set(clock.business_date),
         total_difference_cost_e4: Set(total_e4),
         pending_device_count: Set(pending_devices),
         create_hash: Set(hash.to_vec()),
@@ -614,50 +611,12 @@ async fn apply(
     };
     let header = match create::insert::<stock_count::Entity>(tx, count_id, header, hash).await? {
         Created::New(header) => header,
+        // The handler commits this transaction. That is safe only because nothing has been written
+        // before the header insert.
         Created::Repeat(header) => return Ok((StatusCode::OK, Stored::read(tx, header).await?)),
     };
 
-    // A line with no difference writes no movement and keeps its level as it is.
-    let changed: Vec<&Found> = found
-        .iter()
-        .filter(|line| line.difference_milli != 0)
-        .collect();
-    let mut movement_ids: HashMap<Uuid, Uuid> = HashMap::new();
-    if !changed.is_empty() {
-        ledger::write_levels(
-            tx,
-            outlet_id,
-            &changed
-                .iter()
-                .map(|line| (line.item_id, line.counted_milli, line.average_cost_e4))
-                .collect::<Vec<_>>(),
-        )
-        .await?;
-        let rows = stock_movement::Entity::insert_many(changed.iter().map(|line| {
-            stock_movement::ActiveModel {
-                tenant_id: Set(tx.tenant_id()),
-                outlet_id: Set(outlet_id),
-                item_id: Set(line.item_id),
-                kind: Set(StockMovementType::Count.name().to_owned()),
-                reason: Set(None),
-                quantity_delta_milli: Set(line.difference_milli),
-                wasted_quantity_milli: Set(None),
-                // A count costs the difference at the average, which it leaves as it is.
-                unit_cost_e4: Set(line.average_cost_e4),
-                average_cost_after_e4: Set(line.average_cost_e4),
-                is_negative_after: Set(false),
-                document_id: Set(Some(count_id)),
-                staff_id: Set(Some(session.staff_id)),
-                occurred_at: Set(at),
-                business_date: Set(business_date),
-                ..Default::default()
-            }
-        }))
-        .exec_with_returning(tx)
-        .await
-        .map_err(database_error)?;
-        movement_ids.extend(rows.into_iter().map(|row| (row.item_id, row.id)));
-    }
+    let movement_ids = write_movements(tx, session, outlet_id, count_id, &clock, &found).await?;
     stock_count_line::Entity::insert_many(found.iter().map(|line| stock_count_line::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         stock_count_id: Set(count_id),
@@ -696,6 +655,60 @@ async fn apply(
     .await
     .map_err(database_error)?;
     Ok((StatusCode::CREATED, Stored::read(tx, header).await?))
+}
+
+// The `count` movement of every line that has a difference, and the new level of its item. A line
+// with no difference writes neither. Answers the movement of each item.
+async fn write_movements(
+    tx: &TenantTx,
+    session: &Session,
+    outlet_id: Uuid,
+    count_id: Uuid,
+    clock: &Clock,
+    found: &[Found],
+) -> Result<HashMap<Uuid, Uuid>, Response> {
+    let changed: Vec<&Found> = found
+        .iter()
+        .filter(|line| line.difference_milli != 0)
+        .collect();
+    let mut movement_ids: HashMap<Uuid, Uuid> = HashMap::new();
+    if changed.is_empty() {
+        return Ok(movement_ids);
+    }
+    ledger::write_levels(
+        tx,
+        outlet_id,
+        &changed
+            .iter()
+            .map(|line| (line.item_id, line.counted_milli, line.average_cost_e4))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let rows = stock_movement::Entity::insert_many(changed.iter().map(|line| {
+        stock_movement::ActiveModel {
+            tenant_id: Set(tx.tenant_id()),
+            outlet_id: Set(outlet_id),
+            item_id: Set(line.item_id),
+            kind: Set(StockMovementType::Count.name().to_owned()),
+            reason: Set(None),
+            quantity_delta_milli: Set(line.difference_milli),
+            wasted_quantity_milli: Set(None),
+            // A count costs the difference at the average, which it leaves as it is.
+            unit_cost_e4: Set(line.average_cost_e4),
+            average_cost_after_e4: Set(line.average_cost_e4),
+            is_negative_after: Set(false),
+            document_id: Set(Some(count_id)),
+            staff_id: Set(Some(session.staff_id)),
+            occurred_at: Set(clock.at),
+            business_date: Set(clock.business_date),
+            ..Default::default()
+        }
+    }))
+    .exec_with_returning(tx)
+    .await
+    .map_err(database_error)?;
+    movement_ids.extend(rows.into_iter().map(|row| (row.item_id, row.id)));
+    Ok(movement_ids)
 }
 
 /// Query of `listStockCounts`.
@@ -752,10 +765,8 @@ pub(in crate::api) async fn list_stock_counts(
     let session = &principal.session;
     let costs = Costs::of(session);
 
-    let mut select =
-        stock_count::Entity::find().filter(stock_count::Column::OutletId.eq(outlet_id));
-    select = filter_range(
-        select,
+    let mut select = filter_range(
+        stock_count::Entity::find().filter(stock_count::Column::OutletId.eq(outlet_id)),
         stock_count::Column::BusinessDate,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),

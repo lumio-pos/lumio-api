@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 mod common;
 use common::{
     EMAIL, SignedIn, assert_error, bad_body, denied,
-    device::{KEY_A, revoke_path},
+    device::KEY_A,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope,
 };
@@ -2347,12 +2347,6 @@ async fn a_device_that_still_holds_operations_makes_the_count_warn() {
         .post(&counts(1), &owner, &count(COUNT_1 + 14, &[(SUGAR, "3")]))
         .await;
     assert_eq!(created(&late)["pendingDeviceCount"], 0);
-}
-
-impl Fixture {
-    async fn revoke(&self, device: &str, who: &SignedIn) -> common::Reply {
-        self.post(&revoke_path(device), who, &json!({})).await
-    }
 }
 
 #[tokio::test]

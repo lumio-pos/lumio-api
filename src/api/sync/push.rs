@@ -525,11 +525,11 @@ pub(in crate::api) async fn push_operations(
         &checked.operations,
     )
     .await?;
-    let not_processed = ingested
+    let not_processed: i32 = ingested
         .results
         .iter()
-        .filter(|result| result.status == SyncOperationStatus::NotProcessed)
-        .count();
+        .map(|result| i32::from(result.status == SyncOperationStatus::NotProcessed))
+        .sum();
     // Nothing is left unsent when the device says so and no operation was skipped.
     let synced = checked.pending_operation_count == 0 && not_processed == 0;
     // A revoked device that sends nothing and holds nothing has handed over all it had.
@@ -538,7 +538,7 @@ pub(in crate::api) async fn push_operations(
     // stays unsent and is added to what it said.
     let still_unsent = checked
         .pending_operation_count
-        .saturating_add(i32::try_from(not_processed).unwrap_or(i32::MAX));
+        .saturating_add(not_processed);
     write_sync(&tx, session.device_id, synced, confirms_drain, still_unsent)
         .await
         .map_err(database_error)?;
@@ -760,8 +760,8 @@ async fn lock_device(
 }
 
 // The one write of device state besides contact: when the device last synced and drained, and how
-// many operations it still held. A push that changes none of them writes nothing, so a ping of an
-// idle till does not move `updatedAt` or grow the log.
+// many operations it still held. A push that leaves the unsent count as it was and sets neither
+// `last_sync_at` nor `drained_at` writes nothing.
 async fn write_sync(
     tx: &TenantTx,
     device_id: Uuid,
