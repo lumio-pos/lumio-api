@@ -127,6 +127,14 @@ impl Database {
         self.connection.query_one_raw(statement).await
     }
 
+    // As `identity_call`, for a function that returns several rows.
+    pub(crate) async fn identity_call_all(
+        &self,
+        statement: Statement,
+    ) -> Result<Vec<QueryResult>, DbErr> {
+        self.connection.query_all_raw(statement).await
+    }
+
     // None when another process holds the lock of the job. The lock is a session advisory lock on
     // a connection that the guard keeps until it drops. The pool's after_release then unlocks it,
     // and so does PostgreSQL if the connection or the process dies, so a crash cannot leave a job

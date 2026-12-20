@@ -11,6 +11,7 @@ use crate::{
     db::DatabaseUrl,
     identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
+    photos::{PhotoConfig, PhotoContainerUrl, PhotoSas},
 };
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
@@ -19,6 +20,8 @@ const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
 const ENVIRONMENT: &str = "LUMIO_ENV";
 const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
+const PHOTO_CONTAINER_URL: &str = "LUMIO_PHOTO_CONTAINER_URL";
+const PHOTO_CONTAINER_SAS: &str = "LUMIO_PHOTO_CONTAINER_SAS";
 const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
 const MIN_VERSION_CASHIER_ANDROID: &str = "LUMIO_MIN_VERSION_CASHIER_ANDROID";
 const MIN_VERSION_CASHIER_DESKTOP: &str = "LUMIO_MIN_VERSION_CASHIER_DESKTOP";
@@ -32,6 +35,8 @@ pub struct Config {
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
     pub mail: MailConfig,
+    /// None only in development: item photos are off, and `uploadItemPhoto` answers 503.
+    pub photos: Option<PhotoConfig>,
     pub pin_iterations: PinIterations,
     pub min_versions: MinVersions,
 }
@@ -105,6 +110,26 @@ pub enum ConfigError {
     // The value is left out: it is the secret.
     #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
     InvalidResendApiKey,
+    #[error(
+        "LUMIO_PHOTO_CONTAINER_URL and LUMIO_PHOTO_CONTAINER_SAS are not set, and production has no other way to store item photos"
+    )]
+    MissingPhotoStorage,
+    #[error(
+        "{name} is not set, and item photos need both LUMIO_PHOTO_CONTAINER_URL and LUMIO_PHOTO_CONTAINER_SAS"
+    )]
+    IncompletePhotoStorage { name: &'static str },
+    // The value is left out: it may hold credentials.
+    #[error(
+        "LUMIO_PHOTO_CONTAINER_URL must be a container URL such as https://account.blob.core.windows.net/photos, with a path and no query or credentials"
+    )]
+    InvalidPhotoContainerUrl,
+    #[error("LUMIO_PHOTO_CONTAINER_URL must use https in production")]
+    InsecurePhotoContainerUrl,
+    // The value is left out: it is the secret.
+    #[error(
+        "LUMIO_PHOTO_CONTAINER_SAS must be the query string of a container SAS: printable ASCII with no spaces and no leading ?, with sr=c, a sig, and sp holding r, c, w and d"
+    )]
+    InvalidPhotoSas,
     #[error("LUMIO_PIN_ITERATIONS must be a whole number from 1 to 2147483647")]
     InvalidPinIterations,
     #[error("{name} must be a version of 1 to 4 numbers separated by dots, such as 1.4.2")]
@@ -178,6 +203,41 @@ fn mail_config(
     }
 }
 
+// Both or neither: one without the other cannot work, so it fails at startup in every
+// environment. Neither means photos are off, which only development allows.
+fn photo_config(
+    development: bool,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<PhotoConfig>, ConfigError> {
+    let (url, sas) = match (
+        optional_setting(PHOTO_CONTAINER_URL, lookup)?,
+        optional_setting(PHOTO_CONTAINER_SAS, lookup)?,
+    ) {
+        (Some(url), Some(sas)) => (url, sas),
+        (None, None) if development => return Ok(None),
+        (None, None) => return Err(ConfigError::MissingPhotoStorage),
+        (None, Some(_)) => {
+            return Err(ConfigError::IncompletePhotoStorage {
+                name: PHOTO_CONTAINER_URL,
+            });
+        }
+        (Some(_), None) => {
+            return Err(ConfigError::IncompletePhotoStorage {
+                name: PHOTO_CONTAINER_SAS,
+            });
+        }
+    };
+    let container_url =
+        PhotoContainerUrl::parse(&url).ok_or(ConfigError::InvalidPhotoContainerUrl)?;
+    // The photo URLs are public and the SAS travels in the API's own requests, so production
+    // keeps both off plain http. The stand-in of a test and a local emulator run on http.
+    if !development && !container_url.is_https() {
+        return Err(ConfigError::InsecurePhotoContainerUrl);
+    }
+    let sas = PhotoSas::parse(sas).ok_or(ConfigError::InvalidPhotoSas)?;
+    Ok(Some(PhotoConfig { container_url, sas }))
+}
+
 fn pin_iterations(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PinIterations, ConfigError> {
@@ -225,6 +285,7 @@ impl Config {
             return Err(ConfigError::InsecureWebOrigin);
         }
         let mail = mail_config(development, &lookup)?;
+        let photos = photo_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
         let min_versions = MinVersions {
             cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
@@ -235,6 +296,7 @@ impl Config {
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
             mail,
+            photos,
             pin_iterations,
             min_versions,
         })

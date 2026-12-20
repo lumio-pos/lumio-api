@@ -1,6 +1,7 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
+pub mod blob;
 pub mod device;
 pub mod fixture;
 pub mod sync;
@@ -24,7 +25,7 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    MailFrom, MailTransport, MinVersions, PinIterations, ResendApiKey, WebOrigin,
+    MailFrom, MailTransport, MinVersions, PhotoStorage, PinIterations, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -120,6 +121,7 @@ fn app_with_pin_iterations(
     transport: MailTransport,
     pin_iterations: u32,
     min_versions: MinVersions,
+    photos: Option<PhotoStorage>,
 ) -> Router {
     lumio_api::app(
         database,
@@ -127,12 +129,31 @@ fn app_with_pin_iterations(
         transport,
         PinIterations::new(pin_iterations).unwrap(),
         min_versions,
+        photos,
     )
     .layer(middleware::map_request(assign_peer))
 }
 
 pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
-    app_with_pin_iterations(database, transport, PIN_ITERATIONS, MinVersions::default())
+    app_with_pin_iterations(
+        database,
+        transport,
+        PIN_ITERATIONS,
+        MinVersions::default(),
+        None,
+    )
+}
+
+// For a test of the item photos: the app stores them in `photos`, which a test points at a
+// stand-in of the blob container.
+pub fn app_with_photos(database: Database, photos: PhotoStorage) -> Router {
+    app_with_pin_iterations(
+        database,
+        MailTransport::log(),
+        PIN_ITERATIONS,
+        MinVersions::default(),
+        Some(photos),
+    )
 }
 
 // For a test that needs a PIN set to take long: `pin_iterations` is the PBKDF2 count.
@@ -142,12 +163,19 @@ pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
         MailTransport::log(),
         pin_iterations,
         MinVersions::default(),
+        None,
     )
 }
 
 // For a test of `updateRequired`.
 pub fn app_with_min_versions(database: Database, min_versions: MinVersions) -> Router {
-    app_with_pin_iterations(database, MailTransport::log(), PIN_ITERATIONS, min_versions)
+    app_with_pin_iterations(
+        database,
+        MailTransport::log(),
+        PIN_ITERATIONS,
+        min_versions,
+        None,
+    )
 }
 
 // The log transport: for tests that do not read the emails.

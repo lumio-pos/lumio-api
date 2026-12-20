@@ -1,7 +1,7 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config, MailConfig, MailTransport, RESEND_ENDPOINT, Runner,
+    Config, MailConfig, MailTransport, PhotoStorage, RESEND_ENDPOINT, Runner,
     db::{self, Database},
 };
 use tokio::{
@@ -67,12 +67,21 @@ async fn serve(config: Config) -> io::Result<()> {
             MailTransport::resend(RESEND_ENDPOINT, api_key, from).map_err(io::Error::other)?
         }
     };
+    let photos = config
+        .photos
+        .map(PhotoStorage::new)
+        .transpose()
+        .map_err(io::Error::other)?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
     let (stop_jobs, jobs_stopped) = watch::channel(());
-    let jobs = Runner::purge(database.clone()).spawn(JOB_TICK, jobs_stopped);
+    let mut runner = Runner::purge(database.clone());
+    if let Some(storage) = photos.clone() {
+        runner = runner.with_photos(storage);
+    }
+    let jobs = runner.spawn(JOB_TICK, jobs_stopped);
     // The jobs stop first and drop a run in flight, so none holds a connection while the open
     // requests drain.
     let shutdown = async move {
@@ -93,6 +102,7 @@ async fn serve(config: Config) -> io::Result<()> {
             mail,
             config.pin_iterations,
             config.min_versions,
+            photos,
         ),
         shutdown,
         SHUTDOWN_DRAIN,

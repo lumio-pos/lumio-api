@@ -1,6 +1,6 @@
 # Catalogue contract draft
 
-Design draft for the owner. Categories and items are built (LUM-53), and so are the modifier groups and recipes (LUM-54). Photos are not. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
+Design draft for the owner. Categories and items are built (LUM-53), and so are the modifier groups and recipes (LUM-54) and the item photos (LUM-55). Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
 
 ## Scope
 
@@ -14,7 +14,7 @@ Design draft for the owner. Categories and items are built (LUM-53), and so are 
 - A drink size is a modifier group with one choice. A tenant may still make one item per size. Proposal (O4).
 - Item categories group items on the cashier grid and in the back office. Proposal (O1.CAT): no decision mentions them, but the grid and reports need them.
 - Catalogue rows are archived with `isActive` and never deleted. Proposal (C53).
-- Product photos are stored in an Azure Blob container, and the API makes fixed small thumbnails at upload in a background job. A changed photo gets a new URL. Basis: working default of team item 25.
+- Product photos are stored in an Azure Blob container, and the API makes fixed small thumbnails at upload in a background job. A changed photo gets a new URL. Basis: working default of team item 25. Built in LUM-55, with the limits and choices under "Item photos" below.
 - There is no business-type setting. Every tenant can use modifier groups and recipes, and a shop that needs none creates none. Assessment.
 
 ## Resources
@@ -79,7 +79,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 
 A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient` and `isTaxed`, and the defaults apply. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
 
-`Item` and `ItemInput` have no `photo` yet. LUM-55 adds it. `unavailableOutletIds` is sorted by id. `modifierGroupIds` keeps the order of the body. `Item.updatedAt` moves when a column of the item changes and does not move when only `unavailableOutletIds` or `modifierGroupIds` changes, and a new recipe version moves it, because the item then names another version. Settled by the session on 20 December 2026 (LUM-53 and LUM-54).
+`Item` has `photo` and `ItemInput` does not, because the photo is written by its own operation. `unavailableOutletIds` is sorted by id. `modifierGroupIds` keeps the order of the body. `Item.updatedAt` moves when a column of the item changes and does not move when only `unavailableOutletIds` or `modifierGroupIds` changes, and a new recipe version moves it, because the item then names another version. A photo change does not move it: the photo has its own `updatedAt`. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
 
 A replace without `modifierGroupIds` is refused as `E-100005` on `_root`, so a client that does not know the field cannot remove the groups of an item by leaving it out. A group id that does not exist is `E-210007` on `modifierGroupIds.<n>`, a malformed id is `E-100005` on `modifierGroupIds.<n>`, and a repeated id or more than 20 is `E-100005` on `modifierGroupIds`. Settled by the session on 20 December 2026 (LUM-54).
 
@@ -90,7 +90,7 @@ A replace without `modifierGroupIds` is refused as `E-100005` on `_root`, so a c
 | `status` | `string`, enum `PhotoStatus` | required | | State of the thumbnail job. |
 | `originalUrl` | `string`, `uri` | required | | Where the uploaded file is served. A public blob URL with a new name per version. Proposal (C63). Clients treat the URL as opaque. |
 | `thumbnails` | `array` of `PhotoThumbnail` | required | empty until `status` is `ready` | Fixed small sizes, smallest first. The cashier apps prefetch these. |
-| `updatedAt` | `date-time` | required | | When the photo was last replaced. |
+| `updatedAt` | `date-time` | required | | When the photo was last replaced. The end of the thumbnail job does not move it. |
 
 Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `ready` (all thumbnails made), `failed` (thumbnails could not be made, upload again).
 
@@ -98,9 +98,9 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| `width` | `integer`, `int32` | required | min 1 | Width in pixels. The sizes are 160 and 320 (working default, team item 25). |
+| `width` | `integer`, `int32` | required | min 1 | Width in pixels. The sizes are 160 and 320 (working default, team item 25), and never more than the photo is wide: a thumbnail is not enlarged. |
 | `height` | `integer`, `int32` | required | min 1 | Height in pixels. |
-| `url` | `string`, `uri` | required | | Where the thumbnail is served. Changes when the photo changes. |
+| `url` | `string`, `uri` | required | | Where the thumbnail is served. Changes when the photo changes: a new upload has new URLs, and a URL never changes what it serves. |
 
 ### ModifierGroup
 
@@ -177,7 +177,7 @@ A create body is the Input schema plus a required `id` (`uuid`), made by the cli
 Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
 
 - Category: `id`, `name`, `sortOrder`, `isActive`, `createdAt`, `updatedAt` (the full `Category`).
-- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `photo.thumbnails` (not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far, as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds` (in display order, an archived group included) and `currentRecipeVersionId`. `photo` comes with LUM-55. Settled by the session on 20 December 2026 (LUM-53 and LUM-54).
+- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `thumbnails` (the array of the photo, not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far, as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds` (in display order, an archived group included) `currentRecipeVersionId` and `thumbnails`. `thumbnails` is a flat array that is always present: empty when the item has no photo, when its thumbnails are not made yet, when the photo failed, and when the API has no photo storage. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
 - ModifierGroup (`DeviceModifierGroup`): `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record (`DeviceModifier`): `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `position` (an integer from 0 that gives the display order, new in the pull) and `ingredientDeltas` in ascending order of `ingredientId`. `isActive` is always true in a body, because an archived record is a delete. A till finds the groups of an item in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item. Settled by the session on 20 December 2026 (LUM-54).
 
 The device does not need recipe lines. The sale line carries the version as `recipeVersionId` and the server works out stock from it. The sale line also copies the `ingredientDeltas` of each option picked, so a late sync never uses changed deltas. Proposal (C62).
@@ -187,8 +187,22 @@ How a change reaches the device:
 - Archived categories, items, modifier groups and modifier options (`isActive` false) travel as a `delete`, as sync's `SyncChangeAction.delete` covers archived rows. They are never deleted from the database (C53). An archived row that is made active again travels as an `upsert`.
 - An item that becomes unavailable at an outlet arrives as a `delete` change for the devices of that outlet, because losing access is a delete in sync. When it is made available again it arrives as an `upsert`. A new item that is unavailable at an outlet is simply not sent to it.
 - The log holds one row for each item and each category, for every outlet (the nil scope), never one for each outlet. The pull decides for each device what the row means: an `upsert` when the item is active, is not an ingredient and is not unavailable in the outlet of the device, and a `delete` otherwise. A write stamps the record once, and last, when the record was or is on sale (active and not an ingredient) and something about it changed, `unavailableOutletIds` included. An item that is made as an ingredient or as archived is not stamped, and an item that stops being on sale is stamped once, which each device reads as a delete. A category is stamped when it was or is active. A write that changes nothing stamps nothing. The cursor prefix does not change for the new entities. Settled by the session on 20 December 2026 (LUM-53).
+- A photo changes what a till holds only when its thumbnails exist, so an upload stamps nothing, and the thumbnail job stamps the item (nil scope, when it is on sale) when it ends, `ready` or `failed`. Until then a till keeps the thumbnails of the photo that was replaced, whose files stay in the storage for two hours after the replacement. A delete of a photo that existed stamps the item once, when it is on sale. The cursor prefix is `v5`, because the body of an item gained `thumbnails` and a device must download again to get it. Settled by the session on 20 December 2026 (LUM-55).
 - Modifier groups and options are stamped in the nil scope too, in one statement after the writes, the group first and then the options in display order. A group is stamped when it was or is active and one of its own columns changed, an `upsert` when it is active after the write and a `delete` when it is not. An option is visible to a till when it and its group are active. It is stamped when it was or is visible and it changed or its visibility changed, an `upsert` when it is visible after the write and a `delete` when it is not. So archiving a group sends a delete for the group and for each option that was on, a change of one option stamps that option only, a moved option stamps the options whose position changed, and a write that changes nothing stamps nothing. A new recipe version stamps its item, an `upsert` when the item is on sale, because the body of the item names the version. An item whose list of groups changed is stamped by the rule of the item above. Archiving a group stamps no item, because the item still lists the group. The cursor prefix moved to `v4` because the item body gained two fields and the pull gained two entities. Settled by the session on 20 December 2026 (LUM-54).
 - A device whose cursor is older than the tombstone horizon gets a reset and a full download, as sync describes.
+
+### Item photos
+
+How the photo of an item is stored and made, as built in LUM-55. Each point is settled by the session on 20 December 2026 (LUM-55), so the owner can overturn it.
+
+- Blobs: `{tenantId}/{uploadId}/original`, `.../160.jpg` and `.../320.jpg` in one public container. The upload id is made by the database for each upload and never reused, so a name never changes what it serves, and the files are served with a one-year immutable cache header. The API signs only its own requests, with a container SAS. A public URL has no query.
+- Write order: the first transaction records the upload in a cleanup table, due in two hours. The file is sent to the storage outside any transaction. The second transaction removes the cleanup row, replaces the photo row and queues the replaced upload for deletion. A crash in between leaves a cleanup row that the cleanup job turns into three deletes. A storage that refuses the file answers `503` `E-210019` and stores nothing.
+- The bytes decide the type. The API reads the file, takes the format from its bytes and stores that as the content type, so a PNG declared as JPEG is stored as `image/png`. The declared type only has to be one of the three.
+- Limits: 5 MiB a file, 8000 pixels on a side, 16,777,216 pixels in all, and a decoder allocation cap of 128 MiB. The size is read from the header before any pixel is decoded, so a small file that claims a huge image is refused as `E-210018` without being decoded.
+- Thumbnails: JPEG at quality 80, 160 and 320 pixels wide (never wider than the photo), the height in proportion and rounded. The orientation of the file is applied, so a phone photo is upright, and transparency is flattened on white. The sizes in the API are computed from the stored size of the oriented photo.
+- Job: the thumbnail job runs every minute, claims one photo at a time, and stops after 10 photos or 45 seconds. A storage that cannot be reached leaves the photo `processing` and the claim sets the wait before the next try: 1, 2, 4, 8, 16 and 32 minutes, and the photo ends `failed` after that. A file that cannot be decoded ends `failed` at once. Both end with a stamp of the item, so a till learns that no thumbnail is coming.
+- Cleanup: a second job runs every minute and deletes the files of the uploads whose time is due and that no photo row holds. Replaced and deleted photos keep their files for two hours, so a till that still shows the old thumbnails can fetch them. A reserved upload that was never published is cleaned after the same two hours. A run stops after 45 seconds. A file the storage refuses to delete with a status (a lease, a legal hold) is logged and skipped, so it does not block the files after it, and a timeout or a lost connection ends the run. The wait for a decode ends after 30 seconds, and the photo is then tried again like after a storage failure.
+- Setup: `LUMIO_PHOTO_CONTAINER_URL` and `LUMIO_PHOTO_CONTAINER_SAS` are set together. Production refuses to start without both and needs `https`. Development may leave both unset, which turns photos off: `Item.photo` is `null`, `DeviceItem.thumbnails` is empty, `uploadItemPhoto` answers `503` `E-210019` and `deleteItemPhoto` still works. The SAS must be a container SAS with read, create, write and delete, and an account SAS is refused at start.
 
 ## Operations
 
@@ -285,9 +299,9 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: path `itemId`. The body is the raw image file with `Content-Type` `image/jpeg`, `image/png` or `image/webp`, up to 5 MiB. No multipart. The route has its own body limit of 6 MiB, separate from the JSON routes. Working default, team item 25.
 - Response: `200`, `result` is `ItemPhoto` with `status` `processing`.
-- Errors: `404` `E-210009`. `413` `payload_too_large` the file is larger than the cap. `415` `E-210010` the content type is not allowed. `400` `E-210011` the bytes are not a readable image.
+- Errors: `404` `E-210009`. `413` `E-100006` the file is larger than 5 MiB, or the body is over the 6 MiB of the route. `415` `E-210010`, `field` `content-type`: the content type is not `image/jpeg`, `image/png` or `image/webp`, or is missing. `400` `E-210011` the bytes are not a readable JPEG, PNG or WebP image. `400` `E-210018` the image is over 8000 pixels on a side or over 16,777,216 pixels. `503` `E-210019` the photo storage cannot take the file now, or is not set up. `403` `E-180002` for a user who does not work in every outlet, and `403` `E-100010` for a tenant in `read_only`.
 - Rules: the file goes to Azure Blob, and a bounded background job makes the thumbnails (team items 6 and 25). A new upload replaces the old photo and gives a new URL. The item row is stamped for sync when the job finishes, so devices pull the thumbnails only when they exist. Clients fetch the file from its public blob URL. Proposal (C63).
-- Status: Working default (team item 25).
+- Status: Built (LUM-55). Settled by the session on 20 December 2026 (LUM-55).
 
 ### deleteItemPhoto
 
@@ -295,9 +309,9 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: path `itemId`.
 - Response: `200`, `EmptySuccessBody`.
-- Errors: `404` `E-210009`.
-- Rules: succeeds when the item has no photo. The blobs are removed by a background job. The item row is stamped for sync.
-- Status: Working default (team item 25).
+- Errors: `404` `E-210009`. `403` `E-180002` and `E-100010` as in `uploadItemPhoto`.
+- Rules: succeeds when the item has no photo, and then writes no audit entry and stamps nothing. The files are removed by a background job two hours later. The item is stamped for sync when it had a photo and is on sale. It works when the photo storage is not set up.
+- Status: Built (LUM-55). Settled by the session on 20 December 2026 (LUM-55).
 
 ### listModifierGroups
 

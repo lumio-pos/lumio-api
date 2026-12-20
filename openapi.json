@@ -7347,6 +7347,585 @@
         ]
       }
     },
+    "/api/items/{itemId}/photo": {
+      "put": {
+        "tags": [
+          "catalogue"
+        ],
+        "summary": "Upload the photo of an item",
+        "description": "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006`, bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+        "operationId": "uploadItemPhoto",
+        "parameters": [
+          {
+            "name": "itemId",
+            "in": "path",
+            "description": "The item.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The image file, with its own `Content-Type`.",
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPhotoFile"
+              },
+              "example": "(the bytes of a JPEG file)"
+            },
+            "image/png": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPhotoFile"
+              },
+              "example": "(the bytes of a PNG file)"
+            },
+            "image/webp": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPhotoFile"
+              },
+              "example": "(the bytes of a WebP file)"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The photo is stored and its thumbnails are being made.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemPhotoBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A path parameter is malformed (`E-100008`), the body cannot be read (`E-100005`), the bytes are not a readable JPEG, PNG or WebP image (`E-210011`), or the image is over 8000 pixels on a side or 16 megapixels (`E-210018`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body cannot be read.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tooLarge": {
+                    "summary": "The image is too large to decode.",
+                    "value": {
+                      "success": false,
+                      "message": "The image must be at most 8000 pixels on a side and 16 megapixels.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-210018",
+                          "field": "_root",
+                          "message": "The image must be at most 8000 pixels on a side and 16 megapixels."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "unreadable": {
+                    "summary": "The bytes are not a readable image.",
+                    "value": {
+                      "success": false,
+                      "message": "The bytes are not a readable JPEG, PNG or WebP image.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-210011",
+                          "field": "_root",
+                          "message": "The bytes are not a readable JPEG, PNG or WebP image."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The user does not work in all outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item does not exist, or belongs to another tenant (`E-210009`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The item is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-210009",
+                      "field": "_root",
+                      "message": "The item is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "description": "The `Content-Type` is not `image/jpeg`, `image/png` or `image/webp` (`E-210010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The content type must be image/jpeg, image/png or image/webp.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-210010",
+                      "field": "content-type",
+                      "message": "The content type must be image/jpeg, image/png or image/webp."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up (`E-210019`). Nothing is stored.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "databaseUnavailable": {
+                    "summary": "The database cannot be reached.",
+                    "value": {
+                      "success": false,
+                      "message": "The database cannot serve the request now. Retry later.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100004",
+                          "field": "_root",
+                          "message": "The database cannot serve the request now. Retry later."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "storageUnavailable": {
+                    "summary": "The photo storage cannot take the file.",
+                    "value": {
+                      "success": false,
+                      "message": "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-210019",
+                          "field": "_root",
+                          "message": "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "catalogue"
+        ],
+        "summary": "Remove the photo of an item",
+        "description": "Removes the photo of the item. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. It succeeds when the item has no photo, and then changes and records nothing. An unknown item answers 404 `E-210009`. The files are deleted from the storage two hours later by a background job. An item that is on sale reaches the tills without its thumbnails at their next pull. It works when the photo storage is not set up. The write is recorded as `item_photo.delete`.",
+        "operationId": "deleteItemPhoto",
+        "parameters": [
+          {
+            "name": "itemId",
+            "in": "path",
+            "description": "The item.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The item has no photo.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "outOfScope": {
+                    "summary": "The user does not work in all outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item does not exist, or belongs to another tenant (`E-210009`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The item is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-210009",
+                      "field": "_root",
+                      "message": "The item is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/items/{itemId}/recipe-versions": {
       "get": {
         "tags": [
@@ -18528,7 +19107,8 @@
           "isTaxed",
           "isActive",
           "modifierGroupIds",
-          "currentRecipeVersionId"
+          "currentRecipeVersionId",
+          "thumbnails"
         ],
         "properties": {
           "barcode": {
@@ -18633,6 +19213,22 @@
               8000
             ],
             "minimum": 0
+          },
+          "thumbnails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhotoThumbnail"
+            },
+            "description": "The thumbnails of the photo of the item, smallest first, for the till to prefetch. Empty when the item has no photo, when its thumbnails are not made yet, or when the API has no photo storage. A URL never changes what it serves, so a changed photo has new URLs.",
+            "examples": [
+              [
+                {
+                  "width": 160,
+                  "height": 120,
+                  "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/160.jpg"
+                }
+              ]
+            ]
           },
           "unit": {
             "type": "string",
@@ -20830,7 +21426,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -20899,12 +21495,16 @@
               "E-210006",
               "E-210007",
               "E-210009",
+              "E-210010",
+              "E-210011",
               "E-210012",
               "E-210013",
               "E-210014",
               "E-210015",
               "E-210016",
-              "E-210017"
+              "E-210017",
+              "E-210018",
+              "E-210019"
             ],
             "examples": [
               "E-100002"
@@ -21356,6 +21956,7 @@
           "modifierGroupIds",
           "unavailableOutletIds",
           "currentRecipeVersionId",
+          "photo",
           "createdAt",
           "updatedAt"
         ],
@@ -21468,6 +22069,36 @@
             ],
             "maxLength": 120,
             "minLength": 1
+          },
+          "photo": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemPhoto"
+              }
+            ],
+            "description": "The photo of the item and how far its thumbnails are. Null when the item has none, and also when the API has no photo storage set up.",
+            "examples": [
+              {
+                "status": "ready",
+                "originalUrl": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/original",
+                "thumbnails": [
+                  {
+                    "width": 160,
+                    "height": 120,
+                    "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/160.jpg"
+                  },
+                  {
+                    "width": 320,
+                    "height": 240,
+                    "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/320.jpg"
+                  }
+                ],
+                "updatedAt": "2026-12-20T09:00:00.000Z"
+              }
+            ]
           },
           "price": {
             "type": [
@@ -21629,6 +22260,7 @@
                 ],
                 "unavailableOutletIds": [],
                 "currentRecipeVersionId": null,
+                "photo": null,
                 "createdAt": "2026-12-20T09:00:00.000Z",
                 "updatedAt": "2026-12-20T09:00:00.000Z"
               }
@@ -22038,6 +22670,7 @@
                   ],
                   "unavailableOutletIds": [],
                   "currentRecipeVersionId": null,
+                  "photo": null,
                   "createdAt": "2026-12-20T09:00:00.000Z",
                   "updatedAt": "2026-12-20T09:00:00.000Z"
                 }
@@ -22055,6 +22688,194 @@
             ]
           }
         }
+      },
+      "ItemPhoto": {
+        "type": "object",
+        "description": "The photo of an item.",
+        "required": [
+          "status",
+          "originalUrl",
+          "thumbnails",
+          "updatedAt"
+        ],
+        "properties": {
+          "originalUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Where the uploaded file is served. A public URL with a new name for each upload. Treat it as opaque.",
+            "examples": [
+              "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/original"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "How far the thumbnails of a photo are.\n\n- `processing`: the file is stored and the thumbnails are not made yet.\n- `ready`: the thumbnails are made.\n- `failed`: the thumbnails could not be made, so the file is probably not a usable image. Upload it again.",
+            "enum": [
+              "processing",
+              "ready",
+              "failed"
+            ],
+            "examples": [
+              "ready"
+            ]
+          },
+          "thumbnails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhotoThumbnail"
+            },
+            "description": "The thumbnails, smallest first. Empty until `status` is `ready`. The cashier apps prefetch these.",
+            "examples": [
+              [
+                {
+                  "width": 160,
+                  "height": 120,
+                  "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/160.jpg"
+                }
+              ]
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the photo was last replaced. The end of the thumbnail job does not move it.",
+            "examples": [
+              "2026-12-20T09:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "ItemPhotoBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the photo of an item.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ItemPhoto"
+              }
+            ],
+            "type": "object",
+            "description": "The photo.",
+            "examples": [
+              {
+                "status": "ready",
+                "originalUrl": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/original",
+                "thumbnails": [
+                  {
+                    "width": 160,
+                    "height": 120,
+                    "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/160.jpg"
+                  },
+                  {
+                    "width": 320,
+                    "height": 240,
+                    "url": "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/320.jpg"
+                  }
+                ],
+                "updatedAt": "2026-12-20T09:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "ItemPhotoFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The bytes of a JPEG, PNG or WebP file, up to 5 MiB. The API reads the bytes, not the `Content-Type`, to know the format."
       },
       "LegalEntity": {
         "type": "object",
@@ -24027,6 +24848,43 @@
             "examples": [
               true
             ]
+          }
+        }
+      },
+      "PhotoThumbnail": {
+        "type": "object",
+        "description": "A thumbnail of an item photo, a JPEG file.",
+        "required": [
+          "width",
+          "height",
+          "url"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Height in pixels, in the proportions of the photo.",
+            "examples": [
+              120
+            ],
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Where the thumbnail is served. A public URL that never changes what it serves: a new upload has new URLs.",
+            "examples": [
+              "https://example.blob.core.windows.net/photos/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01/0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01/160.jpg"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Width in pixels. 160 or 320, or less when the photo itself is narrower: a thumbnail is never enlarged.",
+            "examples": [
+              160
+            ],
+            "minimum": 1
           }
         }
       },
@@ -26564,7 +27422,7 @@
                     "modifier": null
                   }
                 ],
-                "nextCursor": "v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+                "nextCursor": "v5.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
                 "hasMore": false,
                 "serverTime": "2026-12-20T09:00:00.000Z",
                 "deviceState": {
@@ -26883,7 +27741,7 @@
             "type": "string",
             "description": "Store it in the same local transaction as `changes`, and send it as `cursor` in the next call.",
             "examples": [
-              "v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
+              "v5.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
             ],
             "maxLength": 512,
             "minLength": 1

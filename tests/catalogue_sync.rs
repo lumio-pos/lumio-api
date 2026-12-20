@@ -272,7 +272,7 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
         &json!({
             "id": id(201), "name": "Tea", "categoryId": id(101), "barcode": "8991234567890",
             "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "isActive": true,
-            "modifierGroupIds": [], "currentRecipeVersionId": null,
+            "modifierGroupIds": [], "currentRecipeVersionId": null, "thumbnails": [],
         })
     );
     let change = of_entity(&first, "item")[0];

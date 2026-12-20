@@ -11,6 +11,7 @@ default-run = "lumio-api"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }

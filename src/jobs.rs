@@ -1,3 +1,4 @@
+mod photos;
 mod purge;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -9,7 +10,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::db::Database;
+use crate::{
+    db::Database,
+    photos::{PhotoStorage, PhotoStorageError},
+};
 
 pub type JobFuture = Pin<Box<dyn Future<Output = Result<i64, JobError>> + Send>>;
 
@@ -21,6 +25,10 @@ pub enum JobError {
     Lock(sqlx::Error),
     #[error("the job panicked or was cancelled: {0}")]
     Task(#[from] JoinError),
+    #[error("photo storage error: {0}")]
+    Photo(#[from] PhotoStorageError),
+    #[error("decoding a photo took too long")]
+    DecodeTimeout,
 }
 
 /// A sweep that runs every `interval`. It gets the database and returns how many rows it changed.
@@ -63,6 +71,13 @@ struct Scheduled {
     next_due: Instant,
 }
 
+fn due_now(jobs: Vec<Job>) -> Vec<Scheduled> {
+    let now = Instant::now();
+    jobs.into_iter()
+        .map(|job| Scheduled { job, next_due: now })
+        .collect()
+}
+
 pub struct Runner {
     database: Database,
     jobs: Vec<Scheduled>,
@@ -71,19 +86,22 @@ pub struct Runner {
 impl Runner {
     /// Every job is due at once.
     pub fn new(database: Database, jobs: Vec<Job>) -> Self {
-        let now = Instant::now();
         Self {
             database,
-            jobs: jobs
-                .into_iter()
-                .map(|job| Scheduled { job, next_due: now })
-                .collect(),
+            jobs: due_now(jobs),
         }
     }
 
     /// The hourly purge of expired credentials, registrations, invitations and enrolment codes.
     pub fn purge(database: Database) -> Self {
         Self::new(database, purge::jobs())
+    }
+
+    /// Adds the jobs that make the thumbnails of the item photos and delete the blobs of replaced
+    /// and removed ones.
+    pub fn with_photos(mut self, storage: PhotoStorage) -> Self {
+        self.jobs.extend(due_now(photos::jobs(storage)));
+        self
     }
 
     /// Runs the jobs that are due, one after the other. A failed run is reported and the job runs

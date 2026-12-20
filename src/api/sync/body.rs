@@ -19,6 +19,7 @@ use crate::{
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
+        item_photos::{PhotoThumbnail, photo_rows, thumbnails_of, thumbnails_schema},
         items::{group_ids_schema, groups_of_items},
         modifier_groups::deltas_of,
         outlets, printers,
@@ -36,6 +37,7 @@ use crate::{
             outlet, role, staff,
         },
     },
+    photos::PhotoUrls,
 };
 
 /// What the till bills and prints with, from the outlet it is enrolled for.
@@ -202,6 +204,14 @@ pub(in crate::api) struct DeviceItem {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01")
     )]
     current_recipe_version_id: Option<String>,
+    #[schema(schema_with = item_thumbnails_schema)]
+    thumbnails: Vec<PhotoThumbnail>,
+}
+
+fn item_thumbnails_schema() -> Schema {
+    thumbnails_schema(
+        "The thumbnails of the photo of the item, smallest first, for the till to prefetch. Empty when the item has no photo, when its thumbnails are not made yet, or when the API has no photo storage. A URL never changes what it serves, so a changed photo has new URLs.",
+    )
 }
 
 fn item_groups_schema() -> Schema {
@@ -292,6 +302,8 @@ pub(super) struct Puller {
     pub(super) device_id: Uuid,
     pub(super) outlet_id: Uuid,
     pub(super) device_letter: String,
+    /// None when the API has no photo storage, so no thumbnail URL can be built.
+    pub(super) photos: Option<PhotoUrls>,
 }
 
 /// Which records of an entity to load.
@@ -468,10 +480,18 @@ async fn items(
         .map_err(database_error)?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut groups = groups_of_items(tx, &ids).await?;
+    let photos = photo_rows(tx, &ids).await?;
     rows.into_iter()
         .map(|row| {
             let group_ids = groups.remove(&row.id).unwrap_or_default();
-            Ok((row.id, Body::Item(DeviceItem::new(row, &group_ids)?)))
+            let thumbnails = match (photos.get(&row.id), &puller.photos) {
+                (Some(photo), Some(urls)) => thumbnails_of(photo, urls),
+                _ => Vec::new(),
+            };
+            Ok((
+                row.id,
+                Body::Item(DeviceItem::new(row, &group_ids, thumbnails)?),
+            ))
         })
         .collect()
 }
@@ -537,7 +557,11 @@ async fn modifiers(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>,
 
 impl DeviceItem {
     // `group_ids` are the groups of the item in display order.
-    fn new(row: item::Model, group_ids: &[Uuid]) -> Result<Self, ApiError> {
+    fn new(
+        row: item::Model,
+        group_ids: &[Uuid],
+        thumbnails: Vec<PhotoThumbnail>,
+    ) -> Result<Self, ApiError> {
         // The table holds a price for every item that is not an ingredient.
         let price = row.price.ok_or_else(|| {
             tracing::error!(item_id = %row.id, "an item on sale has no price");
@@ -555,6 +579,7 @@ impl DeviceItem {
             is_active: row.is_active,
             modifier_group_ids: group_ids.iter().map(Uuid::to_string).collect(),
             current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
+            thumbnails,
         })
     }
 }

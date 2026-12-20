@@ -7,12 +7,13 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
+use lumio_api::PhotoStorage;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::{
     DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox,
-    app_with_slow_pins, post_json, run, scalar, send, sign_up,
+    app_with_photos, app_with_slow_pins, post_json, run, scalar, send, sign_up,
 };
 
 pub struct Fixture {
@@ -40,6 +41,31 @@ impl Fixture {
     pub fn with_slow_pins(mut self, pin_iterations: u32) -> Self {
         self.app = app_with_slow_pins(self.db.database(), pin_iterations);
         self
+    }
+
+    // The same business behind an app that stores item photos in `photos`.
+    pub fn with_photos(mut self, photos: PhotoStorage) -> Self {
+        self.app = app_with_photos(self.db.database(), photos);
+        self
+    }
+
+    // A PUT whose body is a file, with the content type a client declared, or none.
+    pub async fn put_file(
+        &self,
+        path: &str,
+        who: &SignedIn,
+        content_type: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Reply {
+        let mut builder = Request::builder()
+            .method(Method::PUT)
+            .uri(path)
+            .header(header::COOKIE, &who.cookie)
+            .header("x-csrf-token", &who.csrf);
+        if let Some(content_type) = content_type {
+            builder = builder.header(header::CONTENT_TYPE, content_type);
+        }
+        send(&self.app, builder.body(Body::from(bytes)).unwrap()).await
     }
 
     pub async fn sign_in(&self, email: &str) -> SignedIn {

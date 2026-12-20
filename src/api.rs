@@ -15,6 +15,7 @@ mod envelope;
 mod error;
 mod fields;
 mod health;
+mod item_photos;
 mod items;
 mod json;
 mod legal_entities;
@@ -77,8 +78,10 @@ use crate::{
     identity::{Identity, PinIterations},
     mail::{MailTransport, Mailer},
     permission,
+    photos::{PhotoStorage, PhotoUrls},
 };
 use error::ApiError;
+pub(crate) use item_photos::{PhotoOutcome, finish_photo};
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
 
@@ -120,6 +123,7 @@ struct AppState {
     limiter: RateLimiter,
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
+    photos: Option<PhotoStorage>,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -164,12 +168,25 @@ impl FromRef<AppState> for sync::budget::PushBudget {
     }
 }
 
+impl FromRef<AppState> for Option<PhotoStorage> {
+    fn from_ref(state: &AppState) -> Self {
+        state.photos.clone()
+    }
+}
+
+impl FromRef<AppState> for Option<PhotoUrls> {
+    fn from_ref(state: &AppState) -> Self {
+        state.photos.as_ref().map(PhotoStorage::urls)
+    }
+}
+
 pub fn app(
     database: Database,
     web_origin: WebOrigin,
     mail: MailTransport,
     pin_iterations: PinIterations,
     min_versions: MinVersions,
+    photos: Option<PhotoStorage>,
 ) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
@@ -185,6 +202,7 @@ pub fn app(
                 limiter: limiter.clone(),
                 min_versions,
                 push_budget: sync::budget::PushBudget::new(),
+                photos,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -287,6 +305,14 @@ fn api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(items::list_items, items::create_item))
         .routes(routes!(items::get_item, items::update_item))
+        // The limit sits on the path, and a DELETE has no body to limit.
+        .routes(
+            routes!(
+                item_photos::upload_item_photo,
+                item_photos::delete_item_photo
+            )
+            .layer(DefaultBodyLimit::max(item_photos::ROUTE_BODY_LIMIT)),
+        )
         .routes(routes!(
             modifier_groups::list_modifier_groups,
             modifier_groups::create_modifier_group
@@ -452,6 +478,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<discounts::Discount>()
                 .schema_from::<categories::Category>()
                 .schema_from::<items::Item>()
+                .schema_from::<item_photos::ItemPhoto>()
+                .schema_from::<item_photos::PhotoThumbnail>()
+                .schema_from::<item_photos::ItemPhotoFile>()
                 .schema_from::<modifier_groups::ModifierGroup>()
                 .schema_from::<modifier_groups::ModifierOption>()
                 .schema_from::<modifier_groups::ModifierOptionInput>()

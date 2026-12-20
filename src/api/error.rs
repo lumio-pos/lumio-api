@@ -105,12 +105,16 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
 /// - `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.
 /// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
+/// - `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.
+/// - `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.
 /// - `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.
 /// - `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.
 /// - `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.
 /// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
 /// - `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
+/// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
+/// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -248,6 +252,10 @@ pub enum ApiError {
     CatalogueReferenceMissing,
     #[serde(rename = "E-210009")]
     ItemNotFound,
+    #[serde(rename = "E-210010")]
+    PhotoTypeNotAllowed,
+    #[serde(rename = "E-210011")]
+    PhotoUnreadable,
     #[serde(rename = "E-210012")]
     MinChoicesAboveMax,
     #[serde(rename = "E-210013")]
@@ -260,6 +268,10 @@ pub enum ApiError {
     OptionNotInGroup,
     #[serde(rename = "E-210017")]
     RecipeQuantityNotPositive,
+    #[serde(rename = "E-210018")]
+    PhotoTooLarge,
+    #[serde(rename = "E-210019")]
+    PhotoStorageUnavailable,
 }
 
 /// One reason the request failed.
@@ -520,6 +532,14 @@ impl ApiError {
                 "A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.",
             ),
             Self::ItemNotFound => (StatusCode::NOT_FOUND, "The item is not found."),
+            Self::PhotoTypeNotAllowed => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "The content type must be image/jpeg, image/png or image/webp.",
+            ),
+            Self::PhotoUnreadable => (
+                StatusCode::BAD_REQUEST,
+                "The bytes are not a readable JPEG, PNG or WebP image.",
+            ),
             Self::MinChoicesAboveMax => (
                 StatusCode::BAD_REQUEST,
                 "`minChoices` is above `maxChoices`.",
@@ -542,6 +562,14 @@ impl ApiError {
             Self::RecipeQuantityNotPositive => (
                 StatusCode::BAD_REQUEST,
                 "A recipe quantity must be above 0.",
+            ),
+            Self::PhotoTooLarge => (
+                StatusCode::BAD_REQUEST,
+                "The image must be at most 8000 pixels on a side and 16 megapixels.",
+            ),
+            Self::PhotoStorageUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))
@@ -570,6 +598,8 @@ impl ApiError {
             Self::CategoryNameTaken => "name",
             Self::CategoryHoldsActiveItem => "isActive",
             Self::BarcodeTaken => "barcode",
+            // The header that holds the type, as the pull names `x-lumio-app`.
+            Self::PhotoTypeNotAllowed => "content-type",
             Self::MinChoicesAboveMax => "minChoices",
             Self::TooFewActiveOptions => "options",
             // The handler names an outlet by its position, as `unavailableOutletIds.2`.

@@ -496,6 +496,20 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     }
 }
 
+// A nullable object is the one property that may have no `type`: a `oneOf` of exactly the null type
+// and a reference.
+fn is_nullable_reference(definition: &Value) -> bool {
+    match definition["oneOf"].as_array().map(Vec::as_slice) {
+        Some([first, second]) => {
+            *first == json!({"type": "null"})
+                && second
+                    .as_object()
+                    .is_some_and(|only| only.len() == 1 && only.contains_key("$ref"))
+        }
+        _ => false,
+    }
+}
+
 fn assert_property_documented(at: &str, definition: &Value) {
     assert!(
         non_empty_str(&definition["description"]),
@@ -503,8 +517,10 @@ fn assert_property_documented(at: &str, definition: &Value) {
     );
     assert!(has_example(definition), "{at}: no example");
     assert!(
-        definition.get("type").is_some() || definition.get("$ref").is_some(),
-        "{at}: no type or $ref"
+        definition.get("type").is_some()
+            || definition.get("$ref").is_some()
+            || is_nullable_reference(definition),
+        "{at}: no type, $ref or nullable reference"
     );
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);
@@ -526,12 +542,16 @@ async fn every_schema_property_has_description_and_example() {
             non_empty_str(&schema["description"]),
             "{name}: no description"
         );
-        // An enum is the one schema that has no properties: its values are the content.
+        // An enum has no properties: its values are the content.
         if schema["enum"]
             .as_array()
             .is_some_and(|values| !values.is_empty())
         {
             assert!(schema.get("type").is_some(), "{name}: no type");
+            continue;
+        }
+        // A request body that is a file has no properties either: its type is a binary string.
+        if schema["type"] == "string" && schema["format"] == "binary" {
             continue;
         }
         let properties = schema["properties"].as_object();
