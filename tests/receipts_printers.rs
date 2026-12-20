@@ -12,8 +12,9 @@ use common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
     denied,
     device::{KEY_A, KEY_B, Till, device_path, revoke_path},
-    fixture::{Fixture, column, commit_later, created, id, ok},
+    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
     out_of_scope, post_json, request, send,
+    sync::{first_cursor, outlet_body, outlet_changes},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -30,10 +31,6 @@ fn printers_path(device: &str) -> String {
 
 fn printer_path(device: &str, number: u32) -> String {
     format!("{}/{}", printers_path(device), id(number))
-}
-
-fn archive(number: u32) -> String {
-    format!("{OUTLETS}/{}/archive", id(number))
 }
 
 // A printer body with the four fields that a create needs.
@@ -98,31 +95,6 @@ async fn printer_count(f: &mut Fixture, device: &str) -> i64 {
         "select count(*) from device_printer where device_id = '{device}'"
     ))
     .await
-}
-
-// What the outlet body of a full pull holds, for the till.
-async fn outlet_body(f: &Fixture, till: &Till) -> Value {
-    let reply = f.pull(till, None, 500).await;
-    ok(&reply)["changes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|change| change["entity"] == "outlet")
-        .unwrap()["outlet"]
-        .clone()
-}
-
-// The outlet changes after a cursor, and the cursor after them.
-async fn outlet_changes(f: &Fixture, till: &Till, cursor: &str) -> (Vec<Value>, String) {
-    let reply = f.pull(till, Some(cursor), 500).await;
-    let result = ok(&reply);
-    let changes = result["changes"].as_array().unwrap().clone();
-    (changes, result["nextCursor"].as_str().unwrap().to_owned())
-}
-
-async fn first_cursor(f: &Fixture, till: &Till) -> String {
-    let reply = f.pull(till, None, 500).await;
-    ok(&reply)["nextCursor"].as_str().unwrap().to_owned()
 }
 
 // Two outlets, and two tills in the first one.
@@ -345,7 +317,7 @@ async fn the_receipt_operations_check_permission_scope_the_archive_and_the_subsc
     );
 
     // An archived outlet is read and not changed.
-    ok(&f.post(&archive(2), &owner, &json!({})).await);
+    ok(&f.post(&archive_path(2), &owner, &json!({})).await);
     ok(&f.get(&receipt_path(2), &owner).await);
     assert_error(
         &f.put(&receipt_path(2), &owner, &body).await,

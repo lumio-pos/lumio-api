@@ -138,6 +138,8 @@ Enum `PaperWidth` (values are a proposal, O1.SEL):
 - `mm58`: 58 mm roll.
 - `mm80`: 80 mm roll.
 
+Settled by the session on 20 December 2026 (LUM-52): `headerText` and `footerText` are null or 1 to 300 characters, and the only control character they may hold is the line break `\n`. An empty text is `invalid_body` on that field, because null is how to print nothing, and the database keeps the same limit. A new outlet gets its `ReceiptSettings` in `createOutlet`, so `getOutletReceiptSettings` always finds one.
+
 ### DevicePrinter
 
 A printer a cashier device prints to. Proposal (O1.SEL).
@@ -164,7 +166,7 @@ Cable printing on Windows comes with the desktop cashier after release 1, so `us
 
 Settled by the session on 20 December 2026 (LUM-52): the database keeps at most one default printer per device. That one exists while any printer does is a rule the code keeps, under the lock of the device row that every printer write takes, and the database does not check it. `name` and `address` have the rules of a name (no blank at either end, no control character), and neither is unique. The pulled `DevicePrinter` is this schema with its raw `paperWidth`.
 
-Settled by the session on 20 December 2026 (LUM-52): `headerText` and `footerText` are null or 1 to 300 characters, and the only control character they may hold is the line break `\n`. An empty text is `invalid_body` on that field, because null is how to print nothing, and the database keeps the same limit. A new outlet gets its `ReceiptSettings` in `createOutlet`, so `getOutletReceiptSettings` always finds one.
+Settled by the session on 20 December 2026 (LUM-52): a user with the permission can still list, add, change and delete the printers of a revoked device. The device cannot pull them, so the write only keeps the record in order, and it is audited and stamped like any other.
 
 ## Operations
 

@@ -10,8 +10,9 @@ mod common;
 use common::{
     EMAIL, Reply, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, column, commit_later, created, id, ok},
+    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
     out_of_scope, sign_up,
+    sync::{first_cursor, outlet_body, outlet_changes},
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -36,35 +37,6 @@ fn discount_path(number: u32) -> String {
 
 fn outlet_tenders(number: u32) -> String {
     format!("{OUTLETS}/{}/tenders", id(number))
-}
-
-fn archive(number: u32) -> String {
-    format!("{OUTLETS}/{}/archive", id(number))
-}
-
-// What the outlet body of a full pull holds, for the till.
-async fn outlet_body(f: &Fixture, till: &Till) -> Value {
-    let reply = f.pull(till, None, 500).await;
-    ok(&reply)["changes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|change| change["entity"] == "outlet")
-        .unwrap()["outlet"]
-        .clone()
-}
-
-// The outlet changes after a cursor, and the cursor after them.
-async fn outlet_changes(f: &Fixture, till: &Till, cursor: &str) -> (Vec<Value>, String) {
-    let reply = f.pull(till, Some(cursor), 500).await;
-    let result = ok(&reply);
-    let changes = result["changes"].as_array().unwrap().clone();
-    (changes, result["nextCursor"].as_str().unwrap().to_owned())
-}
-
-async fn first_cursor(f: &Fixture, till: &Till) -> String {
-    let reply = f.pull(till, None, 500).await;
-    ok(&reply)["nextCursor"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -397,7 +369,7 @@ async fn an_archived_outlet_is_read_and_not_changed() {
     ok(&f
         .patch(&outlet_bill(1), &owner, &json!({"pbjtRate": "5"}))
         .await);
-    ok(&f.post(&archive(1), &owner, &json!({})).await);
+    ok(&f.post(&archive_path(1), &owner, &json!({})).await);
     let audit = f.count("audit_event").await;
 
     assert_eq!(ok(&f.get(&outlet_bill(1), &owner).await)["pbjtRate"], "5");
@@ -1192,7 +1164,7 @@ async fn an_archived_outlet_keeps_its_tenders_and_refuses_a_new_list() {
     f.add_outlet(&owner, 1, "Kedai 1").await;
     let cash = selected(&f, &owner, 1).await;
     add_tender(&f, &owner, 101, "edc_card", "BCA EDC").await;
-    ok(&f.post(&archive(1), &owner, &json!({})).await);
+    ok(&f.post(&archive_path(1), &owner, &json!({})).await);
 
     assert_eq!(selected(&f, &owner, 1).await, cash);
     let body = json!({"tenderIds": [cash[0], id(101)]});
@@ -1231,7 +1203,7 @@ async fn a_tender_that_is_turned_off_leaves_every_outlet_and_is_not_put_back_by_
             )
             .await);
     }
-    ok(&f.post(&archive(3), &owner, &json!({})).await);
+    ok(&f.post(&archive_path(3), &owner, &json!({})).await);
 
     ok(&f
         .patch(&tender_path(101), &owner, &json!({"isActive": false}))

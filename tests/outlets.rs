@@ -9,7 +9,7 @@ use common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
     denied,
     device::revoke_path,
-    fixture::{Fixture, column, commit_later, created, id, ok},
+    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
     post_json, run, send, sign_up,
 };
 
@@ -22,10 +22,6 @@ const LEGAL_ENTITIES: &str = "/api/legal-entities";
 
 fn outlet_path(number: u32) -> String {
     format!("{OUTLETS}/{}", id(number))
-}
-
-fn archive_path(number: u32) -> String {
-    format!("{}/archive", outlet_path(number))
 }
 
 fn outlet_body(number: u32, name: &str) -> Value {

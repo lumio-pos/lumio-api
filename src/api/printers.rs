@@ -6,7 +6,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set,
+    QueryOrder, QuerySelect, Select, Set,
     prelude::{Expr, Uuid},
     sea_query::LockType,
 };
@@ -382,9 +382,7 @@ impl TryFrom<device_printer::Model> for DevicePrinter {
 }
 
 /// Who calls a printer route: a signed-in user of the back office, or the cashier device itself.
-/// A request with neither is 401 `E-110006`, one with a wrong CSRF token on a cookie 403
-/// `E-110007`, and one from a device that is revoked 403 `E-170005`. The owner app is read-only
-/// at launch, so its token is not a user here: it reaches the device lookup and is refused there.
+/// The owner app is read-only at launch, so its token is not a user here and is refused as a device.
 pub(super) enum PrinterCaller {
     Staff(Principal),
     Device(DeviceSession),
@@ -420,7 +418,7 @@ impl PrinterCaller {
     }
 
     /// Refuses with 403 `E-110011` a user whose role lacks the permission. A device needs none, and
-    /// `own_device` limits it to itself. A handler calls this first, as for any route.
+    /// `own_device` limits it to itself.
     fn require(&self, permission: Permission) -> Result<(), ApiError> {
         match self {
             Self::Staff(principal) => principal.require(permission),
@@ -494,25 +492,23 @@ async fn find_printer(
         .ok_or(ApiError::PrinterNotFound)
 }
 
-fn oldest_first(
-    select: sea_orm::Select<device_printer::Entity>,
-) -> sea_orm::Select<device_printer::Entity> {
-    select
+// The printers of a device, oldest first. The id breaks a tie, so a page never skips or repeats one.
+fn of_device(device_id: Uuid) -> Select<device_printer::Entity> {
+    device_printer::Entity::find()
+        .filter(device_printer::Column::DeviceId.eq(device_id))
         .order_by_asc(device_printer::Column::CreatedAt)
         .order_by_asc(device_printer::Column::Id)
 }
 
 /// The printers of a device, oldest first, as the outlet body of its pull holds them.
 pub(super) async fn pulled(tx: &TenantTx, device_id: Uuid) -> Result<Vec<DevicePrinter>, ApiError> {
-    oldest_first(
-        device_printer::Entity::find().filter(device_printer::Column::DeviceId.eq(device_id)),
-    )
-    .all(tx)
-    .await
-    .map_err(database_error)?
-    .into_iter()
-    .map(DevicePrinter::try_from)
-    .collect()
+    of_device(device_id)
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(DevicePrinter::try_from)
+        .collect()
 }
 
 // A printer as the audit log keeps it. The id is the entity id of the entry.
@@ -607,10 +603,7 @@ pub(super) async fn list_device_printers(
         .await
         .map_err(database_error)?;
     find_device(&tx, &caller, device_id, false).await?;
-    let select = oldest_first(
-        device_printer::Entity::find().filter(device_printer::Column::DeviceId.eq(device_id)),
-    );
-    let (rows, total) = paging.fetch(&tx, select).await?;
+    let (rows, total) = paging.fetch(&tx, of_device(device_id)).await?;
     tx.commit().await.map_err(database_error)?;
     let printers = rows
         .into_iter()
@@ -944,12 +937,10 @@ pub(super) async fn delete_device_printer(
     .await
     .map_err(database_error)?;
     if row.is_default {
-        let oldest = oldest_first(
-            device_printer::Entity::find().filter(device_printer::Column::DeviceId.eq(device_id)),
-        )
-        .one(&tx)
-        .await
-        .map_err(database_error)?;
+        let oldest = of_device(device_id)
+            .one(&tx)
+            .await
+            .map_err(database_error)?;
         if let Some(oldest) = oldest {
             let promoted = oldest.id;
             make_default(&tx, oldest).await?;

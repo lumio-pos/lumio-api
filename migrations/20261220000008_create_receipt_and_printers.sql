@@ -15,7 +15,7 @@ create table receipt_settings (
     constraint receipt_settings_pkey primary key (tenant_id, outlet_id),
     constraint receipt_settings_tenant_id_outlet_id_fkey foreign key (tenant_id, outlet_id)
         references outlet (tenant_id, id) on delete restrict,
-    -- An empty text is stored as null, so there is one way to print nothing.
+    -- An empty text is refused, so null is the one way to print nothing.
     constraint receipt_settings_header_text_check
         check (char_length(header_text) between 1 and 300),
     constraint receipt_settings_footer_text_check

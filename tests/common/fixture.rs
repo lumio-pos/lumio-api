@@ -242,6 +242,11 @@ pub fn created(reply: &Reply) -> &Value {
     &reply.body["result"]
 }
 
+// The path of the operation that archives the outlet with the `id` number.
+pub fn archive_path(number: u32) -> String {
+    format!("/api/outlets/{}/archive", id(number))
+}
+
 // An id of the tests: the same shape as the ones clients make, and distinct per number.
 pub fn id(number: u32) -> String {
     format!("0196a3f0-7b3c-7d2e-9c1a-{number:012x}")
