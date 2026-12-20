@@ -104,6 +104,8 @@ Any of these fields. A field that is absent stays as it is. `address`, `phone` a
 | `businessDayEffectiveFrom` | string, date-time | nullable | | As `Outlet.businessDayEffectiveFrom`. Before this instant the till keeps the values it held. |
 | `deviceLetter` | string | required | one letter `A` to `Z` | The letter of the pulling device, which starts its order numbers (`sync.md`, `SaleCreatePayload.orderNumber`). The server fills it from the device row when it builds the body for that device. It is not part of the shared outlet record and does not change inside one `deviceEpoch` (`devices.md`). |
 
+The first build of `pullChanges` (LUM-48) sends these five fields and no other: `pbjtRate`, `isTaxInclusive`, the receipt texts, `paperWidth`, `orderTicketEnabled`, `tenders` and `printers` of `sync.md`, `DeviceOutletConfig` join the body in the issue of the area that owns each, with the bump of the cursor prefix that `sync.md` describes, so a device that holds an older body downloads it again. Settled by the session on 20 December 2026 (LUM-48). A schedule change that is still waiting is sent as its new values with `businessDayEffectiveFrom`, because the till uses the cut-off only to restart its order sequence.
+
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:

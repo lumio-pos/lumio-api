@@ -87,6 +87,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.
 /// - `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.
 /// - `E-180005`: status 404. The legal entity is not found.
+/// - `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -188,6 +189,8 @@ pub enum ApiError {
     OutletArchived,
     #[serde(rename = "E-180005")]
     LegalEntityNotFound,
+    #[serde(rename = "E-200001")]
+    StaleDeviceEpoch,
 }
 
 /// One reason the request failed.
@@ -391,6 +394,10 @@ impl ApiError {
                 "The outlet is archived and cannot be changed or given to a staff profile.",
             ),
             Self::LegalEntityNotFound => (StatusCode::NOT_FOUND, "The legal entity is not found."),
+            Self::StaleDeviceEpoch => (
+                StatusCode::CONFLICT,
+                "The device epoch is not the current enrolment of the device. Ask for a new enrolment.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }

@@ -24,7 +24,7 @@ Design draft for the owner. No code. Paths use the prefix in [conventions.md](co
 |---|---|
 | `SyncOperationType` | `sale.create` a paid sale. `shift.open` a shift opened on the device. `shift.close` a shift closed. `cash_movement.create` a cash in or out inside a shift. `staff_lock.report` a staff PIN profile was locked on the device. |
 | `SyncOperationStatus` | `applied` stored now. A problem flagged on the stored sale or shift does not change the status and is listed in `flags` of the result. `duplicate` stored by an earlier push, nothing changed. `quarantined` the server cannot read the op (`E-200002`, `E-200003`) or already holds its id or sequence with other content (`E-200004`), stored aside, sequence acknowledged, never re-send. `not_processed` skipped, re-send it. |
-| `SyncEntityType` | `outlet` the outlet pull entity, which holds the tenders the outlet accepts and the tenant's `isTaxInclusive` switch. `category`, `item`, `modifier_group`, `modifier` catalogue. `discount` a preset discount a manager created. `role` a role snapshot with its version. `staff_profile` a staff member who works in the outlet. `cash_refund` a cash-out movement the server wrote for a refund in a shift of this device (Proposal, C106). |
+| `SyncEntityType` | Release 1 pulls `outlet`, `role` and `staff_profile` first (LUM-48). The other values are added to the enum and to `SyncPullChange` by the issue of their area. `outlet` the outlet pull entity, which holds the tenders the outlet accepts and the tenant's `isTaxInclusive` switch. `category`, `item`, `modifier_group`, `modifier` catalogue. `discount` a preset discount a manager created. `role` a role snapshot with its version. `staff_profile` a staff member who works in the outlet. `cash_refund` a cash-out movement the server wrote for a refund in a shift of this device (Proposal, C106). |
 | `SyncChangeAction` | `upsert` the record exists, its body field holds its full current state. `delete` the record is gone for this device (deleted, made unavailable, archived, or the device lost access), all body fields are null. |
 | `TaxType` | `pbjt` regional restaurant tax. PPN is added later without a new enum change on existing clients. |
 | `SyncDeviceStatus` | `active` the device may sync and sell. `revoked` a manager revoked it. It may push its queue, then must wipe local data. |
@@ -205,16 +205,16 @@ On a `hard_lock` the server locks the profile under the conditions of `staff.md`
 | `subscription` | `SubscriptionStatus` | required | | Embedded as the billing area defines it, with its own `sellingAllowed`. No price and no payment link. |
 | `deviceSellingAllowed` | boolean | required | | False when the device is revoked or `subscription.sellingAllowed` is false. |
 | `offlineLockAt` | date-time | required | | `lastContactAt` plus 7 days, a plain value. The device locks selling at this instant on its monotonic clock, not on its wall clock. Proposal (C60). |
-| `minClientVersion` | string | required | | Lowest app version the server asks for. One value per app (cashier Android, owner Android, desktop), set in configuration. Proposal (C83). |
+| `minClientVersion` | string | required | | Lowest app version the server asks for, as it is configured, `0` when none is. One value for each cashier app, from `LUMIO_MIN_VERSION_CASHIER_ANDROID` and `LUMIO_MIN_VERSION_CASHIER_DESKTOP`, chosen by the `x-lumio-app` header of the call. The owner app holds no device credential, so it gets none. A version is 1 to 4 numbers of up to 9 digits separated by dots, such as `1.4.2`, compared number by number, and a missing number is 0. Proposal (C83). Settled by the session on 20 December 2026 (LUM-48). |
 | `updateRequired` | boolean | required | | True when `clientVersion` is below `minClientVersion`. Sync still works. `updateRequired` never blocks selling: `deviceSellingAllowed` ignores it. |
 
 ### SyncPullRequest
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| `deviceEpoch` | string | required | 1 to 64 chars | As in the push. |
-| `clientVersion` | string | required | 1 to 32 chars | As in the push. |
-| `cursor` | string | nullable | opaque, max 512 | The `nextCursor` of the last page applied. Null for the first sync. |
+| `deviceEpoch` | string | required | 1 to 64 chars | As in the push. It is the `deviceEpoch` that `enrolDevice` returned, compared as text with the enrolment of the credential. A value that is not that text, of any spelling, is `E-200001`, never `invalid_body`. Settled by the session on 20 December 2026 (LUM-48). |
+| `clientVersion` | string | required | 1 to 39 chars | As in the push. It must be a version in the format of `minClientVersion`, else `invalid_body` on `clientVersion`. Settled by the session on 20 December 2026 (LUM-48). |
+| `cursor` | string | nullable | opaque, max 512 | The `nextCursor` of the last page applied. Null for the first sync. A cursor the server does not accept is not an error: it starts a full download (see Rules). |
 | `limit` | integer int32 | optional | 1 to 500, default 200 (proposal) | Max changes per page. |
 
 ### SyncPullResult
@@ -239,7 +239,7 @@ One flat schema, with no `oneOf` (C84).
 | `entity` | `SyncEntityType` | required | | Says which body field below is filled. |
 | `action` | `SyncChangeAction` | required | | Upsert or delete. |
 | `id` | uuid | required | | Record id. |
-| `version` | integer int64 | required | | Per-tenant change counter value that stamped this record. Increases with every write. |
+| `version` | integer int64 | required | minimum 0 | Per-tenant change counter value that stamped this record. Increases with every write. In the pages of a full download every record has the version the download was fixed at, which is 0 for a tenant that never wrote. A device only stores it. Settled by the session on 20 December 2026 (LUM-48). |
 | `outlet` | `DeviceOutletConfig` | nullable | filled when `entity` is `outlet` and `action` is `upsert` | Outlet pull entity, with the fields of `outlets.md`, "DeviceOutletConfig, fields of this area". |
 | `category` | object of the catalogue area | nullable | filled when `entity` is `category` and `action` is `upsert` | Category. |
 | `item` | object of the catalogue area | nullable | filled when `entity` is `item` and `action` is `upsert` | Item, with `isStocked` and `currentRecipeVersionId`. |
@@ -253,6 +253,8 @@ One flat schema, with no `oneOf` (C84).
 Every body field is null when `action` is `delete`. Sales are never pulled.
 
 ### DeviceOutletConfig
+
+In the first build of `pullChanges` (LUM-48) the body has only the five fields of `outlets.md`, "DeviceOutletConfig, fields of this area". The fields below join it in the issue of the area that owns each, and each addition bumps the cursor prefix ("Cursor text" under `pullChanges`). Settled by the session on 20 December 2026 (LUM-48).
 
 What the till bills and prints with, read from the outlet pull entity. Proposal, built from what the selling settings area says the device needs. The outlets PRD (LUM-A-34) owns the outlet itself. Its other fields that the till needs, such as the outlet name, time zone and the device code letter, are added by the outlets area and are not defined here. This is the one outlet pull entity. Tenders have no separate pull record.
 
@@ -311,23 +313,29 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
 ### pullChanges
 
 - Method and path: `POST /api/sync/pull`. POST, not GET, so it can stamp contact and carry the epoch and version, and because no GET changes state (item 23). Action-style paths are allowed. Proposal (C85).
-- Request: body `SyncPullRequest`. Header `x-request-id`.
+- Request: body `SyncPullRequest`. Headers `x-request-id` and `x-lumio-app`, which says which app calls: `cashier-android` or `cashier-desktop`. A missing or other value, `owner-android` included, is `invalid_query` on `x-lumio-app`. Settled by the session on 20 December 2026 (LUM-48).
 - Response: 200, `result` is `SyncPullResult`. `hasMore` and `nextCursor` sit in `result`.
 - Errors:
   - 409 `E-200001`: stale `deviceEpoch`.
   - `invalid_body`: `limit` out of range.
-  - `rate_limited`: budget exceeded. Counts as contact.
+  - `rate_limited`: budget exceeded. Counts as contact. The pull has no budget of its own yet. The per-device budget comes with `pushOperations`, and until then the route documents no 429. Settled by the session on 20 December 2026 (LUM-48).
 - Rules:
   - Gap-free cursor (proposal, `docs/research/sync.md`, "The change-cursor trap in PostgreSQL", assessment): every write to reference data takes the next value `v` of a per-tenant counter as its last statement and stamps the changed rows with it. The row lock is held to commit, so a pull for `v` above the cursor never skips a row. The cursor encodes the last `v` and is opaque to clients. Never `updated_at` alone.
   - Content: the latest state of each record changed after the cursor and visible to this device (its tenant and outlet), coalesced. A record created and deleted inside the window arrives as one `delete`.
   - Lost access is a delete and new access is an upsert (proposal): an item made unavailable in the outlet, and a staff member removed from the outlet arrive as `delete`. A tender turned off arrives as an `upsert` of the outlet, because tenders travel inside it. A device moved to another outlet gets `reset: true`.
   - Tombstones are kept at least 30 days, longer than the 7-day lock plus a margin (`docs/research/sync.md`, "Other traps and how real systems handle them", assessment). An older cursor gets `reset: true` and the first page of a full download.
+  - Purge (settled by the session on 20 December 2026, LUM-48): the job `purge_sync_tombstones` runs hourly and removes the `delete` rows that are 30 days old, and raises the `purged_through` of each tenant to the highest version it removed, locking the counter of the tenant first. A cursor below `purged_through` gets `reset: true`, so a device that was away for longer than the tombstones live downloads everything again, and a device at or above it is not affected. Nothing else reads a row the purge removed: an `upsert` row is never purged, and a `delete` row is read only through a cursor below its version.
+  - Order of the checks (settled by the session on 20 December 2026, LUM-48): the credential (401, then 403 for a revoked device), the body (`invalid_body`), the `x-lumio-app` header (`invalid_query`), the epoch (409 `E-200001`, which writes nothing), then the contact write, then the cursor.
+  - Cursor text (settled by the session on 20 December 2026, LUM-48): the cursor is opaque to a client. The server writes it as `v1.<fingerprint>.<epoch>.c.<version>` for "every change up to this version" and as `v1.<fingerprint>.<epoch>.s.<version>.<entity>.<id>` for "a full download fixed at this version, up to this record". The fingerprint is the first 8 hex characters of a SHA-256 of the permission names, because the Owner role grows with them and no write stamps that. A cursor that does not parse, names another epoch or fingerprint or a version the server does not hold, or is older than the purge horizon, starts a full download with `reset: true`. A field added to a pulled body bumps the `v1` prefix by hand, so every older cursor downloads everything again.
+  - Read order (settled by the session on 20 December 2026, LUM-48): the pull reads the counter `v` first, then the changes with a version above the cursor and up to `v`, one row more than `limit` to know `hasMore`, then the purge horizon. `nextCursor` is the last version of the page when `hasMore`, else `v`. A full download reads `v` before any body. The reads run in one transaction at read committed, so the writers that commit between two of them are never skipped: a writer takes its version as its last statement and holds the counter lock to its commit.
+  - Action (settled by the session on 20 December 2026, LUM-48): the server decides it at pull time, per record, on the highest version in the window. A record the device may see now is an `upsert` with its body, and any other is a `delete`, whatever the writer saw. The stored action only marks the rows the purge may remove.
+  - Scope: the outlet record is the outlet of the device. Every role of the tenant goes to every device. A staff profile goes to the devices of its outlets, and a profile of all outlets to every device, while it is active.
   - Full download: a null or reset cursor pages through a snapshot fixed at the first page, then continues with changes after that point. The device deletes its reference data when it sees `reset: true`, applies each page in one local transaction together with `nextCursor`, and keeps pulling while `hasMore`.
   - A device sells while pulling and must tolerate any order of changes inside one page.
   - Role snapshot: `role` records carry the version so permission checks work offline.
   - Server time, lock and state: `serverTime`, `offlineLockAt` and the subscription status come on every page.
-  - A below-minimum client gets `updateRequired: true`, and the server may answer with no changes when it cannot serialise the new entities for the old version (assessment).
-  - A pull counts as contact, so a locked device that pulls learns it is unlocked and a lapsed tenant learns it paid.
+  - A below-minimum client gets `updateRequired: true` and the pull works as usual. The server never withholds changes for an old version in release 1 (settled by the session on 20 December 2026, LUM-48). A later body that an old app cannot read is a reason to refuse then, not now.
+  - A pull counts as contact, so a locked device that pulls learns it is unlocked and a lapsed tenant learns it paid. The server writes `lastContactAt` with one conditional update in the transaction of the pull, at most once a minute per device, and `offlineLockAt` is the value after it. `getSubscriptionStatus` writes no contact. `deviceState.subscription` is read in the same transaction and equals the body of `getSubscriptionStatus` for the tenant. A tenant in `read_only` can pull. `deviceSellingAllowed` is false for a revoked device or when `subscription.sellingAllowed` is false, and `updateRequired` never changes it. A revoked device gets 403 `E-170005` on the pull, so `deviceState.status` is `active` in a pull answer, and `revoked` appears in the answer of `pushOperations` only. (Settled by the session on 20 December 2026, LUM-48.)
   - Sales are pushed only. A device does not receive another device's sales in release 1.
   - Refunds are not operations. A refund is an online HTTP call (sales area), so the device never queues one. The device does not pull refunds either. The one effect it needs is cash out of its own shift, which arrives as a `cash_refund` change (Proposal, C106), so a refund made in the back office reaches the device at its next pull and its expected cash and printed close slip include it. A device that refunds must push its outbox first, so the sale and the shift exist on the server.
 - Status: Proposal (O1.SYN). Cursor design, tombstones and reset are assessments of `docs/research/sync.md`. Catalogue, staff and role bodies wait on their own areas.

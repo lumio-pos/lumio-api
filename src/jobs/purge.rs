@@ -24,6 +24,7 @@ pub(super) fn jobs() -> Vec<Job> {
         ),
         job("purge_enrolment_codes", &["identity_purge_enrolment_code"]),
         job("purge_invitations", &["identity_purge_invitation"]),
+        job("purge_sync_tombstones", &["identity_purge_sync_change"]),
     ]
 }
 

@@ -19,6 +19,7 @@ use crate::{
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
+        sync::change::{Reach, stamp_staff},
     },
     audit::{Actor, Changes},
     db::{Database, TenantTx, entity::staff::LockState},
@@ -135,6 +136,12 @@ pub(in crate::api) async fn set_staff_pin(
             "staff",
             staff_id,
         )
+        .await
+        .map_err(database_error)?;
+    // The PIN verifier and the lock state are in the pulled profile. A profile that is
+    // deactivated is pulled nowhere, so this then stamps nothing.
+    let reach = Reach::of(&target.row, &target.outlet_ids);
+    stamp_staff(&tx, staff_id, &reach, &reach)
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;

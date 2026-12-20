@@ -31,7 +31,7 @@ A device token is an opaque string of 64 lowercase hex characters, stored only a
 Worked out on every read, from the stored `revokedAt` and the last contact. Basis: C109.
 
 - `active`: the device may sync and sell.
-- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and the next contact makes it `active`. No HTTP code belongs to this state (`sync.md`, `offlineLockAt`).
+- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and the next contact makes it `active`. No HTTP code belongs to this state (`sync.md`, `offlineLockAt`). A device that was silent for more than 30 days is also behind the tombstones the server keeps, so its next `pullChanges` answers `reset: true` and downloads everything again (`sync.md`, "pullChanges"). Settled by the session on 20 December 2026 (LUM-48).
 - `revoked`: a manager revoked it, or it was enrolled again. A revoked device is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.
 
 ### Device
@@ -81,7 +81,7 @@ Returned once, by `createEnrolmentCode`. No other operation shows it.
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `code` | string | required | 1 to 32 characters | The enrolment code, as typed. A wrong shape is `E-170002`, not `invalid_body`. |
-| `publicKey` | string | required | standard base64 of 91 bytes | The EC P-256 public key of the till, as an X.509 SubjectPublicKeyInfo in DER, which is what Android `PublicKey.getEncoded()` returns. The 91 bytes are the fixed 26-byte prefix `3059301306072a8648ce3d020106082a8648ce3d030107034200` and the 65-byte uncompressed point `04 \|\| X \|\| Y`. The point must lie on the curve. |
+| `publicKey` | string | required | standard base64 of 91 bytes | The EC P-256 public key of the till, as an X.509 SubjectPublicKeyInfo in DER, which is what Android `PublicKey.getEncoded()` returns. The 91 bytes are the fixed 26-byte prefix `3059301306072a8648ce3d020106082a8648ce3d030107034200` and the 65-byte uncompressed point `04 \|\| X \|\| Y`. The point must lie on the curve. It is written on one line, with no line break or space, as Android `Base64.NO_WRAP` does. Settled by the session on 20 December 2026 (LUM-48). |
 | `deviceId` | string, uuid | optional | | The id the till held before. Required when the code was made for a device. |
 | `proof` | string | required | compact JWS, at most 1024 characters | Signed with the new key, header as in "The device proof", payload {"code": <the code as typed>, "iat": <seconds>}. |
 

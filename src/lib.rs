@@ -1,5 +1,6 @@
 mod api;
 mod audit;
+mod client_version;
 mod config;
 pub mod db;
 mod display_name;
@@ -11,6 +12,7 @@ mod server;
 mod window;
 
 pub use api::{ApiJson, app, openapi_json};
+pub use client_version::{ClientVersion, MinVersions};
 pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};
 pub use identity::PinIterations;
 pub use jobs::{Job, JobError, JobFuture, JobOutcome, JobReport, Runner};

@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{FromRef, FromRequestParts, State},
+    http::request::Parts,
+};
 use sea_orm::{
     EntityTrait,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
@@ -12,11 +16,18 @@ use utoipa::{
 };
 
 use super::{
+    devices::principal::DevicePrincipal,
     envelope::{Meta, meta, no_errors, success_true},
-    error::{ApiError, DatabaseUnavailable, ErrorDetail, Internal, NotSignedIn, database_error},
+    error::{
+        ApiError, DatabaseUnavailable, ErrorDetail, Internal, NotSignedIn, database_error,
+        response_type,
+    },
     principal::AnyPrincipal,
 };
-use crate::db::{Database, TenantTx, entity::subscription};
+use crate::{
+    db::{Database, TenantTx, entity::subscription},
+    identity::Identity,
+};
 
 // Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b).
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -57,6 +68,10 @@ pub(super) struct SubscriptionStatus {
 impl SubscriptionStatus {
     pub(super) fn is_read_only(&self) -> bool {
         self.state == SubscriptionState::ReadOnly
+    }
+
+    pub(super) fn selling_allowed(&self) -> bool {
+        self.selling_allowed
     }
 }
 
@@ -107,26 +122,62 @@ pub(super) fn example() -> serde_json::Value {
     })
 }
 
+response_type!(
+    DeviceRevoked,
+    ApiError::DeviceRevoked,
+    "The caller is a cashier device that is revoked (`E-170005`)."
+);
+
+// The tenant of whoever asks: a signed-in user or a cashier device, the one credential of a request.
+pub(super) struct StatusCaller {
+    tenant_id: Uuid,
+}
+
+impl<S> FromRequestParts<S> for StatusCaller
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        // A device token has the shape of an owner-app token, so the lookup of the owner app finds
+        // no session for it, and the device lookup is the next to try.
+        let tenant_id = match AnyPrincipal::from_request_parts(parts, state).await {
+            Ok(principal) => principal.session.tenant_id,
+            Err(ApiError::NotSignedIn) => {
+                DevicePrincipal::from_request_parts(parts, state)
+                    .await?
+                    .session
+                    .tenant_id
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Self { tenant_id })
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/subscription/status",
     operation_id = "getSubscriptionStatus",
     tag = super::BILLING_TAG,
     summary = "Get the subscription state of the tenant",
-    description = "Returns the state of the tenant of the cookie or of the bearer token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns the state of the tenant of the cookie, of the owner-app bearer token or of a cashier device's access token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. A device that is locked can call it too, and the call is not a contact that unlocks it. A revoked device gets 403 `E-170005`. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The subscription state of the tenant.", body = SubscriptionStatusBody),
         (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = inline(DeviceRevoked)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_subscription_status(
     State(database): State<Database>,
-    principal: AnyPrincipal,
+    caller: StatusCaller,
 ) -> Result<Json<SubscriptionStatusBody>, ApiError> {
-    let status = load(&database, principal.session.tenant_id).await?;
+    let status = load(&database, caller.tenant_id).await?;
     Ok(Json(SubscriptionStatusBody::from(status)))
 }
 

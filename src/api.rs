@@ -26,6 +26,7 @@ mod roles;
 mod session;
 mod staff;
 mod subscription;
+mod sync;
 mod tenant;
 
 use std::any::Any;
@@ -58,6 +59,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     WebOrigin,
+    client_version::MinVersions,
     db::Database,
     identity::{Identity, PinIterations},
     mail::{MailTransport, Mailer},
@@ -79,6 +81,7 @@ const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const ROLES_TAG: &str = "roles";
 const STAFF_TAG: &str = "staff";
+const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -96,6 +99,7 @@ struct AppState {
     identity: Identity,
     mailer: Mailer,
     limiter: RateLimiter,
+    min_versions: MinVersions,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -128,11 +132,18 @@ impl FromRef<AppState> for RateLimiter {
     }
 }
 
+impl FromRef<AppState> for MinVersions {
+    fn from_ref(state: &AppState) -> Self {
+        state.min_versions.clone()
+    }
+}
+
 pub fn app(
     database: Database,
     web_origin: WebOrigin,
     mail: MailTransport,
     pin_iterations: PinIterations,
+    min_versions: MinVersions,
 ) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
@@ -146,6 +157,7 @@ pub fn app(
                 database,
                 mailer: Mailer::new(mail, web_origin.clone()),
                 limiter: limiter.clone(),
+                min_versions,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -250,6 +262,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(devices::manage::revoke_device))
         .routes(routes!(devices::enrol::enrol_device))
         .routes(routes!(devices::refresh::refresh_device_token))
+        .routes(routes!(sync::pull::pull_changes))
         .routes(routes!(audit_events::list_audit_events))
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
@@ -303,6 +316,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The staff profiles of a tenant: the people who work in it, each with one role and the outlets they work in. A profile is deactivated, never lost, and deleted only when no record names it."))
                 .build(),
             TagBuilder::new()
+                .name(SYNC_TAG)
+                .description(Some("What a cashier device downloads to sell offline: the reference data of its outlet, by a cursor that skips nothing, and the state it must obey."))
+                .build(),
+            TagBuilder::new()
                 .name(TENANT_TAG)
                 .description(Some("The business that holds the account: its name."))
                 .build(),
@@ -334,6 +351,12 @@ fn base_document() -> OpenApi {
                 .schema_from::<devices::DeviceTokens>()
                 .schema_from::<devices::enrol::DeviceEnrolment>()
                 .schema_from::<devices::enrolment_code::EnrolmentCode>()
+                .schema_from::<sync::ClientApp>()
+                .schema_from::<sync::SyncDeviceState>()
+                .schema_from::<sync::DeviceOutletConfig>()
+                .schema_from::<sync::DeviceStaffProfile>()
+                .schema_from::<sync::SyncPullChange>()
+                .schema_from::<sync::SyncPullResult>()
                 .security_scheme(
                     "session",
                     SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
@@ -347,6 +370,17 @@ fn base_document() -> OpenApi {
                         "x-csrf-token",
                         "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
                     ))),
+                )
+                .security_scheme(
+                    "device",
+                    SecurityScheme::Http({
+                        let mut http = Http::new(HttpAuthScheme::Bearer);
+                        http.bearer_format = Some("opaque".to_owned());
+                        http.description = Some(
+                            "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005`.".to_owned(),
+                        );
+                        http
+                    }),
                 )
                 .security_scheme(
                     "bearer",

@@ -65,6 +65,24 @@ impl Tenant {
         .await;
     }
 
+    // A change of the tenant at `version`, `age` from now, which is negative for one in the past.
+    // The counter ends at the highest version, as a writer leaves it.
+    async fn change(&self, superuser: &mut PgConnection, version: i64, action: &str, age: &str) {
+        run(
+            superuser,
+            &format!(
+                "insert into tenant_change_seq (tenant_id, v) values ('{0}', {version})
+                 on conflict (tenant_id) do update set v = greatest(tenant_change_seq.v, {version});
+                 insert into sync_change
+                     (tenant_id, entity, record_id, scope_outlet_id, action, version, changed_at)
+                 values ('{0}', 'role', gen_random_uuid(), '{0}', '{action}', {version},
+                         now() + interval '{age}')",
+                self.id
+            ),
+        )
+        .await;
+    }
+
     // `ended_by` is the column that ends the invitation, or none for a pending one.
     async fn invitation(
         &self,
@@ -166,6 +184,10 @@ async fn the_purge_removes_only_what_is_expired() {
         .await;
     a.invitation(&mut superuser, "accepted", "-40 days", Some("accepted_at"))
         .await;
+    // A deletion goes 30 days after its change. An upsert stays however old it is.
+    a.change(&mut superuser, 1, "delete", "-31 days").await;
+    a.change(&mut superuser, 2, "delete", "-29 days").await;
+    a.change(&mut superuser, 3, "upsert", "-90 days").await;
 
     let mut runner = Runner::purge(test_db.database());
     let reports = runner.run_once().await;
@@ -178,7 +200,24 @@ async fn the_purge_removes_only_what_is_expired() {
             ("purge_registrations", 2),
             ("purge_enrolment_codes", 1),
             ("purge_invitations", 2),
+            ("purge_sync_tombstones", 1),
         ]
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &mut superuser,
+            "select version from sync_change order by version limit 1"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &mut superuser,
+            "select purged_through from tenant_change_seq"
+        )
+        .await,
+        1
     );
     assert_eq!(
         texts(
@@ -292,10 +331,45 @@ async fn a_purge_repeats_until_no_expired_row_is_left() {
 }
 
 #[tokio::test]
+async fn one_tombstone_purge_deletes_at_most_its_batch_across_tenants() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let mut app = test_db.connect("lumio_app").await;
+    let a = tenant(&mut superuser, "Warung A").await;
+    let b = tenant(&mut superuser, "Warung B").await;
+    for version in 1..=5 {
+        a.change(&mut superuser, version, "delete", "-40 days")
+            .await;
+    }
+    for version in 1..=4 {
+        b.change(&mut superuser, version, "delete", "-40 days")
+            .await;
+    }
+
+    let first: i32 = scalar(&mut app, "select identity_purge_sync_change(6)").await;
+    let left_after_first: i64 = scalar(&mut superuser, "select count(*) from sync_change").await;
+    let second: i32 = scalar(&mut app, "select identity_purge_sync_change(6)").await;
+
+    assert_eq!((first, left_after_first, second), (6, 3, 3));
+    assert_eq!(
+        scalar::<i64>(&mut superuser, "select count(*) from sync_change").await,
+        0
+    );
+    assert_eq!(
+        texts(
+            &mut superuser,
+            "select purged_through::text from tenant_change_seq order by purged_through"
+        )
+        .await,
+        ["4", "5"]
+    );
+}
+
+#[tokio::test]
 async fn the_app_role_cannot_delete_a_tenant_row_itself() {
     let test_db = TestDb::start().await;
     let mut app = test_db.connect("lumio_app").await;
-    for table in ["invitation", "device_enrolment_code"] {
+    for table in ["invitation", "device_enrolment_code", "sync_change"] {
         let error = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("delete from {table}")))
             .execute(&mut app)
             .await

@@ -97,7 +97,7 @@ secret_token!(
 secret_token!(
     /// The bearer token of a cashier device. Only its hash is stored, and it lives 15 minutes.
     /// `Debug` hides it, so no log line can print it.
-    hash_only DeviceAccessToken
+    hashed DeviceAccessToken
 );
 
 secret_token!(

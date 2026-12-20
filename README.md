@@ -65,6 +65,8 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_RESEND_API_KEY` | none, required in production | Resend API key, used to send the sign-up code and the password reset link. Printable ASCII with no spaces. Never logged. |
 | `LUMIO_MAIL_FROM` | none, required with the key | Sender of every email, such as `Lumio <no-reply@example.com>` or `no-reply@example.com`, on a domain verified in Resend. |
 | `LUMIO_PIN_ITERATIONS` | `100000` | PBKDF2 iteration count of every new staff PIN verifier, a whole number from 1 to 2147483647. A change applies to the next PIN that is set. Startup refuses any other value. |
+| `LUMIO_MIN_VERSION_CASHIER_ANDROID` | `0` | Lowest version of the Android cashier app that the server asks for, 1 to 4 numbers of up to 9 digits separated by dots, such as `1.4.2`. A pull from a lower version answers `updateRequired` true. It never blocks selling. Startup refuses any other value. |
+| `LUMIO_MIN_VERSION_CASHIER_DESKTOP` | `0` | The same for the desktop cashier app. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |
