@@ -1,7 +1,7 @@
 mod guard;
 pub(super) mod invitations;
 pub(super) mod pin;
-mod scope;
+pub(in crate::api) mod scope;
 
 use axum::{
     Json,

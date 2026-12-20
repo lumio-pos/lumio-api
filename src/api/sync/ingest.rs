@@ -12,7 +12,7 @@
 // sequence that is already held with other content. An operation from an epoch that is no
 // enrolment of the device has no place in any sequence, so it is quarantined and not acknowledged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde_json::Value;
@@ -24,7 +24,7 @@ use super::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationResult, SyncOperationStatus,
         SyncOperationType,
     },
-    staff_lock::{PAYLOAD_FIELD, StaffLockReportPayload},
+    staff_lock::{self, PAYLOAD_FIELD, StaffLockReport, StaffLockReportPayload},
 };
 use crate::{
     api::error::{ApiError, constraint, database_error, sqlstate},
@@ -49,6 +49,8 @@ const MAX_TEXT_LEN: usize = 64;
 pub(super) struct Ingested {
     pub(super) results: Vec<SyncOperationResult>,
     pub(super) last_acked_sequence: i64,
+    // The profiles that this batch locked, which the caller stamps after everything else.
+    pub(super) locked_staff: BTreeSet<Uuid>,
 }
 
 /// Processes the operations in the order of the request. The first gap stops the processing, and
@@ -57,13 +59,16 @@ pub(super) struct Ingested {
 pub(super) async fn run(
     tx: &TenantTx,
     device_id: Uuid,
+    device_revoked: bool,
     current_epoch: Uuid,
     operations: &[PushedOp],
 ) -> Result<Ingested, ApiError> {
     let mut ingest = Ingest {
         tx,
         device_id,
+        device_revoked,
         epochs: HashMap::new(),
+        locked_staff: BTreeSet::new(),
     };
     let mut results = Vec::with_capacity(operations.len());
     let mut stopped = false;
@@ -93,6 +98,7 @@ pub(super) async fn run(
     Ok(Ingested {
         results,
         last_acked_sequence,
+        locked_staff: ingest.locked_staff,
     })
 }
 
@@ -106,8 +112,10 @@ struct Epoch {
 struct Ingest<'a> {
     tx: &'a TenantTx,
     device_id: Uuid,
+    device_revoked: bool,
     // None for an epoch that is no enrolment of the device.
     epochs: HashMap<Uuid, Option<Epoch>>,
+    locked_staff: BTreeSet<Uuid>,
 }
 
 impl Ingest<'_> {
@@ -133,7 +141,10 @@ impl Ingest<'_> {
             return Ok(None);
         }
         let refusal = match read(op) {
-            Ok(()) => match self.apply(op, epoch_id, &hash).await? {
+            Ok(action) => match self
+                .apply(op, epoch_id, epoch.outlet_id, &hash, &action)
+                .await?
+            {
                 None => {
                     self.acknowledge(epoch_id, epoch, op.sequence);
                     return Ok(Some(SyncOperationResult::new(
@@ -244,38 +255,72 @@ impl Ingest<'_> {
         }
     }
 
-    // Stores the operation as applied, in a savepoint of its own so that what it wrote goes with
-    // it when it fails. A failure of the data of the operation, which the database says with an
-    // error of class 22 (data) or 23 (constraint), is a refusal and the batch goes on. Any other
-    // failure, such as a lost connection or a statement that ran too long, is no fault of the
-    // operation: it is returned and ends the batch.
+    // Applies the operation and stores it as applied, in a savepoint of its own so that what it
+    // wrote goes with it when it fails. A failure of the data of the operation, which the database
+    // says with an error of class 22 (data) or 23 (constraint), is a refusal and the batch goes on.
+    // Any other failure, such as a lost connection or a statement that ran too long, is no fault of
+    // the operation: it is returned and ends the batch.
     async fn apply(
-        &self,
+        &mut self,
         op: &PushedOp,
         epoch_id: Uuid,
+        outlet_id: Uuid,
         hash: &[u8],
+        action: &Action,
     ) -> Result<Option<Refusal>, ApiError> {
         self.tx
             .execute_unprepared("savepoint op")
             .await
             .map_err(database_error)?;
-        match self.store(op, epoch_id, hash, "applied", None).await {
-            Ok(()) => {
+        match self.write(op, epoch_id, outlet_id, hash, action).await {
+            Ok(locked) => {
                 self.tx
                     .execute_unprepared("release savepoint op")
                     .await
                     .map_err(database_error)?;
+                self.locked_staff.extend(locked);
                 Ok(None)
             }
             Err(error) => {
                 let Some(refusal) = refusal_of(&error) else {
                     return Err(database_error(error));
                 };
+                // Released as well, so the savepoints do not nest from one operation to the next.
                 self.tx
                     .execute_unprepared("rollback to savepoint op")
                     .await
                     .map_err(database_error)?;
+                self.tx
+                    .execute_unprepared("release savepoint op")
+                    .await
+                    .map_err(database_error)?;
                 Ok(Some(refusal))
+            }
+        }
+    }
+
+    // The row that acknowledges the operation goes in first, so an id that is applied already
+    // fails here, before the effect takes a lock or changes anything, and that is a clash. Returns
+    // the profile the operation locked.
+    async fn write(
+        &self,
+        op: &PushedOp,
+        epoch_id: Uuid,
+        outlet_id: Uuid,
+        hash: &[u8],
+        action: &Action,
+    ) -> Result<Option<Uuid>, DbErr> {
+        self.store(op, epoch_id, hash, "applied", None).await?;
+        match action {
+            Action::StaffLockReport(report) => {
+                staff_lock::apply(
+                    self.tx,
+                    self.device_id,
+                    self.device_revoked,
+                    outlet_id,
+                    report,
+                )
+                .await
             }
         }
     }
@@ -432,9 +477,14 @@ fn clean_text(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+// What an operation asks for, once its type, version and payload have passed.
+enum Action {
+    StaffLockReport(StaffLockReport),
+}
+
 // Whether the operation can be applied as it is: the dispatch on its type, and the checks of its
 // version and payload that do not need the database.
-fn read(op: &PushedOp) -> Result<(), Refusal> {
+fn read(op: &PushedOp) -> Result<Action, Refusal> {
     let unsupported = |field: &str| {
         Refusal::new(
             SyncOperationErrorCode::UnsupportedOperation,
@@ -467,7 +517,8 @@ fn read(op: &PushedOp) -> Result<(), Refusal> {
     }
     match kind {
         SyncOperationType::StaffLockReport => {
-            StaffLockReportPayload::check(&op.operation.staff_lock_report)
+            StaffLockReportPayload::parse(&op.operation.staff_lock_report)
+                .map(Action::StaffLockReport)
         }
     }
 }

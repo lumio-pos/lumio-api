@@ -86,7 +86,10 @@ pub(super) fn shown(session: &Session, outlet_ids: &[Uuid]) -> Vec<Uuid> {
         .collect()
 }
 
-pub(super) async fn outlet_ids_of(tx: &TenantTx, staff_id: Uuid) -> Result<Vec<Uuid>, ApiError> {
+pub(in crate::api) async fn outlet_ids_of(
+    tx: &TenantTx,
+    staff_id: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
     Ok(staff_outlet::Entity::find()
         .filter(staff_outlet::Column::StaffId.eq(staff_id))
         .order_by_asc(staff_outlet::Column::OutletId)

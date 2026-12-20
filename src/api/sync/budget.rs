@@ -28,17 +28,22 @@ use crate::{
 
 use super::contact;
 
-/// Most operations in one request.
+/// Most operations in one request. Each operation that writes holds a savepoint with its own
+/// transaction id until the commit, and PostgreSQL slows every snapshot of the server once one
+/// transaction holds more than 64, so do not raise this past 64 without the load test (LUM-61).
 pub(super) const MAX_OPERATIONS: usize = 50;
 /// Most bytes in one request body.
 pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
-// Pushes that run at once over all devices of the process. A batch holds a database connection
-// and a parsed body, and the VM has 1 vCPU and 1 GB.
+// Pushes that parse and apply a body at once, over all devices of the process. A batch holds a
+// database connection and a parsed body, and the VM has 1 vCPU and 1 GB. The place is taken after
+// the bytes are read and before they are parsed, so a slow upload holds none of the places and at
+// most this many bodies are parsed at once. A device in flight does hold up to `BODY_LIMIT` bytes
+// of raw body, and there is one per device.
 const INGEST_CONCURRENCY: usize = 2;
 // What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
-/// The pushes in progress: one per device, and `INGEST_CONCURRENCY` in all.
+/// The pushes in progress: one per device, and `INGEST_CONCURRENCY` that parse a body in all.
 #[derive(Clone)]
 pub(in crate::api) struct PushBudget {
     ingest: Arc<Semaphore>,
@@ -52,17 +57,11 @@ impl PushBudget {
             in_flight: Arc::default(),
         }
     }
-
-    // Neither waits: a device that is refused retries after `RETRY_AFTER`, and a waiting request
-    // would hold its body in memory meanwhile.
-    fn try_take(&self, device_id: Uuid) -> Option<(InFlight, OwnedSemaphorePermit)> {
-        let in_flight = InFlight::insert(&self.in_flight, device_id)?;
-        let permit = Arc::clone(&self.ingest).try_acquire_owned().ok()?;
-        Some((in_flight, permit))
-    }
 }
 
-// The device id in the set of devices that push now, removed when the push ends.
+// The device id in the set of devices that push now, removed when the push ends. A device that is
+// refused retries after `RETRY_AFTER`, and a waiting request would hold its body in memory
+// meanwhile, so nothing here waits.
 struct InFlight {
     set: Arc<Mutex<HashSet<Uuid>>>,
     device_id: Uuid,
@@ -95,12 +94,32 @@ impl Drop for InFlight {
 ///
 /// It authenticates like `DevicePrincipal`, except that a revoked device is accepted until its
 /// queue is drained or the window after the revoke is over. It runs before the body is read, so a
-/// refused push costs no parse and at most `INGEST_CONCURRENCY` bodies are parsed at once. A refused
-/// push is still contact, so the device does not lock while the server is busy.
+/// second push of a device costs no read. The device is refused without a contact write, because
+/// the push that runs writes contact itself. The place that bounds the parse is taken by
+/// `ingest_permit`, once the body is read.
 pub(in crate::api) struct PushSlot {
     pub(super) session: DeviceSession,
+    ingest: Arc<Semaphore>,
     _in_flight: InFlight,
-    _permit: OwnedSemaphorePermit,
+}
+
+impl PushSlot {
+    /// Takes one of the places that parse a body, or refuses with 429. A refused push is still
+    /// contact, so the device does not lock while the server is busy.
+    pub(super) async fn ingest_permit(
+        &self,
+        database: &Database,
+    ) -> Result<OwnedSemaphorePermit, Response> {
+        match Arc::clone(&self.ingest).try_acquire_owned() {
+            Ok(permit) => Ok(permit),
+            Err(_) => {
+                write_contact(database, &self.session)
+                    .await
+                    .map_err(Response::from)?;
+                Err(rate_limited(RETRY_AFTER))
+            }
+        }
+    }
 }
 
 impl<S> FromRequestParts<S> for PushSlot
@@ -121,28 +140,25 @@ where
         ) {
             return Err(ApiError::DeviceRevoked.into());
         }
-        match PushBudget::from_ref(state).try_take(session.device_id) {
-            Some((in_flight, permit)) => Ok(Self {
-                session,
-                _in_flight: in_flight,
-                _permit: permit,
-            }),
-            None => {
-                write_contact(&Database::from_ref(state), &session)
-                    .await
-                    .map_err(Response::from)?;
-                Err(rate_limited(RETRY_AFTER))
-            }
-        }
+        let budget = PushBudget::from_ref(state);
+        let in_flight = InFlight::insert(&budget.in_flight, session.device_id)
+            .ok_or_else(|| rate_limited(RETRY_AFTER))?;
+        Ok(Self {
+            session,
+            ingest: budget.ingest,
+            _in_flight: in_flight,
+        })
     }
 }
 
-// In a transaction of its own, because nothing else of the request runs.
+// In a transaction of its own, because nothing else of the request runs. It never waits for the
+// device row: a transaction that holds it is a push or another write of the device, and waiting
+// would hold a connection of the small pool for as long as that takes.
 async fn write_contact(database: &Database, session: &DeviceSession) -> Result<(), ApiError> {
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    contact::record(&tx, session.device_id)
+    contact::record_without_waiting(&tx, session.device_id)
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)
@@ -153,17 +169,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_device_has_one_push_and_the_process_has_two() {
+    fn a_device_has_one_push_and_the_process_parses_two_bodies() {
         let budget = PushBudget::new();
-        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
-        let first = budget.try_take(a).expect("the first device is let in");
-        assert!(budget.try_take(a).is_none(), "one push per device");
-        let second = budget.try_take(b).expect("the second device is let in");
-        assert!(budget.try_take(c).is_none(), "two pushes in all");
-        // The refused device took no place: it is let in when one frees.
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let first = InFlight::insert(&budget.in_flight, a).expect("the first push is let in");
+        assert!(
+            InFlight::insert(&budget.in_flight, a).is_none(),
+            "one push per device"
+        );
+        assert!(InFlight::insert(&budget.in_flight, b).is_some());
         drop(first);
-        assert!(budget.try_take(a).is_some());
-        drop(second);
-        assert!(budget.try_take(c).is_some());
+        assert!(InFlight::insert(&budget.in_flight, a).is_some());
+
+        let one = Arc::clone(&budget.ingest).try_acquire_owned().unwrap();
+        let two = Arc::clone(&budget.ingest).try_acquire_owned().unwrap();
+        assert!(Arc::clone(&budget.ingest).try_acquire_owned().is_err());
+        drop(one);
+        assert!(Arc::clone(&budget.ingest).try_acquire_owned().is_ok());
+        drop(two);
     }
 }

@@ -26,3 +26,22 @@ pub(in crate::api) async fn record(
     .map(|row| row.try_get_by_index(0))
     .transpose()
 }
+
+/// The same write for a call that must not wait: when another transaction holds the device row, the
+/// write is skipped, because that transaction is a call of the device that writes it itself.
+pub(in crate::api) async fn record_without_waiting(
+    tx: &TenantTx,
+    device_id: Uuid,
+) -> Result<(), DbErr> {
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "update device set last_contact_at = now()
+         where (tenant_id, id) in (
+             select tenant_id, id from device
+             where tenant_id = $1 and id = $2 and last_contact_at <= now() - interval '1 minute'
+             for no key update skip locked)",
+        [tx.tenant_id().into(), device_id.into()],
+    ))
+    .await?;
+    Ok(())
+}

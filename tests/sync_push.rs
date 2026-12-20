@@ -7,6 +7,11 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
+use proptest::{
+    collection::vec,
+    prelude::*,
+    test_runner::{Config, TestCaseError, TestError, TestRunner},
+};
 use serde_json::{Value, json};
 
 mod common;
@@ -36,6 +41,20 @@ impl Fixture {
             &body(till, operations, pending),
         )
         .await
+    }
+
+    // Enrols the device again, which gives it a new epoch and a new token.
+    async fn reenrol(&self, owner: &SignedIn, outlet: u32, device: &str) -> Till {
+        let code = self.code(owner, outlet, Some(device)).await;
+        let reply = self.enrol(&code, &KEY_A, Some(device)).await;
+        let access = common::fixture::created(&reply)["tokens"]["accessToken"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Till {
+            device: common::device::Enrolled::of(&reply),
+            access,
+        }
     }
 
     async fn contact_at(&mut self, device: &str, interval: &str) {
@@ -424,6 +443,38 @@ async fn a_request_that_breaks_a_rule_is_refused_with_the_field() {
         "operations.0",
     )
     .await;
+    // An array is no operation, though serde would read it by position.
+    refuse(
+        &|b| {
+            b["operations"][0] = json!([id(1), epoch, 1, "staff_lock.report", 1, NOW, {}]);
+        },
+        android,
+        "operations.0",
+    )
+    .await;
+    // The id is written as the contract writes it, so the answer echoes what was sent.
+    refuse(
+        &|b| b["operations"][0]["id"] = json!(id(1).to_uppercase()),
+        android,
+        "operations.0.id",
+    )
+    .await;
+    refuse(
+        &|b| b["operations"][0]["id"] = json!(id(1).replace('-', "")),
+        android,
+        "operations.0.id",
+    )
+    .await;
+    // Two spellings of one epoch are one epoch.
+    refuse(
+        &|b| {
+            b["operations"][1]["createdEpoch"] = json!(epoch.to_uppercase());
+            b["operations"][1]["sequence"] = json!(1);
+        },
+        android,
+        "operations.1.sequence",
+    )
+    .await;
     refuse_app(None).await;
     refuse_app(Some("owner-android")).await;
     refuse_app(Some("Cashier-Android")).await;
@@ -490,6 +541,8 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
     let epoch = s.till.device.epoch.clone();
     let first = body(&s.till, &[op(&epoch, 1, 1)], 0);
     let request = push_request(&s.till.access, Some("cashier-android"), first.to_string());
+    s.f.contact_at(&device, "2 hours").await;
+    let silent = s.f.last_contact(&device).await;
     // The first push waits for the lock of the device row, which this connection holds.
     let mut held =
         s.f.hold(&format!(
@@ -500,17 +553,26 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
     let running = tokio::spawn(async move { send(&app, request).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    let second = s.f.push(&s.till, &[op(&epoch, 2, 2)], 0).await;
+    // The contact is stale and the row is locked by the push that runs. The refusal must not wait
+    // for that lock, and it writes no contact, because the running push writes it.
+    let second = tokio::time::timeout(
+        Duration::from_secs(2),
+        s.f.push(&s.till, &[op(&epoch, 2, 2)], 0),
+    )
+    .await
+    .expect("the refusal does not wait for the device row");
     assert_error(&second, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
     assert_eq!(second.headers["retry-after"], "2");
     assert_eq!(second.body["meta"]["retryAfterSeconds"], 2);
+    assert_eq!(s.f.last_contact(&device).await, silent);
     // Nothing of the refused push was read or stored.
     assert_eq!(s.f.count("sync_operation").await, 0);
 
     commit_later(&mut held).await;
     let first = running.await.unwrap();
     assert_eq!(statuses(&first), ["applied"]);
-    // The place is free again.
+    // The running push wrote the contact, and the place is free again.
+    assert_ne!(s.f.last_contact(&device).await, silent);
     let third = s.f.push(&s.till, &[op(&epoch, 2, 2)], 0).await;
     assert_eq!(statuses(&third), ["applied"]);
 }
@@ -545,6 +607,26 @@ async fn two_pushes_run_at_once_and_a_third_device_is_refused_and_still_counts_a
     let reply = s.f.push(&third, &[op(&third.device.epoch, 1, 3)], 0).await;
     assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
     assert_ne!(s.f.last_contact(&third.device.device).await, silent);
+
+    // When the device row is locked by another transaction the refusal does not wait for it, and
+    // the contact it would have written is left to that transaction.
+    s.f.contact_at(&third.device.device, "2 hours").await;
+    let silent = s.f.last_contact(&third.device.device).await;
+    let mut locked =
+        s.f.hold(&format!(
+            "select 1 from device where id = '{}' for update",
+            third.device.device
+        ))
+        .await;
+    let reply = tokio::time::timeout(
+        Duration::from_secs(2),
+        s.f.push(&third, &[op(&third.device.epoch, 1, 3)], 0),
+    )
+    .await
+    .expect("the refusal does not wait for the device row");
+    assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+    assert_eq!(s.f.last_contact(&third.device.device).await, silent);
+    commit_later(&mut locked).await;
 
     for held in &mut holds {
         commit_later(held).await;
@@ -896,17 +978,8 @@ async fn the_outbox_of_an_old_enrolment_is_acknowledged_by_its_own_epoch() {
     ok(&s.f.push(&s.till, &[op(&old, 1, 1)], 0).await);
 
     // Enrolled again, for the other outlet.
-    let code = s.f.code(&s.owner, 2, Some(&device)).await;
-    let reply = s.f.enrol(&code, &KEY_A, Some(&device)).await;
-    let renewed = common::fixture::created(&reply);
-    let current = renewed["deviceEpoch"].as_str().unwrap().to_owned();
-    let till = Till {
-        device: common::device::Enrolled::of(&reply),
-        access: renewed["tokens"]["accessToken"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-    };
+    let till = s.f.reenrol(&s.owner, 2, &device).await;
+    let current = till.device.epoch.clone();
     assert_ne!(current, old);
 
     let mut unreadable = op(&old, 3, 3);
@@ -995,4 +1068,592 @@ async fn an_operation_id_is_applied_once_per_tenant_not_once_in_all() {
     assert_eq!(statuses(&reply), ["quarantined"]);
     assert_eq!(error(&results(&reply)[0]), ("E-200003", "createdEpoch"));
     assert_eq!(acked(&reply), 0);
+}
+
+// ---- staff_lock.report -------------------------------------------------------------------
+
+const EARLIER: &str = "2020-01-01T00:00:00.000Z";
+// Later than any PIN the tests set, whatever the clock of the machine says.
+const LATER: &str = "2999-01-01T00:00:00.000Z";
+
+fn lock_op(
+    epoch: &str,
+    (sequence, number): (i64, u32),
+    staff: &str,
+    event: &str,
+    occurred_at: &str,
+) -> Value {
+    let mut operation = op(epoch, sequence, number);
+    operation["staffLockReport"] = json!({
+        "id": id(5000 + number),
+        "staffId": staff,
+        "event": event,
+        "failedAttempts": 10,
+        "occurredAt": occurred_at,
+    });
+    operation
+}
+
+// A shop with two tills in outlet 1 and these profiles: 10 works in outlet 1, 11 in outlet 2, 12 in
+// all outlets and has no PIN, 13 works in outlet 1 and is deactivated. All but 12 have a PIN.
+struct LockShop {
+    f: Fixture,
+    owner: SignedIn,
+    till: Till,
+    other: Till,
+}
+
+async fn lock_shop() -> LockShop {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_outlet(&owner, 2, "Kedai 2").await;
+    let cashier = f.role_id("Cashier").await;
+    f.create_profile(&owner, 10, &cashier, &[1]).await;
+    f.create_profile(&owner, 11, &cashier, &[2]).await;
+    f.create_profile(&owner, 12, &cashier, &[]).await;
+    f.create_profile(&owner, 13, &cashier, &[1]).await;
+    for number in [10, 11, 13] {
+        set_pin(&f, &owner, number).await;
+    }
+    ok(&f
+        .post(
+            &format!("/api/staff/{}/deactivate", id(13)),
+            &owner,
+            &json!({}),
+        )
+        .await);
+    let till = f.till(&owner, 1, &KEY_A).await;
+    let other = f.till(&owner, 1, &KEY_B).await;
+    LockShop {
+        f,
+        owner,
+        till,
+        other,
+    }
+}
+
+async fn set_pin(f: &Fixture, owner: &SignedIn, staff: u32) {
+    ok(&f
+        .put(
+            &format!("/api/staff/{}/pin", id(staff)),
+            owner,
+            &json!({"pin": "482916"}),
+        )
+        .await);
+}
+
+impl LockShop {
+    // One page of at most 500 changes for a till, as it pulls after `cursor`.
+    async fn pull(&self, till: &Till, cursor: Option<&str>) -> Value {
+        let body = json!({
+            "deviceEpoch": till.device.epoch,
+            "clientVersion": "1.4.2",
+            "cursor": cursor,
+            "limit": 500,
+        });
+        let request = Request::post("/api/sync/pull")
+            .header(header::AUTHORIZATION, format!("Bearer {}", till.access))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(APP_HEADER, "cashier-android")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        ok(&send(&self.f.app, request).await).clone()
+    }
+
+    async fn lock_state(&mut self, staff: u32) -> String {
+        self.f
+            .scalar(&format!(
+                "select lock_state from staff where id = '{}'",
+                id(staff)
+            ))
+            .await
+    }
+
+    async fn audits(&mut self) -> Vec<Value> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "select jsonb_build_object('actorStaff', actor_staff_id, 'actorDevice', actor_device_id,
+                                       'entity', entity_id, 'before', before, 'after', after)::text
+             from audit_event where action = 'staff.lock' order by id",
+        )
+        .fetch_all(&mut self.f.superuser)
+        .await
+        .unwrap();
+        rows.iter()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect()
+    }
+
+    // Pushes the reports from the first till, sequence 1 onward.
+    async fn report(&self, reports: &[(u32, &str, &str)]) -> Reply {
+        let epoch = &self.till.device.epoch;
+        let operations: Vec<Value> = reports
+            .iter()
+            .zip(1..)
+            .map(|((staff, event, at), sequence)| {
+                lock_op(epoch, (sequence, sequence as u32), &id(*staff), event, at)
+            })
+            .collect();
+        self.f.push(&self.till, &operations, 0).await
+    }
+}
+
+#[tokio::test]
+async fn a_hard_lock_reaches_the_next_pull_of_another_till() {
+    let mut s = lock_shop().await;
+    let first = s.pull(&s.other, None).await;
+    let cursor = first["nextCursor"].as_str().unwrap().to_owned();
+    // A cursor belongs to the device that got it.
+    let own = s.pull(&s.till, None).await["nextCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let profile = first["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["id"] == id(10))
+        .unwrap();
+    assert_eq!(profile["staffProfile"]["lockState"], "none");
+    let tenant = s.f.tenant().await;
+    let before = s.f.version(&tenant).await;
+
+    let reply = s.report(&[(10, "hard_lock", LATER)]).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(s.lock_state(10).await, "hard");
+    let locked_at: Option<String> =
+        s.f.scalar(&format!(
+            "select locked_at::text from staff where id = '{}'",
+            id(10)
+        ))
+        .await;
+    assert!(locked_at.is_some());
+    assert_eq!(s.f.version(&tenant).await, before + 1);
+
+    // The other till of the outlet gets the profile as one change, and the till that pushed too.
+    for (till, cursor) in [(&s.other, &cursor), (&s.till, &own)] {
+        let next = s.pull(till, Some(cursor)).await;
+        let changes = next["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{next}");
+        assert_eq!(changes[0]["entity"], "staff_profile");
+        assert_eq!(changes[0]["id"], id(10));
+        assert_eq!(changes[0]["action"], "upsert");
+        assert_eq!(changes[0]["staffProfile"]["lockState"], "hard");
+    }
+
+    // The device is the only actor of the entry, and the entry says what happened.
+    let audits = s.audits().await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0]["actorDevice"], s.till.device.device);
+    assert_eq!(audits[0]["actorStaff"], Value::Null);
+    assert_eq!(audits[0]["entity"], id(10));
+    assert_eq!(audits[0]["before"], Value::Null);
+    assert_eq!(
+        audits[0]["after"],
+        json!({"event": "hard_lock", "applied": true})
+    );
+
+    // A manager releases the lock by setting the PIN again, and that reaches the tills too.
+    set_pin(&s.f, &s.owner, 10).await;
+    assert_eq!(s.lock_state(10).await, "none");
+    let released = s.pull(&s.other, Some(&cursor)).await;
+    let latest = released["changes"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(latest["staffProfile"]["lockState"], "none");
+}
+
+#[tokio::test]
+async fn a_report_that_changes_nothing_stamps_nothing_and_is_still_audited() {
+    let mut s = lock_shop().await;
+    let tenant = s.f.tenant().await;
+    let before = s.f.version(&tenant).await;
+
+    // A timed lock is kept as an operation and changes nothing. A report from before the last
+    // `setStaffPin` loses to the PIN. Profile 11 is not in the pull of outlet 1, profile 12 has no
+    // PIN, profile 13 is deactivated, and the last id is no profile at all.
+    let reports = [
+        (10, "timed_lock", LATER),
+        (10, "hard_lock", EARLIER),
+        (11, "hard_lock", LATER),
+        (12, "hard_lock", LATER),
+        (13, "hard_lock", LATER),
+        (99, "hard_lock", LATER),
+    ];
+    let reply = s.report(&reports).await;
+    assert_eq!(statuses(&reply), ["applied"; 6]);
+    assert_eq!(acked(&reply), 6);
+    for staff in [10, 11, 12, 13] {
+        assert_eq!(s.lock_state(staff).await, "none", "{staff}");
+    }
+    assert_eq!(s.f.version(&tenant).await, before);
+    let audits = s.audits().await;
+    assert_eq!(audits.len(), 6);
+    assert!(
+        audits
+            .iter()
+            .all(|audit| audit["after"]["applied"] == false)
+    );
+    assert_eq!(audits[0]["after"]["event"], "timed_lock");
+    assert_eq!(audits[1]["after"]["event"], "hard_lock");
+    // No PIN, verifier or payload text is in an entry.
+    assert!(
+        audits
+            .iter()
+            .all(|audit| audit["after"].as_object().unwrap().len() == 2)
+    );
+}
+
+#[tokio::test]
+async fn a_hard_lock_from_a_revoked_device_changes_nothing() {
+    let mut s = lock_shop().await;
+    let tenant = s.f.tenant().await;
+    ok(&s
+        .f
+        .post(&revoke_path(&s.till.device.device), &s.owner, &json!({}))
+        .await);
+    let before = s.f.version(&tenant).await;
+
+    // The revoked device may still hand over its outbox, and the operation is stored, but the lock
+    // is not applied.
+    let reply = s.report(&[(10, "hard_lock", LATER)]).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(ok(&reply)["deviceState"]["status"], "revoked");
+    assert_eq!(s.lock_state(10).await, "none");
+    assert_eq!(s.f.version(&tenant).await, before);
+    let audits = s.audits().await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0]["after"]["applied"], false);
+}
+
+#[tokio::test]
+async fn a_profile_that_is_locked_already_is_not_stamped_again() {
+    let mut s = lock_shop().await;
+    let tenant = s.f.tenant().await;
+    let epoch = s.till.device.epoch.clone();
+    ok(&s.report(&[(10, "hard_lock", LATER)]).await);
+    let locked_at: String =
+        s.f.scalar(&format!(
+            "select locked_at::text from staff where id = '{}'",
+            id(10)
+        ))
+        .await;
+    let after_first = s.f.version(&tenant).await;
+
+    // The same lock reported again by another till and by the same till.
+    let second = lock_op(&epoch, (2, 2), &id(10), "hard_lock", LATER);
+    let reply = s.f.push(&s.till, &[second], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    let third = lock_op(&s.other.device.epoch, (1, 50), &id(10), "hard_lock", LATER);
+    let reply = s.f.push(&s.other, &[third], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    assert_eq!(s.f.version(&tenant).await, after_first);
+    let still: String =
+        s.f.scalar(&format!(
+            "select locked_at::text from staff where id = '{}'",
+            id(10)
+        ))
+        .await;
+    assert_eq!(still, locked_at);
+    let applied: Vec<bool> = s
+        .audits()
+        .await
+        .iter()
+        .map(|audit| audit["after"]["applied"].as_bool().unwrap())
+        .collect();
+    assert_eq!(applied, [true, false, false]);
+}
+
+#[tokio::test]
+async fn a_batch_stamps_each_profile_it_locked_once_after_all_operations() {
+    let mut s = lock_shop().await;
+    // Profile 12 works in all outlets and needs a PIN to be locked.
+    set_pin(&s.f, &s.owner, 12).await;
+    let tenant = s.f.tenant().await;
+    let before = s.f.version(&tenant).await;
+
+    // Profile 12 twice, with profile 10 between, and one that does not apply.
+    let reply = s
+        .report(&[
+            (12, "hard_lock", LATER),
+            (10, "hard_lock", LATER),
+            (12, "hard_lock", LATER),
+            (11, "hard_lock", LATER),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 4]);
+    assert_eq!(s.lock_state(10).await, "hard");
+    assert_eq!(s.lock_state(12).await, "hard");
+    assert_eq!(s.lock_state(11).await, "none");
+    // One stamp for the profile of outlet 1 and one for the profile of all outlets.
+    assert_eq!(s.f.version(&tenant).await, before + 2);
+    let stamped: i64 = s
+        .f
+        .scalar(
+            "select count(*) from sync_change
+             where entity = 'staff_profile' and version > (select max(v) - 2 from tenant_change_seq)",
+        )
+        .await;
+    assert_eq!(stamped, 2);
+}
+
+// The date of the report is read by the database, so a date that does not exist fails the operation
+// inside its savepoint: the report is quarantined, and the audit entry it wrote goes with it.
+#[tokio::test]
+async fn a_report_with_a_date_that_does_not_exist_is_quarantined_with_no_effect() {
+    let mut s = lock_shop().await;
+    let tenant = s.f.tenant().await;
+    let before = s.f.version(&tenant).await;
+    let epoch = s.till.device.epoch.clone();
+    let broken = lock_op(
+        &epoch,
+        (1, 1),
+        &id(10),
+        "hard_lock",
+        "2026-13-45T10:00:00.000Z",
+    );
+    let reply =
+        s.f.push(
+            &s.till,
+            &[broken, lock_op(&epoch, (2, 2), &id(10), "hard_lock", LATER)],
+            0,
+        )
+        .await;
+    assert_eq!(statuses(&reply), ["quarantined", "applied"]);
+    assert_eq!(error(&results(&reply)[0]).0, "E-200003");
+    assert_eq!(acked(&reply), 2);
+    assert_eq!(s.lock_state(10).await, "hard");
+    assert_eq!(s.f.version(&tenant).await, before + 1);
+    // Only the report that was applied has an entry.
+    assert_eq!(s.audits().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_operation_that_is_not_the_shape_of_its_payload_is_quarantined() {
+    let mut s = shop().await;
+    let epoch = s.till.device.epoch.clone();
+    let mut array = op(&epoch, 1, 1);
+    array["staffLockReport"] = json!([id(5001), id(20), "timed_lock", 3, NOW]);
+    let mut upper_staff = op(&epoch, 2, 2);
+    upper_staff["staffLockReport"]["staffId"] = json!(id(20).to_uppercase());
+    let mut upper_event = op(&epoch, 3, 3);
+    upper_event["staffLockReport"]["id"] = json!(id(5003).to_uppercase());
+
+    let reply =
+        s.f.push(&s.till, &[array, upper_staff, upper_event], 0)
+            .await;
+    assert_eq!(statuses(&reply), ["quarantined"; 3]);
+    let fields = [
+        "staffLockReport",
+        "staffLockReport.staffId",
+        "staffLockReport.id",
+    ];
+    for (result, field) in results(&reply).iter().zip(fields) {
+        assert_eq!(error(result), ("E-200003", field));
+    }
+    let audits: i64 =
+        s.f.scalar("select count(*) from audit_event where action = 'staff.lock'")
+            .await;
+    assert_eq!(audits, 0);
+}
+
+// ---- A model of one device against the server ------------------------------------------------
+
+// One request of a device. The server has a state per epoch, which these requests move through:
+// the next batch of the outbox (`offset` 0), a batch again after a lost answer or a crash after the
+// commit (a negative `offset`, which the server cannot tell apart), a batch that skips ahead after
+// lost ops (a positive one), a clone that sends other content for a sequence (a `variant` above 0)
+// and a batch whose operations arrive out of order (`reversed`).
+#[derive(Clone, Debug)]
+struct Step {
+    // Where the batch starts, relative to the sequence the server expects next.
+    offset: i8,
+    // The content of each operation of the batch. 0 is what the device queued.
+    variants: Vec<u8>,
+    reversed: bool,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    (
+        prop_oneof![6 => Just(0i8), 2 => -3i8..0, 2 => 1i8..4],
+        vec(prop_oneof![9 => Just(0u8), 1 => 1u8..3], 1..6),
+        prop::bool::weighted(0.1),
+    )
+        .prop_map(|(offset, variants, reversed)| Step {
+            offset,
+            variants,
+            reversed,
+        })
+}
+
+#[derive(Debug, PartialEq)]
+enum Expect {
+    Applied,
+    Duplicate,
+    Clash,
+    Skipped,
+}
+
+// What the server must hold, written down without looking at the server: the content stored at each
+// sequence, in order, and how many ops were set aside as a clash.
+#[derive(Default)]
+struct Model {
+    stored: Vec<u8>,
+    clashes: i64,
+}
+
+impl Model {
+    fn push(&mut self, ops: &[(i64, u8)]) -> Vec<Expect> {
+        let mut expected = Vec::with_capacity(ops.len());
+        let mut stopped = false;
+        for &(sequence, variant) in ops {
+            let acked = self.stored.len() as i64;
+            expected.push(if stopped {
+                Expect::Skipped
+            } else if sequence <= acked {
+                if self.stored[sequence as usize - 1] == variant {
+                    Expect::Duplicate
+                } else {
+                    self.clashes += 1;
+                    Expect::Clash
+                }
+            } else if sequence == acked + 1 {
+                self.stored.push(variant);
+                Expect::Applied
+            } else {
+                stopped = true;
+                Expect::Skipped
+            });
+        }
+        expected
+    }
+}
+
+// The id of the operation with this content at this sequence. The case number keeps the ids of two
+// cases apart, since an id is applied once in a tenant.
+fn model_op_number(case: u32, sequence: i64, variant: u8) -> u32 {
+    case * 1000 + sequence as u32 * 8 + u32::from(variant)
+}
+
+async fn run_case(
+    f: &mut Fixture,
+    owner: &SignedIn,
+    device: &str,
+    case: u32,
+    steps: &[Step],
+) -> Result<(), TestCaseError> {
+    // A new epoch is a device with no sequence yet, and the letter limit of the outlet is not used.
+    let till = f.reenrol(owner, 1, device).await;
+    let epoch = till.device.epoch.clone();
+    let mut model = Model::default();
+    for step in steps {
+        let start = (model.stored.len() as i64 + 1 + i64::from(step.offset)).max(1);
+        let mut ops: Vec<(i64, u8)> = (start..).zip(step.variants.iter().copied()).collect();
+        if step.reversed {
+            ops.reverse();
+        }
+        let operations: Vec<Value> = ops
+            .iter()
+            .map(|&(sequence, variant)| {
+                op(&epoch, sequence, model_op_number(case, sequence, variant))
+            })
+            .collect();
+        let reply = f.push(&till, &operations, 0).await;
+
+        if step.reversed && ops.len() > 1 {
+            // Out of order is a request that cannot say which sequence it is about.
+            prop_assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        } else {
+            prop_assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let expected = model.push(&ops);
+            let results = reply.body["result"]["results"].as_array().unwrap();
+            prop_assert_eq!(results.len(), expected.len());
+            for (result, expect) in results.iter().zip(&expected) {
+                let (status, code) = match expect {
+                    Expect::Applied => ("applied", None),
+                    Expect::Duplicate => ("duplicate", None),
+                    Expect::Clash => ("quarantined", Some("E-200004")),
+                    Expect::Skipped => ("not_processed", Some("E-200005")),
+                };
+                prop_assert_eq!(result["status"].as_str(), Some(status), "{}", result);
+                prop_assert_eq!(result["errors"][0]["code"].as_str(), code);
+            }
+            // The acknowledged sequence is the count of what is stored, so it never passes a gap.
+            prop_assert_eq!(
+                reply.body["result"]["lastAckedSequence"].as_i64(),
+                Some(model.stored.len() as i64)
+            );
+        }
+
+        // What the server stored: each sequence once, from 1 and without a gap, with the content the
+        // model says, and no other op of the epoch stored.
+        let held: Vec<(i64, String)> = sqlx::query_as(
+            "select sequence, op_id::text from sync_operation
+             where created_epoch = $1::uuid and outcome = 'applied' order by sequence",
+        )
+        .bind(&epoch)
+        .fetch_all(&mut f.superuser)
+        .await
+        .unwrap();
+        let wanted: Vec<(i64, String)> = model
+            .stored
+            .iter()
+            .zip(1..)
+            .map(|(&variant, sequence)| (sequence, id(model_op_number(case, sequence, variant))))
+            .collect();
+        prop_assert_eq!(held, wanted);
+        let all: i64 = f
+            .scalar(&format!(
+                "select count(*) from sync_operation where created_epoch = '{epoch}'"
+            ))
+            .await;
+        prop_assert_eq!(all, model.stored.len() as i64);
+        let aside: i64 = f
+            .scalar(&format!(
+                "select count(*) from sync_quarantine where created_epoch = '{epoch}'"
+            ))
+            .await;
+        prop_assert_eq!(aside, model.clashes);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_stores_each_operation_once_and_never_acknowledges_past_a_gap() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.till(&owner, 1, &KEY_A).await.device.device;
+    let fixture = tokio::sync::Mutex::new(f);
+    let cases = std::cell::Cell::new(0u32);
+    let handle = tokio::runtime::Handle::current();
+    // The runner is sync, so it runs on this thread and each case blocks on the one database. The
+    // count keeps the test to a few seconds, and a failing run prints the smallest steps it found.
+    let mut runner = TestRunner::new(Config {
+        cases: 64,
+        max_shrink_iters: 64,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let outcome = tokio::task::block_in_place(|| {
+        runner.run(&vec(step(), 1..12), |steps| {
+            let case = cases.get() + 1;
+            cases.set(case);
+            handle.block_on(async {
+                let mut f = fixture.lock().await;
+                run_case(&mut f, &owner, &device, case, &steps).await
+            })
+        })
+    });
+    if let Err(error) = outcome {
+        let reason = match error {
+            TestError::Fail(reason, steps) => format!("{reason}: {steps:?}"),
+            TestError::Abort(reason) => reason.to_string(),
+        };
+        panic!("{reason}");
+    }
 }

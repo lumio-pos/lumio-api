@@ -29,6 +29,7 @@ use super::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
         nullable_body,
     },
+    staff_lock,
     state::SyncDeviceState,
 };
 use crate::{
@@ -39,7 +40,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, RateLimited,
             database_error, invalid_field, response_examples, response_type,
         },
-        json::ApiJson,
+        json::JsonBytes,
         subscription::{self, utc_text},
     },
     client_version::{ClientVersion, MinVersions},
@@ -387,7 +388,7 @@ response_type!(
     operation_id = "pushOperations",
     tag = crate::api::SYNC_TAG,
     summary = "Push the queued operations of the device",
-    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. Every call that passes authentication is contact, a refused one included: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 pushes run at once in all. Another gets 429 `E-100007` with `Retry-After`, and its body is not read. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside, its sequence is acknowledged, and the device must not send it again. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. A revoked device pushes until it sends an empty `operations` with `pendingOperationCount` 0, or for 7 days after the revoke, and its `deviceState.status` is `revoked`. After that it gets 403 `E-170005`, also with an access token that has not expired. Every call that gets 200 or 429 is contact: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and 2 bodies are parsed at once in all. Another push gets 429 `E-100007` with `Retry-After`. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPushRequest,
@@ -431,9 +432,12 @@ pub(in crate::api) async fn push_operations(
     State(min_versions): State<MinVersions>,
     slot: PushSlot,
     headers: HeaderMap,
-    body: Result<ApiJson<SyncPushRequest>, Response>,
+    body: Result<JsonBytes, Response>,
 ) -> Result<Json<SyncPushBody>, Response> {
-    let ApiJson(request) = body?;
+    let body = body?;
+    // Held to the end, so at most the places of the budget parse a body or run a batch at once.
+    let _permit = slot.ingest_permit(&database).await?;
+    let request: SyncPushRequest = body.parse()?;
     let checked = request.check()?;
     let app = ClientApp::from_headers(&headers)?;
     let session = &slot.session;
@@ -450,16 +454,23 @@ pub(in crate::api) async fn push_operations(
         .await
         .map_err(database_error)?
         .unwrap_or(device.last_contact_at);
-    let ingested = ingest::run(&tx, session.device_id, session.epoch, &checked.operations).await?;
+    let ingested = ingest::run(
+        &tx,
+        session.device_id,
+        device.revoked_at.is_some(),
+        session.epoch,
+        &checked.operations,
+    )
+    .await?;
     // Nothing is left unsent when the device says so and no operation was skipped.
-    let drained = checked.pending_operation_count == 0
+    let synced = checked.pending_operation_count == 0
         && !ingested
             .results
             .iter()
             .any(|result| result.status == SyncOperationStatus::NotProcessed);
     // A revoked device that sends nothing and holds nothing has handed over all it had.
-    let confirms_drain = device.revoked_at.is_some() && checked.operations.is_empty() && drained;
-    write_sync(&tx, session.device_id, drained, confirms_drain)
+    let confirms_drain = device.revoked_at.is_some() && checked.operations.is_empty() && synced;
+    write_sync(&tx, session.device_id, synced, confirms_drain)
         .await
         .map_err(database_error)?;
     let state = SyncDeviceState::new(
@@ -469,6 +480,8 @@ pub(in crate::api) async fn push_operations(
         &checked.client_version,
         app.minimum(&min_versions),
     );
+    // Last, because a stamp holds the change counter of the tenant until the commit.
+    staff_lock::stamp_locked(&tx, &ingested.locked_staff).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(SyncPushBody::new(
         SyncPushResult {
@@ -536,13 +549,20 @@ fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
         let refuse = |field: &str, message: &str| {
             invalid_field(format!("operations.{position}{field}"), message.to_owned())
         };
-        let operation = SyncOperation::deserialize(&raw).map_err(|_| {
+        // A JSON array also deserialises into the fields of the struct, by position, and then has
+        // no key for the hash or the payload to be read from.
+        let object_only = || {
             refuse(
                 "",
                 "An operation is an object with `id`, `createdEpoch` and `sequence`.",
             )
-        })?;
-        let id = Uuid::parse_str(&operation.id).map_err(|_| refuse(".id", "`id` is a UUID."))?;
+        };
+        if !raw.is_object() {
+            return Err(object_only());
+        }
+        let operation = SyncOperation::deserialize(&raw).map_err(|_| object_only())?;
+        let id = parse_uuid(&operation.id)
+            .ok_or_else(|| refuse(".id", "`id` is a UUID in lowercase hyphenated form."))?;
         if !(1..=DEVICE_EPOCH_MAX_LEN).contains(&operation.created_epoch.chars().count())
             || operation.created_epoch.chars().any(char::is_control)
         {
@@ -557,7 +577,13 @@ fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
         if !ids.insert(id) {
             return Err(refuse(".id", "`id` is repeated in this request."));
         }
-        let previous = last_sequence.insert(operation.created_epoch.clone(), operation.sequence);
+        // Keyed by the epoch as the ingest reads it, so two spellings of one epoch are one.
+        let epoch = Uuid::parse_str(&operation.created_epoch).ok();
+        let key = epoch.map_or_else(
+            || operation.created_epoch.clone(),
+            |epoch| epoch.to_string(),
+        );
+        let previous = last_sequence.insert(key, operation.sequence);
         if previous.is_some_and(|previous| operation.sequence <= previous) {
             return Err(refuse(
                 ".sequence",
@@ -567,7 +593,7 @@ fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
         operations.push(PushedOp {
             id,
             sequence: operation.sequence,
-            epoch: Uuid::parse_str(&operation.created_epoch).ok(),
+            epoch,
             operation,
             raw,
         });
@@ -575,12 +601,22 @@ fn read_operations(raw: Vec<Value>) -> Result<Vec<PushedOp>, Response> {
     Ok(operations)
 }
 
+/// A UUID in the one form the contract writes, lowercase with hyphens, so the id a device gets back
+/// is the text it sent.
+pub(super) fn parse_uuid(text: &str) -> Option<Uuid> {
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|uuid| uuid.to_string() == text)
+}
+
 // The device row, locked until the commit, so two pushes of one device run one after the other.
 // `NO KEY UPDATE` is what every other writer of the device takes (`FOR UPDATE` would also block the
 // inserts that point at it). A push holds it while it locks a staff profile, and a manager who
 // makes an enrolment code for a till locks the profile and then the till, so the two can wait on
-// each other. The database ends one after a second, and a push that is ended is a 500, which the
-// device answers by sending the same batch again.
+// each other. Two devices that send the same operation ids in opposite order (cloned outboxes) wait
+// on each other at the unique index of the ids in the same way. The database ends one after a
+// second, and a push that is ended is a 500, which the device answers by sending the same batch
+// again. That retry is accepted.
 async fn lock_device(
     tx: &TenantTx,
     device_id: Uuid,
