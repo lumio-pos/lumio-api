@@ -2,17 +2,25 @@
 // staff profile stamps the records it changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
+use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::db::{TenantTx, entity::staff};
 
-/// What a write did to a record, as the writer saw it.
-#[derive(Clone, Copy)]
-pub(in crate::api) enum Action {
+/// What a change means for a device: the record exists in its copy, or it is gone from it. The
+/// writer says what it saw, and the pull says it again from the current record.
+///
+/// - `upsert`: the record exists and its body field holds its full current state.
+/// - `delete`: the record is gone for this device, because it was deleted, archived, deactivated or the device lost access. Every body field is null.
+#[derive(Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("upsert"))]
+pub(in crate::api) enum SyncChangeAction {
     Upsert,
     Delete,
 }
 
-impl Action {
+impl SyncChangeAction {
     fn name(self) -> &'static str {
         match self {
             Self::Upsert => "upsert",
@@ -21,30 +29,44 @@ impl Action {
     }
 }
 
-// The values of `sync_change.entity`, which are also the `SyncEntityType` of the pull.
-#[derive(Clone, Copy)]
-enum Entity {
+/// The kind of record a change is about. Its value is also the `entity` of `sync_change`.
+///
+/// - `outlet`: the outlet of the device, with what the till bills and prints with.
+/// - `role`: a role of the tenant, with its permissions and version.
+/// - `staff_profile`: a staff member who works in the outlet of the device.
+// The order of the variants is the order of a snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("outlet"))]
+pub(in crate::api) enum SyncEntityType {
     Outlet,
     Role,
     StaffProfile,
 }
 
-impl Entity {
-    fn name(self) -> &'static str {
+impl SyncEntityType {
+    // Every entity, in the order a snapshot pages through them.
+    pub(super) const ALL: [Self; 3] = [Self::Outlet, Self::Role, Self::StaffProfile];
+
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Outlet => "outlet",
             Self::Role => "role",
             Self::StaffProfile => "staff_profile",
         }
     }
+
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|entity| entity.name() == name)
+    }
 }
 
 struct Change {
-    entity: Entity,
+    entity: SyncEntityType,
     record_id: Uuid,
     // The outlet whose devices get the change, or the nil UUID for every device of the tenant.
     scope_outlet_id: Uuid,
-    action: Action,
+    action: SyncChangeAction,
 }
 
 /// Where a staff profile is pulled from: every outlet, or the outlets listed. A deactivated or a
@@ -84,12 +106,12 @@ impl Reach {
 pub(in crate::api) async fn stamp_outlet(
     tx: &TenantTx,
     outlet_id: Uuid,
-    action: Action,
+    action: SyncChangeAction,
 ) -> Result<(), DbErr> {
     stamp(
         tx,
         &[Change {
-            entity: Entity::Outlet,
+            entity: SyncEntityType::Outlet,
             record_id: outlet_id,
             scope_outlet_id: outlet_id,
             action,
@@ -102,12 +124,12 @@ pub(in crate::api) async fn stamp_outlet(
 pub(in crate::api) async fn stamp_role(
     tx: &TenantTx,
     role_id: Uuid,
-    action: Action,
+    action: SyncChangeAction,
 ) -> Result<(), DbErr> {
     stamp(
         tx,
         &[Change {
-            entity: Entity::Role,
+            entity: SyncEntityType::Role,
             record_id: role_id,
             scope_outlet_id: Uuid::nil(),
             action,
@@ -139,13 +161,13 @@ pub(in crate::api) async fn stamp_staff(
     let changes: Vec<Change> = scopes
         .into_iter()
         .map(|scope_outlet_id| Change {
-            entity: Entity::StaffProfile,
+            entity: SyncEntityType::StaffProfile,
             record_id: staff_id,
             scope_outlet_id,
             action: if after.reaches(scope_outlet_id) {
-                Action::Upsert
+                SyncChangeAction::Upsert
             } else {
-                Action::Delete
+                SyncChangeAction::Delete
             },
         })
         .collect();

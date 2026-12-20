@@ -1,7 +1,10 @@
 // What a write of an outlet, a role or a staff profile leaves in the change log that a till pulls.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::json;
+use sqlx::PgConnection;
 
 mod common;
 use common::{
@@ -15,6 +18,20 @@ const OUTLETS: &str = "/api/outlets";
 const ROLES: &str = "/api/roles";
 const STAFF: &str = "/api/staff";
 const NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+// What `stamp` in `src/api/sync/change.rs` runs for one change. Copied here because an integration
+// test cannot reach the function, and this test is about what the statement does between two
+// transactions of one tenant.
+const STAMP: &str = "with next as (
+         insert into tenant_change_seq (tenant_id, v) values ($1::uuid, 1)
+         on conflict (tenant_id) do update set v = tenant_change_seq.v + 1
+         returning v
+     )
+     insert into sync_change (tenant_id, entity, record_id, scope_outlet_id, action, version)
+     select $1::uuid, 'role', $2::uuid, '00000000-0000-0000-0000-000000000000', 'upsert', next.v
+     from next
+     on conflict (tenant_id, entity, record_id, scope_outlet_id)
+     do update set action = excluded.action, version = excluded.version, changed_at = now()";
 
 fn outlet_path(number: u32) -> String {
     format!("{OUTLETS}/{}", id(number))
@@ -452,4 +469,120 @@ async fn each_tenant_has_its_own_versions_and_rows() {
         ))
         .await;
     assert_eq!(foreign, 0);
+}
+
+// A transaction of the app role that has set its tenant, as `TenantTx` does.
+async fn begin(f: &Fixture, tenant: &str) -> PgConnection {
+    let mut conn = f.db.connect("lumio_app").await;
+    common::run(&mut conn, "begin").await;
+    sqlx::query("select set_config('app.tenant_id', $1, true)")
+        .bind(tenant)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn
+}
+
+async fn stamp(conn: &mut PgConnection, tenant: &str, record: u32) {
+    sqlx::query(STAMP)
+        .bind(tenant)
+        .bind(id(record))
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+// The proof that the committed versions are a prefix: a writer that waits on the counter takes
+// the version the rolled back one gave up, and no version is skipped.
+#[tokio::test]
+async fn a_rollback_leaves_no_hole_in_the_versions_of_a_tenant() {
+    let mut f = Fixture::signed_up().await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+
+    // The second writer waits for the first, which then rolls back.
+    let mut first = begin(&f, &tenant).await;
+    stamp(&mut first, &tenant, 1).await;
+    let mut second = begin(&f, &tenant).await;
+    let waiting = {
+        let tenant = tenant.clone();
+        tokio::spawn(async move {
+            stamp(&mut second, &tenant, 2).await;
+            second
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "the second writer did not wait");
+    common::run(&mut first, "rollback").await;
+    let mut second = waiting.await.unwrap();
+    common::run(&mut second, "commit").await;
+
+    // Then three more, the middle one rolled back.
+    for (record, commit) in [(3, true), (4, false), (5, true)] {
+        let mut writer = begin(&f, &tenant).await;
+        stamp(&mut writer, &tenant, record).await;
+        common::run(&mut writer, if commit { "commit" } else { "rollback" }).await;
+    }
+
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "select version from sync_change where tenant_id = $1::uuid order by version",
+    )
+    .bind(&tenant)
+    .fetch_all(&mut f.superuser)
+    .await
+    .unwrap();
+    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(Log::of(&mut f, &tenant).await.seen, 3);
+}
+
+// A deactivation works when the tenant is read-only, so it must reach the tills too.
+#[tokio::test]
+async fn a_deactivation_in_a_read_only_tenant_is_stamped() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.create_profile(&owner, 10, &cashier, &[1]).await;
+    let mut log = Log::of(&mut f, &tenant).await;
+
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    ok(&f
+        .post(
+            &format!("{}/deactivate", staff_path(10)),
+            &owner,
+            &json!({}),
+        )
+        .await);
+    assert_eq!(
+        log.next(&mut f).await,
+        lines(&["staff_profile 10 1 delete"])
+    );
+}
+
+// The refusal of a delete comes after the checks and before the write, so it takes no version.
+#[tokio::test]
+async fn a_refused_delete_of_a_profile_with_a_pin_takes_no_version() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.create_profile(&owner, 10, &cashier, &[1]).await;
+    ok(&f
+        .put(
+            &format!("{}/pin", staff_path(10)),
+            &owner,
+            &json!({"pin": "482916"}),
+        )
+        .await);
+    let mut log = Log::of(&mut f, &tenant).await;
+
+    assert_error(
+        &f.delete(&staff_path(10), &owner).await,
+        StatusCode::CONFLICT,
+        "E-160004",
+        "_root",
+    );
+    assert!(log.next(&mut f).await.is_empty());
 }

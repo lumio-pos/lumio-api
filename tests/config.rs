@@ -439,3 +439,53 @@ fn a_pin_iteration_count_outside_the_range_or_not_a_number_stops_startup() {
         );
     }
 }
+
+const MIN_ANDROID: &str = "LUMIO_MIN_VERSION_CASHIER_ANDROID";
+const MIN_DESKTOP: &str = "LUMIO_MIN_VERSION_CASHIER_DESKTOP";
+
+fn min_versions(vars: &[(&'static str, &'static str)]) -> Result<(String, String), ConfigError> {
+    let mut all = vec![DATABASE_URL, WEB_ORIGIN];
+    all.extend_from_slice(vars);
+    Config::from_lookup(lookup_dev(&all)).map(|config| {
+        (
+            config.min_versions.cashier_android.as_str().to_owned(),
+            config.min_versions.cashier_desktop.as_str().to_owned(),
+        )
+    })
+}
+
+#[test]
+fn the_minimum_versions_default_to_none_and_are_kept_as_written() {
+    assert_eq!(min_versions(&[]).unwrap(), ("0".to_owned(), "0".to_owned()));
+    assert_eq!(
+        min_versions(&[(MIN_ANDROID, "1.5"), (MIN_DESKTOP, "2.0.1.4")]).unwrap(),
+        ("1.5".to_owned(), "2.0.1.4".to_owned())
+    );
+    // An empty value counts as unset, as a blank line of an env file is meant.
+    assert_eq!(
+        min_versions(&[(MIN_ANDROID, "")]).unwrap(),
+        ("0".to_owned(), "0".to_owned())
+    );
+}
+
+#[test]
+fn a_minimum_version_that_is_not_a_dotted_number_stops_startup() {
+    for (name, value) in [
+        (MIN_ANDROID, "1.2.3-beta"),
+        (MIN_ANDROID, "v1"),
+        (MIN_DESKTOP, "1.2.3.4.5"),
+        (MIN_DESKTOP, "1..2"),
+        (MIN_DESKTOP, "1000000000"),
+        (MIN_DESKTOP, " 1"),
+    ] {
+        let error = min_versions(&[(name, value)]).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidMinVersion { name: failed } if failed == name),
+            "{value:?}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{name} must be a version of 1 to 4 numbers separated by dots, such as 1.4.2")
+        );
+    }
+}

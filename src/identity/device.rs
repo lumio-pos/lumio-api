@@ -41,6 +41,11 @@ pub struct DeviceRefreshKey {
 /// The device a live access token belongs to, with what a route needs to decide on it.
 pub struct DeviceSession {
     pub tenant_id: Uuid,
+    pub device_id: Uuid,
+    /// The outlet the device is enrolled for.
+    pub outlet_id: Uuid,
+    /// The enrolment the token belongs to.
+    pub epoch: Uuid,
     /// Set when a manager revoked the device or it was enrolled again.
     pub revoked_at: Option<TimeDateTimeWithTimeZone>,
 }
@@ -120,7 +125,8 @@ impl Identity {
     ) -> Result<Option<DeviceSession>, IdentityError> {
         let Some(row) = self
             .call_row(
-                "select tenant_id, revoked_at from identity_find_device_session($1)",
+                "select tenant_id, device_id, outlet_id, epoch, revoked_at
+                 from identity_find_device_session($1)",
                 [token.hash().into()],
             )
             .await?
@@ -129,6 +135,9 @@ impl Identity {
         };
         Ok(Some(DeviceSession {
             tenant_id: row.try_get("", "tenant_id")?,
+            device_id: row.try_get("", "device_id")?,
+            outlet_id: row.try_get("", "outlet_id")?,
+            epoch: row.try_get("", "epoch")?,
             revoked_at: row.try_get("", "revoked_at")?,
         }))
     }

@@ -7,6 +7,7 @@ use std::{
 use axum::http::Uri;
 
 use crate::{
+    client_version::{ClientVersion, MinVersions},
     db::DatabaseUrl,
     identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
@@ -19,6 +20,8 @@ const ENVIRONMENT: &str = "LUMIO_ENV";
 const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
 const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
+const MIN_VERSION_CASHIER_ANDROID: &str = "LUMIO_MIN_VERSION_CASHIER_ANDROID";
+const MIN_VERSION_CASHIER_DESKTOP: &str = "LUMIO_MIN_VERSION_CASHIER_DESKTOP";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -30,6 +33,7 @@ pub struct Config {
     pub web_origin: WebOrigin,
     pub mail: MailConfig,
     pub pin_iterations: PinIterations,
+    pub min_versions: MinVersions,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -103,6 +107,8 @@ pub enum ConfigError {
     InvalidResendApiKey,
     #[error("LUMIO_PIN_ITERATIONS must be a whole number from 1 to 2147483647")]
     InvalidPinIterations,
+    #[error("{name} must be a version of 1 to 4 numbers separated by dots, such as 1.4.2")]
+    InvalidMinVersion { name: &'static str },
     #[error("LUMIO_WEB_ORIGIN must use https in production")]
     InsecureWebOrigin,
     #[error("{name} is not set")]
@@ -184,6 +190,16 @@ fn pin_iterations(
     })
 }
 
+// Unset means no minimum, so no app is asked to update.
+fn min_version(
+    name: &'static str,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<ClientVersion, ConfigError> {
+    optional_setting(name, lookup)?.map_or(Ok(ClientVersion::default()), |value| {
+        ClientVersion::parse(&value).ok_or(ConfigError::InvalidMinVersion { name })
+    })
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|name| std::env::var_os(name))
@@ -210,12 +226,17 @@ impl Config {
         }
         let mail = mail_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
+        let min_versions = MinVersions {
+            cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
+            cashier_desktop: min_version(MIN_VERSION_CASHIER_DESKTOP, &lookup)?,
+        };
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
             mail,
             pin_iterations,
+            min_versions,
         })
     }
 }

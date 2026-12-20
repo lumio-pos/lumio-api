@@ -53,7 +53,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 28] = [
+const IDENTITY_FUNCTIONS: [&str; 29] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
@@ -75,6 +75,7 @@ const IDENTITY_FUNCTIONS: [&str; 28] = [
     "identity_purge_invitation",
     "identity_purge_pending_registration",
     "identity_purge_registration_failure",
+    "identity_purge_sync_change",
     "identity_refresh_credential",
     "identity_refresh_device_credential",
     "identity_request_reset",
@@ -275,7 +276,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                     as permissive_policies,
                 (select count(*) from pg_policy p
                  where p.polrelid = c.oid and p.polroles <> '{0}'
-                   and not (c.relname in ('invitation', 'device_enrolment_code')
+                   and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -1013,6 +1014,8 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "delete from tenant_change_seq",
         "truncate tenant_change_seq",
         "update tenant_change_seq set tenant_id = tenant_id",
+        // Only the purge moves the horizon, and it runs as the definer.
+        "update tenant_change_seq set purged_through = 1",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -1894,6 +1897,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
         lumio_api::WebOrigin::parse("https://app.lumio.test").unwrap(),
         lumio_api::MailTransport::log(),
         lumio_api::PinIterations::DEFAULT,
+        lumio_api::MinVersions::default(),
     );
     let response = app
         .oneshot(

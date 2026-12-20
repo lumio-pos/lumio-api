@@ -1,0 +1,224 @@
+// The records a till pulls, as the till gets them (`docs/contract/outlets.md`,
+// "DeviceOutletConfig, fields of this area", and `docs/contract/staff.md`, "DeviceStaffProfile").
+
+use sea_orm::{
+    ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Statement, prelude::Uuid,
+};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use super::change::SyncEntityType;
+use crate::{
+    api::{
+        business_day::{self, OutletTimeZone},
+        error::{ApiError, database_error},
+        outlets,
+        roles::Role,
+        staff::StaffLockState,
+        subscription::utc_text,
+    },
+    db::{
+        TenantTx,
+        entity::{outlet, role, staff},
+    },
+};
+
+/// What the till bills and prints with, from the outlet it is enrolled for.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceOutletConfig {
+    /// Outlet name for the till header.
+    #[schema(min_length = 1, max_length = 100, examples("Kopi Nusantara Pusat"))]
+    name: String,
+    #[schema(inline)]
+    time_zone: OutletTimeZone,
+    /// The latest saved value, as `HH:MM`. The till uses it only to restart its daily order sequence.
+    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples("04:00"))]
+    business_day_cutoff: String,
+    /// When the latest change of the time zone or the cut-off starts. Null when the schedule never changed. Before this instant the till keeps the values it held.
+    #[schema(required = true, format = DateTime, examples("2026-12-27T21:00:00.000Z"))]
+    business_day_effective_from: Option<String>,
+    /// The letter of the pulling device, which starts its order numbers. It does not change inside one `deviceEpoch`.
+    #[schema(pattern = "^[A-Z]$", examples("A"))]
+    device_letter: String,
+}
+
+/// A staff profile that works in the outlet of the till, with what the till needs to check its PIN offline.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceStaffProfile {
+    /// Staff profile id.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")
+    )]
+    id: String,
+    /// Display name for the profile list on the till.
+    #[schema(min_length = 1, max_length = 100, examples("Dewi"))]
+    name: String,
+    /// The role of the profile. The till finds it in its copy of the `role` records.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1")
+    )]
+    role_id: String,
+    /// The PIN verifier. Null means no PIN is set, so the profile cannot sign in on a till.
+    #[schema(required = true, examples("pbkdf2-sha256$100000$c2FsdA$aGFzaA"))]
+    pin_verifier: Option<String>,
+    #[schema(inline)]
+    lock_state: StaffLockState,
+}
+
+/// The body of one pulled record.
+pub(super) enum Body {
+    Outlet(DeviceOutletConfig),
+    Role(Role),
+    StaffProfile(DeviceStaffProfile),
+}
+
+/// The device that pulls, which decides what it may see.
+pub(super) struct Puller {
+    pub(super) outlet_id: Uuid,
+    pub(super) device_letter: String,
+}
+
+/// Which records of an entity to load.
+pub(super) enum Which<'a> {
+    /// These ids, the ones the device may see, in any order.
+    Ids(&'a [Uuid]),
+    /// The next `limit` records after `after`, in the order of their ids.
+    After { after: Option<Uuid>, limit: i64 },
+}
+
+/// The records of `entity` that the device may see now, among those `which` names. An id that is
+/// not in the result is gone for the device: it was deleted, archived, deactivated, or the device
+/// has no access to it.
+pub(super) async fn load(
+    tx: &TenantTx,
+    puller: &Puller,
+    entity: SyncEntityType,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    match entity {
+        SyncEntityType::Outlet => outlet_config(tx, puller, which).await,
+        SyncEntityType::Role => roles(tx, which).await,
+        SyncEntityType::StaffProfile => staff_profiles(tx, puller, which).await,
+    }
+}
+
+// The outlet of the device is the only one it sees, so a page of outlets has at most one.
+async fn outlet_config(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let wanted = match which {
+        Which::Ids(ids) => ids.contains(&puller.outlet_id),
+        Which::After { after, .. } => after.is_none_or(|after| puller.outlet_id > after),
+    };
+    if !wanted {
+        return Ok(Vec::new());
+    }
+    let Some(row) = outlet::Entity::find_by_id((tx.tenant_id(), puller.outlet_id))
+        .filter(outlet::Column::ArchivedAt.is_null())
+        .one(tx)
+        .await
+        .map_err(database_error)?
+    else {
+        return Ok(Vec::new());
+    };
+    let schedule = outlets::schedule_of(&row)?;
+    let changes = business_day::latest_changes(tx, &[row.id]).await?;
+    Ok(vec![(
+        row.id,
+        Body::Outlet(DeviceOutletConfig {
+            name: row.name,
+            time_zone: schedule.zone,
+            business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
+            business_day_effective_from: changes.get(&row.id).copied().map(utc_text),
+            device_letter: puller.device_letter.clone(),
+        }),
+    )])
+}
+
+// Every role of the tenant goes to every device, because a till checks the permissions of any
+// profile it holds.
+async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let select = role::Entity::find().order_by_asc(role::Column::Id);
+    let select = match which {
+        Which::Ids(ids) => select.filter(role::Column::Id.is_in(ids.iter().copied())),
+        Which::After { after, limit } => {
+            let select = match after {
+                Some(after) => select.filter(role::Column::Id.gt(after)),
+                None => select,
+            };
+            select.limit(u64::try_from(limit).unwrap_or(0))
+        }
+    };
+    Ok(select
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| (row.id, Body::Role(row.into())))
+        .collect())
+}
+
+// Raw SQL: the verifier is in no entity, so that no `Debug` line can print it. It is read into the
+// body and nowhere else.
+async fn staff_profiles(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    const SELECT: &str = "select s.id, s.name, s.role_id, s.pin_verifier, s.lock_state
+         from staff s
+         where s.deactivated_at is null
+           and (s.has_all_outlets or exists (
+                select 1 from staff_outlet o
+                where o.tenant_id = s.tenant_id and o.staff_id = s.id and o.outlet_id = $1))";
+    let statement = match which {
+        Which::Ids(ids) => Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!("{SELECT} and s.id = any($2)"),
+            [puller.outlet_id.into(), ids.to_vec().into()],
+        ),
+        // The nil UUID sorts before every id, so it stands for no start.
+        Which::After { after, limit } => Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!("{SELECT} and s.id > $2 order by s.id limit $3"),
+            [
+                puller.outlet_id.into(),
+                after.unwrap_or(Uuid::nil()).into(),
+                limit.into(),
+            ],
+        ),
+    };
+    let rows = tx.query_all_raw(statement).await.map_err(database_error)?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("", "id").map_err(database_error)?;
+            let lock_state: String = row.try_get("", "lock_state").map_err(database_error)?;
+            let lock_state = staff::LockState::try_from_value(&lock_state).map_err(|_| {
+                tracing::error!(staff_id = %id, "the staff profile has an unknown lock state");
+                ApiError::Internal
+            })?;
+            Ok((
+                id,
+                Body::StaffProfile(DeviceStaffProfile {
+                    id: id.to_string(),
+                    name: row.try_get("", "name").map_err(database_error)?,
+                    role_id: row
+                        .try_get::<Uuid>("", "role_id")
+                        .map_err(database_error)?
+                        .to_string(),
+                    pin_verifier: row.try_get("", "pin_verifier").map_err(database_error)?,
+                    lock_state: lock_state.into(),
+                }),
+            ))
+        })
+        .collect()
+}

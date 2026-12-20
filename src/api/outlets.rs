@@ -35,7 +35,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
-    sync::change::{Action, stamp_outlet},
+    sync::change::{SyncChangeAction, stamp_outlet},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -344,7 +344,7 @@ async fn find_in_scope(
     Ok(row)
 }
 
-fn schedule_of(row: &outlet::Model) -> Result<Schedule, ApiError> {
+pub(super) fn schedule_of(row: &outlet::Model) -> Result<Schedule, ApiError> {
     let zone = OutletTimeZone::from_name(&row.time_zone).ok_or_else(|| {
         tracing::error!(outlet_id = %row.id, zone = row.time_zone, "the outlet has an unknown time zone");
         ApiError::Internal
@@ -627,8 +627,8 @@ pub(super) async fn create_outlet(
         ..Default::default()
     };
     let created = create::insert::<outlet::Entity>(&tx, new.id, row, &hash).await?;
-    let status = match &created {
-        Created::New(_) => {
+    let (status, outlet) = match created {
+        Created::New(row) => {
             business_day::start(&tx, new.id, new.schedule).await?;
             audit::record(
                 &tx,
@@ -641,14 +641,15 @@ pub(super) async fn create_outlet(
             )
             .await
             .map_err(database_error)?;
-            stamp_outlet(&tx, new.id, Action::Upsert)
+            // The stamp is the last statement, so the reads come before it.
+            let outlet = one(&tx, row).await?;
+            stamp_outlet(&tx, new.id, SyncChangeAction::Upsert)
                 .await
                 .map_err(database_error)?;
-            StatusCode::CREATED
+            (StatusCode::CREATED, outlet)
         }
-        Created::Repeat(_) => StatusCode::OK,
+        Created::Repeat(row) => (StatusCode::OK, one(&tx, row).await?),
     };
-    let outlet = one(&tx, created.into_row()).await?;
     tx.commit().await.map_err(database_error)?;
     Ok((status, Json(OutletBody::new(outlet, Meta::default()))))
 }
@@ -801,8 +802,8 @@ pub(super) async fn update_outlet(
         active.business_day_cutoff = Set(new.cutoff);
     }
 
-    let row = if changes.is_empty() {
-        row
+    let outlet = if changes.is_empty() {
+        one(&tx, row).await?
     } else {
         if new != saved {
             business_day::change(&tx, outlet_id, new).await?;
@@ -818,12 +819,13 @@ pub(super) async fn update_outlet(
             )
             .await
             .map_err(database_error)?;
-        stamp_outlet(&tx, outlet_id, Action::Upsert)
+        // The stamp is the last statement, so the read comes before it.
+        let outlet = one(&tx, updated).await?;
+        stamp_outlet(&tx, outlet_id, SyncChangeAction::Upsert)
             .await
             .map_err(database_error)?;
-        updated
+        outlet
     };
-    let outlet = one(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBody::new(outlet, Meta::default())))
 }
@@ -860,8 +862,8 @@ pub(super) async fn archive_outlet(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let mut row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
-    if row.archived_at.is_none() {
+    let row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let outlet = if row.archived_at.is_none() {
         // A revoked device does not block the archive (C90): it only has its last pushes left.
         let devices = device::Entity::find()
             .filter(device::Column::OutletId.eq(outlet_id))
@@ -872,7 +874,7 @@ pub(super) async fn archive_outlet(
         if devices > 0 {
             return Err(ApiError::OutletHasDevices.into());
         }
-        row = outlet::Entity::update_many()
+        let row = outlet::Entity::update_many()
             .col_expr(outlet::Column::ArchivedAt, Expr::current_timestamp())
             .filter(outlet::Column::Id.eq(outlet_id))
             .exec_with_returning(&tx)
@@ -884,6 +886,8 @@ pub(super) async fn archive_outlet(
                 tracing::error!(%outlet_id, "an outlet that was archived is not there after its update");
                 ApiError::Internal
             })?;
+        // The stamp is the last statement, so the read comes before the writes.
+        let outlet = one(&tx, row).await?;
         let mut changes = Changes::default();
         changes.record("isActive", true, false);
         changes
@@ -896,11 +900,13 @@ pub(super) async fn archive_outlet(
             )
             .await
             .map_err(database_error)?;
-        stamp_outlet(&tx, outlet_id, Action::Delete)
+        stamp_outlet(&tx, outlet_id, SyncChangeAction::Delete)
             .await
             .map_err(database_error)?;
-    }
-    let outlet = one(&tx, row).await?;
+        outlet
+    } else {
+        one(&tx, row).await?
+    };
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBody::new(outlet, Meta::default())))
 }

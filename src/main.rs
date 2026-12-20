@@ -87,7 +87,13 @@ async fn serve(config: Config) -> io::Result<()> {
     };
     lumio_api::serve(
         listener,
-        lumio_api::app(database, config.web_origin, mail, config.pin_iterations),
+        lumio_api::app(
+            database,
+            config.web_origin,
+            mail,
+            config.pin_iterations,
+            config.min_versions,
+        ),
         shutdown,
         SHUTDOWN_DRAIN,
     )

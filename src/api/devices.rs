@@ -9,7 +9,7 @@ pub(super) mod principal;
 pub(super) mod refresh;
 mod state;
 
-pub(super) use state::DeviceState;
+pub(super) use state::{DeviceState, OFFLINE_LIMIT};
 
 use sea_orm::prelude::TimeDateTimeWithTimeZone;
 use serde::Serialize;

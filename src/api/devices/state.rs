@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 use crate::db::entity::device;
 
 // A device that has not called a sync route for longer than this sells no more until it does.
-const OFFLINE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(in crate::api) const OFFLINE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Where a device is, worked out on every read from `revokedAt` and the last contact.
 ///

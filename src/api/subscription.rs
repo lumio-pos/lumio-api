@@ -69,6 +69,10 @@ impl SubscriptionStatus {
     pub(super) fn is_read_only(&self) -> bool {
         self.state == SubscriptionState::ReadOnly
     }
+
+    pub(super) fn selling_allowed(&self) -> bool {
+        self.selling_allowed
+    }
 }
 
 /// Body of a successful response that returns the subscription state.

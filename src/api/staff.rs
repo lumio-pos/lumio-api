@@ -109,7 +109,7 @@ fn changed_staff_outlets() -> Schema {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("none"))]
-enum StaffLockState {
+pub(in crate::api) enum StaffLockState {
     None,
     Hard,
 }
@@ -796,7 +796,7 @@ pub(super) async fn create_staff(
         ..Default::default()
     };
     let created = create::insert::<staff::Entity>(&tx, new.id, row, &hash).await?;
-    let status = match &created {
+    let (status, staff) = match created {
         Created::New(row) => {
             // Only for a new row: a repeat of a create must answer 200 also after its outlet was
             // archived. The transaction is dropped without a commit when this refuses.
@@ -813,19 +813,16 @@ pub(super) async fn create_staff(
             )
             .await
             .map_err(database_error)?;
-            stamp_staff(
-                &tx,
-                new.id,
-                &Reach::none(),
-                &Reach::of(row, &new.outlet_ids),
-            )
-            .await
-            .map_err(database_error)?;
-            StatusCode::CREATED
+            let reach = Reach::of(&row, &new.outlet_ids);
+            // The stamp is the last statement, so the read comes before it.
+            let staff = one(&tx, session, row).await?;
+            stamp_staff(&tx, new.id, &Reach::none(), &reach)
+                .await
+                .map_err(database_error)?;
+            (StatusCode::CREATED, staff)
         }
-        Created::Repeat(_) => StatusCode::OK,
+        Created::Repeat(row) => (StatusCode::OK, one(&tx, session, row).await?),
     };
-    let staff = one(&tx, session, created.into_row()).await?;
     tx.commit().await.map_err(database_error)?;
     Ok((status, single(staff)))
 }

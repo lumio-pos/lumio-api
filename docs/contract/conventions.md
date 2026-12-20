@@ -70,6 +70,8 @@ The device credential has three states. Proposal (C109). A locked device is past
 | `listDevicePrinters` | yes | yes | 403 | yes |
 | `createDevicePrinter`, `updateDevicePrinter`, `deleteDevicePrinter` | yes | yes | 403 | `tenant_read_only` |
 
+A device sends `x-lumio-app` on `pullChanges`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
+
 `listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. Enrolment and the staff PIN operations are defined by blocks 16 and 17.
 
 ## Outlet scope

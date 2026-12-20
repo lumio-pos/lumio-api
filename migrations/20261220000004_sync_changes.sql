@@ -9,10 +9,14 @@
 create table tenant_change_seq (
     tenant_id uuid not null,
     v bigint not null default 0,
+    -- The highest version whose tombstone the purge may have removed. A till whose cursor is below
+    -- it may have missed a delete and downloads everything again.
+    purged_through bigint not null default 0,
     constraint tenant_change_seq_pkey primary key (tenant_id),
     constraint tenant_change_seq_tenant_id_fkey foreign key (tenant_id)
         references tenant (id) on delete restrict,
-    constraint tenant_change_seq_v_check check (v >= 0)
+    constraint tenant_change_seq_v_check check (v >= 0),
+    constraint tenant_change_seq_purged_through_check check (purged_through >= 0)
 );
 
 alter table tenant_change_seq enable row level security;
@@ -57,6 +61,7 @@ alter table sync_change force row level security;
 create policy tenant_isolation on sync_change
     using (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+create policy platform_read on sync_change for select to lumio_owner using (true);
 
 -- A change replaces the row of its record, so it may update the action, the version and the time.
 -- Nothing deletes a row through the app role.
@@ -103,3 +108,52 @@ $$;
 
 revoke all on function identity_find_device_session(bytea) from public;
 grant execute on function identity_find_device_session(bytea) to lumio_app;
+
+-- A tombstone goes 30 days after its change, longer than the 7 days a device may sell offline. It
+-- is found through platform_read, which sees every tenant, and removed under the tenant's own
+-- policy, as in identity_purge_invitation. The counter row is locked first, the order a writer
+-- locks in (the counter, then the change row), so the purge and a writer cannot deadlock. A till
+-- whose cursor is below purged_through downloads everything again, so no delete is missed.
+create function identity_purge_sync_change(p_batch integer)
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+declare
+    v_tenant uuid;
+    v_deleted integer;
+    v_max bigint;
+    v_total integer := 0;
+begin
+    for v_tenant in
+        select distinct tenant_id from sync_change
+        where action = 'delete' and changed_at <= now() - interval '30 days'
+        limit least(greatest(coalesce(p_batch, 1), 1), 1000)
+    loop
+        perform set_config('app.tenant_id', v_tenant::text, true);
+        perform 1 from tenant_change_seq where tenant_id = v_tenant for update;
+        with gone as (
+            delete from sync_change
+            where (tenant_id, entity, record_id, scope_outlet_id) in (
+                select tenant_id, entity, record_id, scope_outlet_id from sync_change
+                where tenant_id = v_tenant and action = 'delete'
+                    and changed_at <= now() - interval '30 days'
+                limit least(greatest(coalesce(p_batch, 1), 1), 1000)
+            )
+            returning version
+        )
+        select count(*), max(version) into v_deleted, v_max from gone;
+        if v_deleted > 0 then
+            update tenant_change_seq set purged_through = greatest(purged_through, v_max)
+            where tenant_id = v_tenant;
+        end if;
+        v_total := v_total + v_deleted;
+    end loop;
+    perform set_config('app.tenant_id', '', true);
+    return v_total;
+end
+$$;
+
+revoke all on function identity_purge_sync_change(integer) from public;
+grant execute on function identity_purge_sync_change(integer) to lumio_app;

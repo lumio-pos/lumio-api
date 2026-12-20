@@ -33,7 +33,7 @@ use super::{
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
-    sync::change::{Action, stamp_role},
+    sync::change::{SyncChangeAction, stamp_role},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -635,7 +635,7 @@ pub(super) async fn create_role(
             )
             .await
             .map_err(database_error)?;
-            stamp_role(&tx, id, Action::Upsert)
+            stamp_role(&tx, id, SyncChangeAction::Upsert)
                 .await
                 .map_err(database_error)?;
             StatusCode::CREATED
@@ -779,7 +779,7 @@ pub(super) async fn update_role(
             )
             .await
             .map_err(database_error)?;
-        stamp_role(&tx, role_id, Action::Upsert)
+        stamp_role(&tx, role_id, SyncChangeAction::Upsert)
             .await
             .map_err(database_error)?;
         updated
@@ -845,7 +845,7 @@ pub(super) async fn delete_role(
     )
     .await
     .map_err(database_error)?;
-    stamp_role(&tx, role_id, Action::Delete)
+    stamp_role(&tx, role_id, SyncChangeAction::Delete)
         .await
         .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
