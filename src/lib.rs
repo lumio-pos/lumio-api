@@ -8,6 +8,7 @@ mod identity;
 mod jobs;
 mod mail;
 mod permission;
+mod photos;
 mod server;
 mod window;
 
@@ -19,5 +20,8 @@ pub use jobs::{Job, JobError, JobFuture, JobOutcome, JobReport, Runner};
 pub use mail::{
     MailClientError, MailFrom, MailTransport, RESEND_ENDPOINT, ResendApiKey,
     install_crypto_provider,
+};
+pub use photos::{
+    PhotoClientError, PhotoConfig, PhotoContainerUrl, PhotoSas, PhotoStorage, PhotoStorageError,
 };
 pub use server::serve;

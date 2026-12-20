@@ -502,9 +502,12 @@ fn assert_property_documented(at: &str, definition: &Value) {
         "{at}: no description"
     );
     assert!(has_example(definition), "{at}: no example");
+    // A nullable object is the one property that is a `oneOf` of null and a reference.
     assert!(
-        definition.get("type").is_some() || definition.get("$ref").is_some(),
-        "{at}: no type or $ref"
+        definition.get("type").is_some()
+            || definition.get("$ref").is_some()
+            || definition.get("oneOf").is_some(),
+        "{at}: no type, $ref or oneOf"
     );
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);
@@ -526,12 +529,16 @@ async fn every_schema_property_has_description_and_example() {
             non_empty_str(&schema["description"]),
             "{name}: no description"
         );
-        // An enum is the one schema that has no properties: its values are the content.
+        // An enum has no properties: its values are the content.
         if schema["enum"]
             .as_array()
             .is_some_and(|values| !values.is_empty())
         {
             assert!(schema.get("type").is_some(), "{name}: no type");
+            continue;
+        }
+        // A request body that is a file has no properties either: its type is a binary string.
+        if schema["type"] == "string" && schema["format"] == "binary" {
             continue;
         }
         let properties = schema["properties"].as_object();

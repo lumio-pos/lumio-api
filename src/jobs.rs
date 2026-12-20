@@ -1,3 +1,4 @@
+mod photos;
 mod purge;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -9,7 +10,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::db::Database;
+use crate::{
+    db::Database,
+    photos::{PhotoStorage, PhotoStorageError},
+};
 
 pub type JobFuture = Pin<Box<dyn Future<Output = Result<i64, JobError>> + Send>>;
 
@@ -21,6 +25,8 @@ pub enum JobError {
     Lock(sqlx::Error),
     #[error("the job panicked or was cancelled: {0}")]
     Task(#[from] JoinError),
+    #[error("photo storage error: {0}")]
+    Photo(#[from] PhotoStorageError),
 }
 
 /// A sweep that runs every `interval`. It gets the database and returns how many rows it changed.
@@ -84,6 +90,18 @@ impl Runner {
     /// The hourly purge of expired credentials, registrations, invitations and enrolment codes.
     pub fn purge(database: Database) -> Self {
         Self::new(database, purge::jobs())
+    }
+
+    /// Adds the jobs that make the thumbnails of the item photos and delete the blobs of replaced
+    /// and removed ones. Both are due at once, like the others.
+    pub fn with_photos(mut self, storage: PhotoStorage) -> Self {
+        let now = Instant::now();
+        self.jobs.extend(
+            photos::jobs(storage)
+                .into_iter()
+                .map(|job| Scheduled { job, next_due: now }),
+        );
+        self
     }
 
     /// Runs the jobs that are due, one after the other. A failed run is reported and the job runs

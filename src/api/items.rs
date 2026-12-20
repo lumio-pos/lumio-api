@@ -29,6 +29,7 @@ use super::{
         invalid_query, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, uuid},
+    item_photos::{ItemPhoto, photo_of, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::Principal,
@@ -46,6 +47,7 @@ use crate::{
         },
     },
     permission::Permission,
+    photos::PhotoUrls,
 };
 
 const NAME_MAX: usize = 120;
@@ -196,6 +198,8 @@ pub(super) struct Item {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c01")
     )]
     current_recipe_version_id: Option<String>,
+    #[schema(required = true, schema_with = photo_schema)]
+    photo: Option<ItemPhoto>,
     /// When the item was created.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     created_at: String,
@@ -219,6 +223,7 @@ fn item_example() -> serde_json::Value {
         "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
         "unavailableOutletIds": [],
         "currentRecipeVersionId": null,
+        "photo": null,
         "createdAt": "2026-12-20T09:00:00.000Z",
         "updatedAt": "2026-12-20T09:00:00.000Z",
     })
@@ -466,7 +471,12 @@ impl CreateHash for item::Model {
 
 impl Item {
     // `unavailable` is in ascending order of id, and `groups` in display order.
-    fn new(row: item::Model, unavailable: &[Uuid], groups: &[Uuid]) -> Self {
+    fn new(
+        row: item::Model,
+        unavailable: &[Uuid],
+        groups: &[Uuid],
+        photo: Option<ItemPhoto>,
+    ) -> Self {
         Self {
             id: row.id.to_string(),
             name: row.name,
@@ -481,6 +491,7 @@ impl Item {
             modifier_group_ids: texts(groups),
             unavailable_outlet_ids: texts(unavailable),
             current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
+            photo,
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
         }
@@ -848,6 +859,7 @@ fn contains_pattern(text: &str) -> String {
 pub(super) async fn list_items(
     principal: Principal,
     State(database): State<Database>,
+    State(urls): State<Option<PhotoUrls>>,
     query: Result<ApiQuery<ItemListQuery>, Response>,
 ) -> Result<Json<ItemListBody>, Response> {
     principal.require(Permission::CatalogueView)?;
@@ -897,15 +909,17 @@ pub(super) async fn list_items(
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut unavailable = unavailable_outlets(&tx, &ids).await?;
     let mut groups = groups_of_items(&tx, &ids).await?;
+    let photos = photo_rows(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
     let items = rows
         .into_iter()
         .map(|row| {
             let outlets = unavailable.remove(&row.id).unwrap_or_default();
             let item_groups = groups.remove(&row.id).unwrap_or_default();
-            Item::new(row, &outlets, &item_groups)
+            let photo = photo_of(photos.get(&row.id), urls.as_ref())?;
+            Ok(Item::new(row, &outlets, &item_groups, photo))
         })
-        .collect();
+        .collect::<Result<Vec<_>, ApiError>>()?;
     Ok(Json(ItemListBody::new(items, paging.meta(total))))
 }
 
@@ -948,6 +962,7 @@ pub(super) async fn list_items(
 pub(super) async fn create_item(
     principal: Principal,
     State(database): State<Database>,
+    State(urls): State<Option<PhotoUrls>>,
     body: Result<ApiJson<ItemCreate>, Response>,
 ) -> Result<(StatusCode, Json<ItemBody>), Response> {
     principal.require(Permission::CatalogueManage)?;
@@ -981,7 +996,7 @@ pub(super) async fn create_item(
         create_hash: Set(hash.clone()),
         ..Default::default()
     };
-    let (status, row, unavailable, groups) =
+    let (status, row, unavailable, groups, photo) =
         match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
             Created::New(row) => {
                 add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
@@ -1009,19 +1024,22 @@ pub(super) async fn create_item(
                     row,
                     fields.unavailable_outlet_ids,
                     fields.modifier_group_ids,
+                    None,
                 )
             }
             Created::Repeat(row) => {
                 let outlets = unavailable_outlets_of(&tx, id).await?;
                 let groups = groups_of_item_id(&tx, id).await?;
-                (StatusCode::OK, row, outlets, groups)
+                // The item may have a photo by now.
+                let photo = photo_of(photo_rows(&tx, &[id]).await?.get(&id), urls.as_ref())?;
+                (StatusCode::OK, row, outlets, groups, photo)
             }
         };
     tx.commit().await.map_err(database_error)?;
     Ok((
         status,
         Json(ItemBody::new(
-            Item::new(row, &unavailable, &groups),
+            Item::new(row, &unavailable, &groups, photo),
             Meta::default(),
         )),
     ))
@@ -1049,6 +1067,7 @@ pub(super) async fn create_item(
 pub(super) async fn get_item(
     principal: Principal,
     State(database): State<Database>,
+    State(urls): State<Option<PhotoUrls>>,
     Path(item_id): Path<String>,
 ) -> Result<Json<ItemBody>, Response> {
     principal.require(Permission::CatalogueView)?;
@@ -1060,9 +1079,13 @@ pub(super) async fn get_item(
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
     let unavailable = unavailable_outlets_of(&tx, item_id).await?;
     let groups = groups_of_item_id(&tx, item_id).await?;
+    let photo = photo_of(
+        photo_rows(&tx, &[item_id]).await?.get(&item_id),
+        urls.as_ref(),
+    )?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
-        Item::new(row, &unavailable, &groups),
+        Item::new(row, &unavailable, &groups, photo),
         Meta::default(),
     )))
 }
@@ -1108,6 +1131,7 @@ pub(super) async fn get_item(
 pub(super) async fn update_item(
     principal: Principal,
     State(database): State<Database>,
+    State(urls): State<Option<PhotoUrls>>,
     Path(item_id): Path<String>,
     body: Result<ApiJson<ItemInput>, Response>,
 ) -> Result<Json<ItemBody>, Response> {
@@ -1248,12 +1272,17 @@ pub(super) async fn update_item(
         }
         updated
     };
+    let photo = photo_of(
+        photo_rows(&tx, &[item_id]).await?.get(&item_id),
+        urls.as_ref(),
+    )?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(
         Item::new(
             item,
             &fields.unavailable_outlet_ids,
             &fields.modifier_group_ids,
+            photo,
         ),
         Meta::default(),
     )))

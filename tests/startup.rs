@@ -10,6 +10,14 @@ fn the_api_refuses_to_start_without_root_certificates_and_says_why() {
         .env("LUMIO_WEB_ORIGIN", "https://app.example.com")
         .env("LUMIO_RESEND_API_KEY", "re_startup_test_key")
         .env("LUMIO_MAIL_FROM", "no-reply@example.com")
+        .env(
+            "LUMIO_PHOTO_CONTAINER_URL",
+            "https://example.blob.core.windows.net/photos",
+        )
+        .env(
+            "LUMIO_PHOTO_CONTAINER_SAS",
+            "sv=2023-11-03&sr=c&sp=racwd&sig=startup_test_sig",
+        )
         // When SSL_CERT_FILE is set the roots come only from it, and /dev/null holds none.
         .env("SSL_CERT_FILE", "/dev/null")
         .output()

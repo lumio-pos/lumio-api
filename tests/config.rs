@@ -232,6 +232,14 @@ fn a_web_origin_that_is_not_an_origin_is_rejected() {
 
 const API_KEY: (&str, &str) = ("LUMIO_RESEND_API_KEY", "re_s3cret_key");
 const MAIL_FROM: (&str, &str) = ("LUMIO_MAIL_FROM", "Lumio <no-reply@lumio.test>");
+const PHOTO_URL: (&str, &str) = (
+    "LUMIO_PHOTO_CONTAINER_URL",
+    "https://lumio.blob.core.windows.net/photos",
+);
+const PHOTO_SAS: (&str, &str) = (
+    "LUMIO_PHOTO_CONTAINER_SAS",
+    "sv=2023-11-03&sr=c&sp=racwd&se=2027-12-31T00%3A00%3A00Z&sig=t0pS3cretSig%3D",
+);
 
 fn mail_of(vars: &[(&'static str, &'static str)]) -> Result<MailConfig, ConfigError> {
     let mut all = vec![DATABASE_URL, WEB_ORIGIN];
@@ -278,7 +286,14 @@ fn development_without_a_key_uses_the_log_transport() {
 #[test]
 fn a_key_and_a_sender_select_resend_in_both_environments() {
     for environment in ["production", "development"] {
-        let mail = mail_of(&[("LUMIO_ENV", environment), API_KEY, MAIL_FROM]).unwrap();
+        let mail = mail_of(&[
+            ("LUMIO_ENV", environment),
+            API_KEY,
+            MAIL_FROM,
+            PHOTO_URL,
+            PHOTO_SAS,
+        ])
+        .unwrap();
         assert!(matches!(mail, MailConfig::Resend { .. }), "{mail:?}");
     }
 }
@@ -315,11 +330,133 @@ fn a_key_that_is_not_utf8_is_refused_without_echoing_it() {
 
 #[test]
 fn debug_output_hides_the_resend_key() {
-    let config =
-        Config::from_lookup(lookup(&[DATABASE_URL, WEB_ORIGIN, API_KEY, MAIL_FROM])).unwrap();
+    let config = Config::from_lookup(lookup(&[
+        DATABASE_URL,
+        WEB_ORIGIN,
+        API_KEY,
+        MAIL_FROM,
+        PHOTO_URL,
+        PHOTO_SAS,
+    ]))
+    .unwrap();
     let debug = format!("{config:?}");
     assert!(debug.contains("hidden"), "{debug}");
     assert!(!debug.contains("s3cret"), "{debug}");
+    assert!(!debug.contains("t0pS3cretSig"), "{debug}");
+}
+
+fn photos_of(
+    vars: &[(&'static str, &'static str)],
+) -> Result<Option<lumio_api::PhotoConfig>, ConfigError> {
+    let mut all = vec![DATABASE_URL, WEB_ORIGIN];
+    all.extend_from_slice(vars);
+    Config::from_lookup(lookup(&all)).map(|config| config.photos)
+}
+
+#[test]
+fn production_refuses_to_start_without_a_photo_container() {
+    let error = photos_of(&[API_KEY, MAIL_FROM]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingPhotoStorage),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(text.contains("LUMIO_PHOTO_CONTAINER_URL"), "{text}");
+    assert!(text.contains("LUMIO_PHOTO_CONTAINER_SAS"), "{text}");
+}
+
+#[test]
+fn development_without_a_photo_container_has_photos_off() {
+    let photos = photos_of(&[DEVELOPMENT]).unwrap();
+    assert!(photos.is_none());
+}
+
+#[test]
+fn one_photo_setting_without_the_other_is_refused_in_both_environments() {
+    for environment in ["production", "development"] {
+        for (present, missing) in [
+            (PHOTO_URL, "LUMIO_PHOTO_CONTAINER_SAS"),
+            (PHOTO_SAS, "LUMIO_PHOTO_CONTAINER_URL"),
+        ] {
+            let error =
+                photos_of(&[("LUMIO_ENV", environment), API_KEY, MAIL_FROM, present]).unwrap_err();
+            assert!(
+                matches!(&error, ConfigError::IncompletePhotoStorage { name } if *name == missing),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn both_photo_settings_select_the_storage_and_never_show_the_signature() {
+    let photos = photos_of(&[DEVELOPMENT, PHOTO_URL, PHOTO_SAS])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        photos.container_url.as_str(),
+        "https://lumio.blob.core.windows.net/photos"
+    );
+    let debug = format!("{photos:?}");
+    assert!(debug.contains("hidden"), "{debug}");
+    assert!(!debug.contains("t0pS3cretSig"), "{debug}");
+}
+
+#[test]
+fn a_photo_container_url_that_is_not_a_container_is_refused_without_echoing_the_signature() {
+    for url in [
+        "not a url",
+        "https://lumio.blob.core.windows.net",
+        "https://lumio.blob.core.windows.net/photos?sig=abc",
+        "https://user:pw@lumio.blob.core.windows.net/photos",
+        "ftp://lumio.blob.core.windows.net/photos",
+    ] {
+        let error =
+            photos_of(&[DEVELOPMENT, ("LUMIO_PHOTO_CONTAINER_URL", url), PHOTO_SAS]).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidPhotoContainerUrl),
+            "{url}: {error:?}"
+        );
+        let text = error.to_string();
+        assert!(!text.contains("abc") && !text.contains("pw@"), "{text}");
+    }
+}
+
+#[test]
+fn production_refuses_a_plain_http_photo_container_and_development_accepts_it() {
+    let http = ("LUMIO_PHOTO_CONTAINER_URL", "http://127.0.0.1:10000/photos");
+    let error = photos_of(&[API_KEY, MAIL_FROM, http, PHOTO_SAS]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::InsecurePhotoContainerUrl),
+        "{error:?}"
+    );
+    assert!(
+        photos_of(&[DEVELOPMENT, http, PHOTO_SAS])
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_photo_sas_that_is_not_a_container_sas_with_all_four_rights_is_refused() {
+    for sas in [
+        // An account SAS reaches every container of the account, the backups included.
+        "sv=2023-11-03&ss=b&srt=sco&sp=racwd&sig=abc",
+        // An object SAS, a missing right, no signature, a leading question mark, a space.
+        "sv=2023-11-03&sr=b&sp=racwd&sig=abc",
+        "sv=2023-11-03&sr=c&sp=rcw&sig=abc",
+        "sv=2023-11-03&sr=c&sp=racwd",
+        "?sv=2023-11-03&sr=c&sp=racwd&sig=abc",
+        "sv=2023-11-03&sr=c&sp=racwd&sig=a bc",
+    ] {
+        let error =
+            photos_of(&[DEVELOPMENT, PHOTO_URL, ("LUMIO_PHOTO_CONTAINER_SAS", sas)]).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidPhotoSas),
+            "{sas}: {error:?}"
+        );
+        assert!(!error.to_string().contains("abc"), "{error}");
+    }
 }
 
 #[test]
@@ -338,7 +475,7 @@ fn a_sender_that_resend_would_refuse_fails_at_startup() {
         );
     }
     for from in ["Lumio <no-reply@lumio.test>", "no-reply@lumio.test"] {
-        let mail = mail_of(&[API_KEY, ("LUMIO_MAIL_FROM", from)]).unwrap();
+        let mail = mail_of(&[API_KEY, ("LUMIO_MAIL_FROM", from), PHOTO_URL, PHOTO_SAS]).unwrap();
         assert!(matches!(mail, MailConfig::Resend { .. }), "{mail:?}");
     }
 }
@@ -363,6 +500,8 @@ fn production_refuses_a_plain_http_web_origin_and_development_accepts_it() {
             ("LUMIO_WEB_ORIGIN", origin),
             API_KEY,
             MAIL_FROM,
+            PHOTO_URL,
+            PHOTO_SAS,
         ]))
     };
     let error = production("http://app.lumio.test").unwrap_err();

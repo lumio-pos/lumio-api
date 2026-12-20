@@ -50,6 +50,7 @@ use crate::{
     },
     client_version::{ClientVersion, MinVersions},
     db::{Database, TenantTx, entity::device},
+    photos::PhotoUrls,
 };
 
 const X_LUMIO_APP: &str = "x-lumio-app";
@@ -356,7 +357,7 @@ pub(in crate::api) struct SyncPullResult {
     #[schema(
         min_length = 1,
         max_length = 512,
-        examples("v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
+        examples("v5.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
     )]
     next_cursor: String,
     /// True when another page follows. Keep pulling until it is false.
@@ -400,7 +401,7 @@ success_body!(
                 "modifierGroup": null,
                 "modifier": null,
             }],
-            "nextCursor": "v4.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+            "nextCursor": "v5.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
             "serverTime": "2026-12-20T09:00:00.000Z",
             "deviceState": device_state_example(),
@@ -466,6 +467,7 @@ response_type!(
 pub(in crate::api) async fn pull_changes(
     State(database): State<Database>,
     State(min_versions): State<MinVersions>,
+    State(photos): State<Option<PhotoUrls>>,
     principal: DevicePrincipal,
     headers: HeaderMap,
     body: Result<ApiJson<SyncPullRequest>, Response>,
@@ -489,6 +491,7 @@ pub(in crate::api) async fn pull_changes(
         device_id: session.device_id,
         outlet_id: session.outlet_id,
         device_letter: device.device_letter.clone(),
+        photos,
     };
     let page = read(&tx, &puller, session.epoch, cursor, checked.limit).await?;
     let state = SyncDeviceState::new(

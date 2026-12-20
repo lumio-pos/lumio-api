@@ -408,7 +408,8 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     assert_eq!(made["isActive"], true);
     assert_eq!(made["unavailableOutletIds"], json!([id(1), id(2)]));
     assert_eq!(made["createdAt"], made["updatedAt"]);
-    assert_eq!(made.as_object().unwrap().len(), 15, "{made}");
+    assert_eq!(made.as_object().unwrap().len(), 16, "{made}");
+    assert_eq!(made["photo"], Value::Null);
     assert_eq!(made["modifierGroupIds"], json!([]));
     assert_eq!(made["currentRecipeVersionId"], Value::Null);
     assert_eq!(ok(&f.get(&item_path(201), &owner).await), &made);

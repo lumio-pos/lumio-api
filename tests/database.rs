@@ -34,7 +34,7 @@ const NAMED_TABLES: [&str; 13] = [
     "modifier_group",
     "modifier_option",
 ];
-const TABLES: [&str; 32] = [
+const TABLES: [&str; 34] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -67,6 +67,8 @@ const TABLES: [&str; 32] = [
     "item_modifier_group",
     "recipe_version",
     "recipe_line",
+    "item_photo",
+    "photo_blob_deletion",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -79,22 +81,25 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 29] = [
+const IDENTITY_FUNCTIONS: [&str; 32] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
     "identity_check_registration_code",
     "identity_check_reset_token",
     "identity_claim_enrolment_handle",
+    "identity_claim_item_photo",
     "identity_complete_app_sign_in",
     "identity_complete_sign_in",
     "identity_confirm_registration",
     "identity_delete_session",
+    "identity_due_photo_blob_deletions",
     "identity_find_account",
     "identity_find_app_session",
     "identity_find_device_refresh",
     "identity_find_device_session",
     "identity_find_session",
+    "identity_forget_photo_blob_deletion",
     "identity_issue_device_credentials",
     "identity_purge_credential",
     "identity_purge_enrolment_code",
@@ -231,6 +236,11 @@ impl TestDb {
                   rl as (insert into recipe_line
                              (tenant_id, recipe_version_id, ingredient_id, quantity_milli)
                          select rv.tenant_id, rv.id, it.id, 250 from rv, it returning tenant_id),
+                  ip as (insert into item_photo (tenant_id, item_id, upload_id, content_type)
+                         select tenant_id, id, gen_random_uuid(), 'image/png' from it
+                         returning tenant_id),
+                  pd as (insert into photo_blob_deletion (tenant_id, item_id, upload_id)
+                         select tenant_id, id, gen_random_uuid() from it returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -242,7 +252,7 @@ impl TestDb {
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
-                  ca, it, iuo, mg, mo, moi, img, rv, rl, sq",
+                  ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -393,7 +403,8 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                     as permissive_policies,
                 (select count(*) from pg_policy p
                  where p.polrelid = c.oid and p.polroles <> '{0}'
-                   and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change')
+                   and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change',
+                                          'item_photo', 'photo_blob_deletion')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -1288,6 +1299,26 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update recipe_line set ingredient_id = ingredient_id",
         "delete from recipe_line",
         "truncate recipe_line",
+        // The server sets the upload, the time and the try count of a photo, and only the job
+        // that makes the thumbnails writes the status and the size. A cleanup row keeps its time.
+        "update item_photo set attempts = 0",
+        "update item_photo set next_attempt_at = now()",
+        "update item_photo set upload_id = gen_random_uuid()",
+        "update item_photo set uploaded_at = now()",
+        "update item_photo set content_type = 'image/jpeg'",
+        "update item_photo set item_id = item_id",
+        "update item_photo set tenant_id = tenant_id",
+        "insert into item_photo (tenant_id, item_id, upload_id, content_type, status)
+         select tenant_id, id, gen_random_uuid(), 'image/png', 'ready' from item",
+        "insert into item_photo (tenant_id, item_id, upload_id, content_type, attempts)
+         select tenant_id, id, gen_random_uuid(), 'image/png', 9 from item",
+        "truncate item_photo",
+        "update photo_blob_deletion set due_at = now()",
+        "update photo_blob_deletion set upload_id = gen_random_uuid()",
+        "update photo_blob_deletion set item_id = item_id",
+        "insert into photo_blob_deletion (tenant_id, item_id, upload_id, due_at)
+         select tenant_id, id, gen_random_uuid(), now() from item",
+        "truncate photo_blob_deletion",
         // A selection is replaced as a whole, and an override row is made with its outlet.
         "update outlet_tender set position = 1",
         "update outlet_tender set outlet_id = outlet_id",
@@ -3176,6 +3207,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
         lumio_api::MailTransport::log(),
         lumio_api::PinIterations::DEFAULT,
         lumio_api::MinVersions::default(),
+        None,
     );
     let response = app
         .oneshot(
