@@ -1,4 +1,5 @@
-// What a write of an outlet, a role or a staff profile leaves in the change log that a till pulls.
+// What a write of an outlet, a role, a staff profile or a discount leaves in the change log that a
+// till pulls.
 
 use std::time::Duration;
 
@@ -791,6 +792,122 @@ async fn a_tender_stamps_the_outlets_that_hold_it_and_only_when_it_matters() {
         .await;
     assert_error(
         &f.patch(&tender, &owner, &json!({"isActive": false})).await,
+        StatusCode::FORBIDDEN,
+        "E-100010",
+        "_root",
+    );
+    assert!(log.next(&mut f).await.is_empty());
+}
+
+// A discount is in the copy of every device while it is on, so a write that cannot change a copy
+// takes no version.
+#[tokio::test]
+async fn a_discount_is_stamped_for_every_device_and_only_when_a_copy_can_change() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let discounts = "/api/discounts";
+    let path = |number: u32| format!("{discounts}/{}", id(number));
+    let mut log = Log::of(&mut f, &tenant).await;
+
+    // A discount that is on is stamped in the nil scope, and a repeat of the create stamps nothing.
+    let member = json!({
+        "id": id(101), "name": "Member", "kind": "percent", "percent": "10", "scope": "order",
+    });
+    created(&f.post(discounts, &owner, &member).await);
+    assert_eq!(log.next(&mut f).await, lines(&["discount 101 nil upsert"]));
+    assert_eq!(
+        f.post(discounts, &owner, &member).await.status,
+        StatusCode::OK
+    );
+    assert!(log.next(&mut f).await.is_empty());
+
+    // A discount that is made off, and changes while it stays off, is in no copy.
+    let staff = json!({
+        "id": id(102), "name": "Staff", "kind": "amount", "amount": 5000, "scope": "line",
+        "isActive": false,
+    });
+    created(&f.post(discounts, &owner, &staff).await);
+    ok(&f
+        .patch(
+            &path(102),
+            &owner,
+            &json!({"name": "Employee", "amount": 6000}),
+        )
+        .await);
+    ok(&f
+        .patch(&path(102), &owner, &json!({"isActive": false}))
+        .await);
+    assert!(log.next(&mut f).await.is_empty());
+    assert_eq!(f.count("sync_change").await, 2);
+
+    // Turning it on is an upsert, a change while it is on is one, and one that changes nothing is none.
+    ok(&f
+        .patch(&path(102), &owner, &json!({"isActive": true}))
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["discount 102 nil upsert"]));
+    ok(&f.patch(&path(102), &owner, &json!({"amount": 7000})).await);
+    assert_eq!(log.next(&mut f).await, lines(&["discount 102 nil upsert"]));
+    ok(&f.patch(&path(102), &owner, &json!({"amount": 7000})).await);
+    ok(&f.patch(&path(102), &owner, &json!({})).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // Turning it off is a delete, and it is the same row as the upsert: one row for the record.
+    ok(&f
+        .patch(&path(102), &owner, &json!({"isActive": false}))
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["discount 102 nil delete"]));
+    let rows: i64 = f
+        .scalar(&format!(
+            "select count(*) from sync_change where record_id = '{}'",
+            id(102)
+        ))
+        .await;
+    assert_eq!(rows, 1);
+    ok(&f
+        .patch(&path(102), &owner, &json!({"isActive": true}))
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["discount 102 nil upsert"]));
+
+    // A refused write leaves the log as it was: a name in use, a value of the other kind, a
+    // discount that is not there, a user of one outlet, and a tenant in read-only.
+    assert_error(
+        &f.patch(&path(102), &owner, &json!({"name": "member"}))
+            .await,
+        StatusCode::CONFLICT,
+        "E-140007",
+        "name",
+    );
+    assert_error(
+        &f.patch(&path(102), &owner, &json!({"percent": "10"})).await,
+        StatusCode::BAD_REQUEST,
+        "E-140008",
+        "percent",
+    );
+    assert_error(
+        &f.patch(&path(103), &owner, &json!({"isActive": false}))
+            .await,
+        StatusCode::NOT_FOUND,
+        "E-140009",
+        "_root",
+    );
+    let manager = f
+        .add_staff("dewi@warungsiti.example", "Manager", &[id(1).as_str()])
+        .await;
+    log.next(&mut f).await;
+    assert_error(
+        &f.patch(&path(102), &manager, &json!({"isActive": false}))
+            .await,
+        StatusCode::FORBIDDEN,
+        "E-180002",
+        "_root",
+    );
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    assert_error(
+        &f.patch(&path(102), &owner, &json!({"isActive": false}))
+            .await,
         StatusCode::FORBIDDEN,
         "E-100010",
         "_root",

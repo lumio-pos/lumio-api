@@ -17,7 +17,7 @@ mod common;
 use common::{
     EMAIL, Reply, SUBSCRIPTION_STATUS, SignedIn, app_with_min_versions, assert_error, bearer,
     device::{KEY_A, KEY_B, Till, revoke_path},
-    fixture::{Fixture, id, ok},
+    fixture::{Fixture, created, id, ok},
     send, sign_up,
     sync::{APP_HEADER, PULL},
 };
@@ -49,6 +49,7 @@ impl Local {
                 let body = match change["entity"].as_str().unwrap() {
                     "outlet" => &change["outlet"],
                     "role" => &change["role"],
+                    "discount" => &change["discount"],
                     _ => &change["staffProfile"],
                 };
                 self.records
@@ -192,11 +193,20 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(first["entity"], "outlet");
     assert_eq!(first["role"], Value::Null);
     assert_eq!(first["staffProfile"], Value::Null);
+    assert_eq!(first["discount"], Value::Null);
 }
 
 #[tokio::test]
 async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_only() {
     let s = shop().await;
+    // Two discounts that are on and one that is off, so a download ends with the discounts.
+    for (number, active) in [(101, true), (102, true), (103, false)] {
+        let body = json!({
+            "id": id(number), "name": format!("Discount {number}"), "kind": "percent",
+            "percent": "10", "scope": "order", "isActive": active,
+        });
+        created(&s.f.post("/api/discounts", &s.owner, &body).await);
+    }
     let whole = ok(&s.f.pull(&s.till, None, 500).await).clone();
     let total = whole["changes"].as_array().unwrap().len();
     assert!(total >= 7, "{total}");
@@ -229,6 +239,18 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
     let unique: BTreeSet<_> = seen.iter().collect();
     assert_eq!(unique.len(), total);
     assert_eq!(seen.len(), total);
+    // The discounts that are on come last, one body each, and the one that is off is not there.
+    let discounts: Vec<&String> = seen
+        .iter()
+        .filter(|line| line.starts_with("discount "))
+        .collect();
+    assert_eq!(
+        discounts,
+        [
+            &format!("discount {}", id(101)),
+            &format!("discount {}", id(102))
+        ]
+    );
     // The entities come in a fixed order, so a cursor can name where it stopped.
     let order: Vec<&str> = seen
         .iter()
@@ -236,7 +258,7 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
         .collect();
     let mut sorted = order.clone();
     sorted.sort_by_key(|kind| {
-        ["outlet", "role", "staff_profile"]
+        ["outlet", "role", "staff_profile", "discount"]
             .iter()
             .position(|k| k == kind)
     });

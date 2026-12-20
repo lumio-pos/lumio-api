@@ -114,6 +114,8 @@ Enum `DiscountScope` (Proposal, C11):
 - `line`: applies to one sale line.
 - `order`: applies to the whole order and is allocated to lines on the sale.
 
+Settled by the session on 20 December 2026 (LUM-51): the server keeps `percent` in hundredths of a percent and writes it back with no trailing zero, so `10.50` is read back as `10.5` and `100` as `100`. The pattern of `percent` is the pattern of a bill rate plus the one value `100`, so `100.0` and `100.00` do not match it. A discount whose `isActive` is false stays in the list of `listDiscounts`, and its name stays taken. A discount is never deleted, because a sale line names it.
+
 A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6): which staff, how much and how often are the manager's choice when creating it.
 
 A manual discount (an amount or percent the cashier types) is not a `Discount` record. It is a permission in the role (owner decision, 17 December 2026). The name `sales.manual-discount` is a proposal, and the roles PRD LUM-A-32 settles the list. It is recorded on the sale line by `sync.md`.
@@ -259,11 +261,13 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listDiscounts
 
+Settled by the session on 20 December 2026 (LUM-51): the choices in the four operations below, the sync rule they link to and the error codes `E-140007` to `E-140009` are the session's, and the owner can overturn them.
+
 - Method and path: `GET /api/discounts`
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
 - Response: 200, `result` is an array of `Discount`, offset paging.
-- Rules: cashier devices get discounts through sync, not through this route.
+- Rules: cashier devices get discounts through sync, not through this route. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL, C11).
 
 ### createDiscount
@@ -272,8 +276,19 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `discounts.manage` (a manager creates discounts, owner decision 17 December 2026).
 - Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
 - Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
-- Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0 or above 100.
-- Rules: there is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
+- Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0.
+- Rules:
+  - There is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
+  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values), scope, read-only.
+  - A user who does not work in all outlets is refused with `E-180002`, because a discount applies in every outlet.
+  - A JSON value of the wrong type is `E-100005` on `_root`: a number in `percent`, or `12.5` or `"5000"` in `amount`. An `amount` beyond the 64-bit range is `E-100005` on `_root` too.
+  - A text in `percent` that does not match the pattern of `Discount` is `E-100005` on `percent`. That covers a value above 100, `100.0` and `1.234`. An `amount` below 1 is `E-100005` on `amount`.
+  - `percent` `0`, `0.0` and `0.00` match the pattern and are `E-140008` on `percent`.
+  - `E-140008` names the field that is wrong. Kind `percent` with an `amount` is on `amount`, and without a `percent` on `percent`. Kind `amount` with a `percent` is on `percent`, and without an `amount` on `amount`. A null counts as absent.
+  - `requiresBeneficiary` defaults to false and `isActive` to true.
+  - `E-140007` is on `name`, compared ignoring letter case, a discount that is off included.
+  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary` and `isActive`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
+  - A new discount writes the audit entry `discount.create`, with its values, and stamps `discount` for the pull when it is on (`sync.md`, "pullChanges"). One that is created off stamps nothing, because no device holds it.
 - Status: Decided for who creates and no ceiling. Proposal for the fields (O1.SEL, C11).
 
 ### getDiscount
@@ -283,6 +298,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `discountId` (uuid).
 - Response: 200, `result` is `Discount`.
 - Errors: 404 `E-140009` discount not found.
+- Rules: returns a discount that is off as well. A discount of another tenant is not found. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL).
 
 ### updateDiscount
@@ -292,7 +308,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
 - Response: 200, `result` is `Discount`.
 - Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind.
-- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted.
+- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, so a null never empties a value, and a `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary` and `isActive`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
 - Status: Proposal (O1.SEL, C11).
 
 ### getOutletReceiptSettings
@@ -364,9 +380,9 @@ Rules for every operation below, unless the operation says otherwise:
 - `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140005`: status 400, field `tenderIds`. An outlet tender list lacks `cash` or holds an inactive or unknown tender. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140006`: status 400, field `pbjtRate`. `pbjtRate` is above 10. The field is settled by the session on 20 December 2026 (LUM-50).
-- `E-140007`: status 409. A discount with this name exists.
-- `E-140008`: status 400. A discount `kind` does not match its value fields, or `percent` is outside 0 to 100.
-- `E-140009`: status 404. Discount not found.
+- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case. The field is settled by the session on 20 December 2026 (LUM-51).
+- `E-140008`: status 400, field `percent` or `amount`. A discount `kind` does not match its value fields, or `percent` is 0. A `percent` above 100 is `E-100005`, because it cannot match the pattern. The field is settled by the session on 20 December 2026 (LUM-51).
+- `E-140009`: status 404. Discount not found. A discount of another tenant is not found either. Settled by the session on 20 December 2026 (LUM-51).
 - `E-140010`: status 409. A device already holds the maximum of printer records.
 - `E-140011`: status 404. Printer not found.
 

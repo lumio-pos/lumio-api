@@ -196,6 +196,35 @@ pub mod tender {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// The percent is in hundredths of a percent.
+pub mod discount {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "discount")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub name: String,
+        pub kind: String,
+        pub percent_bp: Option<i16>,
+        pub amount: Option<i64>,
+        pub scope: String,
+        pub requires_beneficiary: bool,
+        pub is_active: bool,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod outlet_tender {
     use sea_orm::entity::prelude::*;
 

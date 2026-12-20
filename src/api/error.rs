@@ -78,6 +78,9 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.
 /// - `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.
 /// - `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.
+/// - `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.
+/// - `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.
+/// - `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.
 /// - `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
@@ -177,6 +180,12 @@ pub enum ApiError {
     OutletTendersInvalid,
     #[serde(rename = "E-140006")]
     PbjtRateTooHigh,
+    #[serde(rename = "E-140007")]
+    DiscountNameTaken,
+    #[serde(rename = "E-140008")]
+    DiscountValueInvalid,
+    #[serde(rename = "E-140009")]
+    DiscountNotFound,
     #[serde(rename = "E-160001")]
     StaffNotFound,
     #[serde(rename = "E-160002")]
@@ -391,6 +400,15 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The PBJT rate is above 10 percent, the statutory maximum.",
             ),
+            Self::DiscountNameTaken => (
+                StatusCode::CONFLICT,
+                "A discount with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::DiscountValueInvalid => (
+                StatusCode::BAD_REQUEST,
+                "A percent discount needs a `percent` above 0 and no `amount`. An amount discount needs an `amount` of 1 or more and no `percent`.",
+            ),
+            Self::DiscountNotFound => (StatusCode::NOT_FOUND, "The discount is not found."),
             Self::StaffNotFound => (StatusCode::NOT_FOUND, "The staff profile is not found."),
             Self::InvalidPin => (StatusCode::BAD_REQUEST, "The PIN must be exactly 6 digits."),
             Self::PinTooEasy => (
@@ -459,6 +477,8 @@ impl ApiError {
             Self::CashTenderInactive => "isActive",
             Self::OutletTendersInvalid => "tenderIds",
             Self::PbjtRateTooHigh => "pbjtRate",
+            Self::DiscountNameTaken => "name",
+            Self::DiscountValueInvalid => "percent",
             // The handler names the position, as `permissions.2`.
             Self::RolePermissionForbidden => "permissions",
             _ => ROOT_FIELD,

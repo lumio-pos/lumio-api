@@ -1,5 +1,5 @@
-// The writers' side of the change log that a till pulls: every write of an outlet, a role or a
-// staff profile stamps the records it changed in its own transaction.
+// The writers' side of the change log that a till pulls: every write of an outlet, a role, a staff
+// profile or a discount stamps the records it changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde::Serialize;
@@ -27,7 +27,7 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role or a staff profile.
+/// The kind of record a change is about: an outlet, a role, a staff profile or a discount.
 // The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, ToSchema)]
@@ -37,17 +37,20 @@ pub(in crate::api) enum SyncEntityType {
     Outlet,
     Role,
     StaffProfile,
+    Discount,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 3] = [Self::Outlet, Self::Role, Self::StaffProfile];
+    pub(super) const ALL: [Self; 4] =
+        [Self::Outlet, Self::Role, Self::StaffProfile, Self::Discount];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Outlet => "outlet",
             Self::Role => "role",
             Self::StaffProfile => "staff_profile",
+            Self::Discount => "discount",
         }
     }
 
@@ -145,6 +148,24 @@ pub(in crate::api) async fn stamp_role(
         &[Change {
             entity: SyncEntityType::Role,
             record_id: role_id,
+            scope_outlet_id: Uuid::nil(),
+            action,
+        }],
+    )
+    .await
+}
+
+/// Stamps a change of a discount, which every device of the tenant pulls while it is active.
+pub(in crate::api) async fn stamp_discount(
+    tx: &TenantTx,
+    discount_id: Uuid,
+    action: SyncChangeAction,
+) -> Result<(), DbErr> {
+    stamp(
+        tx,
+        &[Change {
+            entity: SyncEntityType::Discount,
+            record_id: discount_id,
             scope_outlet_id: Uuid::nil(),
             action,
         }],

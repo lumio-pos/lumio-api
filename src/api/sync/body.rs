@@ -14,6 +14,7 @@ use crate::{
     api::{
         bill_settings::{self, rate_text},
         business_day::{self, OutletTimeZone},
+        discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
         outlets,
@@ -24,7 +25,7 @@ use crate::{
     },
     db::{
         TenantTx,
-        entity::{outlet, role, staff},
+        entity::{discount, outlet, role, staff},
     },
 };
 
@@ -118,6 +119,7 @@ pub(super) enum Body {
     Outlet(DeviceOutletConfig),
     Role(Role),
     StaffProfile(DeviceStaffProfile),
+    Discount(Discount),
 }
 
 /// The device that pulls, which decides what it may see.
@@ -147,6 +149,7 @@ pub(super) async fn load(
         SyncEntityType::Outlet => outlet_config(tx, puller, which).await,
         SyncEntityType::Role => roles(tx, which).await,
         SyncEntityType::StaffProfile => staff_profiles(tx, puller, which).await,
+        SyncEntityType::Discount => discounts(tx, which).await,
     }
 }
 
@@ -232,6 +235,31 @@ async fn roles(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, Api
         .into_iter()
         .map(|row| (row.id, Body::Role(row.into())))
         .collect())
+}
+
+// Every active discount of the tenant goes to every device. One that is off is not loaded, so the
+// pull sends it as a delete.
+async fn discounts(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let select = discount::Entity::find()
+        .filter(discount::Column::IsActive.eq(true))
+        .order_by_asc(discount::Column::Id);
+    let select = match which {
+        Which::Ids(ids) => select.filter(discount::Column::Id.is_in(ids.iter().copied())),
+        Which::After { after, limit } => {
+            let select = match after {
+                Some(after) => select.filter(discount::Column::Id.gt(after)),
+                None => select,
+            };
+            select.limit(limit as u64)
+        }
+    };
+    select
+        .all(tx)
+        .await
+        .map_err(database_error)?
+        .into_iter()
+        .map(|row| Ok((row.id, Body::Discount(Discount::try_from(row)?))))
+        .collect()
 }
 
 // Raw SQL: the verifier is in no entity, so that no `Debug` line can print it. It is read into the

@@ -176,7 +176,7 @@ response_examples!(
 
 // Parsed by hand, not with a number type, because the pattern of the schema is the contract and
 // this must accept exactly what it matches: a float would take `1e1` and `.5`.
-fn hundredths(raw: &str) -> Option<i16> {
+pub(super) fn hundredths(raw: &str) -> Option<i16> {
     let (whole, fraction) = match raw.split_once('.') {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (raw, None),
