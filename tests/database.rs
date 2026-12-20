@@ -1550,8 +1550,8 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         // A sale and its parts are written once and never changed or deleted. The server sets the
         // time it arrived and the status, and the fee of a payment is zero.
         "update sale set total_amount = 1",
-        "update sale set flags = '{}'",
         "update sale set status = 'refunded'",
+        "update sale set payload_hash = payload_hash",
         "update sale set received_at = now()",
         "update sale set shift_id = shift_id",
         "update sale set id = gen_random_uuid()",
@@ -1573,6 +1573,7 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
                 business_date, now(), 'x', 'y', false, 0, 0, 0, 0, 0, payload_hash
          from sale",
         "update sale_line set quantity = 9",
+        "update sale_line set cost_e4 = 1",
         "delete from sale_line",
         "truncate sale_line",
         "update sale_line_modifier set price_delta = 1",
@@ -1679,6 +1680,21 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
             .unwrap_err();
         assert_denied(error);
     }
+
+    // The flags are the one thing of a sale that changes after it is stored: the stock step of the
+    // ingest sets them when the ledger cannot hold the deduction. Only the sale of the tenant of
+    // the transaction is reached.
+    test_db.seed("B").await;
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let updated = tx
+        .execute_raw(raw(
+            "update sale set flags = '{totals_mismatch}', flag_reasons = '{E-400014}'",
+            [],
+        ))
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(updated, 1);
 }
 
 // The Owner role is never written through a route, so a route cannot hand out a second one: the
@@ -2775,6 +2791,50 @@ async fn the_schema_holds_the_rules_of_stock() {
             "23505",
             "stock_movement_pkey",
         ),
+        // A sale movement names its sale and its line, and takes stock out.
+        (
+            format!("{stamped}) select $1, outlet_id, item_id, 'sale', -1, 0, 0, false, now(), date '2026-12-20' from stock_level where tenant_id = $1"),
+            "23514",
+            "stock_movement_sale_check",
+        ),
+        (
+            format!("{stamped}, sale_id) select $1, outlet_id, item_id, 'sale', -1, 0, 0, false, now(), date '2026-12-20', gen_random_uuid() from stock_level where tenant_id = $1"),
+            "23514",
+            "stock_movement_sale_check",
+        ),
+        (
+            format!("{stamped}, sale_id, sale_line_id) select $1, l.outlet_id, l.item_id, 'sale', 1, 0, 0, false, now(), date '2026-12-20', s.sale_id, s.id from stock_level l, sale_line s where l.tenant_id = $1 and s.tenant_id = $1"),
+            "23514",
+            "stock_movement_sale_check",
+        ),
+        // The sale and the line belong to the tenant, and the line to that sale.
+        (
+            format!("{stamped}, sale_id) select $1, outlet_id, item_id, 'goods_in', 1, 0, 0, false, now(), date '2026-12-20', gen_random_uuid() from stock_level where tenant_id = $1"),
+            "23503",
+            "stock_movement_tenant_id_sale_id_fkey",
+        ),
+        (
+            format!("{stamped}, sale_id, sale_line_id) select $1, l.outlet_id, l.item_id, 'sale', -1, 0, 0, false, now(), date '2026-12-20', s.sale_id, gen_random_uuid() from stock_level l, sale_line s where l.tenant_id = $1 and s.tenant_id = $1"),
+            "23503",
+            "stock_movement_tenant_id_sale_id_sale_line_id_fkey",
+        ),
+        // A line takes an item out of stock once.
+        (
+            format!("{stamped}, sale_id, sale_line_id) select $1, l.outlet_id, l.item_id, 'sale', -1, 0, 0, false, now(), date '2026-12-20', s.sale_id, s.id from stock_level l, sale_line s, generate_series(1, 2) where l.tenant_id = $1 and s.tenant_id = $1"),
+            "23505",
+            "stock_movement_tenant_id_sale_id_sale_line_id_item_id_key",
+        ),
+        // The cost of a line is not negative, and a flag reason is a code of the contract.
+        (
+            "update sale_line set cost_e4 = -1 where tenant_id = $1".to_owned(),
+            "23514",
+            "sale_line_cost_e4_check",
+        ),
+        (
+            "update sale set flag_reasons = array['E-400015'] where tenant_id = $1".to_owned(),
+            "23514",
+            "sale_flag_reasons_check",
+        ),
         // A level that has movements is not deleted.
         (
             "delete from stock_level where tenant_id = $1".to_owned(),
@@ -2933,7 +2993,6 @@ async fn the_schema_holds_the_rules_of_stock() {
         "'waste', 'refund', 0, 999999999999, 12000, 12000, null, null",
         "'waste', 'staff_meal', -1, null, 0, 0, null, null",
         "'count', null, -1, null, 0, 0, null, null",
-        "'sale', null, -1, null, 0, 0, null, null",
         "'refund_return', null, 1, null, 0, 0, null, null",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(movement(values)))
@@ -2942,6 +3001,31 @@ async fn the_schema_holds_the_rules_of_stock() {
             .await
             .expect(values);
     }
+    // A movement of a sale, with the cost of its line, and the flag reason of a deduction that the
+    // ledger cannot hold.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{stamped}, sale_id, sale_line_id)
+         select $1, l.outlet_id, l.item_id, 'sale', -1, 0, 0, true, now(), date '2026-12-20',
+                s.sale_id, s.id
+         from stock_level l, sale_line s where l.tenant_id = $1 and s.tenant_id = $1"
+    )))
+    .bind(a.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query(
+        "update sale set flags = '{totals_mismatch}', flag_reasons = '{E-400014}'
+         where tenant_id = $1",
+    )
+    .bind(a.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query("update sale_line set cost_e4 = 0 where tenant_id = $1")
+        .bind(a.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
 
     // The two flags follow the level: negative below 0, low at or below a threshold that is set.
     for (on_hand, threshold, negative, low) in [

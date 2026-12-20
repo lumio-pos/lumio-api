@@ -14,7 +14,8 @@ use std::collections::HashMap;
 
 use axum::response::Response;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, QuerySelect,
+    Statement,
     prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
 };
 
@@ -36,15 +37,29 @@ pub(super) struct Level {
 
 /// Makes the level of each item at zero where it is missing and locks them all until the
 /// transaction ends, in ascending order of item. Every writer of stock calls it, with every item
-/// it touches, before it reads a quantity.
+/// it touches, before it reads a quantity. Every item must exist, because a level names its item.
+///
+/// A push carries up to 50 sales and calls this once for each, so ascending order inside one call
+/// does not order the locks of two calls: a till that sold milk and then beans and a till that sold
+/// beans and then milk would each hold one level and wait for the other. The writers of an outlet
+/// therefore take one lock on the outlet first and run one after another, whatever items they
+/// name. The error is a database error and not an `ApiError`, because the ingest of a sale maps
+/// only the data errors of its own to a quarantine.
 pub(super) async fn lock_levels(
     tx: &TenantTx,
     outlet_id: Uuid,
     item_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Level>, ApiError> {
+) -> Result<HashMap<Uuid, Level>, DbErr> {
     let mut ids = item_ids.to_vec();
     ids.sort();
     ids.dedup();
+    // The prefix keeps the key apart from the keys of the shift locks, which are ids alone.
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "select pg_advisory_xact_lock(hashtextextended('stock:' || $1::text, 0))",
+        [outlet_id.to_string().into()],
+    ))
+    .await?;
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "insert into stock_level (tenant_id, outlet_id, item_id)
@@ -52,8 +67,7 @@ pub(super) async fn lock_levels(
          on conflict do nothing",
         [tx.tenant_id().into(), outlet_id.into(), ids.clone().into()],
     ))
-    .await
-    .map_err(database_error)?;
+    .await?;
     // The lock rows sit above the sort, so the rows lock in the order of the item.
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
@@ -65,8 +79,7 @@ pub(super) async fn lock_levels(
              for update",
             [tx.tenant_id().into(), outlet_id.into(), ids.into()],
         ))
-        .await
-        .map_err(database_error)?;
+        .await?;
     rows.iter()
         .map(|row| {
             Ok((
@@ -78,8 +91,7 @@ pub(super) async fn lock_levels(
                 },
             ))
         })
-        .collect::<Result<_, sea_orm::DbErr>>()
-        .map_err(database_error)
+        .collect()
 }
 
 /// Stores the quantity and the average of levels that the caller has locked: one entry for each
@@ -88,7 +100,7 @@ pub(super) async fn write_levels(
     tx: &TenantTx,
     outlet_id: Uuid,
     levels: &[(Uuid, i64, i64)],
-) -> Result<(), ApiError> {
+) -> Result<(), DbErr> {
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update stock_level as l
@@ -116,8 +128,7 @@ pub(super) async fn write_levels(
                 .into(),
         ],
     ))
-    .await
-    .map_err(database_error)?;
+    .await?;
     Ok(())
 }
 

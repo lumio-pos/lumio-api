@@ -47,7 +47,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 |---|---|
 | `unknown_reference` | The sale names an item, tender, staff member or shift that the server does not know. Reason codes `E-400009`, `E-400010`, `E-400011` and `E-150010`. |
 | `receipt_number_reused` | Another sale of this device already uses the receipt number. Reason code `E-400012`. |
-| `totals_mismatch` | The totals of the sale do not add up. Reason code `E-400013`. |
+| `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or the stock the sale takes out is more than the stock records can hold, reason code `E-400014`, and the sale then takes no stock out. |
 | `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when it was made (C10). No reason code. |
 | `clock_out_of_range` | `soldAt` is in the future or older than the 7-day lock (C68). No reason code. |
 
@@ -78,7 +78,7 @@ Server fields on each line of `Sale`:
 
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
-| `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written. Null when the item has no cost. Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
+| `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written: the sum of the costs of the movements the line wrote, each rounded half away from zero to 4 decimals. Null when the line moved no stock, which is also the case for every line of a sale flagged with `E-400014`, and `"0"` when it moved stock whose average cost is 0. Settled by the session on 21 December 2026 (LUM-60). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far. |
 
@@ -259,8 +259,9 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 | `E-400011` | flag | Proposal. Flag reason `unknown_reference`: the sale names a staff member that is not in the tenant. |
 | `E-400012` | flag | Proposal. Flag reason `receipt_number_reused`: the receipt number is already used on this device by another sale. |
 | `E-400013` | flag | Proposal. Flag reason `totals_mismatch`: the totals do not add up. |
+| `E-400014` | flag | Flag reason `totals_mismatch`: the stock the sale takes out, or a cost of it, is more than the stock records can hold, so the sale took no stock out. Settled by the session on 21 December 2026 (LUM-60). |
 
-The last five codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag value in `flags` of the result, as a `SyncOperationFlag` (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
+The last six codes have no HTTP status and refuse nothing. Each is the reason behind a `SaleFlag` of a sale that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag value in `flags` of the result, as a `SyncOperationFlag` (`sync.md`). An unknown shift uses `E-150010` of the shifts area and the same flag `unknown_reference`. The flags `staff_lacked_permission` and `clock_out_of_range` have no code.
 
 ## Open questions
 

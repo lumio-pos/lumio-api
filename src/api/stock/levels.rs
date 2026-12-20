@@ -501,7 +501,9 @@ pub(in crate::api) async fn set_low_stock_threshold(
     open_outlet(&tx, session, outlet_id).await?;
     let items = ledger::items(&tx, &[item_id]).await?;
     ledger::ensure_one_stocked(&items, item_id)?;
-    let levels = ledger::lock_levels(&tx, outlet_id, &[item_id]).await?;
+    let levels = ledger::lock_levels(&tx, outlet_id, &[item_id])
+        .await
+        .map_err(database_error)?;
     let before = ledger::level_of(&levels, item_id)?.low_stock_threshold_milli;
     if before != threshold_milli {
         tx.execute_raw(Statement::from_sql_and_values(

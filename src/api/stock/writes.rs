@@ -506,7 +506,9 @@ async fn write_receipt(
     ledger::ensure_stocked(items, &wanted)?;
 
     let item_ids: Vec<Uuid> = receipt.lines.iter().map(|line| line.item_id).collect();
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
+    let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
+        .await
+        .map_err(database_error)?;
     let stamp = Stamp {
         tenant_id: tx.tenant_id(),
         outlet_id,
@@ -545,7 +547,9 @@ async fn write_receipt(
         });
     }
 
-    ledger::write_levels(tx, outlet_id, &new_levels).await?;
+    ledger::write_levels(tx, outlet_id, &new_levels)
+        .await
+        .map_err(database_error)?;
     let mut rows = stock_movement::Entity::insert_many(entries.into_iter().map(|e| e.row(&stamp)))
         .exec_with_returning(tx)
         .await
@@ -651,7 +655,9 @@ async fn apply_new_entry(
     entry: &SingleEntry,
     hash: &[u8],
 ) -> Result<(StatusCode, stock_movement::Model), Response> {
-    let levels = ledger::lock_levels(tx, outlet_id, &[entry.item_id]).await?;
+    let levels = ledger::lock_levels(tx, outlet_id, &[entry.item_id])
+        .await
+        .map_err(database_error)?;
     let level = ledger::level_of(&levels, entry.item_id)?;
     // Only the sign is needed before the insert. The range is checked once the movement is known
     // to be new, so a twin that arrives when the first one used up the room still gets the answer
@@ -688,7 +694,8 @@ async fn apply_new_entry(
                 outlet_id,
                 &[(entry.item_id, on_hand_after, level.average_cost_e4)],
             )
-            .await?;
+            .await
+            .map_err(database_error)?;
             audit::record(
                 tx,
                 Actor::Staff(session.staff_id),

@@ -1,13 +1,15 @@
 // The stock of an item in an outlet and the ledger of every change to it
 // (`docs/contract/stock.md`). A back-office user records goods received, adjustments and waste,
 // and counts the shelves, and reads the levels, the low and negative items, the ledger and the
-// counts. The sale and the refund write the same ledger with their own issues, through `ledger`.
+// counts. A paid sale writes the same ledger through `sales`, and the refund will with its own
+// issue.
 // A cashier device sends no stock operation, and stock is not pulled to devices.
 
 pub(super) mod counts;
 mod ledger;
 pub(super) mod levels;
 pub(super) mod movements;
+pub(super) mod sales;
 pub(super) mod writes;
 
 use std::{borrow::Cow, collections::HashMap};

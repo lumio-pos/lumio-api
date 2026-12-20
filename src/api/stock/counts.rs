@@ -591,7 +591,9 @@ async fn apply(
     let items = ledger::items(tx, &item_ids).await?;
     ledger::ensure_stocked(&items, &wanted)?;
 
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
+    let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
+        .await
+        .map_err(database_error)?;
     let clock = ledger::clock(tx, outlet_id).await?;
     let pending_devices = pending_device_count(tx, outlet_id, clock.at).await?;
     let (found, total_e4) = work_out(count, &items, &levels)?;
@@ -683,7 +685,8 @@ async fn write_movements(
             .map(|line| (line.item_id, line.counted_milli, line.average_cost_e4))
             .collect::<Vec<_>>(),
     )
-    .await?;
+    .await
+    .map_err(database_error)?;
     let rows = stock_movement::Entity::insert_many(changed.iter().map(|line| {
         stock_movement::ActiveModel {
             tenant_id: Set(tx.tenant_id()),
