@@ -4,6 +4,7 @@ mod config;
 pub mod db;
 mod display_name;
 mod identity;
+mod jobs;
 mod mail;
 mod permission;
 mod server;
@@ -12,6 +13,7 @@ mod window;
 pub use api::{ApiJson, app, openapi_json};
 pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};
 pub use identity::PinIterations;
+pub use jobs::{Job, JobError, JobFuture, JobOutcome, JobReport, Runner};
 pub use mail::{
     MailClientError, MailFrom, MailTransport, RESEND_ENDPOINT, ResendApiKey,
     install_crypto_provider,

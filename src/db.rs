@@ -7,8 +7,9 @@ use sea_orm::{
     QueryResult, SqlxPostgresConnector, Statement, TransactionTrait, prelude::Uuid,
 };
 use sqlx::{
-    Connection, PgConnection, PgPool, Row,
+    Connection, PgConnection, PgPool, Postgres, Row,
     migrate::{MigrateError, Migrator},
+    pool::PoolConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tokio::sync::Semaphore;
@@ -50,7 +51,8 @@ pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
         // A plain SET, a WITH HOLD cursor, a LISTEN or a session advisory lock from one TenantTx
         // outlives its transaction and must not reach the next borrower. This is DISCARD ALL
         // without the parts that would drop sqlx's cached prepared statements. An error closes
-        // the connection instead of returning it.
+        // the connection instead of returning it. The job lock of try_lock_job relies on the
+        // unlock here, so that call must stay.
         .after_release(|connection, _| {
             Box::pin(async move {
                 sqlx::raw_sql("close all; reset all; unlisten *; select pg_advisory_unlock_all()")
@@ -124,6 +126,32 @@ impl Database {
     ) -> Result<Option<QueryResult>, DbErr> {
         self.connection.query_one_raw(statement).await
     }
+
+    // None when another process holds the lock of the job. The lock is a session advisory lock on
+    // a connection that the guard keeps until it drops. The pool's after_release then unlocks it,
+    // and so does PostgreSQL if the connection or the process dies, so a crash cannot leave a job
+    // locked.
+    pub(crate) async fn try_lock_job(&self, name: &str) -> Result<Option<JobLock>, sqlx::Error> {
+        let mut connection = self
+            .connection
+            .get_postgres_connection_pool()
+            .acquire()
+            .await?;
+        let locked: bool = sqlx::query_scalar(
+            "select pg_try_advisory_lock(hashtextextended('lumio.job.' || $1, 0))",
+        )
+        .bind(name)
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok(locked.then_some(JobLock {
+            _connection: connection,
+        }))
+    }
+}
+
+// Holds the connection that holds the lock.
+pub(crate) struct JobLock {
+    _connection: PoolConnection<Postgres>,
 }
 
 // The tenant setting lives only inside this transaction, so every statement for the tenant must
