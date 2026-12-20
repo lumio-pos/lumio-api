@@ -50,7 +50,7 @@ const MAX_PERCENT: i16 = 10_000;
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("percent"))]
-enum DiscountKind {
+pub(super) enum DiscountKind {
     Percent,
     Amount,
 }
@@ -58,7 +58,7 @@ enum DiscountKind {
 impl DiscountKind {
     const ALL: [Self; 2] = [Self::Percent, Self::Amount];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Percent => "percent",
             Self::Amount => "amount",
@@ -78,7 +78,7 @@ impl DiscountKind {
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("order"))]
-enum DiscountScope {
+pub(super) enum DiscountScope {
     Line,
     Order,
 }
@@ -86,7 +86,7 @@ enum DiscountScope {
 impl DiscountScope {
     const ALL: [Self; 2] = [Self::Line, Self::Order];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Line => "line",
             Self::Order => "order",

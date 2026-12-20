@@ -30472,6 +30472,732 @@
           }
         }
       },
+      "SaleCreatePayload": {
+        "type": "object",
+        "description": "The payload of a `sale.create` operation: a paid sale that the till took.",
+        "required": [
+          "id",
+          "shiftId",
+          "staffId",
+          "soldAt",
+          "orderNumber",
+          "receiptNumber",
+          "lines",
+          "isTaxInclusive",
+          "taxes",
+          "itemsAmount",
+          "discountAmount",
+          "taxAmount",
+          "totalAmount",
+          "tenders",
+          "changeAmount"
+        ],
+        "properties": {
+          "changeAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The cash change handed back, in rupiah, from -10000000000000 to 10000000000000. A value that does not match the cash handed over flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              6000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "discountAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the discount amounts of every line, in rupiah, from -10000000000000 to 10000000000000. A sum that does not match flags the sale `totals_mismatch`, and the value is kept as sent.",
+            "examples": [
+              4000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sale id made on the till. An operation that sends a sale the server holds already, with the same content from the same till, changes nothing. A sale id the server holds with other content, or from another till, is quarantined with `E-200004`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isTaxInclusive": {
+            "type": "boolean",
+            "description": "The price mode the till billed with: true when item prices already held the tax, false when the tax was added on top. Set also when `taxes` is empty. The server keeps it as sent and never reads the setting of the tenant.",
+            "examples": [
+              false
+            ]
+          },
+          "itemsAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the `lineAmount` of the lines, in rupiah, from -10000000000000 to 10000000000000. A sum that does not match flags the sale `totals_mismatch`, and the value is kept as sent.",
+            "examples": [
+              44000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleLine"
+            },
+            "description": "The sold lines, 1 to 200.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "position": 1,
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
+                  "itemName": "Es kopi susu",
+                  "barcode": null,
+                  "recipeVersionId": null,
+                  "quantity": 2,
+                  "listUnitPrice": 20000,
+                  "modifiers": [],
+                  "note": null,
+                  "taxRatePercent": "10",
+                  "lineAmount": 40000,
+                  "discounts": [],
+                  "netAmount": 40000,
+                  "totalAmount": 44000
+                }
+              ]
+            ],
+            "maxItems": 200,
+            "minItems": 1
+          },
+          "orderNote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text for the whole order. The till sends up to 500 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.",
+            "examples": [
+              "No ice"
+            ],
+            "maxLength": 1000
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "The short daily order number, such as `A-017`. The till sends 1 to 16 characters, and up to 1000 characters are kept as sent. It is for display and is not unique.",
+            "examples": [
+              "A-017"
+            ],
+            "maxLength": 1000
+          },
+          "receiptNumber": {
+            "type": "string",
+            "description": "The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 1000 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.",
+            "examples": [
+              "A01-000412"
+            ],
+            "maxLength": 1000
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The shift the sale belongs to. A shift the server does not know, or one that another till opened, flags the sale `unknown_reference`. A shift that is closed still takes the sale, and the shift gets `ops_after_close`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "soldAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the sale was paid, in UTC. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.",
+            "examples": [
+              "2026-12-20T10:15:00.000Z"
+            ]
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who rang the sale. A staff member the server does not know flags the sale `unknown_reference`, and a role without the permission to sell flags it `staff_lacked_permission`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "taxAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the tax amounts, in rupiah, from -10000000000000 to 10000000000000. A sum that does not match flags the sale `totals_mismatch`, and the value is kept as sent.",
+            "examples": [
+              4000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "taxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleTax"
+            },
+            "description": "The taxes of the bill, 0 to 4. Empty when the outlet charges none.",
+            "examples": [
+              [
+                {
+                  "taxType": "pbjt",
+                  "ratePercent": "10",
+                  "baseAmount": 40000,
+                  "amount": 4000
+                }
+              ]
+            ],
+            "maxItems": 4,
+            "minItems": 0
+          },
+          "tenders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleTender"
+            },
+            "description": "How the sale was paid, 0 to 5 payments. More than one is a split payment. Empty exactly when `totalAmount` is 0, and any other combination flags the sale `totals_mismatch`.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9d01",
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
+                  "kind": "cash",
+                  "name": "Cash",
+                  "amount": 44000,
+                  "tenderedAmount": 50000,
+                  "referenceNumber": null
+                }
+              ]
+            ],
+            "maxItems": 5,
+            "minItems": 0
+          },
+          "totalAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the customer owes, in rupiah, from -10000000000000 to 10000000000000. It is the items less the discounts, plus the tax when `isTaxInclusive` is false. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              44000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          }
+        }
+      },
+      "SaleLine": {
+        "type": "object",
+        "description": "One line of a sale, with what the till knew of the item when it sold.",
+        "required": [
+          "id",
+          "position",
+          "itemId",
+          "itemName",
+          "quantity",
+          "listUnitPrice",
+          "modifiers",
+          "lineAmount",
+          "discounts",
+          "netAmount",
+          "totalAmount"
+        ],
+        "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The barcode scanned or held by the item. The till sends up to 64 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.",
+            "examples": [
+              "8991234567890"
+            ],
+            "maxLength": 1000
+          },
+          "discounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleLineDiscount"
+            },
+            "description": "The shares of discounts that this line carries, 0 to 5.",
+            "examples": [
+              [
+                {
+                  "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
+                  "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                  "name": "Member 5%",
+                  "kind": "percent",
+                  "scope": "line",
+                  "origin": "preset",
+                  "percent": "5",
+                  "amount": 2000,
+                  "reason": null,
+                  "beneficiaryStaffId": null
+                }
+              ]
+            ],
+            "maxItems": 5,
+            "minItems": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Line id made on the till. It is unique inside the sale, and a repeat of it in the same sale is quarantined.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item sold. An item the tenant does not hold flags the sale `unknown_reference`. An archived item is known.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "The name of the item at the time of sale. The till sends 1 to 120 characters, and up to 1000 characters are kept as sent.",
+            "examples": [
+              "Es kopi susu"
+            ],
+            "maxLength": 1000
+          },
+          "lineAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              42000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "listUnitPrice": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The catalogue price of one unit at the time of sale, in rupiah, from -10000000000000 to 10000000000000.",
+            "examples": [
+              20000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleLineModifier"
+            },
+            "description": "The modifier options chosen on the line, 0 to 20.",
+            "examples": [
+              [
+                {
+                  "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
+                  "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
+                  "name": "Large",
+                  "priceDelta": 2000,
+                  "ingredientDeltas": []
+                }
+              ]
+            ],
+            "maxItems": 20,
+            "minItems": 0
+          },
+          "netAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The line less its discounts, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              40000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The note of the line. The till sends up to 200 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.",
+            "examples": [
+              "Less sugar"
+            ],
+            "maxLength": 1000
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Place of the line on the receipt, from 1. The server keeps it as sent.",
+            "examples": [
+              1
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Units sold, a whole number from 1. A number below 1 is kept as sent and flags the sale `totals_mismatch`.",
+            "examples": [
+              2
+            ]
+          },
+          "recipeVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The recipe version the till held for the item. Null or absent for an item with no recipe. The server keeps it as sent.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f21"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "taxRatePercent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tax rate that applied to the line, as a decimal text in percent with up to 2 whole digits and up to 2 decimals. Null or absent when the item carried no tax at the time of sale, and then the line has no tax.",
+            "examples": [
+              "10"
+            ],
+            "pattern": "^[0-9]{1,2}(\\.[0-9]{1,2})?$"
+          },
+          "totalAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the line was charged, in rupiah, from -10000000000000 to 10000000000000: the net amount, plus the share of the tax when `isTaxInclusive` is false and the line has a tax rate. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              44000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          }
+        }
+      },
+      "SaleLineDiscount": {
+        "type": "object",
+        "description": "The share of a discount that one line carries.",
+        "required": [
+          "applicationId",
+          "name",
+          "kind",
+          "scope",
+          "origin",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. A discount has no ceiling. A negative value is kept as sent and flags the sale `totals_mismatch`.",
+            "examples": [
+              2000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "applicationId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Shared by every line that carries a share of one order discount. For a line discount it belongs to that discount alone.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "beneficiaryStaffId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The staff member who gets an employee discount. Null or absent otherwise. The server keeps it as sent.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c21"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "discountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The preset discount a manager created. Null or absent for a manual discount. The server keeps it as sent.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base. `percent` is set and `amount` is null.\n- `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.",
+            "enum": [
+              "percent",
+              "amount"
+            ],
+            "examples": [
+              "percent"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the discount at the time of sale. The till sends 1 to 120 characters, and up to 1000 characters are kept as sent.",
+            "examples": [
+              "Member 5%"
+            ],
+            "maxLength": 1000
+          },
+          "origin": {
+            "type": "string",
+            "description": "Who chose a discount of a sale.\n\n- `preset`: a discount a manager created and the cashier picked.\n- `manual`: a discount typed by staff whose role has the permission to give one. A staff member whose role lacks it flags the sale `staff_lacked_permission`.",
+            "enum": [
+              "preset",
+              "manual"
+            ],
+            "examples": [
+              "preset"
+            ]
+          },
+          "percent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The percent when `kind` is `percent`, as a decimal text with up to 3 whole digits and up to 2 decimals. Null or absent otherwise.",
+            "examples": [
+              "5"
+            ],
+            "pattern": "^[0-9]{1,3}(\\.[0-9]{1,2})?$"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason the cashier gave. The till sends up to 200 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.",
+            "examples": [
+              "Loyal customer"
+            ],
+            "maxLength": 1000
+          },
+          "scope": {
+            "type": "string",
+            "description": "Where a discount applies.\n\n- `line`: one line of the sale.\n- `order`: the whole order, which the sale spreads across its lines.",
+            "enum": [
+              "line",
+              "order"
+            ],
+            "examples": [
+              "order"
+            ]
+          }
+        }
+      },
+      "SaleLineModifier": {
+        "type": "object",
+        "description": "A modifier option chosen on a line, as the till held it.",
+        "required": [
+          "modifierId",
+          "modifierGroupId",
+          "name",
+          "priceDelta",
+          "ingredientDeltas"
+        ],
+        "properties": {
+          "ingredientDeltas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngredientQuantity"
+            },
+            "description": "The ingredient changes of the option as the till held them at the sale, 0 to 20. A negative quantity takes an ingredient away. Stock reads these and never the current catalogue.",
+            "examples": [
+              [
+                {
+                  "ingredientId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11",
+                  "quantity": "1.5"
+                }
+              ]
+            ],
+            "maxItems": 20
+          },
+          "modifierGroupId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The group of the option. The server keeps it as sent.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "modifierId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The option chosen. The server keeps it as sent.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the option at the time of sale. The till sends 1 to 120 characters, and up to 1000 characters are kept as sent.",
+            "examples": [
+              "Large"
+            ],
+            "maxLength": 1000
+          },
+          "priceDelta": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The change of the price of one unit of the line, in rupiah, from -10000000000000 to 10000000000000. It may be negative.",
+            "examples": [
+              2000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          }
+        }
+      },
+      "SaleTax": {
+        "type": "object",
+        "description": "A tax of the bill.",
+        "required": [
+          "taxType",
+          "ratePercent",
+          "baseAmount",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The tax of the bill, in rupiah, from -10000000000000 to 10000000000000. The server never works it out again.",
+            "examples": [
+              4000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "baseAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount the tax is worked out on, after discounts, in rupiah, from -10000000000000 to 10000000000000. When `isTaxInclusive` is true it is that amount less the tax. With one tax on the bill, a value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              40000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "ratePercent": {
+            "type": "string",
+            "description": "The rate that applied, as a decimal text in percent with up to 2 whole digits and up to 2 decimals: the rate of the tenant or the override of the outlet.",
+            "examples": [
+              "10"
+            ],
+            "pattern": "^[0-9]{1,2}(\\.[0-9]{1,2})?$"
+          },
+          "taxType": {
+            "type": "string",
+            "description": "What a tax of a sale is.\n\n- `pbjt`: the regional restaurant tax.",
+            "enum": [
+              "pbjt"
+            ],
+            "examples": [
+              "pbjt"
+            ]
+          }
+        }
+      },
+      "SaleTender": {
+        "type": "object",
+        "description": "One payment of a sale.",
+        "required": [
+          "id",
+          "tenderId",
+          "kind",
+          "name",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount applied to the bill, in rupiah, from -10000000000000 to 10000000000000. The till sends 1 or more. The cash of the shift counts this amount of a `cash` payment, never the cash handed over.",
+            "examples": [
+              44000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Payment id made on the till. It is unique inside the sale, and a repeat of it in the same sale is quarantined.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9d01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind of payment a tender stands for. Every kind but `cash` is one that the cashier confirms by hand.\n\n- `cash`: cash. One per tenant, made with the tenant.\n- `edc_card`: a card paid on an EDC terminal.\n- `edc_qris`: a QRIS paid on an EDC terminal.\n- `static_qris`: the merchant's printed QRIS code.\n- `bank_transfer`: a bank transfer.",
+            "enum": [
+              "cash",
+              "edc_card",
+              "edc_qris",
+              "static_qris",
+              "bank_transfer"
+            ],
+            "examples": [
+              "edc_qris"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the tender at the time of sale. The till sends 1 to 60 characters, and up to 1000 characters are kept as sent.",
+            "examples": [
+              "Cash"
+            ],
+            "maxLength": 1000
+          },
+          "referenceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The number the cashier typed for a payment that is not `cash`, to match it at the close of the till. The till sends up to 64 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.",
+            "examples": [
+              "QR-88123"
+            ],
+            "maxLength": 1000
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The configured tender. A tender the tenant does not hold flags the sale `unknown_reference`. A tender that is turned off is known.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderedAmount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cash handed over, in rupiah, from -10000000000000 to 10000000000000. Null or absent for a payment that is not `cash`. A value below `amount`, or one on a payment that is not `cash`, flags the sale `totals_mismatch`.",
+            "examples": [
+              50000
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
+          }
+        }
+      },
       "Session": {
         "type": "object",
         "description": "The signed-in back-office user.",
@@ -34269,6 +34995,21 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "saleCreate": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SaleCreatePayload"
+              }
+            ],
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filled when `type` is `sale.create`, else null.",
+            "examples": [
+              null
+            ]
+          },
           "sequence": {
             "type": "integer",
             "format": "int64",
@@ -34325,8 +35066,9 @@
           },
           "type": {
             "type": "string",
-            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
+            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
             "enum": [
+              "sale.create",
               "staff_lock.report",
               "shift.open",
               "shift.close",
@@ -34400,6 +35142,23 @@
           "E-200004"
         ]
       },
+      "SyncOperationFlag": {
+        "type": "string",
+        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close or a cash movement arrived for a shift that was already closed.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up.",
+        "enum": [
+          "second_open_on_device",
+          "ops_after_close",
+          "staff_lacked_permission",
+          "clock_out_of_range",
+          "unknown_reference",
+          "value_out_of_range",
+          "receipt_number_reused",
+          "totals_mismatch"
+        ],
+        "examples": [
+          "totals_mismatch"
+        ]
+      },
       "SyncOperationResult": {
         "type": "object",
         "description": "The outcome of one operation of the request.",
@@ -34424,9 +35183,9 @@
           "flags": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ShiftFlag"
+              "$ref": "#/components/schemas/SyncOperationFlag"
             },
-            "description": "What the server found odd about this operation and flagged on the shift: a shift operation can set one, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+            "description": "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
             "examples": [
               []
             ]
@@ -34451,7 +35210,7 @@
           },
           "status": {
             "type": "string",
-            "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+            "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
             "enum": [
               "applied",
               "duplicate",
@@ -34466,7 +35225,7 @@
       },
       "SyncOperationStatus": {
         "type": "string",
-        "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
+        "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and never sends it again.\n- `not_processed`: skipped because an earlier sequence is missing. The device keeps it and sends it again.",
         "enum": [
           "applied",
           "duplicate",
@@ -34479,8 +35238,9 @@
       },
       "SyncOperationType": {
         "type": "string",
-        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
+        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
         "enum": [
+          "sale.create",
           "staff_lock.report",
           "shift.open",
           "shift.close",

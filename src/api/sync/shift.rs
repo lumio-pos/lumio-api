@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 
 use super::{
     ingest::Effect,
-    push::{Reader, Refusal},
+    push::{Reader, Refusal, SyncOperationFlag},
 };
 use crate::{
     api::shifts::{MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus},
@@ -212,7 +212,7 @@ pub(super) struct CashMovementCreate {
 
 // An amount beyond the cap would overflow the sums of the shift, and the database would refuse it
 // with no field to name.
-fn capped(reader: &Reader, amount: i64, field: &str) -> Result<i64, Refusal> {
+pub(super) fn capped(reader: &Reader, amount: i64, field: &str) -> Result<i64, Refusal> {
     if (-MAX_AMOUNT..=MAX_AMOUNT).contains(&amount) {
         Ok(amount)
     } else {
@@ -340,8 +340,8 @@ impl Raised {
         payload
     }
 
-    fn into_flags(self) -> Vec<ShiftFlag> {
-        self.flags.into_iter().collect()
+    fn into_flags(self) -> Vec<SyncOperationFlag> {
+        self.flags.into_iter().map(Into::into).collect()
     }
 }
 
@@ -352,7 +352,7 @@ fn applied(raised: Raised) -> Effect {
     }
 }
 
-fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
+pub(super) fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -361,7 +361,7 @@ fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Sta
 // between the movement's insert and its commit, so the movement would never be counted. A lock on
 // the id of the shift makes the second batch wait for the first. It comes after the device row,
 // which every push holds already, and before the row of the shift, so the order never changes.
-async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
+pub(super) async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
     tx.execute_raw(statement(
         "select pg_advisory_xact_lock(hashtextextended($1::text, 0))",
         [shift_id.to_string().into()],
@@ -370,20 +370,36 @@ async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
     Ok(())
 }
 
-// What the staff member and the clock say about an operation, at the time it is ingested. The
-// role is the one the staff member holds now, which is the best the server can know of the role
+// What the staff member and the clock say about an operation, at the time it is ingested.
+pub(super) struct StaffCheck {
+    // Whether the tenant holds the profile.
+    pub(super) known: bool,
+    is_owner: bool,
+    permissions: Vec<String>,
+    pub(super) clock_out_of_range: bool,
+}
+
+impl StaffCheck {
+    // The Owner role holds every permission.
+    pub(super) fn holds(&self, permission: Permission) -> bool {
+        self.is_owner
+            || self
+                .permissions
+                .iter()
+                .any(|held| held == permission.name())
+    }
+}
+
+// The role is the one the staff member holds now, which is the best the server can know of the role
 // when the till made the operation. A profile that was deactivated since still counts, because the
-// operation came before. A profile the tenant does not hold has no role to lack anything, so it
-// raises `unknown_reference`. The clock is read in the same statement, so an unknown profile still
-// gets its answer. Returns whether the profile exists, because the audit entry can name it only
-// then. The server clock is the time of the transaction, which is also `received_at`.
-async fn check(
+// operation came before. A profile the tenant does not hold has no role to lack anything. The clock
+// is read in the same statement, so an unknown profile still gets its answer. The server clock is
+// the time of the transaction, which is also `received_at`.
+pub(super) async fn read_staff(
     tx: &TenantTx,
     staff_id: Uuid,
-    permission: Permission,
     at: &str,
-    raised: &mut Raised,
-) -> Result<bool, DbErr> {
+) -> Result<StaffCheck, DbErr> {
     let row = tx
         .query_one_raw(statement(
             "select s.id is not null as known,
@@ -404,25 +420,39 @@ async fn check(
         ))
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("staff and clock check".to_owned()))?;
-    let known: bool = row.try_get("", "known")?;
-    if known {
-        let is_owner: bool = row.try_get("", "is_owner")?;
-        let permissions: Vec<String> = row.try_get("", "permissions")?;
-        if !is_owner && !permissions.iter().any(|held| held == permission.name()) {
-            raised.flag(ShiftFlag::StaffLackedPermission);
-        }
-    } else {
+    Ok(StaffCheck {
+        known: row.try_get("", "known")?,
+        is_owner: row.try_get("", "is_owner")?,
+        permissions: row.try_get("", "permissions")?,
+        clock_out_of_range: row.try_get("", "out_of_range")?,
+    })
+}
+
+// What `read_staff` says about a shift operation, as flags. A profile the tenant does not hold
+// raises `unknown_reference`. Returns whether the profile exists, because the audit entry can name
+// it only then.
+async fn check(
+    tx: &TenantTx,
+    staff_id: Uuid,
+    permission: Permission,
+    at: &str,
+    raised: &mut Raised,
+) -> Result<bool, DbErr> {
+    let staff = read_staff(tx, staff_id, at).await?;
+    if !staff.known {
         raised.flag_for(ShiftFlag::UnknownReference, FlagReason::StaffUnknown);
+    } else if !staff.holds(permission) {
+        raised.flag(ShiftFlag::StaffLackedPermission);
     }
-    if row.try_get::<bool>("", "out_of_range")? {
+    if staff.clock_out_of_range {
         raised.flag(ShiftFlag::ClockOutOfRange);
     }
-    Ok(known)
+    Ok(staff.known)
 }
 
 // Names the profile in the audit entry only when it exists, because the entry holds a foreign key
 // to the profile and a till can send an id the tenant never had.
-fn actor(known: bool, staff_id: Uuid, device_id: Uuid) -> Actor {
+pub(super) fn actor(known: bool, staff_id: Uuid, device_id: Uuid) -> Actor {
     if known {
         Actor::StaffOnDevice {
             staff_id,
@@ -492,18 +522,23 @@ async fn keep_orphan(
 
 // The read-back after an insert that found its id taken: the row says whether it holds the values
 // of this operation, which changes nothing, or other values, which is a clash.
-fn same_or_clash(row: Option<QueryResult>) -> Result<Effect, DbErr> {
+pub(super) fn same_or_clash(row: Option<QueryResult>) -> Result<Effect, DbErr> {
     let same: bool = row
         .ok_or_else(|| DbErr::RecordNotFound("the row of a repeated id".to_owned()))?
         .try_get("", "same")?;
-    Ok(if same {
+    Ok(repeat(same))
+}
+
+// A repeat that holds the same values changes nothing, and one with other values is a clash.
+pub(super) fn repeat(same: bool) -> Effect {
+    if same {
         Effect::Applied {
             flags: Vec::new(),
             locked: None,
         }
     } else {
         Effect::Clash
-    })
+    }
 }
 
 /// Applies a `shift.open`. A shift that the server holds already with the same values is left as it
@@ -544,9 +579,10 @@ pub(super) async fn open(
     if second {
         raised.flag(ShiftFlag::SecondOpenOnDevice);
     }
-    // What reached the server before the open: the cash that moved in the shift, whether one of
-    // those movements was out of range, and whether a close was kept aside. The other flags of an
-    // early movement stay on its own result and audit entry.
+    // What reached the server before the open: the cash that moved in the shift, the cash of the
+    // sales that named it, whether one of those movements was out of range, and whether a close was
+    // kept aside. The other flags of an early movement stay on its own result and audit entry, and
+    // an early sale carries its own flags.
     let earlier = tx
         .query_one_raw(statement(
             "select coalesce(sum(amount) filter (where kind = 'pay_in'), 0)::bigint as pay_ins,
@@ -556,7 +592,12 @@ pub(super) async fn open(
                                      or note ~ $4)
                              filter (where kind in ('pay_in', 'pay_out')), false) as odd,
                     exists (select 1 from shift_orphan_op
-                            where tenant_id = $1 and shift_id = $2) as orphan
+                            where tenant_id = $1 and shift_id = $2) as orphan,
+                    coalesce((select sum(t.amount)
+                              from sale_tender t
+                              join sale s on s.tenant_id = t.tenant_id and s.id = t.sale_id
+                              where s.tenant_id = $1 and s.shift_id = $2 and t.kind = 'cash'),
+                             0)::bigint as cash_sales
              from cash_movement where tenant_id = $1 and shift_id = $2",
             [
                 tx.tenant_id().into(),
@@ -577,9 +618,9 @@ pub(super) async fn open(
         .execute_raw(statement(
             "insert into shift
                  (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-                  opening_float, pay_ins, pay_outs, flags, flag_reasons)
+                  opening_float, pay_ins, pay_outs, cash_sales, flags, flag_reasons)
              values ($1, $2, $3, $4, business_date($5::timestamptz, $3), $5::timestamptz, $6, $7,
-                     $8, $9, $10::text[], $11::text[])
+                     $8, $9, $10, $11::text[], $12::text[])
              on conflict (tenant_id, id) do nothing",
             [
                 tx.tenant_id().into(),
@@ -591,6 +632,7 @@ pub(super) async fn open(
                 open.opening_float.into(),
                 earlier.try_get::<i64>("", "pay_ins")?.into(),
                 earlier.try_get::<i64>("", "pay_outs")?.into(),
+                earlier.try_get::<i64>("", "cash_sales")?.into(),
                 raised.flag_names().into(),
                 raised.reason_codes().into(),
             ],

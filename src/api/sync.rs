@@ -10,6 +10,7 @@ mod ingest;
 mod instant;
 pub(super) mod pull;
 pub(super) mod push;
+mod sale;
 mod shift;
 mod staff_lock;
 mod state;
@@ -20,8 +21,11 @@ pub(super) use body::{
 };
 pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
 pub(super) use push::{
-    SyncOperation, SyncOperationError, SyncOperationErrorCode, SyncOperationResult,
-    SyncOperationStatus, SyncOperationType, SyncPushResult,
+    SyncOperation, SyncOperationError, SyncOperationErrorCode, SyncOperationFlag,
+    SyncOperationResult, SyncOperationStatus, SyncOperationType, SyncPushResult,
+};
+pub(super) use sale::{
+    SaleCreatePayload, SaleLine, SaleLineDiscount, SaleLineModifier, SaleTax, SaleTender,
 };
 pub(super) use shift::{
     CashMovementCreatePayload, CashMovementPayloadKind, ShiftClosePayload, ShiftOpenPayload,

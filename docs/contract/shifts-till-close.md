@@ -42,7 +42,7 @@ Who did something. Shared with the staff area.
 A flag marks a fact the server accepted but that the owner should look at.
 
 - `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
-- `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement counts in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
+- `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement, and the cash of a sale that names the shift, count in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
 - `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when it was made (C10). Spelled as in `SaleFlag`.
 - `clock_out_of_range`: the device time of the op is more than 5 minutes after the time the server received it, or more than 7 days before (C68). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 - `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
@@ -79,7 +79,7 @@ The parts of `expectedCash`.
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| cashSales | integer, int64 | required | | Cash tendered for sales, less change given. |
+| cashSales | integer, int64 | required | | Cash tendered for sales, less change given: the sum of the `amount` of the cash payments of the sales. |
 | cashRefunds | integer, int64 | required | | Cash paid back in refunds. |
 | payIns | integer, int64 | required | | Sum of pay-ins. A pay-in below 1 that a till sent is kept and added as sent. |
 | payOuts | integer, int64 | required | | Sum of pay-outs. A pay-out below 1 that a till sent is kept and added as sent. |
@@ -272,6 +272,7 @@ Ingest rules for the three operations:
 - A `shift.close` of a shift that was closed by the till already, with the same values, changes nothing. With other values the first close stays, the shift gets `ops_after_close`, and the values of the second are kept in the audit log. A close from the till after a force close replaces the count of the manager, keeps the force-close columns and flags `ops_after_close`. A close or a movement from another device than the one that opened the shift is applied with no flag of its own. Settled by the session on 20 December 2026 (LUM-56).
 - `forceCloseShift` sets the close columns (`closedAt` and `closedBy` as the server clock and the user, `closeSource` `back_office`, the count) and adds no flag. It is recorded as the audit action `shift.force_close`. Settled by the session on 20 December 2026 (LUM-56).
 - A shift op never takes a change version and never stamps a change, because no till pulls a shift.
+- A `sale.create` adds the cash of its cash payments to `cashSales` of the shift it names, also when the shift is closed (the shift gets `ops_after_close` and the sale none) and when another device opened it (the sale gets `unknown_reference`). A sale that names a shift the server does not know is stored and flagged `unknown_reference` with `E-150010`, and the `shift.open` that follows starts with the cash of those sales in `cashSales`. The open adds no flag for them, because the sale carries it. Settled by the session on 21 December 2026 (LUM-59).
 - A `shift.open` that arrives while the device has an open shift is kept, and the later shift gets `second_open_on_device`.
 - A `shift.close` or movement for a shift that is already closed, also by `forceCloseShift`, is kept and counted, and the shift gets `ops_after_close`. When a device `shift.close` follows a force close, the shift shows the device's count, because it is the counted drawer. Proposal (C82).
 - The owner app gets a push when a shift closes (team item 24, push area).
