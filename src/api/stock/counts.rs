@@ -59,9 +59,6 @@ use crate::{
 const LINES_MAX: usize = 500;
 /// The longest name of a count.
 const NAME_MAX: usize = 100;
-/// The most a movement changes the quantity by in either direction, which is the size of a
-/// quantity of a request.
-const DELTA_MAX: i64 = 999_999_999_999;
 
 impl CreateHash for stock_count::Model {
     fn create_hash(&self) -> Option<&[u8]> {
@@ -473,7 +470,7 @@ fn work_out(
         let difference_milli = line
             .counted_milli
             .checked_sub(level.on_hand_milli)
-            .filter(|difference| difference.abs() <= DELTA_MAX)
+            .filter(|difference| difference.abs() <= ledger::MOVEMENT_MAX)
             .ok_or_else(refused)?;
         let difference_cost_e4 = i64::try_from(ledger::total_cost_e4(
             difference_milli,
@@ -591,7 +588,9 @@ async fn apply(
     let items = ledger::items(tx, &item_ids).await?;
     ledger::ensure_stocked(&items, &wanted)?;
 
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
+    let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
+        .await
+        .map_err(database_error)?;
     let clock = ledger::clock(tx, outlet_id).await?;
     let pending_devices = pending_device_count(tx, outlet_id, clock.at).await?;
     let (found, total_e4) = work_out(count, &items, &levels)?;
@@ -683,7 +682,8 @@ async fn write_movements(
             .map(|line| (line.item_id, line.counted_milli, line.average_cost_e4))
             .collect::<Vec<_>>(),
     )
-    .await?;
+    .await
+    .map_err(database_error)?;
     let rows = stock_movement::Entity::insert_many(changed.iter().map(|line| {
         stock_movement::ActiveModel {
             tenant_id: Set(tx.tenant_id()),

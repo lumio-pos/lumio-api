@@ -334,7 +334,7 @@ impl Refusal {
 /// - `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.
 /// - `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.
 /// - `receipt_number_reused`: another sale of the same till has the receipt number already.
-/// - `totals_mismatch`: the amounts of a sale do not add up.
+/// - `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.
 // One enum for both kinds of operation on purpose: the generator of the Kotlin clients cannot read
 // a union of two schemas, and the values that two kinds share are spelled the same.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]

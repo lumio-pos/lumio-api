@@ -8,8 +8,10 @@
 // value that the database refuses. The tables hold no key on an item, a tender, a staff member or
 // a shift, so a catalogue that moved on never refuses a sale. A sale never stamps a change and
 // never takes the change counter, because no till pulls a sale. Every statement locks in one
-// order, the device row of the push, then the shift (its advisory lock, then its row), so a batch
-// that carries sales of one shift waits for another and never deadlocks.
+// order, the device row of the push, then the shift (its advisory lock, then its row), then the
+// stock of the outlet, so a batch that carries sales of one shift waits for another and never
+// deadlocks. The sale takes its goods out of stock in the same transaction (`stock::sales`), and
+// the stock never refuses it.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -34,6 +36,7 @@ use crate::{
         quantity::{self, IngredientQuantity, capped_quantities_schema},
         sales::SaleFlag,
         shifts::ShiftStatus,
+        stock::sales::{Plan, SoldLine, plan},
         tenders::TenderKind,
     },
     audit,
@@ -444,6 +447,8 @@ pub(super) struct SaleCreate {
     total_amount: i64,
     change_amount: i64,
     lines: Vec<Value>,
+    // What stock reads of each line, in the order of `lines`.
+    sold_lines: Vec<SoldLine>,
     modifiers: Vec<Value>,
     discounts: Vec<Value>,
     taxes: Vec<Value>,
@@ -542,6 +547,7 @@ impl SaleCreatePayload {
             total_amount: capped(&reader, payload.total_amount, "totalAmount")?,
             change_amount: capped(&reader, payload.change_amount, "changeAmount")?,
             lines: Vec::new(),
+            sold_lines: Vec::new(),
             modifiers: Vec::new(),
             discounts: Vec::new(),
             taxes: Vec::new(),
@@ -693,9 +699,11 @@ impl SaleCreate {
         within(reader, &line.discounts, DISCOUNTS_MAX, &at("discounts"))?;
         let net_amount = capped(reader, line.net_amount, &at("netAmount"))?;
         let total_amount = capped(reader, line.total_amount, &at("totalAmount"))?;
+        let mut deltas = Vec::new();
         for (ordinal, modifier) in line.modifiers.iter().enumerate() {
-            self.modifiers
-                .push(read_modifier(reader, (index, id), ordinal, modifier)?);
+            let (row, changes) = read_modifier(reader, (index, id), ordinal, modifier)?;
+            self.modifiers.push(row);
+            deltas.extend(changes);
         }
         for (ordinal, discount) in line.discounts.iter().enumerate() {
             let (row, manual) = read_discount(reader, (index, id), ordinal, discount)?;
@@ -703,6 +711,14 @@ impl SaleCreate {
             self.discounts.push(row);
         }
         self.item_ids.push(item_id.to_string());
+        self.sold_lines.push(SoldLine {
+            id,
+            position: line.position,
+            item_id,
+            quantity: line.quantity,
+            recipe_version_id,
+            deltas,
+        });
         self.lines.push(json!({
             "id": id.to_string(),
             "position": line.position,
@@ -788,7 +804,7 @@ fn read_modifier(
     (line, line_id): Line,
     ordinal: usize,
     modifier: &SaleLineModifier,
-) -> Result<Value, Refusal> {
+) -> Result<(Value, Vec<(Uuid, i64)>), Refusal> {
     let at = |field: &str| format!("lines.{line}.modifiers.{ordinal}.{field}");
     let modifier_id = reader.uuid(&modifier.modifier_id, &at("modifierId"))?;
     let modifier_group_id = reader.uuid(&modifier.modifier_group_id, &at("modifierGroupId"))?;
@@ -812,7 +828,7 @@ fn read_modifier(
         )?;
         deltas.push((ingredient_id, thousandths));
     }
-    Ok(json!({
+    let row = json!({
         "sale_line_id": line_id.to_string(),
         "ordinal": ordinal,
         "modifier_id": modifier_id.to_string(),
@@ -820,7 +836,8 @@ fn read_modifier(
         "name": name,
         "price_delta": price_delta,
         "ingredient_deltas": quantity::lines_json(&deltas),
-    }))
+    });
+    Ok((row, deltas))
 }
 
 // The row of a discount, and whether it was typed by the staff member and not picked.
@@ -874,6 +891,7 @@ enum FlagReason {
     StaffUnknown,
     ReceiptNumberReused,
     TotalsMismatch,
+    StockOutOfRange,
 }
 
 impl FlagReason {
@@ -885,6 +903,7 @@ impl FlagReason {
             Self::StaffUnknown => "E-400011",
             Self::ReceiptNumberReused => "E-400012",
             Self::TotalsMismatch => "E-400013",
+            Self::StockOutOfRange => "E-400014",
         }
     }
 }
@@ -939,14 +958,16 @@ async fn insert_rows(tx: &TenantTx, sql: &str, sale_id: Uuid, rows: &[Value]) ->
 
 const INSERT_LINES: &str = "insert into sale_line
          (tenant_id, sale_id, id, position, item_id, item_name, barcode, recipe_version_id,
-          quantity, list_unit_price, note, tax_rate_bp, line_amount, net_amount, total_amount)
+          quantity, list_unit_price, note, tax_rate_bp, line_amount, net_amount, total_amount,
+          cost_e4)
      select $1::uuid, $2::uuid, r.id, r.position, r.item_id, r.item_name, r.barcode,
             r.recipe_version_id, r.quantity, r.list_unit_price, r.note, r.tax_rate_bp,
-            r.line_amount, r.net_amount, r.total_amount
+            r.line_amount, r.net_amount, r.total_amount, r.cost_e4
      from jsonb_to_recordset($3::text::jsonb)
           as r (id uuid, position integer, item_id uuid, item_name text, barcode text,
                 recipe_version_id uuid, quantity integer, list_unit_price bigint, note text,
-                tax_rate_bp smallint, line_amount bigint, net_amount bigint, total_amount bigint)";
+                tax_rate_bp smallint, line_amount bigint, net_amount bigint, total_amount bigint,
+                cost_e4 bigint)";
 
 const INSERT_MODIFIERS: &str = "insert into sale_line_modifier
          (tenant_id, sale_id, sale_line_id, ordinal, modifier_id, modifier_group_id, name,
@@ -1015,12 +1036,23 @@ pub(super) async fn apply(
     if let Some(same) = facts.same {
         return Ok(applied_or_clash(same));
     }
-    let (raised, staff_known) = raise(tx, device_id, sale, shift.as_ref(), &facts).await?;
+    let (mut raised, staff_known) = raise(tx, device_id, sale, shift.as_ref(), &facts).await?;
     if let Some(effect) = insert_sale(tx, device_id, outlet_id, payload_hash, sale, &raised).await?
     {
         return Ok(effect);
     }
-    insert_parts(tx, sale).await?;
+    // After the claim of the sale id, so two tills that race on one sale wait for each other at
+    // the sale and never at a level. The cost of each line is in the plan, so the lines go in with
+    // it, and the movements follow them, because a movement names its line.
+    let stock = plan(tx, outlet_id, &sale.sold_lines).await?;
+    insert_parts(tx, sale, &stock).await?;
+    stock
+        .write(tx, outlet_id, sale.id, staff_known.then_some(sale.staff_id))
+        .await?;
+    if stock.too_big() {
+        raised.flag_for(SaleFlag::TotalsMismatch, FlagReason::StockOutOfRange);
+        save_flags(tx, sale.id, &raised).await?;
+    }
     if let Some(shift) = &shift {
         add_cash(tx, sale, shift.closed).await?;
     }
@@ -1211,9 +1243,37 @@ async fn insert_sale(
     .map(Some)
 }
 
-async fn insert_parts(tx: &TenantTx, sale: &SaleCreate) -> Result<(), DbErr> {
+// A sale whose stock the ledger cannot hold was flagged after it was stored, which is the only
+// change a sale gets. The flags are written as the whole set, in the order they are stored in.
+async fn save_flags(tx: &TenantTx, sale_id: Uuid, raised: &Raised) -> Result<(), DbErr> {
+    tx.execute_raw(statement(
+        "update sale set flags = $3::text[], flag_reasons = $4::text[]
+         where tenant_id = $1 and id = $2",
+        [
+            tx.tenant_id().into(),
+            sale_id.into(),
+            raised.flag_names().into(),
+            raised.reason_codes().into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+async fn insert_parts(tx: &TenantTx, sale: &SaleCreate, stock: &Plan) -> Result<(), DbErr> {
+    // The rows of the lines and the sold lines are in one order, so a row finds its cost beside it.
+    let lines: Vec<Value> = sale
+        .lines
+        .iter()
+        .zip(&sale.sold_lines)
+        .map(|(row, sold)| {
+            let mut row = row.clone();
+            row["cost_e4"] = json!(stock.line_cost(sold.id));
+            row
+        })
+        .collect();
     for (sql, rows) in [
-        (INSERT_LINES, &sale.lines),
+        (INSERT_LINES, &lines),
         (INSERT_MODIFIERS, &sale.modifiers),
         (INSERT_DISCOUNTS, &sale.discounts),
         (INSERT_TAXES, &sale.taxes),
@@ -1489,6 +1549,18 @@ mod tests {
         assert_eq!(parsed.cash, 44_000);
         assert!(!parsed.manual_discount);
         assert_eq!(parsed.item_ids, ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"]);
+        // Stock reads the quantity and the changes of the options as thousandths.
+        let [sold] = parsed.sold_lines.as_slice() else {
+            panic!("one line")
+        };
+        assert_eq!(sold.quantity, 2);
+        assert_eq!(
+            sold.deltas,
+            [(
+                Uuid::parse_str("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11").unwrap(),
+                -1500
+            )]
+        );
         assert_eq!(parsed.tender_ids, ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"]);
         // The deltas are written as the API writes a quantity, and the line carries the rate in
         // hundredths.
