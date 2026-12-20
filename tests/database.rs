@@ -1316,6 +1316,11 @@ async fn the_schema_holds_the_rules_of_tenders_and_bill_settings() {
     }
 
     // The same name is free in another tenant, and the rate takes its ends.
+    sqlx::query("insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'BCA EDC')")
+        .bind(b.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
     sqlx::query("update bill_settings set pbjt_rate_bp = 1000 where tenant_id = $1")
         .bind(a.tenant)
         .execute(&mut superuser)

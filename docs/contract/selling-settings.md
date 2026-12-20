@@ -177,7 +177,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`sortOrder`, `name`, `createdAt`, default `sortOrder`), `isActive` (boolean filter), `kind` (`TenderKind` filter).
 - Response: 200, `result` is an array of `Tender`, offset paging.
-- Rules: returns inactive tenders unless `isActive=true`. Cashier devices do not call it. They get tenders from the outlet pull entity.
+- Rules: returns inactive tenders unless `isActive=true`. Cashier devices do not call it. They get tenders from the outlet pull entity. The order is `sort` and then `id`, so tenders with one value never skip or repeat across pages. A `sort` or `kind` that is not in the lists above is `invalid_query`. Settled by the session on 20 December 2026 (LUM-50).
 - Status: Proposal (O1.SEL, 20).
 
 ### createTender
@@ -187,7 +187,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `TenderCreate`: `id` (uuid, client-made), `kind` (not `cash`), `name`, `isActive` (default true), `sortOrder` (default last).
 - Response: 201, `result` is `Tender`. 200 on a repeat of the same `id` and body.
 - Errors: 409 `E-140001` a tender with this name exists. 400 `E-140002` kind `cash` cannot be created, because one exists per tenant.
-- Rules: the tender is not enabled at any outlet until `replaceOutletTenders` adds it. The four non-cash kinds are the only ones. No gateway kinds exist in release 1.
+- Rules: the tender is not enabled at any outlet until `replaceOutletTenders` adds it. The four non-cash kinds are the only ones. No gateway kinds exist in release 1. Settled by the session on 20 December 2026 (LUM-50): `kind` is read as one of the five values, so `cash` reaches `E-140002` on the field `kind` and an unknown kind is `E-100005`. The checks run in this order: permission, body (`kind`, then `name`, then `sortOrder`), scope, read-only. A user who does not work in all outlets is refused with `E-180002`, because a tender belongs to the tenant. `E-140001` is on the field `name`, and the name is compared ignoring letter case. `isActive` defaults to true. `sortOrder` defaults to the highest value of the tenant plus one (0 when there is none, never above 2147483647). A repeat is the same `id` with the same `kind`, `name`, `isActive` and `sortOrder` as sent, so a repeat still matches after another create moved the default. The cash tender is made at sign-up and has no create hash, so its `id` is always `E-100009`. A new tender writes the audit entry `tender.create` and stamps nothing, because no outlet holds it.
 - Status: Proposal (O1.SEL). The kinds are decided (10 December 2026).
 
 ### updateTender
@@ -197,7 +197,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
 - Response: 200, `result` is `Tender`.
 - Errors: 404 `E-140003` tender not found. 409 `E-140001` name taken. 409 `E-140004` the `cash` tender cannot be made inactive.
-- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120).
+- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120). Settled by the session on 20 December 2026 (LUM-50): a field that is absent or null stays as it is, and a body that changes nothing writes no audit entry and stamps nothing. A user who does not work in all outlets is refused with `E-180002`. `E-140001` is on the field `name`, `E-140004` on `isActive` and `E-140003` on the body. The write locks the tender row first, so a list of an outlet that names the tender at the same moment either comes first, and the turn-off removes it from that outlet, or comes second and is refused with `E-140005`. The audit entry is `tender.update`, with the changed fields. A rename, and a turn-off, stamp the outlets that hold the tender and are not archived. The turn-off removes the tender from archived outlets too. Turning on, and a new `sortOrder`, stamp nothing.
 - Status: Proposal (O1.SEL, C12).
 
 ### listOutletTenders
@@ -206,7 +206,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `selling-settings.view`.
 - Request: path `outletId` (uuid). Query `page`, `pageSize`.
 - Response: 200, `result` is an array of `Tender`, in cashier order. It never returns an inactive tender (`updateTender`). Offset paging.
-- Rules: a new outlet starts with the `cash` tender only.
+- Rules: a new outlet starts with the `cash` tender only. The cashier order is the position the list was saved in, not `Tender.sortOrder`. The outlet must be one the user works in (`E-180002`, and `E-180001` when it does not exist), and an archived outlet can be read. Settled by the session on 20 December 2026 (LUM-50).
 - Status: Proposal (O1.SEL). Per-outlet tenders are marked "First slice is a proposal" in `client-needs.md`.
 
 ### replaceOutletTenders
@@ -216,7 +216,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `outletId`. Body `OutletTenderSelection`.
 - Response: 200, `result` is an array of `Tender` with the new selection.
 - Errors: 400 `E-140005` the list lacks the `cash` tender or holds an inactive or unknown tender.
-- Rules: replaces the whole list. Order of the array is the cashier order.
+- Rules: replaces the whole list. Order of the array is the cashier order. Settled by the session on 20 December 2026 (LUM-50): the shape is checked first: 1 to 20 items, each a UUID and none twice, else `E-100005` on `tenderIds` or on `tenderIds.<n>`. Then, after the outlet and the tenders are locked, a list with an unknown, inactive or other tenant's tender, or without the `cash` tender, is `E-140005` on `tenderIds`. The tenders are locked `FOR SHARE` in one statement, so a tender that is being turned off at the same moment cannot slip into the list. An archived outlet answers 409 `E-180004`, and an outlet the user does not work in `E-180002`. The same list in the same order changes nothing, writes no audit entry and stamps nothing. A change writes the audit entry `outlet_tenders.replace` on the entity `outlet_tenders`, whose id is the outlet, with the ids before and after as `tenderIds`, and stamps that outlet. The response is an array of `Tender` in the new order, without paging.
 - Status: Proposal (O1.SEL, C12).
 
 ### getBillSettings
@@ -360,11 +360,13 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### Error codes for block 14
 
-- `E-140001`: status 409. A tender with this name exists.
-- `E-140002`: status 400. A `cash` tender cannot be created.
-- `E-140003`: status 404. Tender not found.
-- `E-140004`: status 409. The `cash` tender cannot be made inactive.
-- `E-140005`: status 400. An outlet tender list lacks `cash` or holds an inactive or unknown tender.
+- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
+- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created.
+- `E-140003`: status 404. Tender not found. A tender of another tenant is not found either.
+- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.
+- `E-140005`: status 400, field `tenderIds`. An outlet tender list lacks `cash` or holds an inactive or unknown tender.
+
+The fields of these five codes are settled by the session on 20 December 2026 (LUM-50).
 - `E-140006`: status 400, field `pbjtRate`. `pbjtRate` is above 10. The field is settled by the session on 20 December 2026 (LUM-50).
 - `E-140007`: status 409. A discount with this name exists.
 - `E-140008`: status 400. A discount `kind` does not match its value fields, or `percent` is outside 0 to 100.

@@ -89,6 +89,7 @@ const ROLES_TAG: &str = "roles";
 const STAFF_TAG: &str = "staff";
 const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
+const TENDERS_TAG: &str = "tenders";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
@@ -253,6 +254,12 @@ fn api_router() -> OpenApiRouter<AppState> {
             bill_settings::get_outlet_bill_settings,
             bill_settings::update_outlet_bill_settings
         ))
+        .routes(routes!(tenders::list_tenders, tenders::create_tender))
+        .routes(routes!(tenders::update_tender))
+        .routes(routes!(
+            tenders::list_outlet_tenders,
+            tenders::replace_outlet_tenders
+        ))
         .routes(routes!(roles::list_permissions))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(
@@ -354,6 +361,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The business that holds the account: its name."))
                 .build(),
             TagBuilder::new()
+                .name(TENDERS_TAG)
+                .description(Some("The ways a customer can pay: cash plus the non-cash tenders that a cashier confirms by hand, and which of them each outlet accepts, in the order a cashier sees them."))
+                .build(),
+            TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
@@ -370,6 +381,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<legal_entities::LegalEntity>()
                 .schema_from::<bill_settings::BillSettings>()
                 .schema_from::<bill_settings::OutletBillSettings>()
+                .schema_from::<tenders::Tender>()
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()

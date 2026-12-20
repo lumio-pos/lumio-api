@@ -690,7 +690,7 @@ async fn bill_settings_stamp_the_outlets_they_reach_and_only_when_a_value_change
     assert!(log.next(&mut f).await.is_empty());
 }
 
-// A tenant whose outlets are all archived has nobody to tell, and the change takes no version.
+// A tenant with no outlet has nobody to tell, and the change takes no version.
 #[tokio::test]
 async fn a_tenant_rate_change_with_no_outlet_takes_no_version() {
     let mut f = Fixture::signed_up().await;
@@ -703,4 +703,127 @@ async fn a_tenant_rate_change_with_no_outlet_takes_no_version() {
         .await);
     assert!(log.next(&mut f).await.is_empty());
     assert_eq!(log.seen, 0);
+}
+
+// A tender is in the body of each outlet that accepts it, so a new name or a turn-off stamps those
+// outlets that still exist, in one run of consecutive versions, and nothing else does.
+#[tokio::test]
+async fn a_tender_stamps_the_outlets_that_hold_it_and_only_when_it_matters() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let tenant = tenant_of(&mut f, EMAIL).await;
+    for number in 1..=4 {
+        f.add_outlet(&owner, number, &format!("Kedai {number}"))
+            .await;
+    }
+    let tenders = "/api/tenders";
+    let tender = format!("{tenders}/{}", id(101));
+    let selection = |number: u32| format!("{}/tenders", outlet_path(number));
+    created(
+        &f.post(
+            tenders,
+            &owner,
+            &json!({"id": id(101), "kind": "edc_card", "name": "BCA EDC"}),
+        )
+        .await,
+    );
+    let cash: String = f
+        .scalar("select id::text from tender where kind = 'cash'")
+        .await;
+    // Outlets 1, 2 and 3 accept it. Outlet 3 is archived afterwards, and outlet 4 never has it.
+    for number in 1..=3 {
+        ok(&f
+            .put(
+                &selection(number),
+                &owner,
+                &json!({"tenderIds": [cash, id(101)]}),
+            )
+            .await);
+    }
+    ok(&f
+        .post(&format!("{}/archive", outlet_path(3)), &owner, &json!({}))
+        .await);
+    let mut log = Log::of(&mut f, &tenant).await;
+    let both = lines(&["outlet 1 1 upsert", "outlet 2 2 upsert"]);
+
+    // A new tender and a new place in the list of the tenant are in no outlet body.
+    created(
+        &f.post(
+            tenders,
+            &owner,
+            &json!({"id": id(102), "kind": "bank_transfer", "name": "Mandiri"}),
+        )
+        .await,
+    );
+    ok(&f.patch(&tender, &owner, &json!({"sortOrder": 4})).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    ok(&f.patch(&tender, &owner, &json!({"name": "BCA"})).await);
+    assert_eq!(log.next(&mut f).await, both);
+    ok(&f.patch(&tender, &owner, &json!({"name": "BCA"})).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // The list of one outlet stamps that outlet, and the same list stamps nothing.
+    ok(&f
+        .put(
+            &selection(1),
+            &owner,
+            &json!({"tenderIds": [id(101), cash]}),
+        )
+        .await);
+    assert_eq!(log.next(&mut f).await, lines(&["outlet 1 1 upsert"]));
+    ok(&f
+        .put(
+            &selection(1),
+            &owner,
+            &json!({"tenderIds": [id(101), cash]}),
+        )
+        .await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    // Refusals leave nothing: a name in use, the cash tender off, a scoped user, a read-only tenant.
+    assert_error(
+        &f.patch(&tender, &owner, &json!({"name": "Mandiri"})).await,
+        StatusCode::CONFLICT,
+        "E-140001",
+        "name",
+    );
+    assert_error(
+        &f.patch(
+            &format!("{tenders}/{cash}"),
+            &owner,
+            &json!({"isActive": false}),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "E-140004",
+        "isActive",
+    );
+    let manager = f
+        .add_staff("dewi@warungsiti.example", "Manager", &[id(1).as_str()])
+        .await;
+    assert_error(
+        &f.patch(&tender, &manager, &json!({"name": "BCA 2"})).await,
+        StatusCode::FORBIDDEN,
+        "E-180002",
+        "_root",
+    );
+    assert!(log.next(&mut f).await.is_empty());
+
+    // A tender that is turned off leaves the outlets that held it, and turning it on stamps nothing.
+    ok(&f.patch(&tender, &owner, &json!({"isActive": false})).await);
+    assert_eq!(log.next(&mut f).await, both);
+    assert_eq!(f.count("outlet_tender").await, 4);
+    ok(&f.patch(&tender, &owner, &json!({"isActive": true})).await);
+    assert!(log.next(&mut f).await.is_empty());
+
+    f.run("update subscription set trial_ends_at = now() - interval '8 days'")
+        .await;
+    assert_error(
+        &f.patch(&tender, &owner, &json!({"isActive": false})).await,
+        StatusCode::FORBIDDEN,
+        "E-100010",
+        "_root",
+    );
+    assert!(log.next(&mut f).await.is_empty());
 }

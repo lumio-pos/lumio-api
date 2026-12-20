@@ -20,7 +20,8 @@ use super::{
     fields::path_uuid,
     json::ApiJson,
     outlets::{
-        OutletMissing, OutletReadRefused, OutletWriteRefused, UpdateOutletConflict, find_in_scope,
+        OutletMissing, OutletReadRefused, OutletSettingWriteRefused, UpdateOutletConflict,
+        find_in_scope,
     },
     principal::Principal,
     read_only::ensure_writable,
@@ -84,7 +85,7 @@ pub(super) struct OutletBillSettings {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")
     )]
     outlet_id: String,
-    /// PBJT percent of this outlet, written as `pbjtRate` in the bill settings of the tenant. Null means the outlet uses the tenant rate.
+    /// PBJT percent of this outlet. Same format as `BillSettings.pbjtRate`. Null means the outlet uses the tenant rate.
     #[schema(
         required = true,
         pattern = "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$",
@@ -305,9 +306,9 @@ pub(super) async fn outlet_row(
         })
 }
 
-/// Gives a new outlet an empty override row. The tenant row is read `FOR SHARE` first: a change of
-/// the tenant rate that commits before this transaction waits here and is seen, and one that comes
-/// later waits for this transaction and then finds the outlet, so either way the outlet is stamped.
+/// Gives a new outlet an empty override row. The tenant row is read `FOR SHARE` first. A change in
+/// flight makes this wait, and the stamp of the new outlet then carries the new value. A change that
+/// starts later waits for this commit, and its list of outlets holds the new outlet.
 pub(super) async fn start_outlet(tx: &TenantTx, outlet_id: Uuid) -> Result<(), ApiError> {
     tenant_row(tx, Some(LockType::Share)).await?;
     outlet_bill_settings::Entity::insert(outlet_bill_settings::ActiveModel {
@@ -497,7 +498,7 @@ pub(super) async fn get_outlet_bill_settings(
         (status = OK, description = "The bill settings of the outlet after the change.", body = OutletBillSettingsBody),
         (status = BAD_REQUEST, response = inline(OutletBillSettingsInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletWriteRefused)),
+        (status = FORBIDDEN, response = inline(OutletSettingWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),

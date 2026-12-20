@@ -303,6 +303,33 @@ response_examples!(
     ]
 );
 
+response_examples!(
+    pub(super) OutletSettingWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the user's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+    ]
+);
+
 response_type!(
     pub(super) UpdateOutletConflict,
     ApiError::OutletArchived,
