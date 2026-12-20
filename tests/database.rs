@@ -19,7 +19,7 @@ use tower::ServiceExt;
 mod common;
 use common::{DEVICE_KEY_A, TestDb, key_der};
 
-const NAMED_TABLES: [&str; 8] = [
+const NAMED_TABLES: [&str; 9] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -28,8 +28,9 @@ const NAMED_TABLES: [&str; 8] = [
     "staff",
     "tender",
     "discount",
+    "device_printer",
 ];
-const TABLES: [&str; 21] = [
+const TABLES: [&str; 23] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -51,6 +52,8 @@ const TABLES: [&str; 21] = [
     "outlet_tender",
     "bill_settings",
     "outlet_bill_settings",
+    "receipt_settings",
+    "device_printer",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -105,6 +108,7 @@ struct Hierarchy {
     audit_event: Uuid,
     tender: Uuid,
     discount: Uuid,
+    printer: Uuid,
 }
 
 impl TestDb {
@@ -166,6 +170,14 @@ impl TestDb {
                          select id from t returning tenant_id),
                   obs as (insert into outlet_bill_settings (tenant_id, outlet_id)
                           select tenant_id, id from o returning tenant_id),
+                  rs as (insert into receipt_settings (tenant_id, outlet_id)
+                         select tenant_id, id from o returning tenant_id),
+                  dp as (insert into device_printer
+                             (tenant_id, id, device_id, name, connection, address, is_default,
+                              create_hash)
+                         select tenant_id, gen_random_uuid(), id, 'Kasir', 'bluetooth',
+                                '66:22:AA:10:4B:07', true, decode(repeat('00', 32), 'hex')
+                         from d returning tenant_id, id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -174,8 +186,9 @@ impl TestDb {
                          from d returning tenant_id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
-                    di.id as discount
-             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, sq",
+                    di.id as discount, dp.id as printer
+             from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
+                  sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -192,6 +205,7 @@ impl TestDb {
             audit_event: row.get("audit_event"),
             tender: row.get("tender"),
             discount: row.get("discount"),
+            printer: row.get("printer"),
         }
     }
 }
@@ -453,7 +467,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer')))
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
          order by 1",
     )
@@ -886,6 +900,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("audit_event", a.audit_event),
         ("tender", a.tender),
         ("discount", a.discount),
+        ("device_printer", a.printer),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -912,6 +927,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("outlet_tender", "tender_id", a.tender),
         ("bill_settings", "tenant_id", a.tenant),
         ("outlet_bill_settings", "outlet_id", a.outlet),
+        ("receipt_settings", "outlet_id", a.outlet),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1001,6 +1017,11 @@ async fn inserts_for_another_tenant_are_rejected() {
         "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
          values ($1, $2, gen_random_uuid(), 1)",
         "insert into outlet_bill_settings (tenant_id, outlet_id) values ($1, $2)",
+        "insert into receipt_settings (tenant_id, outlet_id) values ($1, $2)",
+        "insert into device_printer
+             (tenant_id, id, device_id, name, connection, address, create_hash)
+         values ($1, gen_random_uuid(), gen_random_uuid(), 'Kasir', 'usb', 'usb-1',
+                 decode(repeat('00', 32), 'hex'))",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1133,6 +1154,22 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update outlet_bill_settings set updated_at = now()",
         "delete from outlet_bill_settings",
         "truncate outlet_bill_settings",
+        // A receipt settings row is made with its outlet and keeps it, and the time is the server's.
+        "insert into receipt_settings (tenant_id, outlet_id, paper_width)
+         select tenant_id, id, 'mm80' from outlet",
+        "update receipt_settings set outlet_id = outlet_id",
+        "update receipt_settings set tenant_id = tenant_id",
+        "update receipt_settings set updated_at = now()",
+        "delete from receipt_settings",
+        "truncate receipt_settings",
+        // A printer keeps its key, its device and its hash, and the time is the server's.
+        "update device_printer set id = gen_random_uuid()",
+        "update device_printer set tenant_id = tenant_id",
+        "update device_printer set device_id = device_id",
+        "update device_printer set create_hash = decode(repeat('01', 32), 'hex')",
+        "update device_printer set created_at = now()",
+        "update device_printer set updated_at = now()",
+        "truncate device_printer",
         // The server sets the id and the time.
         "insert into audit_event (tenant_id, id, actor_staff_id, action, entity_type, entity_id)
          values ($1, gen_random_uuid(), $3, 'x', 'tenant', $1)",
@@ -1505,6 +1542,141 @@ async fn the_schema_holds_the_rules_of_discounts() {
     .execute(&mut superuser)
     .await
     .unwrap();
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_receipt_settings_and_printers() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // $1 is tenant A, $2 its device and $3 the device of tenant B. The seed made one default
+    // printer on the device of A.
+    for (sql, state, constraint) in [
+        (
+            "update receipt_settings set header_text = '' where tenant_id = $1",
+            "23514",
+            "receipt_settings_header_text_check",
+        ),
+        (
+            "update receipt_settings set header_text = repeat('a', 301) where tenant_id = $1",
+            "23514",
+            "receipt_settings_header_text_check",
+        ),
+        (
+            "update receipt_settings set footer_text = '' where tenant_id = $1",
+            "23514",
+            "receipt_settings_footer_text_check",
+        ),
+        (
+            "update receipt_settings set footer_text = repeat('a', 301) where tenant_id = $1",
+            "23514",
+            "receipt_settings_footer_text_check",
+        ),
+        (
+            "update receipt_settings set paper_width = 'mm100' where tenant_id = $1",
+            "23514",
+            "receipt_settings_paper_width_check",
+        ),
+        (
+            "update receipt_settings set paper_width = null where tenant_id = $1",
+            "23502",
+            "",
+        ),
+        (
+            "insert into device_printer (tenant_id, id, device_id, name, connection, address, create_hash)
+             values ($1, gen_random_uuid(), $2, repeat('a', 41), 'usb', 'usb-2', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "device_printer_name_check",
+        ),
+        (
+            "insert into device_printer (tenant_id, id, device_id, name, connection, address, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Dapur', 'usb', repeat('a', 101), decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "device_printer_address_check",
+        ),
+        (
+            "insert into device_printer (tenant_id, id, device_id, name, connection, address, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Dapur', 'serial', 'com1', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "device_printer_connection_check",
+        ),
+        (
+            "insert into device_printer
+                 (tenant_id, id, device_id, name, connection, address, paper_width, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Dapur', 'usb', 'usb-2', 'mm100', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "device_printer_paper_width_check",
+        ),
+        (
+            "insert into device_printer (tenant_id, id, device_id, name, connection, address, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Dapur', 'usb', 'usb-2', decode(repeat('00', 31), 'hex'))",
+            "23514",
+            "device_printer_create_hash_check",
+        ),
+        // A device has one default printer at most, and a printer cannot sit on a device of
+        // another tenant.
+        (
+            "insert into device_printer
+                 (tenant_id, id, device_id, name, connection, address, is_default, create_hash)
+             values ($1, gen_random_uuid(), $2, 'Dapur', 'usb', 'usb-2', true, decode(repeat('00', 32), 'hex'))",
+            "23505",
+            "device_printer_tenant_id_device_id_default_key",
+        ),
+        (
+            "insert into device_printer (tenant_id, id, device_id, name, connection, address, create_hash)
+             values ($1, gen_random_uuid(), $3, 'Dapur', 'usb', 'usb-2', decode(repeat('00', 32), 'hex'))",
+            "23503",
+            "device_printer_tenant_id_device_id_fkey",
+        ),
+    ] {
+        let error = sqlx::query(sql)
+            .bind(a.tenant)
+            .bind(a.device)
+            .bind(b.device)
+            .execute(&mut superuser)
+            .await
+            .expect_err(sql);
+        assert_sqlstate(&error, state);
+        if !constraint.is_empty() {
+            assert_eq!(
+                database_error(&error).constraint(),
+                Some(constraint),
+                "{sql}"
+            );
+        }
+    }
+
+    // The ends are valid: a text of 300 characters, a name of 40, an override of the paper width,
+    // and any number of printers that are not the default. Another tenant has its own default.
+    for sql in [
+        "update receipt_settings set header_text = repeat('a', 300), footer_text = E'a\\nb', paper_width = 'mm80'
+         where tenant_id = $1",
+        "insert into device_printer
+             (tenant_id, id, device_id, name, connection, address, paper_width, create_hash)
+         values ($1, gen_random_uuid(), $2, repeat('a', 40), 'network', repeat('a', 100), 'mm80',
+                 decode(repeat('00', 32), 'hex'))",
+        "insert into device_printer
+             (tenant_id, id, device_id, name, connection, address, create_hash)
+         values ($1, gen_random_uuid(), $2, 'Dapur', 'bluetooth', 'aa:bb', decode(repeat('00', 32), 'hex'))",
+    ] {
+        sqlx::query(sql)
+            .bind(a.tenant)
+            .bind(a.device)
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+    }
+    let defaults: i64 = sqlx::query_scalar(
+        "select count(*) from device_printer where tenant_id = $1 and is_default",
+    )
+    .bind(a.tenant)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(defaults, 1);
 }
 
 // A change of the business day schedule deletes the rows that have not started and adds one, so

@@ -139,7 +139,7 @@ fn in_scope(session: &Session) -> Condition {
 }
 
 // A device the caller may see. A write locks the row, so two writes of one device run one after the other and the second sees what the first wrote.
-async fn find(
+pub(in crate::api) async fn find(
     tx: &TenantTx,
     session: &Session,
     device_id: Uuid,

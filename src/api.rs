@@ -21,9 +21,11 @@ mod outlets;
 mod paging;
 mod password;
 mod principal;
+mod printers;
 mod query;
 mod rate_limit;
 mod read_only;
+mod receipt_settings;
 mod roles;
 mod session;
 mod staff;
@@ -87,6 +89,8 @@ const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
+const PRINTERS_TAG: &str = "printers";
+const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const ROLES_TAG: &str = "roles";
 const STAFF_TAG: &str = "staff";
 const SYNC_TAG: &str = "sync";
@@ -267,6 +271,10 @@ fn api_router() -> OpenApiRouter<AppState> {
             discounts::create_discount
         ))
         .routes(routes!(discounts::get_discount, discounts::update_discount))
+        .routes(routes!(
+            receipt_settings::get_outlet_receipt_settings,
+            receipt_settings::update_outlet_receipt_settings
+        ))
         .routes(routes!(roles::list_permissions))
         .routes(routes!(roles::list_roles, roles::create_role))
         .routes(routes!(
@@ -296,6 +304,14 @@ fn api_router() -> OpenApiRouter<AppState> {
             devices::manage::update_device
         ))
         .routes(routes!(devices::manage::revoke_device))
+        .routes(routes!(
+            printers::list_device_printers,
+            printers::create_device_printer
+        ))
+        .routes(routes!(
+            printers::update_device_printer,
+            printers::delete_device_printer
+        ))
         .routes(routes!(devices::enrol::enrol_device))
         .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(sync::pull::pull_changes))
@@ -356,6 +372,14 @@ fn base_document() -> OpenApi {
                 .description(Some("The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."))
                 .build(),
             TagBuilder::new()
+                .name(PRINTERS_TAG)
+                .description(Some("The printers of a cashier device: the device, or a manager for it, records each printer it prints to, and one of them is the default. Printing happens on the device. The server never prints."))
+                .build(),
+            TagBuilder::new()
+                .name(RECEIPT_SETTINGS_TAG)
+                .description(Some("What an outlet prints on its receipts: a header, a footer, the paper width, and whether the order ticket prints as a second slip. The tills print with these values after their next pull."))
+                .build(),
+            TagBuilder::new()
                 .name(ROLES_TAG)
                 .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
@@ -394,6 +418,8 @@ fn base_document() -> OpenApi {
                 .schema_from::<bill_settings::OutletBillSettings>()
                 .schema_from::<tenders::Tender>()
                 .schema_from::<discounts::Discount>()
+                .schema_from::<receipt_settings::ReceiptSettings>()
+                .schema_from::<printers::DevicePrinter>()
                 .schema_from::<permission::Permission>()
                 .schema_from::<roles::PermissionInfo>()
                 .schema_from::<roles::Role>()
