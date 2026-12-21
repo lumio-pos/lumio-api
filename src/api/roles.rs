@@ -572,6 +572,17 @@ pub(super) async fn create_role(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
+    let values = json!({"name": name, "sourceRoleId": source_id.to_string()});
+    let hash = create::hash(&values);
+    // A repeat is answered before the source role is read, so it stays a repeat when the source
+    // has been deleted since.
+    if let Some(stored) = create::find::<role::Entity>(&tx, id, &hash).await? {
+        tx.commit().await.map_err(database_error)?;
+        return Ok((
+            StatusCode::OK,
+            Json(RoleBody::new(stored.into(), Meta::default())),
+        ));
+    }
     let source =
         create::find_locked::<role::Entity>(&tx, source_id, false, ApiError::RoleNotFound).await?;
     let permissions: Vec<String> = held(&source)
@@ -581,8 +592,6 @@ pub(super) async fn create_role(
     if permission::exceeds(&permissions, &principal.session.permissions) {
         return Err(ApiError::RoleExceedsOwnPermissions.into());
     }
-    let values = json!({"name": name, "sourceRoleId": source_id.to_string()});
-    let hash = create::hash(&values);
     let row = role::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         id: Set(id),

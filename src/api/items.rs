@@ -498,6 +498,18 @@ impl Item {
     }
 }
 
+/// The stored item with its outlets, groups and photo.
+async fn stored_item(
+    tx: &TenantTx,
+    row: item::Model,
+    urls: Option<&PhotoUrls>,
+) -> Result<Item, ApiError> {
+    let unavailable = unavailable_outlets_of(tx, row.id).await?;
+    let groups = groups_of_item_id(tx, row.id).await?;
+    let photo = photo_of_item(tx, row.id, urls).await?;
+    Ok(Item::new(row, &unavailable, &groups, photo))
+}
+
 /// The fields of an item that passed every check that needs no read, in the form that is stored.
 struct Fields {
     name: String,
@@ -976,74 +988,74 @@ pub(super) async fn create_item(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    // The category before the item, as in `updateItem`.
-    check_category(&tx, fields.category_id, fields.is_active).await?;
-    check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
-    check_groups(&tx, &fields.modifier_group_ids).await?;
     let values = fields.values();
     let hash = create::hash(&values);
-    let row = item::ActiveModel {
-        tenant_id: Set(tx.tenant_id()),
-        id: Set(id),
-        category_id: Set(fields.category_id),
-        name: Set(fields.name.clone()),
-        barcode: Set(fields.barcode.clone()),
-        price: Set(fields.price),
-        unit: Set(fields.unit.clone()),
-        is_stocked: Set(fields.is_stocked),
-        is_ingredient: Set(fields.is_ingredient),
-        is_taxed: Set(fields.is_taxed),
-        is_active: Set(fields.is_active),
-        create_hash: Set(hash.clone()),
-        ..Default::default()
-    };
-    let (status, row, unavailable, groups, photo) =
-        match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
-            Created::New(row) => {
-                add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
-                add_groups(&tx, id, &fields.modifier_group_ids).await?;
-                audit::record(
-                    &tx,
-                    Actor::Staff(principal.session.staff_id),
-                    "item.create",
-                    "item",
-                    id,
-                    None,
-                    Some(values),
-                )
-                .await
-                .map_err(database_error)?;
-                // An item that is not on sale is in no copy of a device, so there is nothing to
-                // stamp. The stamp is the last statement.
-                if is_sellable(&row) {
-                    stamp_tenant_wide(&tx, SyncEntityType::Item, id, SyncChangeAction::Upsert)
-                        .await
-                        .map_err(database_error)?;
+    // A repeat is answered before the category, the outlets and the groups are checked, so it
+    // stays a repeat when the item was archived, or its category, since.
+    let (status, item) = match create::find::<item::Entity>(&tx, id, &hash).await? {
+        Some(stored) => (
+            StatusCode::OK,
+            stored_item(&tx, stored, urls.as_ref()).await?,
+        ),
+        None => {
+            // The category before the item, as in `updateItem`.
+            check_category(&tx, fields.category_id, fields.is_active).await?;
+            check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
+            check_groups(&tx, &fields.modifier_group_ids).await?;
+            let row = item::ActiveModel {
+                tenant_id: Set(tx.tenant_id()),
+                id: Set(id),
+                category_id: Set(fields.category_id),
+                name: Set(fields.name.clone()),
+                barcode: Set(fields.barcode.clone()),
+                price: Set(fields.price),
+                unit: Set(fields.unit.clone()),
+                is_stocked: Set(fields.is_stocked),
+                is_ingredient: Set(fields.is_ingredient),
+                is_taxed: Set(fields.is_taxed),
+                is_active: Set(fields.is_active),
+                create_hash: Set(hash.clone()),
+                ..Default::default()
+            };
+            match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
+                Created::New(row) => {
+                    add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
+                    add_groups(&tx, id, &fields.modifier_group_ids).await?;
+                    audit::record(
+                        &tx,
+                        Actor::Staff(principal.session.staff_id),
+                        "item.create",
+                        "item",
+                        id,
+                        None,
+                        Some(values),
+                    )
+                    .await
+                    .map_err(database_error)?;
+                    // An item that is not on sale is in no copy of a device, so there is nothing
+                    // to stamp. The stamp is the last statement.
+                    if is_sellable(&row) {
+                        stamp_tenant_wide(&tx, SyncEntityType::Item, id, SyncChangeAction::Upsert)
+                            .await
+                            .map_err(database_error)?;
+                    }
+                    let item = Item::new(
+                        row,
+                        &fields.unavailable_outlet_ids,
+                        &fields.modifier_group_ids,
+                        None,
+                    );
+                    (StatusCode::CREATED, item)
                 }
-                (
-                    StatusCode::CREATED,
-                    row,
-                    fields.unavailable_outlet_ids,
-                    fields.modifier_group_ids,
-                    None,
-                )
+                // Two first tries at once: the other one won the insert.
+                Created::Repeat(row) => {
+                    (StatusCode::OK, stored_item(&tx, row, urls.as_ref()).await?)
+                }
             }
-            Created::Repeat(row) => {
-                let outlets = unavailable_outlets_of(&tx, id).await?;
-                let groups = groups_of_item_id(&tx, id).await?;
-                // The item may have a photo by now.
-                let photo = photo_of_item(&tx, id, urls.as_ref()).await?;
-                (StatusCode::OK, row, outlets, groups, photo)
-            }
-        };
+        }
+    };
     tx.commit().await.map_err(database_error)?;
-    Ok((
-        status,
-        Json(ItemBody::new(
-            Item::new(row, &unavailable, &groups, photo),
-            Meta::default(),
-        )),
-    ))
+    Ok((status, Json(ItemBody::new(item, Meta::default()))))
 }
 
 #[utoipa::path(
@@ -1078,14 +1090,9 @@ pub(super) async fn get_item(
         .map_err(database_error)?;
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
-    let unavailable = unavailable_outlets_of(&tx, item_id).await?;
-    let groups = groups_of_item_id(&tx, item_id).await?;
-    let photo = photo_of_item(&tx, item_id, urls.as_ref()).await?;
+    let item = stored_item(&tx, row, urls.as_ref()).await?;
     tx.commit().await.map_err(database_error)?;
-    Ok(Json(ItemBody::new(
-        Item::new(row, &unavailable, &groups, photo),
-        Meta::default(),
-    )))
+    Ok(Json(ItemBody::new(item, Meta::default())))
 }
 
 #[utoipa::path(

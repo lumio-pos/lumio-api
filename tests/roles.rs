@@ -264,6 +264,44 @@ async fn a_clone_of_the_owner_role_lacks_roles_manage_and_a_repeat_answers_the_s
 }
 
 #[tokio::test]
+async fn a_repeated_create_answers_the_stored_role_after_its_source_was_deleted() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let cashier_role = f.role_id("Cashier").await;
+    created(
+        &f.post(ROLES, &owner, &clone_body(1, "Source", &cashier_role))
+            .await,
+    );
+    let first = f.post(ROLES, &owner, &clone_body(2, "Copy", &id(1))).await;
+    let copy = created(&first).clone();
+    let deleted = f.delete(&role_path(&id(1)), &owner).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    let audit_before = f.audit_entries("role.create").await;
+    let versions = f.count("sync_change").await;
+
+    let repeat = f.post(ROLES, &owner, &clone_body(2, "Copy", &id(1))).await;
+    assert_eq!(ok(&repeat), &copy);
+    assert_eq!(f.audit_entries("role.create").await, audit_before);
+    assert_eq!(f.count("sync_change").await, versions);
+
+    // Another body with the same id is still a conflict, and a new id with the gone source is
+    // still an unknown source.
+    assert_error(
+        &f.post(ROLES, &owner, &clone_body(2, "Other", &id(1))).await,
+        StatusCode::CONFLICT,
+        "E-100009",
+        "_root",
+    );
+    assert_error(
+        &f.post(ROLES, &owner, &clone_body(3, "Copy 2", &id(1)))
+            .await,
+        StatusCode::NOT_FOUND,
+        "E-130003",
+        "_root",
+    );
+}
+
+#[tokio::test]
 async fn a_create_is_refused_for_a_taken_name_an_unknown_source_and_a_bad_body() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
