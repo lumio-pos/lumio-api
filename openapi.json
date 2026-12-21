@@ -11627,6 +11627,608 @@
         ]
       }
     },
+    "/api/outlets/{outletId}/day-close-reports": {
+      "get": {
+        "tags": [
+          "till-close"
+        ],
+        "summary": "List the day closes of an outlet over a range of business dates",
+        "description": "Returns one summary for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, so the owner sees which days are incomplete without opening each one. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD` or that no day has, `businessDateFrom` after `businessDateTo`, a range of more than 93 days, a `businessDateTo` after the current business date of the outlet, and a `sort` that is not listed answer 400 `E-100008`. Each summary is worked out on the same basis as `getDayCloseReport`, so a past day changes when a device syncs or a refund is made. The days are cut into pages by `page` and `pageSize`, and `meta.total` is the number of days in the range. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "listDayCloseReports",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "The first business date of the range, included, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "The last business date of the range, included, written `YYYY-MM-DD`. Not after the current business date of the outlet, and at most 92 days after `businessDateFrom`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many business dates a page holds, 1 to 200. Default 31.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 31
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`businessDate`, or `-businessDate` for the newest first. Default `-businessDate`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-businessDate"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of day close summaries.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayCloseSummaryListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `day-close-reports.view` (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/day-close-reports/{businessDate}": {
+      "get": {
+        "tags": [
+          "till-close"
+        ],
+        "summary": "Get the day close of an outlet for a business date",
+        "description": "Returns the day close of one outlet and one business date: the totals per tender, the cash of the shifts added up, the shifts opened on the date, and the devices that may still hold sales of the day. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A `businessDate` that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet answers 400 `E-100008`. The server applies the cut-off and the time zone the outlet had on that date. Every figure is computed on each read from what the tills have pushed, and there is no day lock, so the report changes when a device that was offline syncs or when a refund is made. `isComplete` false means the totals are not final. `tenderTotals`, `cash` and `shifts` cover the shifts whose `businessDate` is the day: a sale counts in the day of its shift, whatever its own date, and a refund that names a shift counts in the day of that shift. A refund that names no shift, which is a non-cash refund made without one, counts in `tenderTotals` and in the non-cash payments of the day in which it was made, and in no shift. A sale that names a shift the server does not hold is in no total, and `unknownShiftOperationCount` counts it until the shift arrives. `listDayCloseTenderPayments` lists the non-cash payments. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "getDayCloseReport",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "businessDate",
+            "in": "path",
+            "description": "The business date, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-20"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The day close.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayCloseReportBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `day-close-reports.view` (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments": {
+      "get": {
+        "tags": [
+          "till-close"
+        ],
+        "summary": "List the non-cash payments of a business day",
+        "description": "Returns one page of the non-cash payments and refunds of one outlet and one business date, so the owner can check them against a bank statement or an EDC slip. It needs `day-close-reports.view` and the session cookie of the back office, and a bearer token answers 401. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet, a filter id that is not a UUID, and a `sort` that is not listed answer 400 `E-100008`. Cash is never listed. A refund is a row of kind `refund` with the amount paid out, and a refund of 0 is not listed. The rows are those behind `tenderTotals` of `getDayCloseReport`: the payments of the sales of the shifts whose business date is the day, the refunds that name one of those shifts, and the refunds made in the business day that name no shift. The filters combine with and. The order is `sort`, then the sale id and the payment id in the same direction. `meta.total` counts the rows after the filters. There is no way to mark a row as matched. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "listDayCloseTenderPayments",
+        "parameters": [
+          {
+            "name": "outletId",
+            "in": "path",
+            "description": "The outlet.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "businessDate",
+            "in": "path",
+            "description": "The business date, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-20"
+          },
+          {
+            "name": "tenderId",
+            "in": "query",
+            "description": "Only the rows of this tender.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31"
+          },
+          {
+            "name": "referenceNumber",
+            "in": "query",
+            "description": "Only the rows with this reference number, matched whole. Use it to find a line of a bank statement.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "QR-20261220-0042"
+          },
+          {
+            "name": "hasReference",
+            "in": "query",
+            "description": "`false` finds the rows with no reference number, and `true` the rows that have one.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "example": false
+          },
+          {
+            "name": "deviceId",
+            "in": "query",
+            "description": "Only the rows of this device.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "shiftId",
+            "in": "query",
+            "description": "Only the rows of this shift.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many rows a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`paidAt`, `amount` or `referenceNumber`, with `-` in front for descending order. Default `paidAt`. Rows with no reference number come last in either direction.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "paidAt"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of non-cash payments and refunds.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayCloseTenderPaymentListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `day-close-reports.view` (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/outlets/{outletId}/enrolment-codes": {
       "post": {
         "tags": [
@@ -18995,7 +19597,7 @@
           "shifts"
         ],
         "summary": "Get a shift with the parts of its expected cash",
-        "description": "Returns one shift, open or closed, as the tills have pushed it. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `expectedCash` is the figure kept as the operations of the shift were received, so a shift that is still open shows the figure so far. `tenderTotals` is empty for now. It works when the tenant is `read_only`.",
+        "description": "Returns one shift, open or closed, as the tills have pushed it. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `expectedCash` is the figure kept as the operations of the shift were received, so a shift that is still open shows the figure so far. `tenderTotals` adds up the payments of the sales of the shift and the refunds that name it, one row for each tender. A payment counts as the till sent it, and cash is net of the change given. A refund lowers the totals of the shift it names, whenever it is made. It works when the tenant is `read_only`.",
         "operationId": "getShift",
         "parameters": [
           {
@@ -19612,6 +20214,162 @@
           {
             "csrf": [],
             "session": []
+          }
+        ]
+      }
+    },
+    "/api/shifts/{shiftId}/report": {
+      "get": {
+        "tags": [
+          "shifts"
+        ],
+        "summary": "Get the report of a shift",
+        "description": "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund made after the close lowers the cash and the tender totals of the shift it names, and a sale or a cash movement can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "getShiftReport",
+        "parameters": [
+          {
+            "name": "shiftId",
+            "in": "path",
+            "description": "The shift.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report of the shift.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftReportBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shift does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-150001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The shift is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-150001",
+                      "field": "_root",
+                      "message": "The shift is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
           }
         ]
       }
@@ -24548,6 +25306,987 @@
           "cashier-android"
         ]
       },
+      "DayCloseCashSummary": {
+        "type": "object",
+        "description": "The cash of all the shifts of a business day added up.",
+        "required": [
+          "openingFloat",
+          "breakdown",
+          "expectedCash",
+          "countedCash",
+          "cashDifference"
+        ],
+        "properties": {
+          "breakdown": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftCashBreakdown"
+              }
+            ],
+            "type": "object",
+            "description": "The sum of the parts of the expected cash.",
+            "examples": [
+              {
+                "cashSales": 300000,
+                "cashRefunds": 20000,
+                "payIns": 10000,
+                "payOuts": 40000
+              }
+            ]
+          },
+          "cashDifference": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`countedCash` minus `expectedCash`, in rupiah. Negative is a shortage. Null while `countedCash` is null.",
+            "examples": [
+              -5000
+            ]
+          },
+          "countedCash": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The sum of the cash counted at the close of the shifts, in rupiah. Null while a shift of the day is open, and when one was closed without a count.",
+            "examples": [
+              745000
+            ]
+          },
+          "expectedCash": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the expected cash of the shifts, in rupiah.",
+            "examples": [
+              750000
+            ]
+          },
+          "openingFloat": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the opening floats, in rupiah.",
+            "examples": [
+              500000
+            ]
+          }
+        }
+      },
+      "DayCloseDevice": {
+        "type": "object",
+        "description": "A cashier device of the outlet and what the server knows of its last sync.",
+        "required": [
+          "deviceId",
+          "deviceName",
+          "lastSyncAt",
+          "hasOpenShift",
+          "mayHavePendingSales"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The device. It is listed when it was enrolled to the outlet before the business day ended and did not leave the outlet before the day started. A revoked device stays listed until it reports an empty outbox after its revocation, or 7 days pass since it was revoked.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The name of the device now.",
+            "examples": [
+              "Till A"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "hasOpenShift": {
+            "type": "boolean",
+            "description": "True when the device has an open shift of this business date or an earlier one.",
+            "examples": [
+              false
+            ]
+          },
+          "lastSyncAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the device last pushed with nothing left in its outbox. A pull, or a push that left operations in the outbox, does not move it. Null when it never did.",
+            "examples": [
+              "2026-12-20T17:30:00.000Z"
+            ]
+          },
+          "mayHavePendingSales": {
+            "type": "boolean",
+            "description": "True when `lastSyncAt` is null or before `businessDayEndsAt`: sales of the day may still be on the device. A backlog that is still uploading keeps it true.",
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "DayCloseReport": {
+        "type": "object",
+        "description": "The day close of one outlet and one business date.",
+        "required": [
+          "outletId",
+          "businessDate",
+          "timeZone",
+          "businessDayStartsAt",
+          "businessDayEndsAt",
+          "generatedAt",
+          "isComplete",
+          "tenderTotals",
+          "cash",
+          "shifts",
+          "devices",
+          "nonCashPaymentCount",
+          "quarantinedOperationCount",
+          "unknownShiftOperationCount"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date.",
+            "examples": [
+              "2026-12-20"
+            ]
+          },
+          "businessDayEndsAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the business date ends, which is when the next one starts.",
+            "examples": [
+              "2026-12-20T21:00:00.000Z"
+            ]
+          },
+          "businessDayStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the business date starts, by the cut-off and the time zone the outlet had then.",
+            "examples": [
+              "2026-12-19T21:00:00.000Z"
+            ]
+          },
+          "cash": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DayCloseCashSummary"
+              }
+            ],
+            "type": "object",
+            "description": "The cash of the shifts of the business date, added up. With no shift every figure is 0.",
+            "examples": [
+              {
+                "openingFloat": 500000,
+                "breakdown": {
+                  "cashSales": 300000,
+                  "cashRefunds": 20000,
+                  "payIns": 10000,
+                  "payOuts": 40000
+                },
+                "expectedCash": 750000,
+                "countedCash": 745000,
+                "cashDifference": -5000
+              }
+            ]
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayCloseDevice"
+            },
+            "description": "The devices of the outlet that may hold sales of the day, by name.",
+            "examples": [
+              [
+                {
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
+                  "lastSyncAt": "2026-12-20T17:30:00.000Z",
+                  "hasOpenShift": false,
+                  "mayHavePendingSales": false
+                }
+              ]
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server computed the report.",
+            "examples": [
+              "2026-12-21T02:00:00.000Z"
+            ]
+          },
+          "isComplete": {
+            "type": "boolean",
+            "description": "True when no shift of the business date is open and no device has `mayHavePendingSales`. When it is false the totals are not final. `quarantinedOperationCount` and `unknownShiftOperationCount` do not change it.",
+            "examples": [
+              true
+            ]
+          },
+          "nonCashPaymentCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many rows `listDayCloseTenderPayments` returns for the day.",
+            "examples": [
+              18
+            ],
+            "minimum": 0
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "quarantinedOperationCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
+          },
+          "shifts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Shift"
+            },
+            "description": "The shifts opened on the business date, oldest first.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
+                  "status": "closed",
+                  "businessDate": "2026-12-20",
+                  "openedAt": "2026-12-20T09:00:00.000Z",
+                  "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                  "openedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "openingFloat": 500000,
+                  "expectedCash": 750000,
+                  "closedAt": "2026-12-20T17:00:00.000Z",
+                  "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                  "closedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "closeSource": "device",
+                  "countedCash": 745000,
+                  "cashDifference": -5000,
+                  "flags": [
+                    "ops_after_close"
+                  ]
+                }
+              ]
+            ]
+          },
+          "tenderTotals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderTotal"
+            },
+            "description": "The totals per tender for the business date, by tender name: the payments of the sales of its shifts, the refunds that name one of those shifts, and the refunds made in the business day that name no shift.",
+            "examples": [
+              [
+                {
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai",
+                  "kind": "cash",
+                  "paymentCount": 12,
+                  "paidAmount": 300000,
+                  "refundedAmount": 20000,
+                  "netAmount": 280000
+                }
+              ]
+            ]
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The zone an outlet works its business dates in.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
+            "enum": [
+              "Asia/Jakarta",
+              "Asia/Makassar",
+              "Asia/Jayapura"
+            ],
+            "examples": [
+              "Asia/Makassar"
+            ]
+          },
+          "unknownShiftOperationCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "DayCloseReportBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the day close of one outlet and one business date.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DayCloseReport"
+              }
+            ],
+            "type": "object",
+            "description": "The day close.",
+            "examples": [
+              {
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "businessDate": "2026-12-20",
+                "timeZone": "Asia/Makassar",
+                "businessDayStartsAt": "2026-12-19T21:00:00.000Z",
+                "businessDayEndsAt": "2026-12-20T21:00:00.000Z",
+                "generatedAt": "2026-12-21T02:00:00.000Z",
+                "isComplete": true,
+                "tenderTotals": [
+                  {
+                    "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                    "tenderName": "Tunai",
+                    "kind": "cash",
+                    "paymentCount": 12,
+                    "paidAmount": 300000,
+                    "refundedAmount": 20000,
+                    "netAmount": 280000
+                  }
+                ],
+                "cash": {
+                  "openingFloat": 500000,
+                  "breakdown": {
+                    "cashSales": 300000,
+                    "cashRefunds": 20000,
+                    "payIns": 10000,
+                    "payOuts": 40000
+                  },
+                  "expectedCash": 750000,
+                  "countedCash": 745000,
+                  "cashDifference": -5000
+                },
+                "shifts": [
+                  {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                    "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                    "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                    "deviceName": "Till A",
+                    "status": "closed",
+                    "businessDate": "2026-12-20",
+                    "openedAt": "2026-12-20T09:00:00.000Z",
+                    "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                    "openedBy": {
+                      "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                      "name": "Siti"
+                    },
+                    "openingFloat": 500000,
+                    "expectedCash": 750000,
+                    "closedAt": "2026-12-20T17:00:00.000Z",
+                    "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                    "closedBy": {
+                      "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                      "name": "Siti"
+                    },
+                    "closeSource": "device",
+                    "countedCash": 745000,
+                    "cashDifference": -5000,
+                    "flags": [
+                      "ops_after_close"
+                    ]
+                  }
+                ],
+                "devices": [
+                  {
+                    "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                    "deviceName": "Till A",
+                    "lastSyncAt": "2026-12-20T17:30:00.000Z",
+                    "hasOpenShift": false,
+                    "mayHavePendingSales": false
+                  }
+                ],
+                "nonCashPaymentCount": 18,
+                "quarantinedOperationCount": 0,
+                "unknownShiftOperationCount": 0
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "DayCloseSummary": {
+        "type": "object",
+        "description": "One business date in the list of day closes.",
+        "required": [
+          "businessDate",
+          "isComplete",
+          "openShiftCount",
+          "pendingDeviceCount",
+          "cashDifference",
+          "tenderTotals"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date.",
+            "examples": [
+              "2026-12-20"
+            ]
+          },
+          "cashDifference": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cash difference of the day, `countedCash` minus `expectedCash`, in rupiah, as in `DayCloseCashSummary`. Null while a shift of the day is open, and when one was closed without a count.",
+            "examples": [
+              -5000
+            ]
+          },
+          "isComplete": {
+            "type": "boolean",
+            "description": "As in `DayCloseReport`: true when no shift of the date is open and no device has `mayHavePendingSales`.",
+            "examples": [
+              true
+            ]
+          },
+          "openShiftCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many shifts opened on the date are still open.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
+          },
+          "pendingDeviceCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many listed devices have `mayHavePendingSales`.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
+          },
+          "tenderTotals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderTotal"
+            },
+            "description": "The totals per tender, on the same basis as `DayCloseReport.tenderTotals`.",
+            "examples": [
+              [
+                {
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai",
+                  "kind": "cash",
+                  "paymentCount": 12,
+                  "paidAmount": 300000,
+                  "refundedAmount": 20000,
+                  "netAmount": 280000
+                }
+              ]
+            ]
+          }
+        }
+      },
+      "DayCloseSummaryListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of day close summaries.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayCloseSummary"
+            },
+            "description": "The business dates of the page.",
+            "examples": [
+              [
+                {
+                  "businessDate": "2026-12-20",
+                  "isComplete": true,
+                  "openShiftCount": 0,
+                  "pendingDeviceCount": 0,
+                  "cashDifference": -5000,
+                  "tenderTotals": [
+                    {
+                      "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                      "tenderName": "Tunai",
+                      "kind": "cash",
+                      "paymentCount": 12,
+                      "paidAmount": 300000,
+                      "refundedAmount": 20000,
+                      "netAmount": 280000
+                    }
+                  ]
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "DayCloseTenderPayment": {
+        "type": "object",
+        "description": "One non-cash payment or refund, for checking against a bank statement or an EDC slip.",
+        "required": [
+          "kind",
+          "paymentId",
+          "saleId",
+          "receiptNumber",
+          "shiftId",
+          "deviceId",
+          "tenderId",
+          "tenderName",
+          "amount",
+          "referenceNumber",
+          "paidAt"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount paid in, in rupiah. For a row of kind `refund` it is the amount paid out. A till can send an amount below 1, so it has no minimum.",
+            "examples": [
+              44000
+            ]
+          },
+          "deviceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The device that took the payment, or made the refund on a till. Null for a refund made in the back office.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Whether a row of the list is a payment taken or a refund paid back.\n\n- `sale_payment`: a non-cash payment of a sale.\n- `refund`: a non-cash refund paid back to the customer.",
+            "enum": [
+              "sale_payment",
+              "refund"
+            ],
+            "examples": [
+              "sale_payment"
+            ]
+          },
+          "paidAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was paid: the till clock for a payment, and the server clock for a refund.",
+            "examples": [
+              "2026-12-20T10:15:00.000Z"
+            ]
+          },
+          "paymentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The payment of the sale, or the refund when `kind` is `refund`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "receiptNumber": {
+            "type": "string",
+            "description": "The receipt number of the sale, as the till sent it.",
+            "examples": [
+              "A01-000412"
+            ],
+            "maxLength": 64
+          },
+          "referenceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reference number the cashier typed, as the till sent it. Null when there is none.",
+            "examples": [
+              "QR-20261220-0042"
+            ],
+            "maxLength": 1000
+          },
+          "saleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The sale.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "shiftId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The shift of the sale payment, or the shift the refund names. Null for a refund made without a shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderName": {
+            "type": "string",
+            "description": "The name of the tender as the till sent it with the payment. For a refund, the name the tender has now.",
+            "examples": [
+              "QRIS"
+            ],
+            "maxLength": 1000
+          }
+        }
+      },
+      "DayCloseTenderPaymentKind": {
+        "type": "string",
+        "description": "Whether a row of the list is a payment taken or a refund paid back.\n\n- `sale_payment`: a non-cash payment of a sale.\n- `refund`: a non-cash refund paid back to the customer.",
+        "enum": [
+          "sale_payment",
+          "refund"
+        ],
+        "examples": [
+          "sale_payment"
+        ]
+      },
+      "DayCloseTenderPaymentListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of non-cash payments of a business day.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayCloseTenderPayment"
+            },
+            "description": "The non-cash payments and refunds of the page.",
+            "examples": [
+              [
+                {
+                  "kind": "sale_payment",
+                  "paymentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+                  "receiptNumber": "A01-000412",
+                  "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
+                  "tenderName": "QRIS",
+                  "amount": 44000,
+                  "referenceNumber": "QR-20261220-0042",
+                  "paidAt": "2026-12-20T10:15:00.000Z"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "Device": {
         "type": "object",
         "description": "A cashier device: a till that is enrolled to one outlet. The public key, the epoch and the tokens are never in a response.",
@@ -27379,7 +29118,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -35243,9 +36982,19 @@
             "items": {
               "$ref": "#/components/schemas/TenderTotal"
             },
-            "description": "The totals per tender used in the shift. Always empty for now.",
+            "description": "The totals per tender used in the shift, by tender name. A tender with no payment and no refund in the shift is not in the list.",
             "examples": [
-              []
+              [
+                {
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai",
+                  "kind": "cash",
+                  "paymentCount": 12,
+                  "paidAmount": 300000,
+                  "refundedAmount": 20000,
+                  "netAmount": 280000
+                }
+              ]
             ]
           }
         }
@@ -35381,7 +37130,17 @@
                   "payIns": 10000,
                   "payOuts": 40000
                 },
-                "tenderTotals": []
+                "tenderTotals": [
+                  {
+                    "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                    "tenderName": "Tunai",
+                    "kind": "cash",
+                    "paymentCount": 12,
+                    "paidAmount": 300000,
+                    "refundedAmount": 20000,
+                    "netAmount": 280000
+                  }
+                ]
               }
             ]
           },
@@ -35626,6 +37385,366 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "ShiftReport": {
+        "type": "object",
+        "description": "The data of the printed report of a shift.",
+        "required": [
+          "shift",
+          "cashBreakdown",
+          "tenderTotals",
+          "outletName",
+          "timeZone",
+          "salesCount",
+          "totalAmount",
+          "discountAmount",
+          "taxAmount",
+          "cashMovements",
+          "generatedAt"
+        ],
+        "properties": {
+          "cashBreakdown": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftCashBreakdown"
+              }
+            ],
+            "type": "object",
+            "description": "The parts of `expectedCash`.",
+            "examples": [
+              {
+                "cashSales": 300000,
+                "cashRefunds": 20000,
+                "payIns": 10000,
+                "payOuts": 40000
+              }
+            ]
+          },
+          "cashMovements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CashMovement"
+            },
+            "description": "Every pay-in, pay-out and cash refund of the shift, oldest first by `createdAt`.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
+                  "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "kind": "pay_in",
+                  "amount": 10000,
+                  "note": "Change for the parking attendant",
+                  "createdBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "createdAt": "2026-12-20T10:15:00.000Z",
+                  "receivedAt": "2026-12-20T10:15:02.000Z"
+                }
+              ]
+            ]
+          },
+          "discountAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the discounts of those sales, in rupiah. A till can send a negative amount, so it has no minimum.",
+            "examples": [
+              40000
+            ]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server computed the report.",
+            "examples": [
+              "2026-12-20T17:05:00.000Z"
+            ]
+          },
+          "outletName": {
+            "type": "string",
+            "description": "The name of the outlet now.",
+            "examples": [
+              "Kedai Pusat"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "salesCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many sales the shift has, refunded ones included.",
+            "examples": [
+              42
+            ],
+            "minimum": 0
+          },
+          "shift": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Shift"
+              }
+            ],
+            "type": "object",
+            "description": "The shift.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                "deviceName": "Till A",
+                "status": "closed",
+                "businessDate": "2026-12-20",
+                "openedAt": "2026-12-20T09:00:00.000Z",
+                "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                "openedBy": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "name": "Siti"
+                },
+                "openingFloat": 500000,
+                "expectedCash": 750000,
+                "closedAt": "2026-12-20T17:00:00.000Z",
+                "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                "closedBy": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "name": "Siti"
+                },
+                "closeSource": "device",
+                "countedCash": 745000,
+                "cashDifference": -5000,
+                "flags": [
+                  "ops_after_close"
+                ]
+              }
+            ]
+          },
+          "taxAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the PBJT of those sales, in rupiah. A till can send a negative amount, so it has no minimum.",
+            "examples": [
+              113636
+            ]
+          },
+          "tenderTotals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenderTotal"
+            },
+            "description": "The totals per tender used in the shift, by tender name. A tender with no payment and no refund in the shift is not in the list.",
+            "examples": [
+              [
+                {
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai",
+                  "kind": "cash",
+                  "paymentCount": 12,
+                  "paidAmount": 300000,
+                  "refundedAmount": 20000,
+                  "netAmount": 280000
+                }
+              ]
+            ]
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The zone an outlet works its business dates in.\n\n- `Asia/Jakarta`: WIB, UTC+7.\n- `Asia/Makassar`: WITA, UTC+8.\n- `Asia/Jayapura`: WIT, UTC+9.",
+            "enum": [
+              "Asia/Jakarta",
+              "Asia/Makassar",
+              "Asia/Jayapura"
+            ],
+            "examples": [
+              "Asia/Makassar"
+            ]
+          },
+          "totalAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the totals of those sales, which are after discount and tax, in rupiah. A till can send a negative amount, so it has no minimum.",
+            "examples": [
+              1250000
+            ]
+          }
+        }
+      },
+      "ShiftReportBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the report of one shift.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShiftReport"
+              }
+            ],
+            "type": "object",
+            "description": "The report of the shift.",
+            "examples": [
+              {
+                "shift": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
+                  "status": "closed",
+                  "businessDate": "2026-12-20",
+                  "openedAt": "2026-12-20T09:00:00.000Z",
+                  "openReceivedAt": "2026-12-20T09:00:03.000Z",
+                  "openedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "openingFloat": 500000,
+                  "expectedCash": 750000,
+                  "closedAt": "2026-12-20T17:00:00.000Z",
+                  "closeReceivedAt": "2026-12-20T17:00:04.000Z",
+                  "closedBy": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                    "name": "Siti"
+                  },
+                  "closeSource": "device",
+                  "countedCash": 745000,
+                  "cashDifference": -5000,
+                  "flags": [
+                    "ops_after_close"
+                  ]
+                },
+                "cashBreakdown": {
+                  "cashSales": 300000,
+                  "cashRefunds": 20000,
+                  "payIns": 10000,
+                  "payOuts": 40000
+                },
+                "tenderTotals": [
+                  {
+                    "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                    "tenderName": "Tunai",
+                    "kind": "cash",
+                    "paymentCount": 12,
+                    "paidAmount": 300000,
+                    "refundedAmount": 20000,
+                    "netAmount": 280000
+                  }
+                ],
+                "outletName": "Kedai Pusat",
+                "timeZone": "Asia/Makassar",
+                "salesCount": 42,
+                "totalAmount": 1250000,
+                "discountAmount": 40000,
+                "taxAmount": 113636,
+                "cashMovements": [
+                  {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
+                    "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                    "kind": "pay_in",
+                    "amount": 10000,
+                    "note": "Change for the parking attendant",
+                    "createdBy": {
+                      "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                      "name": "Siti"
+                    },
+                    "createdAt": "2026-12-20T10:15:00.000Z",
+                    "receivedAt": "2026-12-20T10:15:02.000Z"
+                  }
+                ],
+                "generatedAt": "2026-12-20T17:05:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
           }
         }
       },
@@ -39890,7 +42009,7 @@
       },
       "TenderTotal": {
         "type": "object",
-        "description": "The totals of one tender in a shift.",
+        "description": "The totals of one tender in a shift or in a business day.",
         "required": [
           "tenderId",
           "tenderName",
@@ -39926,11 +42045,10 @@
           "paidAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The sum of the payments, in rupiah. For cash it is net of the change given.",
+            "description": "The sum of the payments, in rupiah. For cash it is net of the change given. A till can send an amount below 1, so it has no minimum.",
             "examples": [
               300000
-            ],
-            "minimum": 0
+            ]
           },
           "paymentCount": {
             "type": "integer",
@@ -39961,11 +42079,11 @@
           },
           "tenderName": {
             "type": "string",
-            "description": "The name of the tender when the payment was taken.",
+            "description": "The name of the tender as the till sent it with the latest payment. For a tender that was only refunded, the name the tender has now.",
             "examples": [
               "Tunai"
             ],
-            "minLength": 1
+            "maxLength": 1000
           }
         }
       },
@@ -40111,7 +42229,7 @@
         }
       },
       "DatabaseUnavailable": {
-        "description": "PostgreSQL could not be reached or no pooled connection was free in time.",
+        "description": "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
         "headers": {
           "cache-control": {
             "$ref": "#/components/headers/CacheControl"
@@ -40567,6 +42685,10 @@
     {
       "name": "tenders",
       "description": "The ways a customer can pay: cash plus the non-cash tenders that a cashier confirms by hand, and which of them each outlet accepts, in the order a cashier sees them."
+    },
+    {
+      "name": "till-close",
+      "description": "The day close of an outlet: for a business date, the totals per tender, the cash of the shifts, the shifts, the devices that may still hold sales, and the non-cash payments with their reference numbers to check against bank statements. Everything is computed on each read from what the tills have pushed, and there is no day lock, so a day changes when a device syncs late or a refund is made."
     },
     {
       "name": "health",

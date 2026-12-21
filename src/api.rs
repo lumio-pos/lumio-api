@@ -45,6 +45,7 @@ mod subscription;
 mod sync;
 mod tenant;
 mod tenders;
+mod till_close;
 
 use std::any::Any;
 
@@ -115,6 +116,7 @@ const STOCK_TAG: &str = "stock";
 const SYNC_TAG: &str = "sync";
 const TENANT_TAG: &str = "tenant";
 const TENDERS_TAG: &str = "tenders";
+const TILL_CLOSE_TAG: &str = "till-close";
 
 const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
@@ -392,6 +394,12 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(shifts::get_shift))
         .routes(routes!(shifts::list_shift_cash_movements))
         .routes(routes!(shifts::force_close_shift))
+        .routes(routes!(shifts::report::get_shift_report))
+        .routes(routes!(till_close::get_day_close_report))
+        .routes(routes!(till_close::list_day_close_reports))
+        .routes(routes!(
+            till_close::payments::list_day_close_tender_payments
+        ))
         .routes(routes!(stock::levels::list_stock_levels))
         .routes(routes!(stock::levels::get_stock_level))
         .routes(routes!(stock::levels::set_low_stock_threshold))
@@ -504,6 +512,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The ways a customer can pay: cash plus the non-cash tenders that a cashier confirms by hand, and which of them each outlet accepts, in the order a cashier sees them."))
                 .build(),
             TagBuilder::new()
+                .name(TILL_CLOSE_TAG)
+                .description(Some("The day close of an outlet: for a business date, the totals per tender, the cash of the shifts, the shifts, the devices that may still hold sales, and the non-cash payments with their reference numbers to check against bank statements. Everything is computed on each read from what the tills have pushed, and there is no day lock, so a day changes when a device syncs late or a refund is made."))
+                .build(),
+            TagBuilder::new()
                 .name(HEALTH_TAG)
                 .description(Some("Health checks of the process and its database, for the reverse proxy and uptime monitors."))
                 .build(),
@@ -559,6 +571,13 @@ fn base_document() -> OpenApi {
                 .schema_from::<shifts::ShiftCashBreakdown>()
                 .schema_from::<shifts::TenderTotal>()
                 .schema_from::<shifts::ShiftDetail>()
+                .schema_from::<shifts::report::ShiftReport>()
+                .schema_from::<till_close::DayCloseReport>()
+                .schema_from::<till_close::DayCloseCashSummary>()
+                .schema_from::<till_close::DayCloseDevice>()
+                .schema_from::<till_close::DayCloseSummary>()
+                .schema_from::<till_close::payments::DayCloseTenderPayment>()
+                .schema_from::<till_close::payments::DayCloseTenderPaymentKind>()
                 .schema_from::<shifts::CashMovement>()
                 .schema_from::<stock::StockMovement>()
                 .schema_from::<stock::StockReason>()

@@ -87,7 +87,8 @@ const TABLES: [&str; 50] = [
     "refund",
     "refund_line",
 ];
-// The app role inserts into these and cannot read them back.
+// The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
+// grant for the day-close counts, which never reaches the operation.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
 // Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
 // no grant on them and reaches them only through the identity_* functions.
@@ -1176,6 +1177,75 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
             .await
             .unwrap();
         assert!(others.is_empty(), "{table}");
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_transaction_reads_one_state_and_writes_nothing() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+    let mut superuser = test_db.connect("postgres").await;
+    let tenders = || raw("select count(*) as id from tender", []);
+    let count = |rows: Vec<QueryResult>| rows[0].try_get::<i64>("", "id").unwrap();
+
+    let snapshot = TenantTx::begin_snapshot(&database, a.tenant).await.unwrap();
+    let before = count(snapshot.query_all_raw(tenders()).await.unwrap());
+    // Another connection commits a tender after the first read of the snapshot.
+    sqlx::query("insert into tender (tenant_id, kind, name) values ($1, 'edc_card', 'EDC')")
+        .bind(a.tenant)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(snapshot.query_all_raw(tenders()).await.unwrap()),
+        before
+    );
+    // The transaction is read only, whatever the role may write.
+    let error = snapshot
+        .execute_raw(raw("delete from tender", []))
+        .await
+        .unwrap_err();
+    assert_sqlstate(driver_error(&error), "25006");
+    drop(snapshot);
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    assert_eq!(
+        count(tx.query_all_raw(tenders()).await.unwrap()),
+        before + 1
+    );
+}
+
+#[tokio::test]
+async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_operation_is_not() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    test_db.seed("B").await;
+    let database = test_db.database();
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let rows = tx
+        .query_all_raw(raw(
+            "select tenant_id as id, outlet_id, op_created_at, received_at from sync_quarantine",
+            [],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(uuids(&rows), [a.tenant]);
+    assert_eq!(
+        rows[0].try_get::<Option<Uuid>>("", "outlet_id").unwrap(),
+        Some(a.outlet)
+    );
+    drop(tx);
+
+    for sql in [
+        "select operation from sync_quarantine",
+        "select op_id as id from sync_quarantine",
+        "select code from sync_quarantine",
+        "select * from sync_quarantine",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        assert_denied(tx.query_all_raw(raw(sql, [])).await.unwrap_err());
     }
 }
 

@@ -20,7 +20,7 @@ The codes in the first column exist in `src/api/error.rs`. The others have no co
 | `E-100001` | 500 | An unexpected error in the service. |
 | `E-100002` | 404 | No route matches the path. |
 | `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
-| `E-100004` | 503 | The database cannot serve the request now. Retry later. |
+| `E-100004` | 503 | The database cannot serve the request now, or a statement ran past its time limit. Retry later. Settled by the session on 21 December 2026 (LUM-64). |
 | `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
 | `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. |
 | `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. |

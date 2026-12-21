@@ -10,7 +10,7 @@ use common::{
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, id, ok},
     invalid_query, out_of_scope,
-    sync::{Ctx, envelope, error, flags, flags_of, results, statuses, till_shop},
+    sync::{Ctx, error, flags, flags_of, results, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -44,27 +44,6 @@ struct Shop {
     owner: SignedIn,
     till: Till,
     ctx: Ctx,
-}
-
-impl Ctx {
-    // The movement has the id `id(2000 + sequence)`.
-    fn movement(&self, sequence: i64, shift: u32, kind: &str, amount: i64, note: &str) -> Value {
-        envelope(
-            self,
-            sequence,
-            "cash_movement.create",
-            "cashMovementCreate",
-            json!({
-                "movementId": id(2000 + sequence as u32),
-                "shiftId": id(1000 + shift),
-                "kind": kind,
-                "amount": amount,
-                "note": note,
-                "createdAt": self.at,
-                "createdByStaffId": self.staff,
-            }),
-        )
-    }
 }
 
 fn with(mut operation: Value, field: &str, key: &str, value: Value) -> Value {
