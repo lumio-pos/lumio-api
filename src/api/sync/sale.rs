@@ -31,22 +31,17 @@ use super::{
 };
 use crate::{
     api::{
-        bill_settings::rate_text,
         decimal::{self, PERCENT, RATE},
         discounts::{DiscountKind, DiscountScope},
         envelope::capped_array_result,
-        error::ApiError,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
-        sales::{SaleFlag, stored_name},
+        sales::SaleFlag,
         shifts::ShiftStatus,
         stock::sales::{Plan, SoldLine, plan},
         tenders::TenderKind,
     },
     audit,
-    db::{
-        TenantTx,
-        entity::{sale_line_discount, sale_tax, sale_tender},
-    },
+    db::TenantTx,
     permission::Permission,
 };
 
@@ -222,22 +217,22 @@ pub(in crate::api) struct SaleLineModifier {
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31")
     )]
-    modifier_id: String,
+    pub(in crate::api) modifier_id: String,
     /// The group of the option. The server keeps it as sent.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41")
     )]
-    modifier_group_id: String,
+    pub(in crate::api) modifier_group_id: String,
     /// The name of the option at the time of sale. The till sends 1 to 120 characters, and up to 1000 characters are kept as sent.
     #[schema(max_length = 1000, examples("Large"))]
-    name: String,
+    pub(in crate::api) name: String,
     /// The change of the price of one unit of the line, in rupiah, from -10000000000000 to 10000000000000. It may be negative.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(2_000))]
-    price_delta: i64,
+    pub(in crate::api) price_delta: i64,
     #[schema(schema_with = ingredient_deltas_schema)]
-    ingredient_deltas: Vec<IngredientQuantity>,
+    pub(in crate::api) ingredient_deltas: Vec<IngredientQuantity>,
 }
 
 /// The share of a discount that one line carries.
@@ -250,39 +245,39 @@ pub(in crate::api) struct SaleLineDiscount {
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01")
     )]
-    application_id: String,
+    pub(in crate::api) application_id: String,
     /// The preset discount a manager created. Null or absent for a manual discount. The server keeps it as sent.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")
     )]
-    discount_id: Option<String>,
+    pub(in crate::api) discount_id: Option<String>,
     /// The name of the discount at the time of sale. The till sends 1 to 120 characters, and up to 1000 characters are kept as sent.
     #[schema(max_length = 1000, examples("Member 5%"))]
-    name: String,
+    pub(in crate::api) name: String,
     #[schema(inline)]
-    kind: DiscountKind,
+    pub(in crate::api) kind: DiscountKind,
     #[schema(inline)]
-    scope: DiscountScope,
+    pub(in crate::api) scope: DiscountScope,
     #[schema(inline)]
-    origin: DiscountOrigin,
+    pub(in crate::api) origin: DiscountOrigin,
     /// The percent when `kind` is `percent`, as a decimal text with up to 3 whole digits and up to 2 decimals. Null or absent otherwise.
     #[schema(pattern = "^[0-9]{1,3}(\\.[0-9]{1,2})?$", examples("5"))]
-    percent: Option<String>,
+    pub(in crate::api) percent: Option<String>,
     /// The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. A discount has no ceiling. A negative value is kept as sent and flags the sale `totals_mismatch`.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(2_000))]
-    amount: i64,
+    pub(in crate::api) amount: i64,
     /// The reason the cashier gave. The till sends up to 200 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("Loyal customer"))]
-    reason: Option<String>,
+    pub(in crate::api) reason: Option<String>,
     /// The staff member who gets an employee discount. Null or absent otherwise. The server keeps it as sent.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c21")
     )]
-    beneficiary_staff_id: Option<String>,
+    pub(in crate::api) beneficiary_staff_id: Option<String>,
 }
 
 /// A tax of the bill.
@@ -290,16 +285,16 @@ pub(in crate::api) struct SaleLineDiscount {
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SaleTax {
     #[schema(inline)]
-    tax_type: TaxType,
+    pub(in crate::api) tax_type: TaxType,
     /// The rate that applied, as a decimal text in percent with up to 2 whole digits and up to 2 decimals: the rate of the tenant or the override of the outlet.
     #[schema(pattern = "^[0-9]{1,2}(\\.[0-9]{1,2})?$", examples("10"))]
-    rate_percent: String,
+    pub(in crate::api) rate_percent: String,
     /// The amount the tax is worked out on, after discounts, in rupiah, from -10000000000000 to 10000000000000. When `isTaxInclusive` is true it is that amount less the tax. With one tax on the bill, a value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(40_000))]
-    base_amount: i64,
+    pub(in crate::api) base_amount: i64,
     /// The tax of the bill, in rupiah, from -10000000000000 to 10000000000000. The server never works it out again.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(4_000))]
-    amount: i64,
+    pub(in crate::api) amount: i64,
 }
 
 /// One payment of a sale.
@@ -312,28 +307,28 @@ pub(in crate::api) struct SaleTender {
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9d01")
     )]
-    id: String,
+    pub(in crate::api) id: String,
     /// The configured tender. A tender the tenant does not hold flags the sale `unknown_reference`. A tender that is turned off is known.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
     )]
-    tender_id: String,
+    pub(in crate::api) tender_id: String,
     #[schema(inline)]
-    kind: TenderKind,
+    pub(in crate::api) kind: TenderKind,
     /// The name of the tender at the time of sale. The till sends 1 to 60 characters, and up to 1000 characters are kept as sent.
     #[schema(max_length = 1000, examples("Cash"))]
-    name: String,
+    pub(in crate::api) name: String,
     /// The amount applied to the bill, in rupiah, from -10000000000000 to 10000000000000. The till sends 1 or more. The cash of the shift counts this amount of a `cash` payment, never the cash handed over.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(44_000))]
-    amount: i64,
+    pub(in crate::api) amount: i64,
     /// The cash handed over, in rupiah, from -10000000000000 to 10000000000000. Null or absent for a payment that is not `cash`. A value below `amount`, or one on a payment that is not `cash`, flags the sale `totals_mismatch`.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(50_000))]
-    tendered_amount: Option<i64>,
+    pub(in crate::api) tendered_amount: Option<i64>,
     /// The number the cashier typed for a payment that is not `cash`, to match it at the close of the till. The till sends up to 64 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("QR-88123"))]
-    reference_number: Option<String>,
+    pub(in crate::api) reference_number: Option<String>,
 }
 
 fn lines_schema() -> Schema {
@@ -433,75 +428,6 @@ fn ingredient_deltas_schema() -> Schema {
         "The ingredient changes of the option as the till held them at the sale, 0 to 20. A negative quantity takes an ingredient away. Stock reads these and never the current catalogue.",
         DELTAS_MAX,
     )
-}
-
-// The parts of a stored sale as a read shows them (`sales.rs`). A value that the API does not
-// know is a fault of the server, so it is an `Internal` and never passed on.
-impl SaleLineModifier {
-    pub(in crate::api) fn stored(
-        modifier_id: Uuid,
-        modifier_group_id: Uuid,
-        name: String,
-        price_delta: i64,
-        ingredient_deltas: Vec<IngredientQuantity>,
-    ) -> Self {
-        Self {
-            modifier_id: modifier_id.to_string(),
-            modifier_group_id: modifier_group_id.to_string(),
-            name,
-            price_delta,
-            ingredient_deltas,
-        }
-    }
-}
-
-impl TryFrom<&sale_line_discount::Model> for SaleLineDiscount {
-    type Error = ApiError;
-
-    fn try_from(row: &sale_line_discount::Model) -> Result<Self, ApiError> {
-        Ok(Self {
-            application_id: row.application_id.to_string(),
-            discount_id: row.discount_id.map(|id| id.to_string()),
-            name: row.name.clone(),
-            kind: stored_name("discount kind", &row.kind)?,
-            scope: stored_name("discount scope", &row.scope)?,
-            origin: stored_name("discount origin", &row.origin)?,
-            // Hundredths of a percent, the places of `PERCENT`.
-            percent: row.percent_bp.map(|bp| decimal::text(bp.into(), 2)),
-            amount: row.amount,
-            reason: row.reason.clone(),
-            beneficiary_staff_id: row.beneficiary_staff_id.map(|id| id.to_string()),
-        })
-    }
-}
-
-impl TryFrom<&sale_tax::Model> for SaleTax {
-    type Error = ApiError;
-
-    fn try_from(row: &sale_tax::Model) -> Result<Self, ApiError> {
-        Ok(Self {
-            tax_type: stored_name("tax type", &row.tax_type)?,
-            rate_percent: rate_text(row.rate_bp),
-            base_amount: row.base_amount,
-            amount: row.amount,
-        })
-    }
-}
-
-impl TryFrom<&sale_tender::Model> for SaleTender {
-    type Error = ApiError;
-
-    fn try_from(row: &sale_tender::Model) -> Result<Self, ApiError> {
-        Ok(Self {
-            id: row.id.to_string(),
-            tender_id: row.tender_id.to_string(),
-            kind: stored_name("tender kind", &row.kind)?,
-            name: row.name.clone(),
-            amount: row.amount,
-            tendered_amount: row.tendered_amount,
-            reference_number: row.reference_number.clone(),
-        })
-    }
 }
 
 /// What the server needs of a `sale.create` that passed its checks. The rows of the parts are

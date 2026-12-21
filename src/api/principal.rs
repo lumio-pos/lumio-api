@@ -5,10 +5,11 @@ use axum::{
 
 use super::{
     bearer, cookie,
+    devices::principal::DevicePrincipal,
     error::{ApiError, identity_error},
 };
 use crate::{
-    identity::{AppAccessToken, Identity, Session, SessionToken},
+    identity::{AppAccessToken, DeviceSession, Identity, Session, SessionToken},
     permission::Permission,
 };
 
@@ -59,6 +60,35 @@ impl Principal {
         } else {
             Err(ApiError::OutletOutOfScope)
         }
+    }
+}
+
+/// Who calls a route that a signed-in user and a cashier device both read.
+pub(super) enum UserOrDevice<P> {
+    User(P),
+    Device(DeviceSession),
+}
+
+/// Takes the user `P` of the request, and the cashier device when the request has no user session.
+/// A device token has the shape of an owner-app token, so the lookup of the owner app finds no
+/// session for it, and the device lookup is the next to try. A refusal of the user session itself,
+/// such as the CSRF check, is the answer.
+pub(super) async fn user_or_device<P, S>(
+    parts: &mut Parts,
+    state: &S,
+) -> Result<UserOrDevice<P>, ApiError>
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+    P: FromRequestParts<S, Rejection = ApiError>,
+{
+    match P::from_request_parts(parts, state).await {
+        Ok(user) => Ok(UserOrDevice::User(user)),
+        Err(ApiError::NotSignedIn) => {
+            let device = DevicePrincipal::from_request_parts(parts, state).await?;
+            Ok(UserOrDevice::Device(device.session))
+        }
+        Err(error) => Err(error),
     }
 }
 

@@ -19,7 +19,7 @@ use utoipa::{
 
 use super::{
     create::{self, CreateHash, Created},
-    devices::{manage, principal::DevicePrincipal},
+    devices::manage,
     envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidQueryRequest,
@@ -30,7 +30,7 @@ use super::{
     json::ApiJson,
     outlets::{not_null, present},
     paging::Paging,
-    principal::Principal,
+    principal::{Principal, UserOrDevice, user_or_device},
     query::ApiQuery,
     read_only::ensure_writable,
     receipt_settings::{PaperWidth, nullable_paper_width},
@@ -396,16 +396,10 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        // Only a request with no live user session tries the device credential. A refusal of the
-        // session itself, such as the CSRF check, is the answer.
-        match Principal::from_request_parts(parts, state).await {
-            Ok(principal) => Ok(Self::Staff(principal)),
-            Err(ApiError::NotSignedIn) => {
-                let device = DevicePrincipal::from_request_parts(parts, state).await?;
-                Ok(Self::Device(device.session))
-            }
-            Err(error) => Err(error),
-        }
+        Ok(match user_or_device(parts, state).await? {
+            UserOrDevice::User(principal) => Self::Staff(principal),
+            UserOrDevice::Device(session) => Self::Device(session),
+        })
     }
 }
 

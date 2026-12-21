@@ -15,14 +15,13 @@ use common::{
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, column, created, id, item, ok},
     invalid_query, out_of_scope, post_json, send, sign_up,
-    sync::{Ctx, envelope, statuses, till_shop},
+    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const SALES: &str = "/api/sales";
-const COFFEE: u32 = 3001;
 const BREAD: u32 = 3002;
 
 fn sale_id(n: u32) -> String {
@@ -48,22 +47,6 @@ fn ids(reply: &Reply) -> Vec<&str> {
 
 fn sale_ids(numbers: &[u32]) -> Vec<String> {
     numbers.iter().map(|n| sale_id(*n)).collect()
-}
-
-// The payload with the values at the JSON pointers replaced.
-fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
-    for (pointer, value) in changes {
-        *payload
-            .pointer_mut(pointer)
-            .unwrap_or_else(|| panic!("{pointer}")) = value.clone();
-    }
-    payload
-}
-
-impl Ctx {
-    fn sale(&self, sequence: i64, payload: Value) -> Value {
-        envelope(self, sequence, "sale.create", "saleCreate", payload)
-    }
 }
 
 // One till with the context of its operations and the sequence of the next one.
@@ -97,15 +80,7 @@ async fn shop() -> Shop {
     });
     let path = format!("/api/outlets/{}/stock-receipts", id(1));
     created(&f.post(&path, &owner, &receipt).await);
-    let cash: String = f
-        .scalar("select id::text from tender where kind = 'cash'")
-        .await;
-    let qris: String = f
-        .scalar(
-            "insert into tender (tenant_id, kind, name)
-             select tenant_id, 'edc_qris', 'QRIS' from tender limit 1 returning id::text",
-        )
-        .await;
+    let (cash, qris) = cash_and_qris(&mut f).await;
     let second_till = f.till(&owner, 2, &KEY_B).await;
     let second_ctx = Ctx {
         base: 500,
@@ -136,73 +111,9 @@ async fn shop() -> Shop {
 }
 
 impl Shop {
-    // A clean bill: two large coffees at 20000 with a Large of 2000 each, a member discount of
-    // 4000 and PBJT of 10 percent on top, paid 44000 in cash with 50000 handed over.
+    // A clean bill (`common::sync::bill`) of the till of the first outlet.
     fn bill(&self, n: u32, shift: u32) -> Value {
-        json!({
-            "id": sale_id(n),
-            "shiftId": id(1000 + shift),
-            "staffId": self.counters[0].ctx.staff,
-            "soldAt": self.counters[0].ctx.at,
-            "orderNumber": "A-017",
-            "receiptNumber": format!("A01-{n:06}"),
-            "orderNote": null,
-            "lines": [{
-                "id": id(5000 + n),
-                "position": 1,
-                "itemId": id(COFFEE),
-                "itemName": "Es kopi susu",
-                "barcode": null,
-                "recipeVersionId": null,
-                "quantity": 2,
-                "listUnitPrice": 20_000,
-                "modifiers": [{
-                    "modifierId": id(3101),
-                    "modifierGroupId": id(3102),
-                    "name": "Large",
-                    "priceDelta": 2_000,
-                    "ingredientDeltas": [{"ingredientId": id(3103), "quantity": "-1.5"}],
-                }],
-                "note": null,
-                "taxRatePercent": "10",
-                "lineAmount": 44_000,
-                "discounts": [{
-                    "applicationId": id(7000 + n),
-                    "discountId": id(3201),
-                    "name": "Member",
-                    "kind": "amount",
-                    "scope": "line",
-                    "origin": "preset",
-                    "percent": null,
-                    "amount": 4_000,
-                    "reason": null,
-                    "beneficiaryStaffId": null,
-                }],
-                "netAmount": 40_000,
-                "totalAmount": 44_000,
-            }],
-            "isTaxInclusive": false,
-            "taxes": [{
-                "taxType": "pbjt",
-                "ratePercent": "10",
-                "baseAmount": 40_000,
-                "amount": 4_000,
-            }],
-            "itemsAmount": 44_000,
-            "discountAmount": 4_000,
-            "taxAmount": 4_000,
-            "totalAmount": 44_000,
-            "tenders": [{
-                "id": id(6000 + n),
-                "tenderId": self.cash,
-                "kind": "cash",
-                "name": "Tunai",
-                "amount": 44_000,
-                "tenderedAmount": 50_000,
-                "referenceNumber": null,
-            }],
-            "changeAmount": 6_000,
-        })
+        bill(&self.counters[0].ctx, &self.cash, n, shift)
     }
 
     // The bill with a free second line of bread. It has the same place as the coffee and a higher

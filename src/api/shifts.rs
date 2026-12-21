@@ -12,8 +12,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, Order, QueryFilter,
-    QueryOrder, QuerySelect, Statement, prelude::Uuid, sea_query::LockType,
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect,
+    Statement, prelude::Uuid, sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,15 +24,15 @@ use utoipa::{
 
 use super::{
     business_dates::{date_error, filter_range},
-    cursor::{Cursor, CursorPaging},
+    cursor::{Cursor, CursorPaging, order_of},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest,
         InvalidQueryOrCursorRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, WriteRefused, database_error, invalid_field, invalid_query,
+        PermissionRefused, WriteRefused, database_error, internal, invalid_field,
         response_examples, response_type,
     },
-    fields::{display_text, path_uuid},
+    fields::{display_text, path_uuid, uuid_param},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::{AnyPrincipal, Principal},
@@ -644,11 +644,6 @@ async fn staff_names(
     Ok(rows.into_iter().map(|row| (row.id, row.name)).collect())
 }
 
-fn internal(what: &str, value: &str) -> ApiError {
-    tracing::error!(value, "a stored {what} is not one the API knows");
-    ApiError::Internal
-}
-
 // The names a shift shows: the till and the staff members, looked up once for a page.
 async fn lookups(
     tx: &TenantTx,
@@ -761,25 +756,9 @@ pub(super) async fn list_shifts(
     principal.require(Permission::ShiftsView)?;
     let ApiQuery(query) = query?;
     let paging = CursorPaging::new(query.cursor.as_deref(), query.limit)?;
-    let order = match query.sort.as_deref() {
-        None | Some("-openedAt") => Order::Desc,
-        Some("openedAt") => Order::Asc,
-        Some(_) => {
-            return Err(invalid_query(
-                "`sort` is `openedAt` or `-openedAt`.".to_owned(),
-            ));
-        }
-    };
-    let outlet_id = query
-        .outlet_id
-        .as_deref()
-        .map(|id| path_uuid(id, "outletId"))
-        .transpose()?;
-    let device_id = query
-        .device_id
-        .as_deref()
-        .map(|id| path_uuid(id, "deviceId"))
-        .transpose()?;
+    let order = order_of(query.sort.as_deref(), "openedAt")?;
+    let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
+    let device_id = uuid_param(query.device_id.as_deref(), "deviceId")?;
     let session = &principal.session;
     if outlet_id.is_some_and(|id| !session.outlet_ids.contains(&id)) {
         return Err(ApiError::OutletOutOfScope.into());
@@ -795,23 +774,13 @@ pub(super) async fn list_shifts(
     if let Some(status) = query.status {
         select = select.filter(shift::Column::Status.eq(status.name()));
     }
-    let mut select = filter_range(
+    let select = filter_range(
         select,
         shift::Column::BusinessDate,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
-    if let Some(after) = paging.after() {
-        select = select.filter(after.rows_after(
-            order.clone(),
-            shift::Column::OpenedAt,
-            shift::Column::Id,
-        ));
-    }
-    let select = select
-        .order_by(shift::Column::OpenedAt, order.clone())
-        .order_by(shift::Column::Id, order)
-        .limit(paging.fetch_limit());
+    let select = paging.page(select, order, shift::Column::OpenedAt, shift::Column::Id);
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await

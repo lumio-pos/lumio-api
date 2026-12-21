@@ -1,7 +1,6 @@
 use axum::{Json, extract::State, response::Response};
 use sea_orm::{
-    ColumnTrait, EntityTrait, ExprTrait, FromQueryResult, Order, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, EntityTrait, ExprTrait, FromQueryResult, Order, QueryFilter, QuerySelect,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::{Alias, Expr, SimpleExpr},
 };
@@ -285,17 +284,12 @@ pub(super) async fn list_audit_events(
     if let Some(action) = &query.action {
         select = select.filter(audit_event::Column::Action.eq(action));
     }
-    if let Some(after) = paging.after() {
-        select = select.filter(after.rows_after(
-            Order::Desc,
-            audit_event::Column::At,
-            audit_event::Column::Id,
-        ));
-    }
-    let select = select
-        .order_by_desc(audit_event::Column::At)
-        .order_by_desc(audit_event::Column::Id)
-        .limit(paging.fetch_limit());
+    let select = paging.page(
+        select,
+        Order::Desc,
+        audit_event::Column::At,
+        audit_event::Column::Id,
+    );
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await

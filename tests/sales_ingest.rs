@@ -8,13 +8,12 @@ use common::{
     DEVICE_KEY_A, EMAIL, Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, created, id, item, ok},
-    sync::{Ctx, envelope, error, flags, results, statuses, till_shop},
+    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, error, flags, results, statuses, till_shop},
 };
 
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const ITEMS: &str = "/api/items";
 const SHIFTS: &str = "/api/shifts";
-const COFFEE: u32 = 3001;
 const BREAD: u32 = 3002;
 const TEXT_MAX: usize = 1000;
 
@@ -56,36 +55,12 @@ struct Shop {
     qris: String,
 }
 
-impl Ctx {
-    fn sale(&self, sequence: i64, payload: Value) -> Value {
-        envelope(self, sequence, "sale.create", "saleCreate", payload)
-    }
-}
-
-// The payload with the values at the JSON pointers replaced.
-fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
-    for (pointer, value) in changes {
-        *payload
-            .pointer_mut(pointer)
-            .unwrap_or_else(|| panic!("{pointer}")) = value.clone();
-    }
-    payload
-}
-
 async fn shop() -> Shop {
     let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
     for (number, name) in [(COFFEE, "Es kopi susu"), (BREAD, "Roti bakar")] {
         created(&f.post(ITEMS, &owner, &item(number, name)).await);
     }
-    let cash: String = f
-        .scalar("select id::text from tender where kind = 'cash'")
-        .await;
-    let qris: String = f
-        .scalar(
-            "insert into tender (tenant_id, kind, name)
-             select tenant_id, 'edc_qris', 'QRIS' from tender limit 1 returning id::text",
-        )
-        .await;
+    let (cash, qris) = cash_and_qris(&mut f).await;
     Shop {
         f,
         owner,
@@ -105,74 +80,9 @@ impl Shop {
         ok(&self.f.get(&shift_path(number), &self.owner).await).clone()
     }
 
-    // A clean bill of sale `n` on shift `shift`: two large coffees at 20000 with a Large of 2000
-    // each, a member discount of 4000 on the line and PBJT of 10 percent on top, paid 44000 in cash
-    // with 50000 handed over. Every id and number follows `n`.
+    // A clean bill of sale `n` on shift `shift` (`common::sync::bill`).
     fn bill(&self, n: u32, shift: u32) -> Value {
-        json!({
-            "id": id(4000 + n),
-            "shiftId": id(1000 + shift),
-            "staffId": self.ctx.staff,
-            "soldAt": self.ctx.at,
-            "orderNumber": "A-017",
-            "receiptNumber": format!("A01-{n:06}"),
-            "orderNote": null,
-            "lines": [{
-                "id": id(5000 + n),
-                "position": 1,
-                "itemId": id(COFFEE),
-                "itemName": "Es kopi susu",
-                "barcode": null,
-                "recipeVersionId": null,
-                "quantity": 2,
-                "listUnitPrice": 20_000,
-                "modifiers": [{
-                    "modifierId": id(3101),
-                    "modifierGroupId": id(3102),
-                    "name": "Large",
-                    "priceDelta": 2_000,
-                    "ingredientDeltas": [{"ingredientId": id(3103), "quantity": "-1.5"}],
-                }],
-                "note": null,
-                "taxRatePercent": "10",
-                "lineAmount": 44_000,
-                "discounts": [{
-                    "applicationId": id(7000 + n),
-                    "discountId": id(3201),
-                    "name": "Member",
-                    "kind": "amount",
-                    "scope": "line",
-                    "origin": "preset",
-                    "percent": null,
-                    "amount": 4_000,
-                    "reason": null,
-                    "beneficiaryStaffId": null,
-                }],
-                "netAmount": 40_000,
-                "totalAmount": 44_000,
-            }],
-            "isTaxInclusive": false,
-            "taxes": [{
-                "taxType": "pbjt",
-                "ratePercent": "10",
-                "baseAmount": 40_000,
-                "amount": 4_000,
-            }],
-            "itemsAmount": 44_000,
-            "discountAmount": 4_000,
-            "taxAmount": 4_000,
-            "totalAmount": 44_000,
-            "tenders": [{
-                "id": id(6000 + n),
-                "tenderId": self.cash,
-                "kind": "cash",
-                "name": "Tunai",
-                "amount": 44_000,
-                "tenderedAmount": 50_000,
-                "referenceNumber": null,
-            }],
-            "changeAmount": 6_000,
-        })
+        bill(&self.ctx, &self.cash, n, shift)
     }
 
     // The same coffees with the tax inside the price: 40000 holds 36364 and 3636.

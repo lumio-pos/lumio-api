@@ -248,3 +248,106 @@ pub async fn till_shop(outlets: &[&str]) -> (Fixture, SignedIn, Till, Ctx) {
     };
     (f, owner, till, ctx)
 }
+
+// The item that the bill sells. A test makes it with `fixture::item`.
+pub const COFFEE: u32 = 3001;
+
+impl Ctx {
+    pub fn sale(&self, sequence: i64, payload: Value) -> Value {
+        envelope(self, sequence, "sale.create", "saleCreate", payload)
+    }
+}
+
+// The payload with the values at the JSON pointers replaced.
+pub fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
+    for (pointer, value) in changes {
+        *payload
+            .pointer_mut(pointer)
+            .unwrap_or_else(|| panic!("{pointer}")) = value.clone();
+    }
+    payload
+}
+
+// The ids of a cash tender, which every tenant has, and of a QRIS tender made for the test.
+pub async fn cash_and_qris(f: &mut Fixture) -> (String, String) {
+    let cash: String = f
+        .scalar("select id::text from tender where kind = 'cash'")
+        .await;
+    let qris: String = f
+        .scalar(
+            "insert into tender (tenant_id, kind, name)
+             select tenant_id, 'edc_qris', 'QRIS' from tender limit 1 returning id::text",
+        )
+        .await;
+    (cash, qris)
+}
+
+// A clean bill of sale `n` on shift `shift`: two large coffees at 20000 with a Large of 2000 each,
+// a member discount of 4000 on the line and PBJT of 10 percent on top, paid 44000 in the cash
+// tender with 50000 handed over. Every id and number follows `n`.
+pub fn bill(ctx: &Ctx, cash: &str, n: u32, shift: u32) -> Value {
+    json!({
+        "id": id(4000 + n),
+        "shiftId": id(1000 + shift),
+        "staffId": ctx.staff,
+        "soldAt": ctx.at,
+        "orderNumber": "A-017",
+        "receiptNumber": format!("A01-{n:06}"),
+        "orderNote": null,
+        "lines": [{
+            "id": id(5000 + n),
+            "position": 1,
+            "itemId": id(COFFEE),
+            "itemName": "Es kopi susu",
+            "barcode": null,
+            "recipeVersionId": null,
+            "quantity": 2,
+            "listUnitPrice": 20_000,
+            "modifiers": [{
+                "modifierId": id(3101),
+                "modifierGroupId": id(3102),
+                "name": "Large",
+                "priceDelta": 2_000,
+                "ingredientDeltas": [{"ingredientId": id(3103), "quantity": "-1.5"}],
+            }],
+            "note": null,
+            "taxRatePercent": "10",
+            "lineAmount": 44_000,
+            "discounts": [{
+                "applicationId": id(7000 + n),
+                "discountId": id(3201),
+                "name": "Member",
+                "kind": "amount",
+                "scope": "line",
+                "origin": "preset",
+                "percent": null,
+                "amount": 4_000,
+                "reason": null,
+                "beneficiaryStaffId": null,
+            }],
+            "netAmount": 40_000,
+            "totalAmount": 44_000,
+        }],
+        "isTaxInclusive": false,
+        "taxes": [{
+            "taxType": "pbjt",
+            "ratePercent": "10",
+            "baseAmount": 40_000,
+            "amount": 4_000,
+        }],
+        "itemsAmount": 44_000,
+        "discountAmount": 4_000,
+        "taxAmount": 4_000,
+        "totalAmount": 44_000,
+        "tenders": [{
+            "id": id(6000 + n),
+            "tenderId": cash,
+            "kind": "cash",
+            "name": "Tunai",
+            "amount": 44_000,
+            "tenderedAmount": 50_000,
+            "referenceNumber": null,
+        }],
+        "changeAmount": 6_000,
+    })
+}

@@ -1166,3 +1166,10 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
         }
     }
 }
+
+// A value that the API does not know, read from a column that holds one of its names, is a fault of
+// the server: it is logged and answered as `E-100001`, and never passed on.
+pub(super) fn internal(what: &str, value: &str) -> ApiError {
+    tracing::error!(value, "a stored {what} is not one the API knows");
+    ApiError::Internal
+}
