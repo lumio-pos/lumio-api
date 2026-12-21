@@ -7,19 +7,19 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use sea_orm::{
-    ConnectionTrait, DbBackend, DbErr, EntityTrait, Statement,
+    ConnectionTrait, DbBackend, DbErr, EntityTrait, QuerySelect, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 use tokio::time::Instant;
 
-use super::{Job, JobError};
+use super::{Job, JobError, photos::delete_blobs};
 use crate::{
     api::deletion_due,
     db::{
         Database, TenantTx,
         entity::{item_photo, photo_blob_deletion, subscription},
     },
-    photos::{PhotoStorage, blob_names},
+    photos::PhotoStorage,
 };
 
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,9 +100,7 @@ async fn delete_tenant(
         return Ok(false);
     };
     for upload_id in uploads {
-        for name in blob_names(tenant_id, upload_id) {
-            storage.delete(&name).await?;
-        }
+        delete_blobs(storage, tenant_id, upload_id).await?;
     }
     Ok(delete_rows(database, tenant_id).await?)
 }
@@ -115,26 +113,28 @@ async fn uploads_if_due(
     database: &Database,
     tenant_id: Uuid,
 ) -> Result<Option<BTreeSet<Uuid>>, DbErr> {
+    // Nothing is written, so a return before the commit rolls back an empty transaction.
     let tx = TenantTx::begin(database, tenant_id).await?;
-    let due = match subscription::Entity::find().one(&tx).await? {
-        Some(row) => deletion_due(&row, TimeDateTimeWithTimeZone::now_utc()),
-        None => false,
+    let Some(row) = subscription::Entity::find().one(&tx).await? else {
+        return Ok(None);
     };
-    let uploads = if due {
-        let photos = item_photo::Entity::find().all(&tx).await?;
-        let deletions = photo_blob_deletion::Entity::find().all(&tx).await?;
-        Some(
-            photos
-                .into_iter()
-                .map(|photo| photo.upload_id)
-                .chain(deletions.into_iter().map(|deletion| deletion.upload_id))
-                .collect(),
-        )
-    } else {
-        None
-    };
+    if !deletion_due(&row, TimeDateTimeWithTimeZone::now_utc()) {
+        return Ok(None);
+    }
+    let photos = item_photo::Entity::find()
+        .select_only()
+        .column(item_photo::Column::UploadId)
+        .into_tuple::<Uuid>()
+        .all(&tx)
+        .await?;
+    let deletions = photo_blob_deletion::Entity::find()
+        .select_only()
+        .column(photo_blob_deletion::Column::UploadId)
+        .into_tuple::<Uuid>()
+        .all(&tx)
+        .await?;
     tx.commit().await?;
-    Ok(uploads)
+    Ok(Some(photos.into_iter().chain(deletions).collect()))
 }
 
 async fn delete_rows(database: &Database, tenant_id: Uuid) -> Result<bool, DbErr> {

@@ -279,6 +279,7 @@ fn add_twelve_months_utc(time: TimeDateTimeWithTimeZone) -> Option<TimeDateTimeW
     utc.replace_year(next_year)
         .or_else(|_| utc.replace_day(28)?.replace_year(next_year))
         .ok()
+        // `to_utc` gives a `UtcDateTime`, which is not the type of the column.
         .map(Into::into)
 }
 

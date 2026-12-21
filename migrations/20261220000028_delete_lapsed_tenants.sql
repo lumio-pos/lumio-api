@@ -9,6 +9,20 @@
 alter table invoice drop constraint invoice_tenant_id_fkey;
 alter table invoice_line drop constraint invoice_line_tenant_id_outlet_id_fkey;
 
+-- The policy replaces the foreign key that migration 27 made for the outlet, whose comment says a
+-- line never names the outlet of another tenant: that is true of every new line again. It checks
+-- inserts only, so the kept lines of a deleted tenant are not affected. It has no role, so it binds
+-- lumio_owner too, as pro_rata_covers_a_paid_period does, and outlet row-level security hides the
+-- outlets of other tenants from the app role.
+create policy line_names_an_outlet_of_its_tenant on invoice_line as restrictive for insert
+    with check (
+        outlet_id is null
+        or exists (
+            select from outlet o
+            where o.tenant_id = invoice_line.tenant_id and o.id = invoice_line.outlet_id
+        )
+    );
+
 alter table platform_audit drop constraint platform_audit_action_check;
 alter table platform_audit add constraint platform_audit_action_check
     check (action in ('invoice.mark_paid', 'tenant.deleted'));
@@ -41,7 +55,9 @@ create index photo_blob_deletion_tenant_id_item_id_idx on photo_blob_deletion (t
 
 -- The instant the data of a tenant is deleted: 12 months, counted in UTC, after read_only starts.
 -- Null while the tenant is in trial, active or in grace. The twin of `status` in
--- src/api/subscription.rs, line by line, and the 168 hours are its GRACE. Change them together.
+-- src/api/subscription.rs, and the 168 hours are its GRACE. Change them together. A tenant in trial
+-- has no branch of its own here: the grace ends at least 168 hours after the end of the trial, so
+-- the test of the grace answers it.
 -- A month added to a date that does not exist in the later month, 29 February, lands on the last
 -- day of that month, which is what src/api/subscription.rs does too.
 --
@@ -61,7 +77,6 @@ set search_path = pg_catalog, public, pg_temp
 as $$
     select case
         when p_period_start <= p_now and p_now < p_period_end then null
-        when p_now < p_trial_ends_at then null
         when p_now < g.grace_ends_at then null
         else ((g.grace_ends_at at time zone 'UTC') + interval '12 months') at time zone 'UTC'
     end
@@ -75,9 +90,12 @@ $$;
 revoke all on function identity_deletion_at(timestamptz, timestamptz, timestamptz, timestamptz)
     from public;
 
--- The tenants whose data is due for deletion, the longest overdue first, at most p_batch (1 to
--- 100). It uses the database clock, as the purge functions do, so no caller can move what counts as
--- due. The caller checks again under the lock in identity_delete_tenant. It returns only ids.
+-- The tenants whose data is due for deletion, at most p_batch (1 to 100). It uses the database
+-- clock, as the purge functions do, so no caller can move what counts as due. The caller checks
+-- again under the lock in identity_delete_tenant. It returns only ids.
+--
+-- The order changes with each UTC day. A tenant whose delete fails slowly, on the statement timeout
+-- or a lock, would otherwise be first every day and use up the run before any other is started.
 create function identity_tenants_due_for_deletion(p_batch integer)
 returns table (tenant_id uuid)
 language sql
@@ -85,12 +103,14 @@ stable
 security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-    select s.tenant_id
-    from subscription s
-    where identity_deletion_at(
-        s.trial_ends_at, s.current_period_start, s.current_period_end, now()) <= now()
-    order by identity_deletion_at(
-        s.trial_ends_at, s.current_period_start, s.current_period_end, now()), s.tenant_id
+    select d.tenant_id
+    from (
+        select s.tenant_id, identity_deletion_at(
+            s.trial_ends_at, s.current_period_start, s.current_period_end, now()) as due_at
+        from subscription s
+    ) d
+    where d.due_at <= now()
+    order by md5(d.tenant_id::text || ((now() at time zone 'UTC')::date)::text), d.tenant_id
     limit least(greatest(coalesce(p_batch, 1), 1), 100)
 $$;
 

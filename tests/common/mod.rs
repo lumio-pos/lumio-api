@@ -27,8 +27,8 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    BankAccount, BillingConfig, MailFrom, MailTransport, MinVersions, PhotoStorage, PinIterations,
-    PlanPrices, ResendApiKey, WebOrigin,
+    BankAccount, BillingConfig, JobOutcome, JobReport, MailFrom, MailTransport, MinVersions,
+    PhotoStorage, PinIterations, PlanPrices, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -52,6 +52,8 @@ pub fn key_der(spki_base64: &str) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     STANDARD.decode(spki_base64.trim()).unwrap()
 }
+// What the deletion of a lapsed tenant leaves alone: Lumio's own records of what it sold and did.
+pub const KEPT_TABLES: [&str; 3] = ["invoice", "invoice_line", "platform_audit"];
 pub const WEB_ORIGIN: &str = "https://app.lumio.test";
 pub const START: &str = "/api/auth/sign-up/email";
 pub const CONFIRM: &str = "/api/auth/verify-email";
@@ -566,6 +568,15 @@ pub fn assert_ok(reply: &Reply) {
     assert_eq!(reply.body["result"], Value::Null);
 }
 
+// How a job run ended: the rows it changed, or why it did not.
+pub fn outcome(report: JobReport) -> Result<i64, String> {
+    match report.outcome {
+        JobOutcome::Done { rows } => Ok(rows),
+        JobOutcome::Skipped => Err("skipped".to_owned()),
+        JobOutcome::Failed(error) => Err(error.to_string()),
+    }
+}
+
 pub async fn scalar<T>(superuser: &mut PgConnection, sql: &str) -> T
 where
     T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
@@ -755,6 +766,18 @@ impl TestDb {
         bootstrap(&mut superuser).await;
         superuser.close().await.unwrap();
         test_db
+    }
+
+    // The deletion of a lapsed tenant is due 12 months and 168 hours after the end of a trial, and
+    // the dates of a subscription cannot be before 2026-01-01, so no row can be due before
+    // 2027-01-08. A test that needs a tenant that is due now lifts that floor, in its own database.
+    pub async fn lift_subscription_date_floor(&self) {
+        let mut superuser = self.connect("postgres").await;
+        run(
+            &mut superuser,
+            "alter table subscription drop constraint subscription_time_range_check",
+        )
+        .await;
     }
 
     pub fn url(&self, role: &str) -> DatabaseUrl {

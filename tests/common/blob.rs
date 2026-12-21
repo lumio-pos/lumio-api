@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    io::Cursor,
     sync::{Arc, Mutex},
 };
 
@@ -16,6 +17,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::Response,
 };
+use image::{ImageFormat, Rgb, RgbImage};
 use lumio_api::{PhotoConfig, PhotoContainerUrl, PhotoSas, PhotoStorage};
 use tokio::{net::TcpListener, sync::Notify};
 
@@ -25,6 +27,27 @@ pub const SAS: &str =
 pub const SAS_SIGNATURE: &str = "Tm90QVJlYWxTaWc";
 
 const CONTAINER: &str = "photos";
+
+// A picture with something in it, so it does not compress to nothing.
+pub fn picture(width: u32, height: u32) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, y| {
+        Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8])
+    })
+}
+
+pub fn encode(image: &RgbImage, format: ImageFormat) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    image.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+pub fn png(width: u32, height: u32) -> Vec<u8> {
+    encode(&picture(width, height), ImageFormat::Png)
+}
+
+pub fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    encode(&picture(width, height), ImageFormat::Jpeg)
+}
 
 #[derive(Clone)]
 pub struct Stored {

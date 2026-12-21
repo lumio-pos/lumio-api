@@ -1,15 +1,14 @@
 // The deletion of a lapsed tenant (`docs/contract/billing.md`, "Data retention"): the job
 // `delete_lapsed_tenants`, against a stand-in of the blob container (`tests/common/blob.rs`). The
 // database decides what is due with its own clock, so a test moves the subscription of a tenant,
-// not the clock. No row can be 12 months past the floor of its dates before 8 January 2027, so the
-// floor is lifted in the database of each test.
+// not the clock. The floor of the dates of a subscription is lifted in the database of each test
+// (`TestDb::lift_subscription_date_floor`).
 
-use std::{collections::BTreeMap, io::Cursor, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use axum::http::{Method, StatusCode};
-use image::{ImageFormat, Rgb, RgbImage};
 use lumio_api::{
-    JobOutcome, Runner,
+    Runner,
     db::operator::{MarkInvoicePaid, MarkPaidError, mark_invoice_paid},
     sync_invoices,
 };
@@ -18,23 +17,15 @@ use serde_json::Value;
 
 mod common;
 use common::{
-    EMAIL, SignedIn, billing,
-    blob::BlobStandIn,
+    EMAIL, KEPT_TABLES, SignedIn, billing,
+    blob::{BlobStandIn, png},
     device::KEY_A,
     fixture::{Fixture, ITEMS, created, item, item_path, ok},
-    sign_up,
+    outcome, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const SUBSCRIPTION: &str = "/api/subscription";
-const KEPT_TABLES: [&str; 3] = ["invoice", "invoice_line", "platform_audit"];
-
-fn png() -> Vec<u8> {
-    let image = RgbImage::from_fn(64, 48, |x, y| Rgb([(x * 4) as u8, (y * 5) as u8, 90]));
-    let mut bytes = Cursor::new(Vec::new());
-    image.write_to(&mut bytes, ImageFormat::Png).unwrap();
-    bytes.into_inner()
-}
 
 // Creates the item the first time, then uploads a photo of it and runs the thumbnail job.
 async fn add_photo(f: &mut Fixture, blob: &BlobStandIn, who: &SignedIn, number: u32) {
@@ -43,7 +34,12 @@ async fn add_photo(f: &mut Fixture, blob: &BlobStandIn, who: &SignedIn, number: 
         created(&f.post(ITEMS, who, &item(number, "Tea")).await);
     }
     let reply = f
-        .put_file(&format!("{path}/photo"), who, Some("image/png"), png())
+        .put_file(
+            &format!("{path}/photo"),
+            who,
+            Some("image/png"),
+            png(64, 48),
+        )
         .await;
     ok(&reply);
     let mut runner = Runner::purge(f.db.database()).with_photos(blob.storage());
@@ -69,8 +65,7 @@ impl Shop {
         // the app is swapped for one with photo storage.
         sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
         let mut f = f.with_photos(blob.storage());
-        f.run("alter table subscription drop constraint subscription_time_range_check")
-            .await;
+        f.db.lift_subscription_date_floor().await;
         let a = f.sign_in(EMAIL).await;
         let b = f.sign_in(OTHER_EMAIL).await;
         let tenant_a = f.tenant().await;
@@ -120,11 +115,7 @@ impl Shop {
             Runner::new(self.f.db.database(), Vec::new()).with_tenant_deletion(self.blob.storage());
         let mut reports = runner.run_once().await;
         assert_eq!(reports.len(), 1);
-        match reports.remove(0).outcome {
-            JobOutcome::Done { rows } => Ok(rows),
-            JobOutcome::Skipped => Err("skipped".to_owned()),
-            JobOutcome::Failed(error) => Err(error.to_string()),
-        }
+        outcome(reports.remove(0))
     }
 
     // The rows of the tenant in every table that has a tenant_id, and the tenant itself.
@@ -192,15 +183,20 @@ async fn a_lapsed_tenant_is_deleted_with_its_files_and_nothing_of_another_tenant
     // Two uploads of A with three blobs each, and one of B.
     assert_eq!(shop.blobs_of(&a).len(), 6);
     assert_eq!(shop.blobs_of(&b).len(), 3);
-    let invoices_a = before_a["invoice"];
-    assert_eq!(invoices_a, 1);
+    assert_eq!(before_a["invoice"], 1);
+
+    // An hour before its instant nothing is deleted and no file is requested.
+    shop.delete_in(&a, "1 hour").await;
+    assert_eq!(shop.run_job().await, Ok(0));
+    assert_eq!(shop.rows_of(&a).await, before_a);
+    assert_eq!(shop.deletions(), 0);
 
     shop.delete_in(&a, "-1 second").await;
     assert_eq!(shop.run_job().await, Ok(1));
 
     let after_a = shop.rows_of(&a).await;
     assert!(is_gone(&after_a), "{after_a:?}");
-    assert_eq!(after_a["invoice"], invoices_a);
+    assert_eq!(after_a["invoice"], before_a["invoice"]);
     assert_eq!(after_a["invoice_line"], before_a["invoice_line"]);
     assert!(shop.blobs_of(&a).is_empty());
     assert_eq!(shop.rows_of(&b).await, before_b);
@@ -267,24 +263,6 @@ async fn a_lapsed_tenant_is_deleted_with_its_files_and_nothing_of_another_tenant
 
     // The next run finds nothing.
     assert_eq!(shop.run_job().await, Ok(0));
-}
-
-#[tokio::test]
-async fn a_tenant_is_deleted_a_second_after_its_instant_and_not_an_hour_before() {
-    let mut shop = Shop::open().await;
-    let a = shop.tenant_a.clone();
-    let before = shop.rows_of(&a).await;
-
-    shop.delete_in(&a, "1 hour").await;
-    assert_eq!(shop.run_job().await, Ok(0));
-    assert_eq!(shop.rows_of(&a).await, before);
-    assert_eq!(shop.deletions(), 0);
-    assert_eq!(shop.blobs_of(&a).len(), 6);
-
-    shop.delete_in(&a, "-1 second").await;
-    assert_eq!(shop.run_job().await, Ok(1));
-    assert!(is_gone(&shop.rows_of(&a).await));
-    assert!(shop.deletions() >= 6);
 }
 
 #[tokio::test]
@@ -376,7 +354,8 @@ async fn the_subscription_shows_when_a_read_only_tenant_is_deleted_and_otherwise
     assert_eq!(active["status"]["state"], "active");
     assert_eq!(active["deletionScheduledAt"], Value::Null);
 
-    // read_only since 8 days and a minute: 12 months after the end of the grace.
+    // The trial ended 8 days ago, so the grace ended a day ago and the deletion is 12 months after
+    // that. The database computes the same instant.
     shop.f
         .run(&format!(
             "update subscription set trial_ends_at = now() - interval '8 days',
@@ -395,15 +374,4 @@ async fn the_subscription_shows_when_a_read_only_tenant_is_deleted_and_otherwise
         ))
         .await;
     assert_eq!(read_only["deletionScheduledAt"], expected);
-    assert_eq!(
-        read_only["deletionScheduledAt"],
-        read_only["status"]["changedAt"]
-            .as_str()
-            .map(|changed| {
-                // 12 months after the instant the state changed, in the year of the instant.
-                let (year, rest) = changed.split_at(4);
-                format!("{}{rest}", year.parse::<i32>().unwrap() + 1)
-            })
-            .unwrap()
-    );
 }

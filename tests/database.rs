@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
 mod common;
-use common::{DEVICE_KEY_A, TestDb, billing, key_der, run, scalar};
+use common::{DEVICE_KEY_A, KEPT_TABLES, TestDb, billing, key_der, run, scalar};
 
 const NAMED_TABLES: [&str; 14] = [
     "tenant",
@@ -4835,10 +4835,10 @@ async fn a_pro_rata_line_covers_a_paid_period_that_ended_and_names_one_outlet_on
         assert_denied(error);
     }
 
-    // A line of tenant A cannot name a paid invoice of tenant B. The policy refuses it for the app
-    // role, and the foreign key refuses it for any role. The outlet has no foreign key any more,
-    // because a kept line names an outlet that the deletion of its tenant removed: the job writes
-    // only the outlets of its own tenant.
+    // A line of tenant A cannot name a paid invoice or an outlet of tenant B. The policy refuses
+    // the invoice for the app role, and the foreign key refuses it for any role. The outlet has no
+    // foreign key any more, because a kept line names an outlet that the deletion of its tenant
+    // removed. A policy on insert refuses a foreign outlet instead.
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
     let foreign_invoice = format!("'{}'::uuid", b.invoice);
     let error = tx
@@ -4872,6 +4872,26 @@ async fn a_pro_rata_line_covers_a_paid_period_that_ended_and_names_one_outlet_on
     .await
     .unwrap_err();
     assert_sqlstate(&error, "23503");
+
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let foreign_outlet = format!("'{}'::uuid", b.outlet);
+    let error = tx
+        .execute_raw(raw(
+            &insert(
+                open,
+                "2",
+                "outlet_pro_rata",
+                "1",
+                ended,
+                day_from,
+                day_to,
+                &foreign_outlet,
+            ),
+            [],
+        ))
+        .await
+        .unwrap_err();
+    assert_denied(error);
 }
 
 // Platform staff mark invoices paid as lumio_owner, with the tenant set. The restrictive policy
@@ -5024,8 +5044,6 @@ async fn the_billing_list_function_leaves_out_what_the_job_has_no_work_for() {
     assert!(!listed(&mut app, a.tenant, "6 days").await);
 }
 
-// What the deletion of a lapsed tenant leaves alone: Lumio's own records of what it sold and did.
-const KEPT_TABLES: [&str; 3] = ["invoice", "invoice_line", "platform_audit"];
 // Parents with a few rows for each tenant, whose foreign keys need no index of their own: a delete
 // checks a key once for each deleted parent row.
 const SMALL_PARENTS: [&str; 8] = [
@@ -5055,6 +5073,44 @@ async fn deleted_tables(superuser: &mut PgConnection) -> Vec<String> {
     .fetch_all(superuser)
     .await
     .unwrap()
+}
+
+struct ForeignKey {
+    name: String,
+    child: String,
+    parent: String,
+    // The columns of the child, in the order of the key.
+    columns: Vec<String>,
+    cascades: bool,
+    references_itself: bool,
+}
+
+async fn foreign_keys(connection: &mut PgConnection) -> Vec<ForeignKey> {
+    sqlx::query(
+        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent,
+                (select array_agg(a.attname::text order by k.position)
+                 from unnest(c.conkey) with ordinality k(attnum, position)
+                 join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum) as columns,
+                c.confdeltype = 'c' as cascades, c.conrelid = c.confrelid as references_itself
+         from pg_constraint c
+         join pg_class child on child.oid = c.conrelid
+         join pg_class parent on parent.oid = c.confrelid
+         where c.contype = 'f' and child.relnamespace = 'public'::regnamespace
+         order by 1",
+    )
+    .fetch_all(connection)
+    .await
+    .unwrap()
+    .iter()
+    .map(|key| ForeignKey {
+        name: key.get("name"),
+        child: key.get("child"),
+        parent: key.get("parent"),
+        columns: key.get("columns"),
+        cascades: key.get("cascades"),
+        references_itself: key.get("references_itself"),
+    })
+    .collect()
 }
 
 async fn delete_function_body(superuser: &mut PgConnection) -> String {
@@ -5097,23 +5153,20 @@ async fn the_tenant_delete_names_every_table_of_the_tenant_and_each_child_before
 
     // A restrict key stops the delete of a parent that still has a child. A cascade key is
     // deleted by name as well, but its order does not matter.
-    let keys = sqlx::query(
-        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent
-         from pg_constraint c
-         join pg_class child on child.oid = c.conrelid
-         join pg_class parent on parent.oid = c.confrelid
-         where c.contype = 'f' and child.relnamespace = 'public'::regnamespace
-           and c.confdeltype <> 'c' and c.conrelid <> c.confrelid",
-    )
-    .fetch_all(&mut superuser)
-    .await
-    .unwrap();
     let mut checked = 0;
-    for key in keys {
-        let (name, child, parent): (String, String, String) =
-            (key.get("name"), key.get("child"), key.get("parent"));
+    for key in foreign_keys(&mut superuser).await {
+        let ForeignKey {
+            name,
+            child,
+            parent,
+            cascades,
+            references_itself,
+            ..
+        } = key;
         // The two tables name each other, so one side is cleared first, below.
-        if name == "item_current_recipe_version_fkey"
+        if cascades
+            || references_itself
+            || name == "item_current_recipe_version_fkey"
             || !tables.contains(&child)
             || !tables.contains(&parent)
         {
@@ -5139,20 +5192,6 @@ async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
     let tables = deleted_tables(&mut superuser).await;
-    let keys = sqlx::query(
-        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent,
-                (select array_agg(a.attname::text order by k.position)
-                 from unnest(c.conkey) with ordinality k(attnum, position)
-                 join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum) as columns
-         from pg_constraint c
-         join pg_class child on child.oid = c.conrelid
-         join pg_class parent on parent.oid = c.confrelid
-         where c.contype = 'f' and child.relnamespace = 'public'::regnamespace
-         order by 1",
-    )
-    .fetch_all(&mut superuser)
-    .await
-    .unwrap();
     let indexes = sqlx::query(
         "select t.relname::text as table_name, i.indisunique as is_unique,
                 pg_get_expr(i.indpred, i.indrelid) as predicate,
@@ -5168,14 +5207,18 @@ async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
 
     let mut unindexed = Vec::new();
     let mut checked = 0;
-    for key in keys {
-        let (name, child, parent): (String, String, String) =
-            (key.get("name"), key.get("child"), key.get("parent"));
+    for key in foreign_keys(&mut superuser).await {
+        let ForeignKey {
+            name,
+            child,
+            parent,
+            columns,
+            ..
+        } = key;
         if SMALL_PARENTS.contains(&parent.as_str()) || !tables.contains(&parent) {
             continue;
         }
         checked += 1;
-        let columns: Vec<String> = key.get("columns");
         let covered = indexes.iter().any(|index| {
             if index.get::<String, _>("table_name") != child {
                 return false;
@@ -5211,26 +5254,16 @@ async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
 async fn kept_records_reference_nothing_that_the_deletion_removes() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
-    let rows = sqlx::query(
-        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent
-         from pg_constraint c
-         join pg_class child on child.oid = c.conrelid
-         join pg_class parent on parent.oid = c.confrelid
-         where c.contype = 'f' and child.relname = any($1)",
-    )
-    .bind(KEPT_TABLES.as_slice())
-    .fetch_all(&mut superuser)
-    .await
-    .unwrap();
-    let keys: Vec<(String, String)> = rows
-        .iter()
-        .map(|row| (row.get("child"), row.get("parent")))
+    let keys: Vec<ForeignKey> = foreign_keys(&mut superuser)
+        .await
+        .into_iter()
+        .filter(|key| KEPT_TABLES.contains(&key.child.as_str()))
         .collect();
     // A line names its invoice, and a pro rata line names the paid invoice it covers.
     assert!(!keys.is_empty());
-    for (child, parent) in keys {
+    for key in keys {
         assert_eq!(
-            (child.as_str(), parent.as_str()),
+            (key.child.as_str(), key.parent.as_str()),
             ("invoice_line", "invoice")
         );
     }
@@ -5329,13 +5362,7 @@ async fn a_tenant_is_deleted_at_its_instant_and_a_microsecond_before_nothing_cha
     let b = test_db.seed("B").await;
     let mut superuser = test_db.connect("postgres").await;
     seed_identity_rows(&mut superuser, &a).await;
-    // No row can be 12 months and 168 hours past the floor of 2026-01-01 before 2027-01-08, and
-    // the database clock is the one that decides, so the floor is lifted in this database only.
-    run(
-        &mut superuser,
-        "alter table subscription drop constraint subscription_time_range_check",
-    )
-    .await;
+    test_db.lift_subscription_date_floor().await;
     let tables = deleted_tables(&mut superuser).await;
     let before_a = tenant_rows(&mut superuser, &tables, a.tenant).await;
     let before_b = tenant_rows(&mut superuser, &tables, b.tenant).await;
@@ -5390,47 +5417,26 @@ async fn a_tenant_is_deleted_at_its_instant_and_a_microsecond_before_nothing_cha
 }
 
 #[tokio::test]
-async fn a_tenant_that_has_paid_or_never_lapsed_is_not_due_and_not_deleted() {
+async fn only_a_tenant_that_was_read_only_for_12_months_is_deleted() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let mut superuser = test_db.connect("postgres").await;
-    run(
-        &mut superuser,
-        "alter table subscription drop constraint subscription_time_range_check",
-    )
-    .await;
-    // The trial, the start and the end of the paid period, and whether the tenant is due.
+    test_db.lift_subscription_date_floor().await;
+    // One tenant for each state that the instant table of
+    // `the_deletion_instant_is_12_months_after_read_only_starts_and_null_before` covers in full: the
+    // trial, the start and the end of the paid period, and whether the tenant is due.
     for (trial, start, end, due) in [
-        // A paid period that runs.
+        // A paid period that runs, long after the trial.
         (
             "now() - interval '14 months'",
             "now() - interval '1 day'",
             "now() + interval '29 days'",
             false,
         ),
-        // A period that ended 3 days ago, with the trial over for 14 months: in grace.
-        (
-            "now() - interval '14 months'",
-            "now() - interval '33 days'",
-            "now() - interval '3 days'",
-            false,
-        ),
-        // A trial that has not ended.
-        ("now() + interval '1 day'", "null", "null", false),
-        // A period that ended 13 months ago: read_only for over 12 months.
-        (
-            "now() - interval '14 months'",
-            "now() - interval '14 months' + interval '1 day'",
-            "now() - interval '13 months'",
-            true,
-        ),
-        // A period that has not started yet does not extend the grace.
-        (
-            "now() - interval '14 months'",
-            "now() + interval '10 days'",
-            "now() + interval '40 days'",
-            true,
-        ),
+        // read_only for 8 months.
+        ("now() - interval '8 months'", "null", "null", false),
+        // read_only for over 12 months.
+        ("now() - interval '14 months'", "null", "null", true),
     ] {
         run(
             &mut superuser,
