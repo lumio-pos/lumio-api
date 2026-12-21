@@ -32164,9 +32164,9 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Start of the days a line for part of a period covers. Null on a line for a whole period.",
+            "description": "Start of the days a line for part of a period covers, which is 00:00 of the first day in the time zone of the outlet. Null on a line for a whole period.",
             "examples": [
-              "2027-01-18T09:00:00.000Z"
+              "2027-02-05T17:00:00.000Z"
             ]
           },
           "coveredTo": {
@@ -32175,9 +32175,9 @@
               "null"
             ],
             "format": "date-time",
-            "description": "End of the days a line for part of a period covers. Null on a line for a whole period.",
+            "description": "End of the days a line for part of a period covers, which is 00:00 of the day after the last day in the time zone of the outlet. Null on a line for a whole period.",
             "examples": [
-              "2027-01-25T09:00:00.000Z"
+              "2027-02-17T17:00:00.000Z"
             ]
           },
           "description": {
@@ -32191,9 +32191,10 @@
           },
           "kind": {
             "type": "string",
-            "description": "What a line of an invoice charges.\n\n- `outlet_period`: the outlets that were open when the period the invoice covers started.",
+            "description": "What a line of an invoice charges.\n\n- `outlet_period`: the outlets that were open when the period the invoice covers started.\n- `outlet_pro_rata`: one outlet added during an earlier paid period and not billed for it, for the whole local days from `coveredFrom` to `coveredTo`.",
             "enum": [
-              "outlet_period"
+              "outlet_period",
+              "outlet_pro_rata"
             ],
             "examples": [
               "outlet_period"
@@ -32202,7 +32203,7 @@
           "quantity": {
             "type": "integer",
             "format": "int32",
-            "description": "How many outlets the line charges for.",
+            "description": "How many outlets the line charges for. 1 on a pro rata line.",
             "examples": [
               2
             ],
@@ -32211,7 +32212,7 @@
           "unitAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "Rupiah for one outlet for the period, as it was when the invoice was issued.",
+            "description": "Rupiah for one outlet for the period, as it was when the invoice was issued. On a pro rata line, the price of the paid period times the days the outlet was open in it, over the days of that period, rounded half up.",
             "examples": [
               199000
             ],
@@ -32221,9 +32222,10 @@
       },
       "InvoiceLineKind": {
         "type": "string",
-        "description": "What a line of an invoice charges.\n\n- `outlet_period`: the outlets that were open when the period the invoice covers started.",
+        "description": "What a line of an invoice charges.\n\n- `outlet_period`: the outlets that were open when the period the invoice covers started.\n- `outlet_pro_rata`: one outlet added during an earlier paid period and not billed for it, for the whole local days from `coveredFrom` to `coveredTo`.",
         "enum": [
-          "outlet_period"
+          "outlet_period",
+          "outlet_pro_rata"
         ],
         "examples": [
           "outlet_period"

@@ -218,6 +218,10 @@ pub mod invoice_line {
         pub description: String,
         pub quantity: i32,
         pub unit_amount: i64,
+        pub outlet_id: Option<Uuid>,
+        pub covered_invoice_id: Option<Uuid>,
+        pub covered_from: Option<TimeDateTimeWithTimeZone>,
+        pub covered_to: Option<TimeDateTimeWithTimeZone>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

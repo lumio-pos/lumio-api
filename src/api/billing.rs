@@ -75,11 +75,13 @@ impl InvoiceStatus {
 /// What a line of an invoice charges.
 ///
 /// - `outlet_period`: the outlets that were open when the period the invoice covers started.
+/// - `outlet_pro_rata`: one outlet added during an earlier paid period and not billed for it, for the whole local days from `coveredFrom` to `coveredTo`.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("outlet_period"))]
 pub(super) enum InvoiceLineKind {
     OutletPeriod,
+    OutletProRata,
 }
 
 /// How tax is added to a price.
@@ -219,20 +221,20 @@ pub(super) struct InvoiceLine {
     /// What the line charges, in English. Clients show it as it is.
     #[schema(min_length = 1, max_length = 200, examples("2 outlets, monthly"))]
     description: String,
-    /// How many outlets the line charges for.
+    /// How many outlets the line charges for. 1 on a pro rata line.
     #[schema(minimum = 1, examples(2))]
     quantity: i32,
-    /// Rupiah for one outlet for the period, as it was when the invoice was issued.
+    /// Rupiah for one outlet for the period, as it was when the invoice was issued. On a pro rata line, the price of the paid period times the days the outlet was open in it, over the days of that period, rounded half up.
     #[schema(minimum = 0, format = Int64, examples(199_000))]
     unit_amount: i64,
     /// `quantity` times `unitAmount`, in rupiah.
     #[schema(minimum = 0, format = Int64, examples(398_000))]
     amount: i64,
-    /// Start of the days a line for part of a period covers. Null on a line for a whole period.
-    #[schema(required = true, format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
+    /// Start of the days a line for part of a period covers, which is 00:00 of the first day in the time zone of the outlet. Null on a line for a whole period.
+    #[schema(required = true, format = DateTime, examples("2027-02-05T17:00:00.000Z"))]
     covered_from: Option<String>,
-    /// End of the days a line for part of a period covers. Null on a line for a whole period.
-    #[schema(required = true, format = DateTime, examples("2027-01-25T09:00:00.000Z"))]
+    /// End of the days a line for part of a period covers, which is 00:00 of the day after the last day in the time zone of the outlet. Null on a line for a whole period.
+    #[schema(required = true, format = DateTime, examples("2027-02-17T17:00:00.000Z"))]
     covered_to: Option<String>,
 }
 
@@ -723,8 +725,8 @@ fn invoice_line(row: invoice_line::Model) -> Result<InvoiceLine, ApiError> {
         quantity: row.quantity,
         unit_amount: row.unit_amount,
         amount,
-        covered_from: None,
-        covered_to: None,
+        covered_from: row.covered_from.map(utc_text),
+        covered_to: row.covered_to.map(utc_text),
     })
 }
 
