@@ -24,8 +24,8 @@ use serde_json::Value;
 mod common;
 use common::{
     EMAIL, SignedIn, billing,
-    fixture::{Fixture, ok},
-    sign_up,
+    fixture::{Fixture, id, ok},
+    run, sign_up,
 };
 
 const STAFF: &str = "Rina Operator";
@@ -94,16 +94,30 @@ impl Shop {
         self.f.scalar("select now()").await
     }
 
+    // Runs the job at `now` and returns how many tenants it wrote for.
+    async fn sync(&self, now: TimeDateTimeWithTimeZone) -> i64 {
+        sync_invoices(&self.f.db.database(), billing().prices, now)
+            .await
+            .unwrap()
+    }
+
+    // The start of the open invoice, as the API writes it.
+    async fn open_start(&mut self) -> String {
+        self.f
+            .scalar(&format!(
+                "select {} from invoice where status = 'open'",
+                time_sql("period_start")
+            ))
+            .await
+    }
+
     // Sets the subscription, lets the job issue the invoice at the database clock, and makes the
     // invoice 3 days old, so a payment date from 3 days ago on is not before it. Returns its
     // number.
     async fn issue(&mut self, set: &str) -> String {
         self.f.run(&format!("update subscription set {set}")).await;
         let now = self.now().await;
-        let written = sync_invoices(&self.f.db.database(), billing().prices, now)
-            .await
-            .unwrap();
-        assert_eq!(written, 1);
+        assert_eq!(self.sync(now).await, 1);
         self.f
             .run("update invoice set issued_at = now() - interval '3 days'")
             .await;
@@ -330,22 +344,9 @@ async fn paying_while_active_keeps_the_start_and_moves_the_end_by_one_interval()
 
     // The next invoice comes 14 days before the new end, and not a second sooner.
     let next = shop.start_of_next().await;
-    let database = shop.f.db.database();
-    let sync = |now| sync_invoices(&database, billing().prices, now);
-    assert_eq!(
-        sync(next - WINDOW - Duration::from_secs(1)).await.unwrap(),
-        0
-    );
-    assert_eq!(sync(next - WINDOW).await.unwrap(), 1);
-    assert_eq!(
-        shop.f
-            .scalar::<String>(&format!(
-                "select {} from invoice where status = 'open'",
-                time_sql("period_start")
-            ))
-            .await,
-        new_end
-    );
+    assert_eq!(shop.sync(next - WINDOW - Duration::from_secs(1)).await, 0);
+    assert_eq!(shop.sync(next - WINDOW).await, 1);
+    assert_eq!(shop.open_start().await, new_end);
 }
 
 #[tokio::test]
@@ -391,6 +392,14 @@ async fn paying_in_read_only_moves_the_period_to_the_payment_date() {
         assert_eq!(status["state"], "active", "{interval}");
         assert_eq!(status["changedAt"], start);
         assert_eq!(status["stateEndsAt"], end);
+
+        // The next invoice comes 14 days before the new end, and none is ever issued for the old
+        // start.
+        let next = shop.start_of_next().await;
+        assert_eq!(shop.sync(next - WINDOW - Duration::from_secs(1)).await, 0);
+        assert_eq!(shop.sync(next - WINDOW).await, 1);
+        assert_eq!(shop.open_start().await, end);
+        assert_eq!(shop.f.count("invoice").await, 2);
     }
 }
 
@@ -625,23 +634,17 @@ fn the_input_is_checked_without_a_database() {
     }
 
     let date_of = |paid_on: &str| new("INV-100001", paid_on, STAFF, None);
-    for paid_on in ["2026-12-21", "2028-02-29", "2000-02-29", "2026-12-31"] {
+    // Only the shape is checked here. A day that does not exist is for the database.
+    for paid_on in ["2026-12-21", "2026-02-30", "0000-12-21"] {
         assert!(date_of(paid_on).is_ok(), "{paid_on}");
     }
     for paid_on in [
-        "2026-02-30",
-        "2027-02-29",
-        "2100-02-29",
         "2026-2-3",
         "20261221",
-        "2026-13-01",
-        "2026-00-10",
-        "2026-12-00",
-        "2026-12-32",
         "2026/12/21",
         " 2026-12-21",
         "2026-12-21 ",
-        "0000-12-21",
+        "today",
         "",
     ] {
         assert_eq!(date_of(paid_on), Err(InvalidInput::PaidOn), "{paid_on:?}");
@@ -668,10 +671,7 @@ async fn a_payment_changes_nothing_of_another_tenant() {
         ))
         .await;
     let now = shop.now().await;
-    let written = sync_invoices(&shop.f.db.database(), billing().prices, now)
-        .await
-        .unwrap();
-    assert_eq!(written, 1);
+    assert_eq!(shop.sync(now).await, 1);
     let theirs_before = shop.rows(&theirs).await;
     assert!(theirs_before.contains("INV-"), "{theirs_before}");
     let mine_before = shop.rows(&mine).await;
@@ -837,70 +837,32 @@ fn stderr_of(output: &Output) -> String {
 
 #[test]
 fn the_command_refuses_a_wrong_call_with_the_usage() {
-    let wrong: [&[&str]; 10] = [
-        &[],
-        &["pay-invoice"],
-        &["mark-invoice-paid"],
+    const VALID: [&str; 7] = [
+        "mark-invoice-paid",
+        "--invoice",
+        "INV-1",
+        "--paid-on",
+        "2026-12-21",
+        "--staff",
+        "Rina",
+    ];
+    let wrong: [Vec<&str>; 10] = [
+        vec![],
+        vec!["pay-invoice"],
+        VALID[..1].to_vec(),
         // No --staff.
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--paid-on",
-            "2026-12-21",
-        ],
-        &[
-            "mark-invoice-paid",
-            "--invoice=INV-1",
-            "--paid-on",
-            "2026-12-21",
-            "--staff",
-            "Rina",
-        ],
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--paid-on",
-            "2026-12-21",
-            "--staff",
-        ],
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--invoice",
-            "INV-2",
-            "--paid-on",
-            "2026-12-21",
-            "--staff",
-            "Rina",
-        ],
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--paid-on",
-            "2026-12-21",
-            "--staff",
-            "Rina",
-            "--when",
-            "now",
-        ],
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--paid-on",
-            "2026-12-21",
-            "--staff",
-            "Rina",
-            "extra",
-        ],
-        &["--invoice", "INV-1", "mark-invoice-paid"],
+        VALID[..5].to_vec(),
+        // A flag and its value in one argument.
+        [&VALID[..1], &["--invoice=INV-1"], &VALID[3..]].concat(),
+        // A flag without its value.
+        VALID[..6].to_vec(),
+        [&VALID[..], &["--invoice", "INV-2"]].concat(),
+        [&VALID[..], &["--when", "now"]].concat(),
+        [&VALID[..], &["extra"]].concat(),
+        vec!["--invoice", "INV-1", "mark-invoice-paid"],
     ];
     for arguments in wrong {
-        let output = admin(None, arguments);
+        let output = admin(None, &arguments);
         assert_eq!(output.status.code(), Some(1), "{arguments:?}");
         assert!(
             stderr_of(&output).starts_with("usage: lumio-admin mark-invoice-paid --invoice"),
@@ -910,22 +872,13 @@ fn the_command_refuses_a_wrong_call_with_the_usage() {
     }
 
     // A value that is wrong names the field before any connection is made.
-    let output = admin(
-        None,
-        &[
-            "mark-invoice-paid",
-            "--invoice",
-            "INV-1",
-            "--paid-on",
-            "2026-02-30",
-            "--staff",
-            "Rina",
-        ],
-    );
+    let mut arguments = VALID.to_vec();
+    arguments[4] = "2026-12-2";
+    let output = admin(None, &arguments);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         stderr_of(&output),
-        "the transfer date must be a real date written YYYY-MM-DD\n"
+        "the transfer date must be written YYYY-MM-DD\n"
     );
 }
 
@@ -992,11 +945,8 @@ async fn an_outlet_added_after_the_payment_changes_neither_the_paid_invoice_nor_
 
     shop.f.add_outlet(&shop.owner, 3, "Tiga").await;
     let now = shop.now().await;
-    let written = sync_invoices(&shop.f.db.database(), billing().prices, now)
-        .await
-        .unwrap();
 
-    assert_eq!(written, 0);
+    assert_eq!(shop.sync(now).await, 0);
     assert_eq!(shop.rows(&tenant).await, before);
     assert_eq!(
         shop.f
@@ -1004,4 +954,198 @@ async fn an_outlet_added_after_the_payment_changes_neither_the_paid_invoice_nor_
             .await,
         2
     );
+}
+
+#[tokio::test]
+async fn a_date_that_does_not_exist_is_refused_by_the_database() {
+    let (mut shop, number) = Shop::with_invoice(1).await;
+    for paid_on in ["2026-02-30", "2027-02-29", "2100-02-29", "0000-12-21"] {
+        assert!(
+            matches!(
+                shop.pay(&number, paid_on).await,
+                Err(MarkPaidError::PaidOnNotADay)
+            ),
+            "{paid_on}"
+        );
+    }
+    // A leap day that exists is a day, though it is after today.
+    assert!(matches!(
+        shop.pay(&number, "2028-02-29").await,
+        Err(MarkPaidError::PaidOnInFuture)
+    ));
+    assert_eq!(shop.f.count("platform_audit").await, 0);
+}
+
+#[tokio::test]
+async fn a_read_only_payment_that_would_start_a_period_already_over_is_refused() {
+    let mut shop = Shop::start(1).await;
+    let number = shop
+        .issue("trial_ends_at = date_trunc('second', now()) - interval '45 days'")
+        .await;
+    // The invoice was issued 14 days before the lapse, and the transfer is dated then: the period
+    // that starts at the lapse ends 15 days ago.
+    shop.f
+        .run("update invoice set issued_at = now() - interval '59 days'")
+        .await;
+    let tenant = shop.f.tenant().await;
+    let before = shop.rows(&tenant).await;
+    let paid_on = shop.wib_date(-59).await;
+
+    assert!(matches!(
+        shop.pay(&number, &paid_on).await,
+        Err(MarkPaidError::PeriodOver)
+    ));
+    let output = admin(
+        Some(&shop.f.db.url_text("lumio_operator")),
+        &[
+            "mark-invoice-paid",
+            "--invoice",
+            &number,
+            "--paid-on",
+            &paid_on,
+            "--staff",
+            STAFF,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr_of(&output),
+        "the transfer date gives a period that has already ended\n"
+    );
+    assert_eq!(shop.rows(&tenant).await, before);
+    assert_eq!(shop.status().await["state"], "read_only");
+
+    // Dated today, the same invoice is paid.
+    let today = shop.wib_date(0).await;
+    shop.pay(&number, &today).await.unwrap();
+    assert_eq!(shop.status().await["state"], "active");
+}
+
+#[tokio::test]
+async fn a_read_only_payment_dated_before_the_lapse_keeps_the_start_of_the_invoice() {
+    let mut shop = Shop::start(1).await;
+    let number = shop
+        .issue("trial_ends_at = date_trunc('second', now()) - interval '10 days'")
+        .await;
+    shop.f
+        .run("update invoice set issued_at = now() - interval '20 days'")
+        .await;
+    assert_eq!(shop.status().await["state"], "read_only");
+    let paid_on = shop.wib_date(-12).await;
+
+    let marked = shop.pay(&number, &paid_on).await.unwrap();
+
+    let start = shop.time_of("subscription", "trial_ends_at").await;
+    let end: String = shop
+        .f
+        .scalar(&format!(
+            "select {} from subscription",
+            time_sql(&plus_month_sql("trial_ends_at"))
+        ))
+        .await;
+    assert_eq!(marked.period_start, start);
+    assert_eq!(marked.period_end, end);
+    assert_eq!(shop.time_of("invoice", "period_start").await, start);
+    assert_eq!(
+        shop.time_of("subscription", "current_period_start").await,
+        start
+    );
+    assert_eq!(
+        shop.time_of("subscription", "current_period_end").await,
+        end
+    );
+    // The date of the transfer is kept as it was entered, though it is before the period.
+    assert_eq!(
+        shop.time_of("invoice", "paid_at").await,
+        shop.time_text(&wib_midnight_sql(&paid_on)).await
+    );
+    let status = shop.status().await;
+    assert_eq!(status["state"], "active");
+    assert_eq!(status["changedAt"], start);
+}
+
+#[tokio::test]
+async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() {
+    let (mut shop, number) = Shop::with_invoice(1).await;
+    let paid_on = shop.wib_date(0).await;
+    let yearly_end: String = shop
+        .f
+        .scalar(&format!(
+            "select {} from invoice",
+            time_sql("((period_start at time zone 'UTC') + interval '1 year') at time zone 'UTC'")
+        ))
+        .await;
+    // The lock the job and the change of the interval take first.
+    let mut held = shop.f.hold("select from subscription for update").await;
+    let url = shop.f.db.url("lumio_operator");
+    let request = request(&number, &paid_on);
+    let payment = tokio::spawn(async move { mark_invoice_paid(&url, &request).await });
+    // The statement timeout of the command is 5 s, so the wait for the lock is polled up to that.
+    let mut waiting = false;
+    for _ in 0..100 {
+        waiting = shop
+            .f
+            .scalar(
+                "select exists (select from pg_stat_activity
+                 where application_name = 'lumio-admin' and wait_event_type = 'Lock')",
+            )
+            .await;
+        if waiting || payment.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(waiting, "the payment did not wait for the lock");
+
+    // What `amend` writes when the interval changes, committed under the payment's nose.
+    run(
+        &mut held,
+        "update invoice set billing_interval = 'yearly',
+                 period_end = (((period_start at time zone 'UTC') + interval '1 year')
+                     at time zone 'UTC');
+             update subscription set billing_interval = 'yearly';
+             commit",
+    )
+    .await;
+    let marked = payment.await.unwrap().unwrap();
+
+    assert_eq!(marked.period_end, yearly_end);
+    assert_eq!(shop.time_of("invoice", "period_end").await, yearly_end);
+    assert_eq!(
+        shop.time_of("subscription", "current_period_end").await,
+        yearly_end
+    );
+}
+
+#[tokio::test]
+async fn a_grace_payment_just_after_the_start_keeps_the_lines_the_invoice_was_issued_with() {
+    let (mut shop, number) = Shop::with_invoice(1).await;
+    // A second outlet opened before the start, and the job has not run since the invoice was
+    // issued, so the invoice counts one.
+    shop.f.add_outlet(&shop.owner, 2, "Dua").await;
+    shop.f
+        .run(&format!(
+            "update outlet set created_at = now() - interval '6 hours' where id = '{}'",
+            id(2)
+        ))
+        .await;
+    let start = "now() - interval '5 hours'";
+    // One batch, so `now()` is the same in both statements.
+    shop.f
+        .run(&format!(
+            "update subscription set trial_ends_at = {start};
+             update invoice set period_start = {start}, due_at = {start}, period_end = {}",
+            plus_month_sql(start)
+        ))
+        .await;
+    assert_eq!(shop.status().await["state"], "grace");
+    let paid_on = shop.wib_date(0).await;
+
+    shop.pay(&number, &paid_on).await.unwrap();
+
+    let quantity = "select quantity from invoice_line";
+    assert_eq!(shop.f.scalar::<i32>(quantity).await, 1);
+    let now = shop.now().await;
+    assert_eq!(shop.sync(now).await, 0);
+    assert_eq!(shop.f.scalar::<i32>(quantity).await, 1);
 }

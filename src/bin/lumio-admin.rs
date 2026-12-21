@@ -17,9 +17,8 @@ struct Arguments {
     reference: Option<String>,
 }
 
-// The command, then `--flag value` pairs. Anything else is a usage error: an unknown, repeated or
-// valueless flag, `--flag=value`, a missing required flag and an argument that is not UTF-8. Parsed
-// by hand because one command with four flags does not need a crate.
+// The command, then `--flag value` pairs, and anything else is a usage error. Parsed by hand
+// because one command with four flags does not need a crate.
 fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<Arguments> {
     if arguments.next()?.to_str()? != "mark-invoice-paid" {
         return None;

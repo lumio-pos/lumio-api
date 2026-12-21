@@ -22,7 +22,7 @@ const REFERENCE_LEN: RangeInclusive<usize> = 1..=64;
 
 /// The input of `lumio-admin mark-invoice-paid`, checked without a connection. A failure names the
 /// field and never repeats the value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct MarkInvoicePaid {
     number: String,
     paid_on: String,
@@ -34,7 +34,7 @@ pub struct MarkInvoicePaid {
 pub enum InvalidInput {
     #[error("the invoice number must be 1 to 32 printable characters")]
     Number,
-    #[error("the transfer date must be a real date written YYYY-MM-DD")]
+    #[error("the transfer date must be written YYYY-MM-DD")]
     PaidOn,
     #[error("the staff name must be 1 to 100 printable characters")]
     Staff,
@@ -52,17 +52,16 @@ impl MarkInvoicePaid {
         staff: &str,
         reference: Option<&str>,
     ) -> Result<Self, InvalidInput> {
-        let printable = |text: &str, len: RangeInclusive<usize>| display_name::is_valid(text, len);
-        if !printable(number, NUMBER_LEN) {
+        if !display_name::is_valid(number, NUMBER_LEN) {
             return Err(InvalidInput::Number);
         }
-        if !is_calendar_date(paid_on) {
+        if !is_date_shape(paid_on) {
             return Err(InvalidInput::PaidOn);
         }
-        if !printable(staff, STAFF_LEN) {
+        if !display_name::is_valid(staff, STAFF_LEN) {
             return Err(InvalidInput::Staff);
         }
-        if reference.is_some_and(|reference| !printable(reference, REFERENCE_LEN)) {
+        if reference.is_some_and(|reference| !display_name::is_valid(reference, REFERENCE_LEN)) {
             return Err(InvalidInput::Reference);
         }
         Ok(Self {
@@ -74,43 +73,21 @@ impl MarkInvoicePaid {
     }
 }
 
-// Exactly `YYYY-MM-DD` with a day that exists, leap years included. PostgreSQL would take other
-// spellings of a date, such as `2026-2-3`, and the operator should write the one form.
-fn is_calendar_date(text: &str) -> bool {
+// The one shape `YYYY-MM-DD`: PostgreSQL's cast also takes words such as `today` and other forms
+// of a date. Whether the day exists is for the database, which refuses `2026-02-30` with a class
+// 22 error (`MarkPaidError::PaidOnNotADay`), as the API's date filters do.
+fn is_date_shape(text: &str) -> bool {
     let bytes = text.as_bytes();
-    let shaped = bytes.len() == 10
-        && bytes.iter().enumerate().all(|(position, byte)| {
-            if position == 4 || position == 7 {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit()
-            }
-        });
-    if !shaped {
-        return false;
-    }
-    // Ten ASCII bytes, so the slices below sit on character boundaries.
-    let (Ok(year), Ok(month), Ok(day)) = (
-        text[0..4].parse::<u32>(),
-        text[5..7].parse::<u32>(),
-        text[8..10].parse::<u32>(),
-    ) else {
-        return false;
-    };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    year >= 1 && (1..=days).contains(&day)
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
 }
 
 /// What a payment gave the tenant: the period it now has paid, as the API writes a time (UTC, with
 /// milliseconds).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct MarkedPaid {
     pub tenant_id: Uuid,
     pub period_start: String,
@@ -127,6 +104,10 @@ pub enum MarkPaidError {
     PaidOnInFuture,
     #[error("the transfer date is before the invoice was issued")]
     PaidOnBeforeIssue,
+    #[error("the transfer date is not a day that exists")]
+    PaidOnNotADay,
+    #[error("the transfer date gives a period that has already ended")]
+    PeriodOver,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 }
@@ -138,6 +119,8 @@ pub async fn mark_invoice_paid(
     url: &DatabaseUrl,
     request: &MarkInvoicePaid,
 ) -> Result<MarkedPaid, MarkPaidError> {
+    // The payment waits for the lock of the subscription while the hourly job holds it, which is
+    // a moment. 5 s is far above that and still fails fast for an operator at a terminal.
     let options = url
         .0
         .clone()
@@ -145,7 +128,8 @@ pub async fn mark_invoice_paid(
         .options([("statement_timeout", "5s")]);
     let mut connection = PgConnection::connect_with(&options).await?;
     let marked = call(&mut connection, request).await?;
-    connection.close().await?;
+    // Not closed: the payment is committed by now, and a failure to close must not turn it into
+    // an error that makes the operator run it again.
     Ok(marked)
 }
 
@@ -163,7 +147,18 @@ async fn call(
     .bind(&request.reference)
     .bind(&request.staff)
     .fetch_one(connection)
-    .await?;
+    .await
+    .map_err(|error| {
+        let class_22 = error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .is_some_and(|code| code.starts_with("22"));
+        if class_22 {
+            MarkPaidError::PaidOnNotADay
+        } else {
+            error.into()
+        }
+    })?;
     let outcome: String = row.try_get("outcome")?;
     match outcome.as_str() {
         "paid" => Ok(MarkedPaid {
@@ -175,6 +170,7 @@ async fn call(
         "not_open" => Err(MarkPaidError::NotOpen),
         "paid_on_in_future" => Err(MarkPaidError::PaidOnInFuture),
         "paid_on_before_issue" => Err(MarkPaidError::PaidOnBeforeIssue),
+        "period_over" => Err(MarkPaidError::PeriodOver),
         other => Err(sqlx::Error::Configuration(
             format!("operator_mark_invoice_paid answered the unknown outcome {other}").into(),
         )

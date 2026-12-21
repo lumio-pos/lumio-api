@@ -33,6 +33,7 @@ create index invoice_number_idx on invoice (number);
 --   not_open              the invoice is paid already
 --   paid_on_in_future     the date is after today in WIB
 --   paid_on_before_issue  the date is before the WIB date the invoice was issued
+--   period_over           the period the payment would start has ended already
 --
 -- p_paid_on is the date on the bank statement, a WIB date: paid_at is its midnight in WIB. Every
 -- time expression names its zone, because a SECURITY DEFINER function may not set timezone.
@@ -130,6 +131,12 @@ begin
             else 'read_only'
         end;
     end if;
+    -- A tenant in trial with a stored period has paid its first invoice. A second payment would
+    -- replace that period's start with v_next and lose it. The job issues the next invoice after
+    -- the trial ends, so this cannot happen today.
+    if v_state = 'trial' and v_sub.current_period_start is not null then
+        raise exception 'tenant % pays a second invoice inside its trial', v_tenant;
+    end if;
 
     v_start := v_inv.period_start;
     v_end := v_inv.period_end;
@@ -141,6 +148,13 @@ begin
         v_end := ((v_start at time zone 'UTC')
             + case v_inv.billing_interval when 'yearly' then interval '1 year'
                                           else interval '1 month' end) at time zone 'UTC';
+    end if;
+    -- A transfer dated long before the lapse of a read_only tenant would pay a period that is over,
+    -- and the tenant would stay read_only. Staff settle that with the tenant instead.
+    if v_end <= v_now then
+        perform set_config('app.tenant_id', '', true);
+        return query select 'period_over'::text, v_tenant, null::text, null::text;
+        return;
     end if;
 
     update invoice i
