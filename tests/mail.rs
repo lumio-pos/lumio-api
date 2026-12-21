@@ -1,7 +1,3 @@
-// Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
-// another thread that logs first, with no subscriber, can hide these logs from the one set here.
-// Every test here sets a subscriber for that reason.
-
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -12,7 +8,7 @@ mod common;
 use common::{
     API_KEY, CONFIRM, EMAIL, Logs, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Received, SENDER,
     START, TestDb, WEB_ORIGIN, app_with_transport, assert_ok, capture_logs, code_in, confirm_body,
-    link_in, post_json, resend_to, stand_in,
+    holds_token, link_in, post_json, resend_to, stand_in,
 };
 
 const OTHER_EMAIL: &str = "budi@warungbudi.example";
@@ -97,7 +93,8 @@ async fn a_failed_send_leaves_the_answer_alone_and_logs_no_secret() {
     let text = logs_until(&logs, |text| text.matches("email not sent").count() == 2).await;
     assert!(text.contains("Resend answered 500"), "{text}");
     assert!(text.contains("connection to Resend failed"), "{text}");
-    for secret in [EMAIL, OTHER_EMAIL, API_KEY, code.as_str(), PASSWORD] {
+    assert!(!holds_token(&text, &code), "a log line holds the code");
+    for secret in [EMAIL, OTHER_EMAIL, API_KEY, PASSWORD] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

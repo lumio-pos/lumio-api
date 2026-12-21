@@ -8,11 +8,12 @@ pub mod fixture;
 pub mod sync;
 
 use std::{
+    cell::RefCell,
     io,
     net::{Ipv4Addr, SocketAddr},
     num::NonZeroU32,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Once,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
@@ -42,7 +43,7 @@ use tokio::{
     sync::{OnceCell, mpsc, oneshot},
 };
 use tower::ServiceExt;
-use tracing::subscriber::DefaultGuard;
+use tracing_subscriber::{Layer, filter::dynamic_filter_fn, layer::SubscriberExt};
 
 // Test keys only: `tests/fixtures/device_keys/README.md`. The public keys are SPKI DER in base64.
 pub const DEVICE_KEY_A: &str = include_str!("../fixtures/device_keys/device_a.spki.b64");
@@ -370,16 +371,78 @@ impl io::Write for Logs {
     }
 }
 
+thread_local! {
+    // The capture of the test running on this thread, if any.
+    static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
+}
+
+// Only `capture_logs` can make one, so a test cannot end another capture by mistake.
+pub struct CaptureGuard(());
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        // `try_with`: a log line at thread exit must not abort the whole test binary.
+        let _ = CAPTURE.try_with(|capture| capture.borrow_mut().take());
+    }
+}
+
+struct ThreadWriter;
+
+impl io::Write for ThreadWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        CAPTURE
+            .try_with(|capture| match capture.borrow_mut().as_mut() {
+                Some(logs) => io::Write::write(logs, bytes),
+                None => Ok(bytes.len()),
+            })
+            .unwrap_or(Ok(bytes.len()))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 // Every log line of the test, at every level, until the guard drops.
-pub fn capture_logs() -> (Logs, DefaultGuard) {
+//
+// One global subscriber serves the whole test binary and routes each event to the capture of the
+// thread that emitted it. A subscriber per test (`set_default`) is not enough: tracing caches per
+// callsite whether it is enabled, and a callsite first reached on a thread with no subscriber is
+// cached as never, which hides its events from every later capture. The dynamic filter keeps the
+// callsite interest at "sometimes", so it is asked again for each event, and it leaves threads
+// with no capture unformatted.
+pub fn capture_logs() -> (Logs, CaptureGuard) {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let layer = tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(|| ThreadWriter)
+            .with_filter(dynamic_filter_fn(|_, _| {
+                CAPTURE
+                    .try_with(|capture| capture.borrow().is_some())
+                    .unwrap_or(false)
+            }));
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
+            .unwrap();
+        // A callsite reached on another thread between building the dispatcher and storing it as
+        // the global default was cached as never. Rebuilding clears that.
+        tracing::callsite::rebuild_interest_cache();
+    });
     let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    (logs, tracing::subscriber::set_default(subscriber))
+    CAPTURE.with(|capture| {
+        let earlier = capture.borrow_mut().replace(logs.clone());
+        assert!(earlier.is_none(), "one log capture per test");
+    });
+    (logs, CaptureGuard(()))
+}
+
+// A digit secret counts only as a whole token, so digits inside a timing or a timestamp do not
+// match.
+pub fn holds_token(text: &str, secret: &str) -> bool {
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '.');
+    text.match_indices(secret).any(|(at, _)| {
+        edge(text[..at].chars().next_back()) && edge(text[at + secret.len()..].chars().next())
+    })
 }
 
 pub struct Reply {

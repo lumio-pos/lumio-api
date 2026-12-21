@@ -1,6 +1,4 @@
-// What `createBrowserError` writes to the log. Alone in its own test binary: tracing caches
-// whether a callsite is enabled, so a test in another thread that logs first, with no subscriber,
-// can hide these logs from the one set here.
+// What `createBrowserError` writes to the log.
 
 use axum::{
     body::Body,

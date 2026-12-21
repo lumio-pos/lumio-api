@@ -1,6 +1,3 @@
-// Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
-// another thread that logs first, with no subscriber, can hide these logs from the one set here.
-
 use serde_json::json;
 
 mod common;
