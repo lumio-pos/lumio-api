@@ -86,8 +86,12 @@ async fn serve(config: Config) -> io::Result<()> {
     tracing::info!(addr = %listener.local_addr()?, "listening");
     let (stop_jobs, jobs_stopped) = watch::channel(());
     let mut runner = Runner::purge(database.clone());
+    // Without storage there are no files to delete first, and only development runs without it, so
+    // no tenant is deleted there.
     if let Some(storage) = photos.clone() {
-        runner = runner.with_photos(storage);
+        runner = runner
+            .with_photos(storage.clone())
+            .with_tenant_deletion(storage);
     }
     runner = runner.with_push(fcm).with_billing(config.billing.prices);
     let jobs = runner.spawn(JOB_TICK, jobs_stopped);

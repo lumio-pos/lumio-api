@@ -24246,7 +24246,7 @@
           "billing"
         ],
         "summary": "Get the subscription of the tenant",
-        "description": "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
+        "description": "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant. `deletionScheduledAt` says when the data of a `read_only` tenant is deleted.",
         "operationId": "getSubscription",
         "parameters": [
           {
@@ -44159,6 +44159,7 @@
           "currentPeriodStart",
           "currentPeriodEnd",
           "graceEndsAt",
+          "deletionScheduledAt",
           "billableOutlets"
         ],
         "properties": {
@@ -44205,6 +44206,17 @@
             "description": "Start of the paid period. Null before the first payment.",
             "examples": [
               "2027-01-18T09:00:00.000Z"
+            ]
+          },
+          "deletionScheduledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the data of the tenant is deleted: 12 months after `read_only` started. Null unless the state is `read_only`. A payment before it moves the tenant out of `read_only` and removes it.",
+            "examples": [
+              "2028-01-25T09:00:00.000Z"
             ]
           },
           "graceEndsAt": {
@@ -44353,6 +44365,7 @@
                 "currentPeriodStart": null,
                 "currentPeriodEnd": null,
                 "graceEndsAt": null,
+                "deletionScheduledAt": null,
                 "billableOutlets": 2
               }
             ]

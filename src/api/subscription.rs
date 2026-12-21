@@ -29,7 +29,7 @@ use crate::{
 };
 
 // Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b). The same 7 days is `168
-// hours` in `operator_mark_invoice_paid`. Change both together.
+// hours` in `operator_mark_invoice_paid` and in `identity_deletion_at`. Change all three together.
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Where the tenant is in the subscription life, and what each state means for selling.
@@ -63,6 +63,10 @@ pub(super) struct SubscriptionStatus {
     /// When the state last changed.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
     changed_at: String,
+    // When the data of the tenant is deleted, in `read_only` only. It is not part of this object:
+    // `getSubscription` shows it next to the state.
+    #[serde(skip)]
+    deletion_at: Option<TimeDateTimeWithTimeZone>,
 }
 
 impl SubscriptionStatus {
@@ -79,6 +83,11 @@ impl SubscriptionStatus {
         self.state_ends_at
             .clone()
             .filter(|_| self.state == SubscriptionState::Grace)
+    }
+
+    /// When the data of the tenant is deleted, while the tenant is in `read_only`.
+    pub(super) fn deletion_scheduled_at(&self) -> Option<String> {
+        self.deletion_at.map(utc_text)
     }
 }
 
@@ -226,6 +235,7 @@ pub(super) fn status(
         (Some(start), Some(end)) if start <= now && now < end => Some((start, end)),
         _ => None,
     };
+    let mut deletion_at = None;
     let (state, ends_at, changed_at) = if let Some((start, end)) = paid {
         (SubscriptionState::Active, Some(end), start)
     } else if now < row.trial_ends_at {
@@ -245,6 +255,7 @@ pub(super) fn status(
         if now < grace_ends {
             (SubscriptionState::Grace, Some(grace_ends), lapse)
         } else {
+            deletion_at = add_twelve_months_utc(grace_ends);
             (SubscriptionState::ReadOnly, None, grace_ends)
         }
     };
@@ -253,7 +264,28 @@ pub(super) fn status(
         selling_allowed: state != SubscriptionState::ReadOnly,
         state_ends_at: ends_at.map(utc_text),
         changed_at: utc_text(changed_at),
+        deletion_at,
     }
+}
+
+// The data of a tenant is deleted 12 months after `read_only` starts, counted in UTC
+// (`docs/contract/billing.md`, "Data retention"). The database counts the same way in
+// `identity_deletion_at`, and 29 February goes to 28 February in a year that has no 29th, as
+// PostgreSQL's `interval '12 months'` does. None only past the year 9999, which no stored instant
+// reaches.
+fn add_twelve_months_utc(time: TimeDateTimeWithTimeZone) -> Option<TimeDateTimeWithTimeZone> {
+    let utc = time.to_utc();
+    let next_year = utc.year() + 1;
+    utc.replace_year(next_year)
+        .or_else(|_| utc.replace_day(28)?.replace_year(next_year))
+        .ok()
+        .map(Into::into)
+}
+
+/// Whether the data of the tenant of `row` is due for deletion at `now`. The retention job checks
+/// it again after reading the files, and the database decides in the end.
+pub(crate) fn deletion_due(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> bool {
+    status(row, now).deletion_at.is_some_and(|at| at <= now)
 }
 
 // The same text the identity functions write (`identity_utc_text`): UTC with milliseconds. Done here
@@ -309,6 +341,8 @@ mod tests {
             selling_allowed: state != SubscriptionState::ReadOnly,
             state_ends_at: ends_at.map(|seconds| utc_text(at(seconds))),
             changed_at: utc_text(at(changed_at)),
+            // Every test here is in 2026 or 2027, so 12 months later is 365 days later.
+            deletion_at: (state == SubscriptionState::ReadOnly).then(|| at(changed_at + days(365))),
         }
     }
 
@@ -425,5 +459,46 @@ mod tests {
             status(&row, at(start)),
             expected(SubscriptionState::Active, Some(end), start)
         );
+    }
+
+    #[test]
+    fn the_data_is_deleted_12_months_after_read_only_starts_and_in_no_other_state() {
+        let trial_end = days(30);
+        let row = row(trial_end, None);
+        for seconds in [0, trial_end - 1, trial_end, trial_end + days(7) - 1] {
+            assert_eq!(status(&row, at(seconds)).deletion_scheduled_at(), None);
+        }
+        let read_only = status(&row, at(trial_end + days(7)));
+        assert_eq!(
+            read_only.deletion_scheduled_at(),
+            Some(utc_text(at(trial_end + days(7) + days(365))))
+        );
+        let paid = self::row(trial_end, Some((trial_end, trial_end + days(30))));
+        assert_eq!(status(&paid, at(trial_end)).deletion_scheduled_at(), None);
+    }
+
+    // 2028-02-29T10:00:00Z, the end of a grace, plus 12 months. 2029 has no 29 February.
+    #[test]
+    fn a_leap_day_goes_to_the_last_day_of_february() {
+        let leap_day = TimeDateTimeWithTimeZone::from_unix_timestamp(1_835_431_200).unwrap();
+        assert_eq!(utc_text(leap_day), "2028-02-29T10:00:00.000Z");
+        let moved = add_twelve_months_utc(leap_day).unwrap();
+        assert_eq!(utc_text(moved), "2029-02-28T10:00:00.000Z");
+        let ordinary =
+            TimeDateTimeWithTimeZone::from_unix_timestamp(1_835_431_200 + 86_400).unwrap();
+        assert_eq!(
+            utc_text(add_twelve_months_utc(ordinary).unwrap()),
+            "2029-03-01T10:00:00.000Z"
+        );
+    }
+
+    #[test]
+    fn the_deletion_is_due_at_its_instant_and_not_a_millisecond_before() {
+        let row = row(days(30), None);
+        let due = at(days(30) + days(7) + days(365));
+        assert!(deletion_due(&row, due));
+        assert!(deletion_due(&row, due + Duration::from_millis(1)));
+        assert!(!deletion_due(&row, due - Duration::from_millis(1)));
+        assert!(!deletion_due(&row, at(days(30) + days(7))));
     }
 }

@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
 mod common;
-use common::{DEVICE_KEY_A, TestDb, billing, key_der};
+use common::{DEVICE_KEY_A, TestDb, billing, key_der, run, scalar};
 
 const NAMED_TABLES: [&str; 14] = [
     "tenant",
@@ -109,7 +109,7 @@ const IDENTITY_TABLES: [&str; 6] = [
 ];
 // The commands of Lumio staff, which only lumio_operator may execute.
 const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
-const IDENTITY_FUNCTIONS: [&str; 37] = [
+const IDENTITY_FUNCTIONS: [&str; 39] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
     "identity_change_password",
@@ -122,6 +122,7 @@ const IDENTITY_FUNCTIONS: [&str; 37] = [
     "identity_complete_sign_in",
     "identity_confirm_registration",
     "identity_delete_session",
+    "identity_delete_tenant",
     "identity_due_photo_blob_deletions",
     "identity_due_pushes",
     "identity_find_account",
@@ -147,6 +148,7 @@ const IDENTITY_FUNCTIONS: [&str; 37] = [
     "identity_session_tenant",
     "identity_silent_devices",
     "identity_start_registration",
+    "identity_tenants_due_for_deletion",
 ];
 
 struct Hierarchy {
@@ -4833,8 +4835,10 @@ async fn a_pro_rata_line_covers_a_paid_period_that_ended_and_names_one_outlet_on
         assert_denied(error);
     }
 
-    // A line of tenant A cannot name an outlet or a paid invoice of tenant B. The policy refuses
-    // the invoice for the app role, and the foreign keys refuse both for any role.
+    // A line of tenant A cannot name a paid invoice of tenant B. The policy refuses it for the app
+    // role, and the foreign key refuses it for any role. The outlet has no foreign key any more,
+    // because a kept line names an outlet that the deletion of its tenant removed: the job writes
+    // only the outlets of its own tenant.
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
     let foreign_invoice = format!("'{}'::uuid", b.invoice);
     let error = tx
@@ -4854,35 +4858,20 @@ async fn a_pro_rata_line_covers_a_paid_period_that_ended_and_names_one_outlet_on
         .await
         .unwrap_err();
     assert_denied(error);
-    let foreign_outlet = format!("'{}'::uuid", b.outlet);
-    for sql in [
-        insert(
-            open,
-            "2",
-            "outlet_pro_rata",
-            "1",
-            ended,
-            day_from,
-            day_to,
-            &foreign_outlet,
-        ),
-        insert(
-            open,
-            "2",
-            "outlet_pro_rata",
-            "1",
-            &foreign_invoice,
-            day_from,
-            day_to,
-            &outlet,
-        ),
-    ] {
-        let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&mut superuser)
-            .await
-            .unwrap_err();
-        assert_sqlstate(&error, "23503");
-    }
+    let error = sqlx::raw_sql(sqlx::AssertSqlSafe(insert(
+        open,
+        "2",
+        "outlet_pro_rata",
+        "1",
+        &foreign_invoice,
+        day_from,
+        day_to,
+        &outlet,
+    )))
+    .execute(&mut superuser)
+    .await
+    .unwrap_err();
+    assert_sqlstate(&error, "23503");
 }
 
 // Platform staff mark invoices paid as lumio_owner, with the tenant set. The restrictive policy
@@ -5033,4 +5022,569 @@ async fn the_billing_list_function_leaves_out_what_the_job_has_no_work_for() {
         .await
         .unwrap();
     assert!(!listed(&mut app, a.tenant, "6 days").await);
+}
+
+// What the deletion of a lapsed tenant leaves alone: Lumio's own records of what it sold and did.
+const KEPT_TABLES: [&str; 3] = ["invoice", "invoice_line", "platform_audit"];
+// Parents with a few rows for each tenant, whose foreign keys need no index of their own: a delete
+// checks a key once for each deleted parent row.
+const SMALL_PARENTS: [&str; 8] = [
+    "tenant",
+    "legal_entity",
+    "outlet",
+    "device",
+    "role",
+    "staff",
+    "tender",
+    "account",
+];
+
+// Every table `identity_delete_tenant` has to delete from: the ones with a tenant_id and the tenant,
+// except the kept ones. A reset token has no tenant of its own and goes with its account.
+async fn deleted_tables(superuser: &mut PgConnection) -> Vec<String> {
+    sqlx::query_scalar(
+        "select c.relname::text from pg_class c
+         where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+           and c.relname <> '_sqlx_migrations' and c.relname <> all($1)
+           and (c.relname in ('tenant', 'reset_token') or exists (
+               select from pg_attribute a
+               where a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped))
+         order by 1",
+    )
+    .bind(KEPT_TABLES.as_slice())
+    .fetch_all(superuser)
+    .await
+    .unwrap()
+}
+
+async fn delete_function_body(superuser: &mut PgConnection) -> String {
+    sqlx::query_scalar("select pg_get_functiondef('identity_delete_tenant'::regproc)")
+        .fetch_one(superuser)
+        .await
+        .unwrap()
+}
+
+// Where the body of the function deletes from the table. The trailing space tells `sale` from
+// `sale_line`. A table that is deleted from twice would be a mistake too.
+fn delete_position(body: &str, table: &str) -> Option<usize> {
+    let pattern = format!("delete from public.{table} ");
+    let mut found = body.match_indices(&pattern);
+    let first = found.next()?.0;
+    assert!(found.next().is_none(), "{table} is deleted from twice");
+    Some(first)
+}
+
+#[tokio::test]
+async fn the_tenant_delete_names_every_table_of_the_tenant_and_each_child_before_its_parent() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let tables = deleted_tables(&mut superuser).await;
+    assert!(tables.len() > 50, "{tables:?}");
+    let body = delete_function_body(&mut superuser).await;
+
+    let missing: Vec<&String> = tables
+        .iter()
+        .filter(|table| delete_position(&body, table).is_none())
+        .collect();
+    assert!(missing.is_empty(), "not deleted from: {missing:?}");
+    for kept in KEPT_TABLES {
+        assert!(
+            !body.contains(&format!("delete from public.{kept}"))
+                && !body.contains(&format!("delete from {kept}")),
+            "{kept} must stay"
+        );
+    }
+
+    // A restrict key stops the delete of a parent that still has a child. A cascade key is
+    // deleted by name as well, but its order does not matter.
+    let keys = sqlx::query(
+        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent
+         from pg_constraint c
+         join pg_class child on child.oid = c.conrelid
+         join pg_class parent on parent.oid = c.confrelid
+         where c.contype = 'f' and child.relnamespace = 'public'::regnamespace
+           and c.confdeltype <> 'c' and c.conrelid <> c.confrelid",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    let mut checked = 0;
+    for key in keys {
+        let (name, child, parent): (String, String, String) =
+            (key.get("name"), key.get("child"), key.get("parent"));
+        // The two tables name each other, so one side is cleared first, below.
+        if name == "item_current_recipe_version_fkey"
+            || !tables.contains(&child)
+            || !tables.contains(&parent)
+        {
+            continue;
+        }
+        let (child_at, parent_at) = (
+            delete_position(&body, &child).unwrap(),
+            delete_position(&body, &parent).unwrap(),
+        );
+        assert!(
+            child_at < parent_at,
+            "{name}: {child} is deleted after {parent}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 80, "{checked}");
+    let cleared = body.find("update public.item ").unwrap();
+    assert!(cleared < delete_position(&body, "recipe_version").unwrap());
+}
+
+#[tokio::test]
+async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let tables = deleted_tables(&mut superuser).await;
+    let keys = sqlx::query(
+        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent,
+                (select array_agg(a.attname::text order by k.position)
+                 from unnest(c.conkey) with ordinality k(attnum, position)
+                 join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum) as columns
+         from pg_constraint c
+         join pg_class child on child.oid = c.conrelid
+         join pg_class parent on parent.oid = c.confrelid
+         where c.contype = 'f' and child.relnamespace = 'public'::regnamespace
+         order by 1",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    let indexes = sqlx::query(
+        "select t.relname::text as table_name, i.indisunique as is_unique,
+                pg_get_expr(i.indpred, i.indrelid) as predicate,
+                (select array_agg(a.attname::text order by k.position)
+                 from unnest(string_to_array(i.indkey::text, ' ')::int2[]) with ordinality k(attnum, position)
+                 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum) as columns
+         from pg_index i join pg_class t on t.oid = i.indrelid
+         where t.relnamespace = 'public'::regnamespace and i.indisvalid",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+
+    let mut unindexed = Vec::new();
+    let mut checked = 0;
+    for key in keys {
+        let (name, child, parent): (String, String, String) =
+            (key.get("name"), key.get("child"), key.get("parent"));
+        if SMALL_PARENTS.contains(&parent.as_str()) || !tables.contains(&parent) {
+            continue;
+        }
+        checked += 1;
+        let columns: Vec<String> = key.get("columns");
+        let covered = indexes.iter().any(|index| {
+            if index.get::<String, _>("table_name") != child {
+                return false;
+            }
+            let index_columns: Vec<String> = index.get("columns");
+            let predicate: Option<String> = index.get("predicate");
+            // A partial index serves the lookup only when the predicate holds for every row the
+            // lookup can match: a key column that is not null.
+            let usable = predicate.is_none_or(|predicate| {
+                columns
+                    .iter()
+                    .any(|column| predicate == format!("({column} IS NOT NULL)"))
+            });
+            let leads = index_columns.len() >= columns.len()
+                && index_columns[..columns.len()]
+                    .iter()
+                    .all(|column| columns.contains(column));
+            // A unique index on some of the columns finds the one row that the others filter.
+            let unique = index.get::<bool, _>("is_unique")
+                && index.get::<Option<String>, _>("predicate").is_none()
+                && index_columns.iter().all(|column| columns.contains(column));
+            usable && (leads || unique)
+        });
+        if !covered {
+            unindexed.push(format!("{name} ({child} -> {parent})"));
+        }
+    }
+    assert!(checked > 25, "{checked}");
+    assert!(unindexed.is_empty(), "no index leads with: {unindexed:#?}");
+}
+
+#[tokio::test]
+async fn kept_records_reference_nothing_that_the_deletion_removes() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    let rows = sqlx::query(
+        "select c.conname::text as name, child.relname::text as child, parent.relname::text as parent
+         from pg_constraint c
+         join pg_class child on child.oid = c.conrelid
+         join pg_class parent on parent.oid = c.confrelid
+         where c.contype = 'f' and child.relname = any($1)",
+    )
+    .bind(KEPT_TABLES.as_slice())
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    let keys: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| (row.get("child"), row.get("parent")))
+        .collect();
+    // A line names its invoice, and a pro rata line names the paid invoice it covers.
+    assert!(!keys.is_empty());
+    for (child, parent) in keys {
+        assert_eq!(
+            (child.as_str(), parent.as_str()),
+            ("invoice_line", "invoice")
+        );
+    }
+}
+
+// The rows of a tenant in each table, for a comparison before and after a deletion.
+async fn tenant_rows(
+    connection: &mut PgConnection,
+    tables: &[String],
+    tenant: Uuid,
+) -> BTreeMap<String, i64> {
+    let mut rows = BTreeMap::new();
+    for table in tables.iter().map(String::as_str).chain(KEPT_TABLES) {
+        let filter = match table {
+            "tenant" => "id = $1",
+            "reset_token" => "account_id in (select id from account where tenant_id = $1)",
+            _ => "tenant_id = $1",
+        };
+        let count = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) from {table} where {filter}"
+        )))
+        .bind(tenant)
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        rows.insert(table.to_owned(), count);
+    }
+    rows
+}
+
+// The rows of the tables a seed does not fill: an account with a sign-in and a reset token, an
+// invitation, an enrolment code, and an item that points at its current recipe.
+async fn seed_identity_rows(superuser: &mut PgConnection, h: &Hierarchy) {
+    let account = seed_account(superuser, h.tenant).await;
+    for sql in [
+        "insert into credential (tenant_id, account_id, kind, token_hash, csrf_token,
+             last_used_at, idle_expires_at, expires_at)
+         values ($1, $2, 'web_session', sha256('c'::bytea), repeat('a', 64), now(),
+                 now() + interval '1 hour', now() + interval '2 hours')",
+        "insert into reset_token (account_id, token_hash, expires_at)
+         select $2, sha256('r'::bytea), now() + interval '1 hour' where $1 is not null",
+        "insert into invitation (tenant_id, id, staff_id, email, token_hash, expires_at, created_by,
+             create_hash)
+         select $1, uuidv7(), s.id, 'dewi@example.test', sha256('i'::bytea),
+                now() + interval '1 day', s.id, sha256('h'::bytea)
+         from staff s where s.tenant_id = $1",
+        "insert into device_enrolment_code (tenant_id, outlet_id, handle, secret_hash, expires_at,
+             created_by)
+         select $1, o.id, '7K3M', sha256('e'::bytea), now() + interval '1 day', s.id
+         from outlet o, staff s where o.tenant_id = $1 and s.tenant_id = $1",
+        "update item set current_recipe_version_id = (
+             select id from recipe_version where tenant_id = $1) where tenant_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(h.tenant)
+            .bind(account)
+            .execute(&mut *superuser)
+            .await
+            .unwrap();
+    }
+}
+
+// Makes the deletion of the tenant fall `micros` microseconds after now(), in the transaction that
+// is open. No stored row can be due before 8 January 2027, so the caller lifted the floor on the
+// dates first. Asserts the arithmetic, so a day that 12 months cannot invert fails here.
+async fn set_deletion_in(superuser: &mut PgConnection, tenant: Uuid, micros: i64) {
+    sqlx::query(
+        "update subscription set
+             trial_ends_at = (((now() + $2 * interval '1 microsecond') at time zone 'UTC'
+                               - interval '12 months') at time zone 'UTC') - interval '168 hours',
+             current_period_start = null, current_period_end = null
+         where tenant_id = $1",
+    )
+    .bind(tenant)
+    .bind(micros as f64)
+    .execute(&mut *superuser)
+    .await
+    .unwrap();
+    let exact: bool = sqlx::query_scalar(
+        "select identity_deletion_at(trial_ends_at, current_period_start, current_period_end, now())
+                = now() + $2 * interval '1 microsecond'
+         from subscription where tenant_id = $1",
+    )
+    .bind(tenant)
+    .bind(micros as f64)
+    .fetch_one(&mut *superuser)
+    .await
+    .unwrap();
+    assert!(exact);
+}
+
+#[tokio::test]
+async fn a_tenant_is_deleted_at_its_instant_and_a_microsecond_before_nothing_changes() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut superuser = test_db.connect("postgres").await;
+    seed_identity_rows(&mut superuser, &a).await;
+    // No row can be 12 months and 168 hours past the floor of 2026-01-01 before 2027-01-08, and
+    // the database clock is the one that decides, so the floor is lifted in this database only.
+    run(
+        &mut superuser,
+        "alter table subscription drop constraint subscription_time_range_check",
+    )
+    .await;
+    let tables = deleted_tables(&mut superuser).await;
+    let before_a = tenant_rows(&mut superuser, &tables, a.tenant).await;
+    let before_b = tenant_rows(&mut superuser, &tables, b.tenant).await;
+    // Every table holds a row of the tenant, but the log of Lumio staff, which has none yet.
+    for (table, count) in &before_a {
+        assert_eq!(*count == 0, table == "platform_audit", "{table}");
+    }
+
+    for (micros, due) in [(1, false), (0, true)] {
+        run(&mut superuser, "begin").await;
+        set_deletion_in(&mut superuser, a.tenant, micros).await;
+        run(&mut superuser, "set local role lumio_app").await;
+        let listed: Vec<Uuid> =
+            sqlx::query_scalar("select tenant_id from identity_tenants_due_for_deletion(100)")
+                .fetch_all(&mut superuser)
+                .await
+                .unwrap();
+        assert_eq!(listed, if due { vec![a.tenant] } else { vec![] });
+        let deleted: bool = sqlx::query_scalar("select identity_delete_tenant($1)")
+            .bind(a.tenant)
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap();
+        assert_eq!(deleted, due);
+        run(&mut superuser, "reset role").await;
+
+        let after_a = tenant_rows(&mut superuser, &tables, a.tenant).await;
+        let audited: i64 = scalar(
+            &mut superuser,
+            &format!("select count(*) from platform_audit where tenant_id = '{}' and action = 'tenant.deleted' and actor = 'system'", a.tenant),
+        )
+        .await;
+        if due {
+            for (table, count) in after_a
+                .iter()
+                .filter(|(table, _)| *table != "platform_audit")
+            {
+                let kept = KEPT_TABLES.contains(&table.as_str());
+                assert_eq!(*count, if kept { before_a[table] } else { 0 }, "{table}");
+            }
+            assert_eq!(audited, 1);
+        } else {
+            assert_eq!(after_a, before_a);
+            assert_eq!(audited, 0);
+        }
+        assert_eq!(
+            tenant_rows(&mut superuser, &tables, b.tenant).await,
+            before_b
+        );
+        run(&mut superuser, "rollback").await;
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_that_has_paid_or_never_lapsed_is_not_due_and_not_deleted() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "alter table subscription drop constraint subscription_time_range_check",
+    )
+    .await;
+    // The trial, the start and the end of the paid period, and whether the tenant is due.
+    for (trial, start, end, due) in [
+        // A paid period that runs.
+        (
+            "now() - interval '14 months'",
+            "now() - interval '1 day'",
+            "now() + interval '29 days'",
+            false,
+        ),
+        // A period that ended 3 days ago, with the trial over for 14 months: in grace.
+        (
+            "now() - interval '14 months'",
+            "now() - interval '33 days'",
+            "now() - interval '3 days'",
+            false,
+        ),
+        // A trial that has not ended.
+        ("now() + interval '1 day'", "null", "null", false),
+        // A period that ended 13 months ago: read_only for over 12 months.
+        (
+            "now() - interval '14 months'",
+            "now() - interval '14 months' + interval '1 day'",
+            "now() - interval '13 months'",
+            true,
+        ),
+        // A period that has not started yet does not extend the grace.
+        (
+            "now() - interval '14 months'",
+            "now() + interval '10 days'",
+            "now() + interval '40 days'",
+            true,
+        ),
+    ] {
+        run(
+            &mut superuser,
+            &format!(
+                "update subscription set trial_ends_at = {trial},
+                     current_period_start = {start}, current_period_end = {end}
+                 where tenant_id = '{}'",
+                a.tenant
+            ),
+        )
+        .await;
+        run(&mut superuser, "begin").await;
+        run(&mut superuser, "set local role lumio_app").await;
+        let deleted: bool = sqlx::query_scalar("select identity_delete_tenant($1)")
+            .bind(a.tenant)
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap();
+        assert_eq!(deleted, due, "{trial} {start} {end}");
+        run(&mut superuser, "rollback").await;
+    }
+}
+
+// The rule is the twin of `status` in src/api/subscription.rs, so each case is one of its unit tests.
+#[tokio::test]
+async fn the_deletion_instant_is_12_months_after_read_only_starts_and_null_before() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    // trial end, period start, period end, now, the instant or null.
+    let cases = [
+        // The trial alone: grace to 168 hours after it, then read_only.
+        (
+            "2027-01-18T09:00:00Z",
+            None,
+            None,
+            "2027-01-18T08:59:59.999999Z",
+            None,
+        ),
+        (
+            "2027-01-18T09:00:00Z",
+            None,
+            None,
+            "2027-01-25T08:59:59.999999Z",
+            None,
+        ),
+        (
+            "2027-01-18T09:00:00Z",
+            None,
+            None,
+            "2027-01-25T09:00:00Z",
+            Some("2028-01-25T09:00:00.000Z"),
+        ),
+        (
+            "2027-01-18T09:00:00Z",
+            None,
+            None,
+            "2040-01-01T00:00:00Z",
+            Some("2028-01-25T09:00:00.000Z"),
+        ),
+        // A paid period: active inside it, grace for 168 hours after its end.
+        (
+            "2027-01-18T09:00:00Z",
+            Some("2027-01-18T09:00:00Z"),
+            Some("2027-02-18T09:00:00Z"),
+            "2027-02-18T08:59:59.999999Z",
+            None,
+        ),
+        (
+            "2027-01-18T09:00:00Z",
+            Some("2027-01-18T09:00:00Z"),
+            Some("2027-02-18T09:00:00Z"),
+            "2027-02-25T08:59:59.999999Z",
+            None,
+        ),
+        (
+            "2027-01-18T09:00:00Z",
+            Some("2027-01-18T09:00:00Z"),
+            Some("2027-02-18T09:00:00Z"),
+            "2027-02-25T09:00:00Z",
+            Some("2028-02-25T09:00:00.000Z"),
+        ),
+        // A period that ended before the trial did leaves the trial end as the lapse.
+        (
+            "2027-03-01T00:00:00Z",
+            Some("2027-01-01T00:00:00Z"),
+            Some("2027-02-01T00:00:00Z"),
+            "2027-03-08T00:00:00Z",
+            Some("2028-03-08T00:00:00.000Z"),
+        ),
+        // A period that has not started covers nothing, so it does not extend the grace.
+        (
+            "2027-01-18T09:00:00Z",
+            Some("2027-06-01T00:00:00Z"),
+            Some("2027-07-01T00:00:00Z"),
+            "2027-01-25T09:00:00Z",
+            Some("2028-01-25T09:00:00.000Z"),
+        ),
+        // 2029 has no 29 February, so the last day of the month stands in, as in the API.
+        (
+            "2028-02-22T10:00:00Z",
+            None,
+            None,
+            "2028-02-29T10:00:00Z",
+            Some("2029-02-28T10:00:00.000Z"),
+        ),
+    ];
+    for (trial, start, end, now, expected) in cases {
+        let at: Option<String> = sqlx::query_scalar(
+            "select identity_utc_text(identity_deletion_at(
+                 $1::timestamptz, $2::timestamptz, $3::timestamptz, $4::timestamptz))",
+        )
+        .bind(trial)
+        .bind(start)
+        .bind(end)
+        .bind(now)
+        .fetch_one(&mut superuser)
+        .await
+        .unwrap();
+        assert_eq!(
+            at.as_deref(),
+            expected,
+            "{trial} {start:?} {end:?} at {now}"
+        );
+    }
+    // The answer does not follow the session time zone.
+    run(&mut superuser, "set timezone = 'Asia/Jayapura'").await;
+    let at: String = scalar(
+        &mut superuser,
+        "select identity_utc_text(identity_deletion_at(
+             '2027-01-18T09:00:00Z', null, null, '2027-01-25T09:00:00Z'))",
+    )
+    .await;
+    assert_eq!(at, "2028-01-25T09:00:00.000Z");
+}
+
+#[tokio::test]
+async fn only_the_owner_inside_the_tenant_delete_removes_a_started_business_day() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    for (role, removed) in [("lumio_app", 0), ("lumio_owner", 1)] {
+        run(&mut superuser, "begin").await;
+        run(&mut superuser, &format!("set local role {role}")).await;
+        run(
+            &mut superuser,
+            &format!("select set_config('app.tenant_id', '{}', true)", a.tenant),
+        )
+        .await;
+        let deleted =
+            sqlx::query("delete from outlet_business_day where effective_from = '-infinity'")
+                .execute(&mut superuser)
+                .await
+                .unwrap();
+        assert_eq!(deleted.rows_affected(), removed, "{role}");
+        run(&mut superuser, "rollback").await;
+    }
 }
