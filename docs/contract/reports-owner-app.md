@@ -121,7 +121,7 @@ Settled by the session on 21 December 2026 (LUM-73), the rules of the columns:
 |---|---|---|---|---|
 | outlets | OwnerDashboardOutlet[] | required | sorted by outletName | The outlets the caller may see. |
 | allOutlets | SalesTotals | required | | Sum of `outlets`. Proposal (C21): each outlet contributes its own current business date, so outlets on different dates are summed as they are. |
-| generatedAt | string, date-time | required | | When the server built this body. |
+| generatedAt | string, date-time | required | | When the server built this body, by the clock of the database. |
 
 ### OwnerDashboardEventName
 
@@ -241,6 +241,8 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
   - The first load for a client that does not open the stream.
   - Limits outlets to the caller's scope.
   - Reads the rollup row of the current business date (C57), never raw sales.
+  - An outlet with no sale on its current date shows zeros. Settled by the session on 21 December 2026 (LUM-66): an archived outlet is listed only while it has a rollup row on its current business date, so a day that was sold in still adds up and a closed shop leaves the list.
+  - Settled by the session on 21 December 2026 (LUM-66): the caller must hold an app access token. A cookie session, alone or next to a token, answers 401 `E-110006` before any lookup, as for the stream.
   - If item 15 falls back to polling with ETag, this route would carry the ETag. Not drafted.
 - Status: Proposal.
 
@@ -252,13 +254,19 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Request: header `Last-Event-ID` (optional, string). No query parameters. Proposal (C74): the server ignores it, because there is no replay.
 - Response: 200 `text/event-stream`. Events are `OwnerDashboardEventName`. The stream opens with a full `dashboard` event after every connect and reconnect. A `dashboard` event follows when the rollup row of the current business date is refreshed, not once per ingested sale. The server sends keep-alive comments every 15 seconds. Proposal (15): a starting value to measure on the VM.
 - Errors:
-  - 503 `E-600004`: the semaphore cap on open streams is reached. Sends `Retry-After`. Proposal (15): 50 open streams, a starting value to measure on the VM.
+  - 503 `E-600004`: the semaphore cap on open streams is reached. Sends `Retry-After`. Proposal (15): 50 open streams, a starting value to measure on the VM. Settled by the session on 21 December 2026 (LUM-66): `Retry-After` is 30 seconds and `meta.retryAfterSeconds` says the same. A place is held from the answer to the end of the stream, and a refused request holds none.
   - 401: the token is expired at connect time.
 - Rules:
   - Only one-way data, read only (Q12).
-  - Closes cleanly when the access token expires: sends `closing` with `token_expired`, then ends the stream.
+  - Closes cleanly when the access token expires: sends `closing` with `token_expired`, then ends the stream. Settled by the session on 21 December 2026 (LUM-66): the time left is read from the clock of the database with the first body, so a skewed server clock does not move it.
   - The request timeout layer must not cut this route (`stack.md`, layers 1 and 4).
   - Tenant filtering is done in application code, because the fan-out bypasses RLS, so a cross-tenant test is required (`stack.md`, layer 10).
+  - Settled by the session on 21 December 2026 (LUM-66): the notice carries only the tenant id and is sent when the sale or refund that changed the rollup commits. A sale the server refuses, quarantines or defers writes no rollup row and sends nothing. A duplicate sends nothing.
+  - Settled by the session on 21 December 2026 (LUM-66): events of one stream are throttled, not debounced. The first change opens a window of one second and one read at its end covers every change in it. Later changes do not extend the window, so a continuous load gives one read per second and never starves the app.
+  - Settled by the session on 21 December 2026 (LUM-66): every read of a stream is a new snapshot of the database, so a body is never built from two moments. A body shows the business date and the outlet name as they were when it was read, so a rename or a cut-off change shows after the next event or after a reconnect.
+  - Settled by the session on 21 December 2026 (LUM-66): the first stream of a process starts the listener and waits until it listens before it reads, so no change can fall between the read and the listen. If the listener connection drops, the service connects again every second, and when it is back every open stream reads again and sends a `dashboard` event, because a notice may have been lost.
+  - Settled by the session on 21 December 2026 (LUM-66): the stream ends with no `closing` event when the server shuts down, when a read fails, or when the client does not read for 30 seconds. The app reconnects and gets the full body. A graceful shutdown does not wait for open streams.
+  - Settled by the session on 21 December 2026 (LUM-66): the listener has its own connection, named `lumio-api-listen`, outside the pool of the requests, so streams never take a connection from the requests.
 - Status: Working default (team item 15 for SSE with a hard cap, item 27 for bearer only). The event names and the frame shape are proposals (C74).
 
 ### registerPushToken

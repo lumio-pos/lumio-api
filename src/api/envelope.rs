@@ -139,7 +139,7 @@ pub(super) fn meta() -> Schema {
                 .schema_type(Type::Integer)
                 .minimum(Some(1))
                 .description(Some(
-                    "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                    "Only on a `429` that says a budget is spent (`E-100007`) and on a `503` that says the owner dashboard has no free stream (`E-600004`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
                 ))
                 .examples([30]),
         )

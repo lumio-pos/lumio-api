@@ -11,7 +11,7 @@ use sqlx::{
     Connection, PgConnection, PgPool, Postgres, Row,
     migrate::{MigrateError, Migrator},
     pool::PoolConnection,
-    postgres::{PgConnectOptions, PgPoolOptions},
+    postgres::{PgConnectOptions, PgListener, PgPoolOptions},
 };
 use tokio::sync::Semaphore;
 
@@ -20,6 +20,9 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 // sqlx's default of 30 s would let requests pile up on a saturated 1 vCPU. 5 s is far above a
 // normal transaction and still fails fast to the caller.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// How `pg_stat_activity` names the connection that listens, so an operator and a test find it.
+const LISTENER_NAME: &str = "lumio-api-listen";
 
 // Gives the backends' memory back after a burst. Reconnecting once per 5 minutes costs little.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -116,6 +119,25 @@ impl Database {
             }
             .await,
         )
+    }
+
+    // A listening connection of its own, outside the pool of the requests, so it counts as one
+    // backend next to the pool's six (`docs/stack.md`, "Memory budget"). A pool of one only
+    // serves the listener's reconnect, which is why nothing recycles its connection: a LISTEN
+    // lives as long as the connection does.
+    pub(crate) async fn listener(&self) -> Result<PgListener, sqlx::Error> {
+        let options = self
+            .connection
+            .get_postgres_connection_pool()
+            .connect_options();
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection)))
+            .connect_lazy_with((*options).clone().application_name(LISTENER_NAME));
+        PgListener::connect_with(&pool).await
     }
 
     // One statement on a pooled connection, outside any TenantTx, for the narrow SECURITY DEFINER

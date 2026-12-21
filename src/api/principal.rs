@@ -31,6 +31,13 @@ pub(super) struct AnyPrincipal {
     pub(super) credential: Credential,
 }
 
+/// The signed-in user of a request that carries an owner-app access token and nothing else. A
+/// cookie gets 401 `E-110006` with no lookup, so the web back office cannot use a route that takes
+/// this. The owner app is the only caller of the owner dashboard (`docs/contract/reports-owner-app.md`).
+pub(super) struct AppPrincipal {
+    pub(super) session: Session,
+}
+
 /// The signed-in back-office user of a request that carries the session cookie. A bearer token
 /// gets 401 `E-110006`. Every route takes this one unless the owner app calls it.
 pub(super) struct Principal {
@@ -41,6 +48,13 @@ pub(super) struct Principal {
 impl AnyPrincipal {
     /// Refuses with 403 `E-110011` a caller whose role lacks the permission. A handler calls it
     /// before any other check, so a caller without the permission learns nothing about a record.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+}
+
+impl AppPrincipal {
+    /// As `AnyPrincipal::require`.
     pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
         require(&self.session, permission)
     }
@@ -126,6 +140,26 @@ where
             session,
             credential,
         })
+    }
+}
+
+impl<S> FromRequestParts<S> for AppPrincipal
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Credential::Bearer(token) = credential(parts)? else {
+            return Err(ApiError::NotSignedIn);
+        };
+        let session = Identity::from_ref(state)
+            .app_session(&token)
+            .await
+            .map_err(identity_error)?
+            .ok_or(ApiError::NotSignedIn)?;
+        Ok(Self { session })
     }
 }
 

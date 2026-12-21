@@ -149,7 +149,7 @@ except where a line names 19 December 2026.
   2. A narrow IdentityTx for lookups before a tenant is known (login by email, refresh, device enrolment), through SECURITY DEFINER functions or a separate role limited to those tables.
   3. An owner role used only by the deploy-time migration step.
 
-  Each path is covered by the two-tenant CI test. No PgBouncer: the sqlx pool is capped and `max_connections` is lowered to match. One dedicated direct connection runs LISTEN for the SSE fan-out. NOTIFY carries only the tenant id and a rollup key, and each subscriber re-reads data through TenantTx. On a dropped LISTEN connection the service reconnects and sends a full refresh.
+  Each path is covered by the two-tenant CI test. No PgBouncer: the sqlx pool is capped and `max_connections` is lowered to match. One dedicated direct connection runs LISTEN for the SSE fan-out. NOTIFY carries only the tenant id, and each subscriber re-reads data through TenantTx. On a dropped LISTEN connection the service reconnects and sends a full refresh.
 - **Version.** Not verified (practice, not a versioned component).
 - **Maturity.** Not a versioned component.
 - **Why.** PostgreSQL documents that `set_config` with `is_local = true` lasts only for the transaction, and that a plain SET persists on the session and leaks through a pool. PgBouncer adds little with a single app process, marks LISTEN and SET/RESET as "Never" in transaction pooling, and does not mention `set_config`.
