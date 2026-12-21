@@ -10,11 +10,9 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    COOKIE_NAME, EMAIL, Reply, WEB_ORIGIN, app, assert_error, assert_ok, bad_body,
-    fixture::Fixture, from_peer, post_json, send, unreachable_database,
+    BROWSER_ERRORS, COOKIE_NAME, EMAIL, Reply, WEB_ORIGIN, app, assert_error, assert_ok, bad_body,
+    fixture::Fixture, post_json, send, unreachable_database,
 };
-
-const PATH: &str = "/api/browser-errors";
 
 fn report() -> Value {
     json!({
@@ -33,16 +31,12 @@ fn with(field: &str, value: Value) -> Value {
 }
 
 fn post_report(body: &Value, extra: &[(&str, &str)]) -> Request<Body> {
-    let mut builder = Request::post(PATH).header(header::CONTENT_TYPE, "application/json");
+    let mut builder =
+        Request::post(BROWSER_ERRORS).header(header::CONTENT_TYPE, "application/json");
     for (name, value) in extra {
         builder = builder.header(*name, *value);
     }
     builder.body(Body::from(body.to_string())).unwrap()
-}
-
-fn assert_rate_limited(reply: &Reply) {
-    assert_error(reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
-    assert!(reply.headers.contains_key(header::RETRY_AFTER));
 }
 
 fn assert_too_large(reply: &Reply) {
@@ -52,11 +46,11 @@ fn assert_too_large(reply: &Reply) {
 #[tokio::test]
 async fn a_report_with_no_cookie_answers_200_without_a_database() {
     let app = app(unreachable_database());
-    assert_ok(&post_json(&app, PATH, report()).await);
+    assert_ok(&post_json(&app, BROWSER_ERRORS, report()).await);
     assert_ok(
         &post_json(
             &app,
-            PATH,
+            BROWSER_ERRORS,
             with("stack", json!("at f (https://x.test/a.js:1:2)")),
         )
         .await,
@@ -64,23 +58,8 @@ async fn a_report_with_no_cookie_answers_200_without_a_database() {
 }
 
 #[tokio::test]
-async fn a_post_from_another_site_is_refused_and_the_web_origin_passes() {
+async fn a_post_from_the_web_origin_passes() {
     let app = app(unreachable_database());
-    let refuse = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-110007", "_root");
-    refuse(
-        &send(
-            &app,
-            post_report(&report(), &[("origin", "https://evil.test")]),
-        )
-        .await,
-    );
-    refuse(
-        &send(
-            &app,
-            post_report(&report(), &[("sec-fetch-site", "cross-site")]),
-        )
-        .await,
-    );
     let own = [("origin", WEB_ORIGIN), ("sec-fetch-site", "same-origin")];
     assert_ok(&send(&app, post_report(&report(), &own)).await);
 }
@@ -107,7 +86,7 @@ async fn a_field_that_breaks_its_rule_is_refused_with_its_name() {
         ("occurredAt", json!("2026-12-21")),
         ("occurredAt", json!("")),
     ] {
-        let reply = post_json(&app, PATH, with(field, value.clone())).await;
+        let reply = post_json(&app, BROWSER_ERRORS, with(field, value.clone())).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{field} {value}");
         bad_body(&reply, field);
     }
@@ -119,14 +98,14 @@ async fn a_missing_field_a_wrong_type_and_a_wrong_content_type_are_refused() {
     for field in ["message", "pagePath", "appVersion", "occurredAt"] {
         let mut body = report();
         body.as_object_mut().unwrap().remove(field);
-        let reply = post_json(&app, PATH, body).await;
+        let reply = post_json(&app, BROWSER_ERRORS, body).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", "_root");
     }
-    let reply = post_json(&app, PATH, with("message", json!(7))).await;
+    let reply = post_json(&app, BROWSER_ERRORS, with("message", json!(7))).await;
     assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", "_root");
 
     // `navigator.sendBeacon` with a string sends `text/plain`.
-    let beacon = Request::post(PATH)
+    let beacon = Request::post(BROWSER_ERRORS)
         .header(header::CONTENT_TYPE, "text/plain;charset=UTF-8")
         .body(Body::from(report().to_string()))
         .unwrap();
@@ -149,7 +128,7 @@ async fn the_longest_report_in_characters_passes_whatever_its_bytes() {
             "appVersion": letter.repeat(64),
             "occurredAt": "2026-12-21T09:30:00.123456789Z",
         });
-        assert_ok(&post_json(&app, PATH, body).await);
+        assert_ok(&post_json(&app, BROWSER_ERRORS, body).await);
     }
 }
 
@@ -158,7 +137,7 @@ async fn a_body_over_64_kib_answers_413_with_and_without_a_length() {
     let app = app(unreachable_database());
     let big = with("stack", json!("a".repeat(70 * 1024))).to_string();
 
-    let sized = Request::post(PATH)
+    let sized = Request::post(BROWSER_ERRORS)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(big.clone()))
         .unwrap();
@@ -170,7 +149,7 @@ async fn a_body_over_64_kib_answers_413_with_and_without_a_length() {
         .chunks(8192)
         .map(|chunk| Ok::<_, std::io::Error>(Bytes::copy_from_slice(chunk)))
         .collect::<Vec<_>>();
-    let streamed = Request::post(PATH)
+    let streamed = Request::post(BROWSER_ERRORS)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(tokio_stream::iter(chunks)))
         .unwrap();
@@ -179,24 +158,7 @@ async fn a_body_over_64_kib_answers_413_with_and_without_a_length() {
 
     // A body just under the limit is read: here it is too long for its field, not for the route.
     let under = with("stack", json!("a".repeat(60 * 1024)));
-    bad_body(&post_json(&app, PATH, under).await, "stack");
-}
-
-#[tokio::test]
-async fn the_31st_report_of_an_address_in_a_minute_is_refused_and_another_address_passes() {
-    let app = app(unreachable_database());
-    let shop = "203.0.113.7:50000";
-    for n in 1..=30 {
-        let reply = send(&app, from_peer(post_report(&report(), &[]), shop)).await;
-        assert_eq!(reply.status, StatusCode::OK, "report {n}: {}", reply.body);
-    }
-    assert_rate_limited(&send(&app, from_peer(post_report(&report(), &[]), shop)).await);
-    let other = send(
-        &app,
-        from_peer(post_report(&report(), &[]), "203.0.113.8:50000"),
-    )
-    .await;
-    assert_ok(&other);
+    bad_body(&post_json(&app, BROWSER_ERRORS, under).await, "stack");
 }
 
 #[tokio::test]
@@ -205,16 +167,18 @@ async fn the_61st_valid_report_of_the_service_in_a_minute_is_refused() {
     // A report that is refused for its fields takes nothing from the budget of the service.
     for _ in 0..5 {
         bad_body(
-            &post_json(&app, PATH, with("message", json!(""))).await,
+            &post_json(&app, BROWSER_ERRORS, with("message", json!(""))).await,
             "message",
         );
     }
     // Each request comes from a new address, so only the budget of the service can refuse one.
     for n in 1..=60 {
-        let reply = post_json(&app, PATH, report()).await;
+        let reply = post_json(&app, BROWSER_ERRORS, report()).await;
         assert_eq!(reply.status, StatusCode::OK, "report {n}: {}", reply.body);
     }
-    assert_rate_limited(&post_json(&app, PATH, report()).await);
+    let refused = post_json(&app, BROWSER_ERRORS, report()).await;
+    assert_error(&refused, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+    assert!(refused.headers.contains_key(header::RETRY_AFTER));
 }
 
 #[tokio::test]

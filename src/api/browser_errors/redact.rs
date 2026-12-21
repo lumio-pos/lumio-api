@@ -3,44 +3,84 @@
 // removes what a report is known to carry by accident (query strings, email addresses, tokens) and
 // not names, phone numbers or form values, which the web client must never send.
 
+use std::borrow::Cow;
+
 const EMAIL: &str = "[email]";
 const HEX: &str = "[hex]";
 // A session, app, device or CSRF token is 64 hex characters and a reset token is as long. Chunk
 // hashes in a stack are 8 to 10, so this stays well above them.
 const HEX_MIN: usize = 32;
 
-/// Cuts URL queries and fragments, then replaces email addresses and long hex runs.
+/// Replaces the controls a log reader may act on, cuts URL credentials, queries and fragments, then
+/// replaces email addresses and long hex runs.
 pub(super) fn redact(text: &str) -> String {
-    redact_hex(&redact_emails(&cut_queries(text)))
+    redact_hex(&redact_emails(&cut_urls(&replace_controls(text))))
+}
+
+// serde_json escapes the controls below U+0020 but writes DEL and the C1 controls as they are.
+// Journald treats a line with them as binary, and U+009B is a terminal's escape introducer. The
+// bidirectional controls can make a line read in another order than it is written.
+fn replace_controls(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if matches!(c, '\u{7f}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn is_delimiter(c: char) -> bool {
-    c.is_whitespace() || "\"'<>()[]{}`".contains(c)
+    c.is_whitespace() || "\"'<>(){}`".contains(c)
 }
 
 // A URL runs to the next delimiter, so a stack line `at f (https://host/a.js?v=1:12:34)` ends at
-// the bracket. A token that starts with `/` is a path, which a fetch error quotes with its query.
-fn cut_queries(text: &str) -> String {
+// the bracket. The brackets of an IPv6 host are not delimiters, so such a URL stays in one piece.
+fn cut_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for piece in text.split_inclusive(is_delimiter) {
         let token = piece.strip_suffix(is_delimiter).unwrap_or(piece);
-        if token.starts_with('/') || token.contains("://") {
-            push_without_query(&mut out, token);
-        } else {
-            out.push_str(token);
-        }
+        push_cut(&mut out, token);
         out.push_str(&piece[token.len()..]);
     }
     out
 }
 
-fn push_without_query(out: &mut String, token: &str) {
-    match token.find(['?', '#']) {
+fn push_cut(out: &mut String, token: &str) {
+    let token = without_userinfo(token);
+    let token = token.as_ref();
+    match query_start(token) {
         None => out.push_str(token),
         Some(cut) => {
             out.push_str(&token[..cut]);
             out.push_str(position(&token[cut..]));
         }
+    }
+}
+
+// `https://user:secret@host/` carries a password in the address. The userinfo ends at the last `@`
+// before the path, a query or a fragment.
+fn without_userinfo(token: &str) -> Cow<'_, str> {
+    let Some((scheme, rest)) = token.split_once("://") else {
+        return Cow::Borrowed(token);
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..authority_end].rfind('@') {
+        Some(at) => Cow::Owned(format!("{scheme}://{}", &rest[at + 1..])),
+        None => Cow::Borrowed(token),
+    }
+}
+
+// A word that starts with `/` or holds `://` is a path or a URL, which a fetch error quotes with
+// its query. Any other word loses its query only when a `/` comes before the `?`.
+fn query_start(token: &str) -> Option<usize> {
+    if token.starts_with('/') || token.contains("://") {
+        token.find(['?', '#'])
+    } else {
+        token.find('?').filter(|&at| token[..at].contains('/'))
     }
 }
 
@@ -107,32 +147,20 @@ fn redact_emails(text: &str) -> String {
     out
 }
 
+// A word is a run of ASCII letters and digits, so a token glued to a letter of another script is
+// still a word of its own. A hex string inside a longer word (`deadbeef...xyz`) is not a token.
 fn redact_hex(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut run_start = None;
-    for (index, c) in text.char_indices() {
-        if c.is_alphanumeric() {
-            run_start.get_or_insert(index);
+    for piece in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        if word.len() >= HEX_MIN && word.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            out.push_str(HEX);
+            out.push_str(&piece[word.len()..]);
         } else {
-            if let Some(start) = run_start.take() {
-                push_run(&mut out, &text[start..index]);
-            }
-            out.push(c);
+            out.push_str(piece);
         }
     }
-    if let Some(start) = run_start {
-        push_run(&mut out, &text[start..]);
-    }
     out
-}
-
-// The run is one word, so a hex string inside a longer word (`deadbeef...xyz`) is not a token.
-fn push_run(out: &mut String, run: &str) {
-    if run.len() >= HEX_MIN && run.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        out.push_str(HEX);
-    } else {
-        out.push_str(run);
-    }
 }
 
 #[cfg(test)]
@@ -193,6 +221,10 @@ mod tests {
                 "https://app.lumio.test/a.js:12:34",
                 "https://app.lumio.test/a.js:12:34",
             ),
+            (
+                "https://[2001:db8::1]:8443/a?email=x",
+                "https://[2001:db8::1]:8443/a",
+            ),
         ] {
             assert_eq!(redact(text), expected, "{text}");
         }
@@ -213,6 +245,44 @@ mod tests {
     }
 
     #[test]
+    fn a_word_with_a_slash_before_its_question_mark_loses_its_query() {
+        for (text, expected) in [
+            ("path=/api/items?search=Siti", "path=/api/items"),
+            ("api/items?q=1", "api/items"),
+            ("items?q=1", "items?q=1"),
+        ] {
+            assert_eq!(redact(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_userinfo_of_a_url_is_dropped() {
+        for (text, expected) in [
+            ("https://user:secret@10.0.0.1/", "https://10.0.0.1/"),
+            ("https://user:secret@localhost/a", "https://localhost/a"),
+            ("https://user:p!ss@host.example/a", "https://host.example/a"),
+            ("https://user@host.example?x=1", "https://host.example"),
+            // An `@` after the path is not userinfo.
+            (
+                "https://host.example/@scope/pkg",
+                "https://host.example/@scope/pkg",
+            ),
+        ] {
+            assert_eq!(redact(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn del_c1_and_bidirectional_controls_are_replaced() {
+        assert_eq!(
+            redact("a\u{7f}b\u{85}c\u{9b}d\u{202e}e\u{2066}f\u{2069}g"),
+            "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}e\u{fffd}f\u{fffd}g"
+        );
+        // The controls below U+0020 are left to the JSON formatter, which escapes them.
+        assert_eq!(redact("line\none\ttab"), "line\none\ttab");
+    }
+
+    #[test]
     fn an_email_in_a_query_goes_with_the_query() {
         assert_eq!(
             redact("see /reset?email=siti@warungsiti.example"),
@@ -228,6 +298,8 @@ mod tests {
             redact(&format!("__Host-lumio_session={token};")),
             "__Host-lumio_session=[hex];"
         );
+        // A token that touches a letter of another script is still a word of its own.
+        assert_eq!(redact(&format!("トークン{token}")), "トークン[hex]");
         for text in [
             "chunk-3f9a1c5e.js",
             "id 0198a3b2-7c4d-7e11-9f6a-2b8c4d1e5f30",

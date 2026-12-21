@@ -31,6 +31,7 @@ use super::{
 use crate::{
     audit::{Actor, Changes},
     db::{Database, TenantTx, entity::receipt_settings},
+    display_name,
     permission::Permission,
 };
 
@@ -243,7 +244,7 @@ fn receipt_text(raw: Option<String>, field: &'static str) -> Result<Option<Strin
     let valid = (1..=TEXT_MAX).contains(&text.chars().count())
         && !text
             .chars()
-            .any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}'));
+            .any(|c| display_name::is_control(c) && c != '\n');
     if valid {
         Ok(Some(text))
     } else {

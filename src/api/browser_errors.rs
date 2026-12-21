@@ -24,7 +24,7 @@ use super::{
     rate_limit::RateLimiter,
     sync::instant::is_utc_instant,
 };
-use crate::identity::Identity;
+use crate::{display_name, identity::Identity};
 use redact::redact;
 
 // A report of the longest allowed message and stack, at 4 UTF-8 bytes a character, is about 36 KB
@@ -72,7 +72,7 @@ pub(super) struct BrowserErrorReport {
     operation_id = "createBrowserError",
     tag = super::CLIENT_REPORTS_TAG,
     summary = "Report an error from the web back office",
-    description = "Writes the report as one line of the server log. Nothing is stored. It needs no session, no permission and no CSRF token, because errors also happen on the sign-in page. A request that carries the session cookie of a live session adds the tenant to the log line. A missing, malformed, unknown or expired cookie is not an error: the report is logged without a tenant and the answer is the same 200, and the call never ends or extends a session. It works in a tenant in `read_only`. Before logging, the server cuts the query and the fragment of every URL and path in the text, and replaces email addresses and runs of 32 or more hex digits, which are tokens, with `[email]` and `[hex]`. It logs no header, no cookie and no client address. The body is at most 64 KiB and must be sent as `application/json`. A client address may send 30 reports a minute and the whole service 60 a minute, and over either budget the call answers 429 `E-100007`. Any other site than the web back office gets 403 `E-110007`.",
+    description = "Writes the report as one line of the server log. Nothing is stored. It needs no session, no permission and no CSRF token, because errors also happen on the sign-in page. A request that carries the session cookie of a live session adds the tenant to the log line. A missing, malformed, unknown or expired cookie is not an error: the report is logged without a tenant and the answer is the same 200, and the call never ends or extends a session. It works in a tenant in `read_only`. Before logging, the server cuts the query and the fragment of every URL and path in the text, drops the user name and password of a URL, replaces email addresses and runs of 32 or more hex digits, which are tokens, with `[email]` and `[hex]`, and replaces DEL, the C1 control characters and the bidirectional control characters with U+FFFD. It logs no header, no cookie and no client address. The body is at most 64 KiB and must be sent as `application/json`. A client address may send 30 reports a minute and the whole service 60 a minute, and over either budget the call answers 429 `E-100007`. Any other site than the web back office gets 403 `E-110007`.",
     request_body(
         content = BrowserErrorReport,
         description = "The error as the browser saw it.",
@@ -158,10 +158,9 @@ fn validate(report: &BrowserErrorReport) -> Result<(), Response> {
         ));
     }
     let page_path = &report.page_path;
-    if !(1..=PAGE_PATH_MAX).contains(&page_path.chars().count())
+    if !is_plain(page_path, PAGE_PATH_MAX)
         || !page_path.starts_with('/')
         || page_path.contains(['?', '#'])
-        || has_control(page_path)
     {
         return Err(invalid_field(
             "pagePath",
@@ -170,9 +169,7 @@ fn validate(report: &BrowserErrorReport) -> Result<(), Response> {
             ),
         ));
     }
-    if !(1..=APP_VERSION_MAX).contains(&report.app_version.chars().count())
-        || has_control(&report.app_version)
-    {
+    if !is_plain(&report.app_version, APP_VERSION_MAX) {
         return Err(invalid_field(
             "appVersion",
             format!(
@@ -190,8 +187,7 @@ fn validate(report: &BrowserErrorReport) -> Result<(), Response> {
     Ok(())
 }
 
-// The separators of a line and a paragraph count as control characters, as they do elsewhere.
-fn has_control(text: &str) -> bool {
-    text.chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+// 1 to `max` characters and no control character.
+fn is_plain(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.chars().count()) && !text.chars().any(display_name::is_control)
 }

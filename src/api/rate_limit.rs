@@ -259,12 +259,13 @@ struct Tables {
     // The hash of the normalised address, so the map never holds an address.
     emails: Table<(EmailGroup, [u8; 32])>,
     devices: Table<Uuid>,
-    // The one window of `BROWSER_ERRORS_TOTAL`, made by the first report.
-    browser_errors: Option<FixedWindow>,
+    // One key, `()`: the window of `BROWSER_ERRORS_TOTAL` for the whole service.
+    browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN and device routes and for the
-/// PIN checks of a device, kept in memory in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device and browser error
+/// routes, for the PIN checks of a device and for the browser error reports of the whole service,
+/// kept in memory in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
@@ -325,8 +326,7 @@ impl RateLimiter {
     pub(super) fn browser_error_within_budget(&self, now: Instant) -> Result<(), Duration> {
         self.lock()
             .browser_errors
-            .get_or_insert_with(|| FixedWindow::new(BROWSER_ERRORS_TOTAL, now))
-            .hit(BROWSER_ERRORS_TOTAL, now)
+            .count((), BROWSER_ERRORS_TOTAL, now)
     }
 
     /// Counts one PIN check of a refund for the device, and says how long to wait when the device

@@ -10,11 +10,10 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    COOKIE_NAME, EMAIL, Logs, app, assert_ok, bad_body, capture_logs, fixture::Fixture, from_peer,
-    post_json, send, unreachable_database,
+    BROWSER_ERRORS, COOKIE_NAME, EMAIL, Logs, app, assert_ok, bad_body, capture_logs,
+    fixture::Fixture, from_peer, post_json, send, unreachable_database,
 };
 
-const PATH: &str = "/api/browser-errors";
 const SHOP: &str = "203.0.113.7:50000";
 const FIXED_MESSAGE: &str = "browser error reported";
 
@@ -29,7 +28,7 @@ fn report() -> Value {
 }
 
 fn post(body: &Value, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::post(PATH)
+    let mut builder = Request::post(BROWSER_ERRORS)
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-request-id", "web-1234");
     if let Some(cookie) = cookie {
@@ -115,6 +114,82 @@ async fn the_line_names_the_tenant_only_when_a_live_session_is_sent() {
     }
 }
 
+// Each cookie below is well formed and sits in the cookie slot, so only the read of the tenant can
+// refuse it: it must hold a web session, within its idle and its absolute limit.
+#[tokio::test]
+async fn a_token_of_another_kind_names_no_tenant() {
+    let (logs, _default) = capture_logs();
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let app_token = f.sign_in_app(EMAIL).await.access;
+    let as_cookie = format!("{COOKIE_NAME}={app_token}");
+
+    assert_ok(&send(&f.app, post(&report(), Some(&owner.cookie))).await);
+    assert_ok(&send(&f.app, post(&report(), Some(&as_cookie))).await);
+
+    let lines = reports(&logs);
+    assert_eq!(lines.len(), 2, "{}", logs.text());
+    assert!(lines[0]["fields"].get("tenant_id").is_some());
+    assert!(
+        lines[1]["fields"].get("tenant_id").is_none(),
+        "{}",
+        lines[1]
+    );
+}
+
+#[tokio::test]
+async fn a_session_past_its_absolute_limit_names_no_tenant() {
+    let (logs, _default) = capture_logs();
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+
+    assert_ok(&send(&f.app, post(&report(), Some(&owner.cookie))).await);
+    // Both columns move, because the idle limit may not pass the absolute one.
+    f.run(
+        "update credential set idle_expires_at = now() - interval '2 seconds',
+                              expires_at = now() - interval '1 second'",
+    )
+    .await;
+    assert_ok(&send(&f.app, post(&report(), Some(&owner.cookie))).await);
+
+    let lines = reports(&logs);
+    assert_eq!(lines.len(), 2, "{}", logs.text());
+    assert!(lines[0]["fields"].get("tenant_id").is_some());
+    assert!(
+        lines[1]["fields"].get("tenant_id").is_none(),
+        "{}",
+        lines[1]
+    );
+}
+
+// serde_json writes DEL and the C1 controls as they are, and a journal reader or a terminal acts on
+// them, so the report may not carry them into the line.
+#[tokio::test]
+async fn del_c1_and_bidirectional_controls_never_reach_the_line_raw() {
+    let (logs, _default) = capture_logs();
+    let app = app(unreachable_database());
+    let mut body = report();
+    body["message"] = json!("a\u{7f}b\u{9b}c\u{202e}d");
+    body["stack"] = json!("at f\u{85}\u{2066}x");
+
+    assert_ok(&send(&app, post(&body, None)).await);
+
+    let text = logs.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains(r#""target":"browser_error""#))
+        .unwrap();
+    for c in line.chars() {
+        assert!(
+            !matches!(c, '\u{7f}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'),
+            "{line:?}"
+        );
+    }
+    let fields = &reports(&logs)[0]["fields"];
+    assert_eq!(fields["error_message"], "a\u{fffd}b\u{fffd}c\u{fffd}d");
+    assert_eq!(fields["stack"], "at f\u{fffd}\u{fffd}x");
+}
+
 #[tokio::test]
 async fn a_database_that_cannot_be_read_logs_a_warning_and_the_report_without_a_tenant() {
     let (logs, _default) = capture_logs();
@@ -166,10 +241,10 @@ async fn a_report_that_is_refused_is_not_logged() {
     let app = app(unreachable_database());
     let mut body = report();
     body["message"] = json!("");
-    bad_body(&post_json(&app, PATH, body).await, "message");
+    bad_body(&post_json(&app, BROWSER_ERRORS, body).await, "message");
     let reply = send(
         &app,
-        Request::post(PATH)
+        Request::post(BROWSER_ERRORS)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ORIGIN, "https://evil.test")
             .body(Body::from(report().to_string()))
