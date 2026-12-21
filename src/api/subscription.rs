@@ -28,7 +28,8 @@ use crate::{
     identity::Identity,
 };
 
-// Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b).
+// Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b). The same 7 days is `168
+// hours` in `operator_mark_invoice_paid`. Change both together.
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Where the tenant is in the subscription life, and what each state means for selling.

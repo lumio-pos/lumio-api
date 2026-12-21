@@ -1,4 +1,5 @@
 pub mod entity;
+pub mod operator;
 
 use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc, time::Duration};
 
@@ -20,6 +21,9 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 // sqlx's default of 30 s would let requests pile up on a saturated 1 vCPU. 5 s is far above a
 // normal transaction and still fails fast to the caller.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// The role the API connects as, which refuse_rls_bypass names when a URL has another.
+const APP_ROLE: &str = "lumio_app";
 
 // How `pg_stat_activity` names the connection that listens, so an operator and a test find it.
 const LISTENER_NAME: &str = "lumio-api-listen";
@@ -51,7 +55,7 @@ pub fn pool(url: &DatabaseUrl, max_connections: NonZeroU32) -> PgPool {
         .max_connections(max_connections.get())
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(IDLE_TIMEOUT)
-        .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection)))
+        .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection, APP_ROLE)))
         // A plain SET, a WITH HOLD cursor, a LISTEN or a session advisory lock from one TenantTx
         // outlives its transaction and must not reach the next borrower. This is DISCARD ALL
         // without the parts that would drop sqlx's cached prepared statements. An error closes
@@ -114,7 +118,7 @@ impl Database {
         Some(
             async {
                 let mut connection = PgConnection::connect_with(&options).await?;
-                refuse_rls_bypass(&mut connection).await?;
+                refuse_rls_bypass(&mut connection, APP_ROLE).await?;
                 connection.close().await
             }
             .await,
@@ -135,7 +139,7 @@ impl Database {
             .acquire_timeout(ACQUIRE_TIMEOUT)
             .idle_timeout(None)
             .max_lifetime(None)
-            .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection)))
+            .after_connect(|connection, _| Box::pin(refuse_rls_bypass(connection, APP_ROLE)))
             .connect_lazy_with((*options).clone().application_name(LISTENER_NAME));
         PgListener::connect_with(&pool).await
     }
@@ -265,7 +269,8 @@ impl ConnectionTrait for TenantTx {
 // lumio_owner can lift FORCE or drop the policies, so a URL for such a role fails every connection.
 // sqlx logs each refused connection, and the readiness cause check logs the reason next to the
 // failed check. A simple query, so no prepared statement stays cached on every backend.
-async fn refuse_rls_bypass(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+// `role` is the role the caller should have used, for the message.
+async fn refuse_rls_bypass(connection: &mut PgConnection, role: &str) -> Result<(), sqlx::Error> {
     let bypasses_rls: bool = sqlx::raw_sql(
         "select rolsuper or rolbypassrls or exists (
              select from pg_roles o
@@ -278,7 +283,7 @@ async fn refuse_rls_bypass(connection: &mut PgConnection) -> Result<(), sqlx::Er
     .try_get(0)?;
     if bypasses_rls {
         return Err(sqlx::Error::Configuration(
-            "the database role can bypass row-level security, connect as lumio_app".into(),
+            format!("the database role can bypass row-level security, connect as {role}").into(),
         ));
     }
     Ok(())

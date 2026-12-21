@@ -22,7 +22,10 @@ them:
 psql --dbname=lumio
 \password lumio_owner
 \password lumio_app
+\password lumio_operator
 ```
+
+`lumio_operator` is the role of the `lumio-admin` command of Lumio staff (see "Lumio staff"). It owns nothing and can run one function. A database set up before it existed runs `db/bootstrap.sql` again before the next `lumio-migrate`, because the migration that grants the role its function fails without it.
 
 Apply the migrations in `migrations/` before starting the API, and again after every update.
 They are built into the `lumio-migrate` binary:
@@ -37,6 +40,16 @@ The API never runs migrations itself and never sees the owner's credentials.
 A data migration lifts FORCE on the tables it touches and restores it in the same migration, or
 sets `app.tenant_id` for each tenant. Otherwise its statements change nothing and it still counts
 as applied.
+
+## Lumio staff
+
+Lumio staff mark an invoice paid after the transfer arrives. There is no route for it: the command runs on the server and connects as `lumio_operator`.
+
+```
+LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/lumio cargo run --bin lumio-admin -- mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "Rina" --reference TRF-0001
+```
+
+`--paid-on` is the date of the bank statement, a date in WIB. `--staff` names the person who runs the command and goes into the audit row. `--reference` is optional. On success the command prints one line with the tenant and the period it now has paid. The refusals and the rules are under "Mark invoice paid" in `docs/contract/billing.md`.
 
 ## Run
 
@@ -83,6 +96,8 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 
 `LUMIO_OWNER_DATABASE_URL`, the PostgreSQL URL of the `lumio_owner` role, is read by
 `lumio-migrate` only.
+`LUMIO_OPERATOR_DATABASE_URL`, the PostgreSQL URL of the `lumio_operator` role, is read by
+`lumio-admin` only.
 
 ## Test
 

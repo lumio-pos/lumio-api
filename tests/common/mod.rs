@@ -690,10 +690,12 @@ impl TestDb {
     }
 
     pub fn url(&self, role: &str) -> DatabaseUrl {
-        self.server
-            .connection_string(role, &self.name)
-            .parse()
-            .unwrap()
+        self.url_text(role).parse().unwrap()
+    }
+
+    // The same URL as text, for a program that reads it from its environment.
+    pub fn url_text(&self, role: &str) -> String {
+        self.server.connection_string(role, &self.name)
     }
 
     pub async fn connect(&self, role: &str) -> PgConnection {
