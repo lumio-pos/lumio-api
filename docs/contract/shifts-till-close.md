@@ -92,7 +92,7 @@ Totals of one tender. Shared with the sales and tender areas.
 |---|---|---|---|---|
 | tenderId | string, uuid | required | | Tender. |
 | tenderName | string | required | max 1000 chars | Name as the till sent it with the latest payment, and the name the tender has now for a tender that was only refunded. May be empty, because a till's text is kept as sent. Settled by the session on 21 December 2026 (LUM-64). |
-| kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. |
+| kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. It is the kind of the latest payment, as the till sent it, which is what `cashSales` follows, and for a tender that was only refunded the kind of the refund. A row is grouped by tender id, so a till that sends one tender id with two kinds still gets one row, and the payment list uses the kind of each payment. Settled by the session on 21 December 2026 (LUM-64). |
 | paymentCount | integer | required | min 0 | Number of payments. |
 | paidAmount | integer, int64 | required | | Sum of the payments, the `amount` of each, which for cash is net of change and is never reduced by the change again. A till can send an amount below 1 and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
 | refundedAmount | integer, int64 | required | min 0 | Sum paid back to this tender. |
@@ -150,7 +150,7 @@ The four sales fields are owned by the sales and tax areas and follow their name
 |---|---|---|---|---|
 | deviceId | string, uuid | required | | Device that was enrolled to the outlet before `businessDayEndsAt` and did not leave the outlet before `businessDayStartsAt`: a device enrolled to another outlet before the day started books its later operations there, so it cannot hold the day's sales. A revoked device stays in the list until it reports an empty outbox after its revocation, or 7 days pass since it was revoked, which is the moment it can no longer push. Proposal (C118). Settled by the session on 21 December 2026 (LUM-64). |
 | deviceName | string | required | | Name. |
-| lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`), which is the `lastSyncAt` of the device. A pull, or a push that left ops in the outbox, does not move it. Null if it never did. Proposal (24). Settled by the session on 21 December 2026 (LUM-64). |
+| lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`), which is the `lastSyncAt` of the device. A pull, or a push that left ops in the outbox, does not move it. Null if it never did. A till with nothing to sell pushes an empty batch with `pendingOperationCount` 0 on a timer and once after each business-day cut-off (`sync.md`, "Device writes"), or this stays before `businessDayEndsAt` and the day stays incomplete. Proposal (24). Settled by the session on 21 December 2026 (LUM-64). |
 | hasOpenShift | boolean | required | | An open shift of this business date or earlier is on this device, at this outlet. Settled by the session on 21 December 2026 (LUM-64). |
 | mayHavePendingSales | boolean | required | | True when `lastSyncAt` is null or earlier than `businessDayEndsAt`. Sales of the day may still be on the device. A backlog that is still uploading keeps this true. It looks only at devices enrolled before the business day ended, so a device enrolled later never makes a past day incomplete. Proposal (24, C118). |
 
@@ -306,7 +306,9 @@ Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is
 
 There is no daily rollup for the day close in release 1. Every figure of a day, closed and complete or not, is computed on each read from the shifts, sales, refunds and devices, because with no day lock a late sync or a refund changes a past day and a rollup would need invalidating on each. C57 does not apply to the day close. Settled by the session on 21 December 2026 (LUM-64).
 
-A report call has a statement limit of 10 seconds (C56). A statement that runs past it answers 503 `E-100004`, as every route does when a statement runs past its limit. Settled by the session on 21 December 2026 (LUM-64).
+A report call reads one snapshot of the database, so the totals, the shifts and the counts of one response add up even when a till pushes while it runs. Settled by the session on 21 December 2026 (LUM-64).
+
+A report call has a statement limit of 10 seconds (C56), for each statement and not for the call. A statement that runs past it answers 503 `E-100004`, as every route does when a statement runs past its limit. Settled by the session on 21 December 2026 (LUM-64).
 
 ### listShifts
 
@@ -381,7 +383,7 @@ A report call has a statement limit of 10 seconds (C56). A statement that runs p
 - Tag: `till-close`
 - Caller: web back office, with the session cookie only. A bearer token answers 401. Settled by the session on 21 December 2026 (LUM-64).
 - Permission: `day-close-reports.view`.
-- Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`). A tie is broken by `paymentId` in the same direction, and a row with no reference number comes last in either direction of `referenceNumber`. Settled by the session on 21 December 2026 (LUM-64).
+- Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`). A tie is broken by `saleId`, then `paymentId`, in the same direction, and a row with no reference number comes last in either direction of `referenceNumber`. Settled by the session on 21 December 2026 (LUM-64).
 - Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
 - Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` for a bad filter or date.
 - Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. A refund of 0 is not listed. A filter id that is not a UUID is `invalid_query`. Read only: no way to mark a payment matched in release 1 (team item 26).

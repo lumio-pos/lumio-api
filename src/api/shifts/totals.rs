@@ -25,18 +25,27 @@ pub(in crate::api) enum Scope<'a> {
     Day(&'a BusinessDay),
 }
 
+// The shifts of a business day, with the parameters of `day_values`. A macro, so `concat!` can put
+// it in both conditions below and the day rule is written once.
+macro_rules! day_shifts {
+    () => {
+        "select h.id from shift h
+         where h.tenant_id = $1 and h.outlet_id = $2 and h.business_date = $3"
+    };
+}
+
 // The two conditions of a business day, with the parameters of `day_values`. Both the totals and
 // the list of non-cash payments of the day use them, so the two cover the same rows.
-pub(in crate::api) const DAY_SALES: &str = "s.shift_id in (
-    select h.id from shift h
-    where h.tenant_id = $1 and h.outlet_id = $2 and h.business_date = $3)";
+pub(in crate::api) const DAY_SALES: &str = concat!("s.shift_id in (", day_shifts!(), ")");
 // The range on `created_at` lets the refunds with no shift use the index of the outlet. The
 // business date keeps it exact.
-pub(in crate::api) const DAY_REFUNDS: &str = "(r.shift_id in (
-        select h.id from shift h
-        where h.tenant_id = $1 and h.outlet_id = $2 and h.business_date = $3)
+pub(in crate::api) const DAY_REFUNDS: &str = concat!(
+    "(r.shift_id in (",
+    day_shifts!(),
+    ")
     or (r.shift_id is null and r.outlet_id = $2 and r.created_at >= $4 and r.created_at < $5
-        and r.business_date = $3))";
+        and r.business_date = $3))"
+);
 
 pub(in crate::api) fn day_values(tx: &TenantTx, day: &BusinessDay) -> Vec<Value> {
     vec![
@@ -63,6 +72,7 @@ pub(in crate::api) async fn tender_totals(
     tx: &TenantTx,
     scope: Scope<'_>,
 ) -> Result<Vec<TenderTotal>, ApiError> {
+    // `$2` is the shift for a shift and the outlet for a day, each with its own conditions.
     let (sales, refunds, values) = match scope {
         Scope::Shift(shift_id) => (
             "s.shift_id = $2",
@@ -119,7 +129,10 @@ pub(in crate::api) async fn tender_totals(
                 payment_count: row.payment_count,
                 paid_amount: row.paid_amount,
                 refunded_amount: row.refunded_amount,
-                net_amount: row.paid_amount - row.refunded_amount,
+                net_amount: row
+                    .paid_amount
+                    .checked_sub(row.refunded_amount)
+                    .ok_or(ApiError::Internal)?,
             })
         })
         .collect()

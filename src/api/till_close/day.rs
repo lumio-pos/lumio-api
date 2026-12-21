@@ -23,7 +23,6 @@ use crate::{
     db::{TenantTx, entity::shift},
 };
 
-/// The part of a day that the report and the summary share.
 pub(super) struct DayFacts {
     day: BusinessDay,
     shifts: Vec<shift::Model>,
@@ -45,25 +44,35 @@ impl DayFacts {
 // The sums are of the kept columns of the shifts. The counted cash is unknown when a shift is open,
 // which has no count, and when one was closed without a count, so one missing count leaves the sum
 // and the difference null. A day with no shift adds up to 0.
-fn cash_of(shifts: &[shift::Model]) -> DayCloseCashSummary {
-    let sum = |column: fn(&shift::Model) -> i64| shifts.iter().map(column).sum::<i64>();
-    let expected_cash = sum(|row| row.expected_cash);
+fn cash_of(shifts: &[shift::Model]) -> Result<DayCloseCashSummary, ApiError> {
+    let sum = |column: fn(&shift::Model) -> i64| total(shifts.iter().map(column));
+    let expected_cash = sum(|row| row.expected_cash)?;
     let counted_cash = shifts
         .iter()
         .map(|row| row.counted_cash)
-        .sum::<Option<i64>>();
-    DayCloseCashSummary {
-        opening_float: sum(|row| row.opening_float),
+        .collect::<Option<Vec<_>>>()
+        .map(|counts| total(counts.into_iter()))
+        .transpose()?;
+    Ok(DayCloseCashSummary {
+        opening_float: sum(|row| row.opening_float)?,
         breakdown: ShiftCashBreakdown {
-            cash_sales: sum(|row| row.cash_sales),
-            cash_refunds: sum(|row| row.cash_refunds),
-            pay_ins: sum(|row| row.pay_ins),
-            pay_outs: sum(|row| row.pay_outs),
+            cash_sales: sum(|row| row.cash_sales)?,
+            cash_refunds: sum(|row| row.cash_refunds)?,
+            pay_ins: sum(|row| row.pay_ins)?,
+            pay_outs: sum(|row| row.pay_outs)?,
         },
         expected_cash,
         counted_cash,
-        cash_difference: counted_cash.map(|counted| counted - expected_cash),
-    }
+        cash_difference: counted_cash
+            .map(|counted| counted.checked_sub(expected_cash).ok_or(ApiError::Internal))
+            .transpose()?,
+    })
+}
+
+// Added in 128 bits and brought back with a check, so a sum past the range is an error and never a
+// wrapped number.
+fn total(values: impl Iterator<Item = i64>) -> Result<i64, ApiError> {
+    i64::try_from(values.map(i128::from).sum::<i128>()).map_err(|_| ApiError::Internal)
 }
 
 #[derive(FromQueryResult)]
@@ -150,7 +159,7 @@ pub(super) async fn facts(
             .count(),
     );
     Ok(DayFacts {
-        cash: cash_of(&shifts),
+        cash: cash_of(&shifts)?,
         day,
         shifts,
         tender_totals,
@@ -164,7 +173,7 @@ fn count_of(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }
 
-async fn count(tx: &TenantTx, sql: &str, values: Vec<Value>) -> Result<i64, ApiError> {
+pub(super) async fn count(tx: &TenantTx, sql: &str, values: Vec<Value>) -> Result<i64, ApiError> {
     tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         sql,

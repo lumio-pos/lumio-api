@@ -11,7 +11,7 @@ use super::error::{database_error, invalid_query, sqlstate};
 
 // A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
 // as `today` and other forms of a date, and a date that does not exist fails there.
-pub(super) fn is_date(text: &str) -> bool {
+fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {
@@ -20,14 +20,30 @@ pub(super) fn is_date(text: &str) -> bool {
         })
 }
 
-fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
+/// A date parameter that is written `YYYY-MM-DD`. Whether the day exists is for the database.
+pub(super) fn check_date(text: &str, field: &str) -> Result<(), Response> {
     if is_date(text) {
-        Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
+        Ok(())
     } else {
         Err(invalid_query(format!(
             "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
         )))
     }
+}
+
+/// A `from` after the `to`. Two dates in the contract shape compare as text.
+pub(super) fn check_order(from: &str, to: &str) -> Result<(), Response> {
+    if is_date(from) && is_date(to) && from > to {
+        return Err(invalid_query(
+            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn date_bound(text: &str, field: &str) -> Result<SimpleExpr, Response> {
+    check_date(text, field)?;
+    Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
 }
 
 /// `select` limited to the days from `from` to `to` of `column`, each bound being optional. A bound
@@ -39,14 +55,8 @@ pub(super) fn filter_range<S: QueryFilter>(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<S, Response> {
-    if let (Some(from), Some(to)) = (from, to)
-        && is_date(from)
-        && is_date(to)
-        && from > to
-    {
-        return Err(invalid_query(
-            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
-        ));
+    if let (Some(from), Some(to)) = (from, to) {
+        check_order(from, to)?;
     }
     let mut select = select;
     if let Some(from) = from {

@@ -3,8 +3,9 @@ pub mod entity;
 use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc, time::Duration};
 
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, ExecResult,
-    QueryResult, SqlxPostgresConnector, Statement, TransactionTrait, prelude::Uuid,
+    AccessMode, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr,
+    ExecResult, IsolationLevel, QueryResult, SqlxPostgresConnector, Statement, TransactionTrait,
+    prelude::Uuid,
 };
 use sqlx::{
     Connection, PgConnection, PgPool, Postgres, Row,
@@ -171,7 +172,24 @@ pub struct TenantTx {
 
 impl TenantTx {
     pub async fn begin(database: &Database, tenant_id: Uuid) -> Result<Self, DbErr> {
-        let transaction = database.connection.begin().await?;
+        Self::set_tenant(database.connection.begin().await?, tenant_id).await
+    }
+
+    // For a read that makes several statements and must add up: every statement sees the snapshot
+    // of the first one, so a commit between two of them cannot make the parts disagree. The
+    // isolation level has to be set when the transaction begins, before the tenant setting.
+    pub async fn begin_snapshot(database: &Database, tenant_id: Uuid) -> Result<Self, DbErr> {
+        let transaction = database
+            .connection
+            .begin_with_config(
+                Some(IsolationLevel::RepeatableRead),
+                Some(AccessMode::ReadOnly),
+            )
+            .await?;
+        Self::set_tenant(transaction, tenant_id).await
+    }
+
+    async fn set_tenant(transaction: DatabaseTransaction, tenant_id: Uuid) -> Result<Self, DbErr> {
         // is_local = true ends the setting with the transaction. A plain SET would stay on the
         // session until the pool resets it on release.
         transaction

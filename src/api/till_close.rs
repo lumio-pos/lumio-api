@@ -1,7 +1,6 @@
 // `getDayCloseReport` and `listDayCloseReports` (`docs/contract/shifts-till-close.md`, "Operations"),
-// and in `payments` the list of non-cash payments of a day. Every figure is computed on each read
-// from the shifts, sales, refunds and devices, because there is no day lock and no rollup in
-// release 1: a stale device that syncs, or a refund, changes a past day, and the next read shows it.
+// and in `payments` the list of non-cash payments of a day. Nothing is stored for a day: every read
+// computes it, so a late sync or a refund shows at once.
 
 use axum::{
     Json,
@@ -17,7 +16,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
-    business_dates::is_date,
+    business_dates::{check_date, check_order, date_error},
     business_day::{self, OutletTimeZone},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
@@ -318,13 +317,14 @@ response_examples!(
     ]
 );
 
-/// A transaction of a report: the statement limit is 10 seconds, which is the cap of a report call,
-/// where the pool's 5 seconds serve the other routes. The limit ends with the transaction.
+/// A transaction of a report. It reads one snapshot, so the totals, the shifts and the counts of a
+/// response add up whatever a till pushes meanwhile. The statement limit is 10 seconds, where the
+/// pool's 5 seconds serve the other routes, and it ends with the transaction.
 pub(in crate::api) async fn report_tx(
     database: &Database,
     tenant_id: Uuid,
 ) -> Result<TenantTx, ApiError> {
-    let tx = TenantTx::begin(database, tenant_id)
+    let tx = TenantTx::begin_snapshot(database, tenant_id)
         .await
         .map_err(database_error)?;
     tx.execute_unprepared("set local statement_timeout = '10s'")
@@ -343,43 +343,39 @@ fn in_scope(session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
     }
 }
 
-/// What the text of a date parameter says when it is wrong.
-struct DayFields {
-    /// For a date of the right shape that no day has.
-    exists: &'static str,
-    /// The name of the parameter that may not be after the current business date.
-    last: &'static str,
+/// A date that must exist, and may not be after the current business date of the outlet.
+async fn read_day(tx: &TenantTx, outlet_id: Uuid, text: &str) -> Result<TimeDate, Response> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select $1::date as day",
+            [text.into()],
+        ))
+        .await
+        .map_err(|error| {
+            // A date of the right shape that no day has, such as the 30th of February, is an error
+            // of the class 22, data exception.
+            if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
+                invalid_query(
+                    "`businessDate` is a day that exists, such as `2026-12-20`.".to_owned(),
+                )
+            } else {
+                database_error(error).into()
+            }
+        })?
+        .ok_or(ApiError::Internal)?;
+    let day: TimeDate = row.try_get("", "day").map_err(database_error)?;
+    not_after_today(tx, outlet_id, day, "businessDate").await?;
+    Ok(day)
 }
 
-const ONE_DAY: DayFields = DayFields {
-    exists: "`businessDate` is a day that exists, such as `2026-12-20`.",
-    last: "businessDate",
-};
-
-const DAY_RANGE: DayFields = DayFields {
-    exists: "`businessDateFrom` and `businessDateTo` are days that exist, such as `2026-12-20`.",
-    last: "businessDateTo",
-};
-
-/// A date parameter that is written `YYYY-MM-DD`. Whether the day exists is for the database.
-fn date_shape(text: &str, field: &str) -> Result<(), Response> {
-    if is_date(text) {
-        Ok(())
-    } else {
-        Err(invalid_query(format!(
-            "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
-        )))
-    }
-}
-
-/// The two dates, which must exist, and the second of which may not be after the current business
-/// date of the outlet.
+/// The two dates of a range, which must exist, and the second of which may not be after the
+/// current business date of the outlet.
 async fn read_days(
     tx: &TenantTx,
     outlet_id: Uuid,
     first: &str,
     last: &str,
-    fields: DayFields,
 ) -> Result<(TimeDate, TimeDate), Response> {
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
@@ -388,25 +384,60 @@ async fn read_days(
             [first.into(), last.into()],
         ))
         .await
-        .map_err(|error| {
-            // A date of the right shape that no day has, such as the 30th of February, is an error
-            // of the class 22, data exception.
-            if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-                invalid_query(fields.exists.to_owned())
-            } else {
-                database_error(error).into()
-            }
-        })?
+        .map_err(date_error)?
         .ok_or(ApiError::Internal)?;
     let first: TimeDate = row.try_get("", "first").map_err(database_error)?;
     let last: TimeDate = row.try_get("", "last").map_err(database_error)?;
-    if last > business_day::today(tx, outlet_id).await? {
+    not_after_today(tx, outlet_id, last, "businessDateTo").await?;
+    Ok((first, last))
+}
+
+async fn not_after_today(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    day: TimeDate,
+    field: &str,
+) -> Result<(), Response> {
+    if day > business_day::today(tx, outlet_id).await? {
         return Err(invalid_query(format!(
-            "`{}` is after the current business date of the outlet.",
-            fields.last
+            "`{field}` is after the current business date of the outlet."
         )));
     }
-    Ok((first, last))
+    Ok(())
+}
+
+/// `-businessDate` is the default, and `businessDate` puts the oldest first.
+fn newest_first(sort: Option<&str>) -> Result<bool, Response> {
+    match sort {
+        None | Some("-businessDate") => Ok(true),
+        Some("businessDate") => Ok(false),
+        Some(_) => Err(invalid_query(
+            "`sort` is `businessDate`, with `-` in front for the newest first.".to_owned(),
+        )),
+    }
+}
+
+/// Every day from `first` to `last`, at most `MAX_DAYS`.
+fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<TimeDate>, Response> {
+    if first > last {
+        return Err(invalid_query(
+            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
+        ));
+    }
+    if (last - first).whole_days() + 1 > MAX_DAYS {
+        return Err(invalid_query(format!(
+            "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_DAYS} days.",
+            MAX_DAYS - 1
+        )));
+    }
+    let mut days: Vec<TimeDate> = std::iter::successors(Some(first), |day| {
+        day.next_day().filter(|next| *next <= last)
+    })
+    .collect();
+    if newest_first {
+        days.reverse();
+    }
+    Ok(days)
 }
 
 #[utoipa::path(
@@ -415,7 +446,7 @@ async fn read_days(
     operation_id = "getDayCloseReport",
     tag = crate::api::TILL_CLOSE_TAG,
     summary = "Get the day close of an outlet for a business date",
-    description = "Returns the day close of one outlet and one business date: the totals per tender, the cash of the shifts added up, the shifts opened on the date, and the devices that may still hold sales of the day. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A `businessDate` that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet answers 400 `E-100008`. The server applies the cut-off and the time zone the outlet had on that date. Every figure is computed on each read from what the tills have pushed, and there is no day lock, so the report changes when a device that was offline syncs or when a refund is made. `isComplete` false means the totals are not final. `tenderTotals`, `cash` and `shifts` cover the shifts whose `businessDate` is the day: a sale counts in the day of its shift, whatever its own date, and a refund that names a shift counts in the day of that shift. A refund that names no shift, which is a non-cash refund made without one, counts in `tenderTotals` and in the non-cash payments of the day in which it was made, and in no shift. A sale that names a shift the server does not hold is in no total, and `unknownShiftOperationCount` counts it until the shift arrives. `listDayCloseTenderPayments` lists the non-cash payments. It works when the tenant is `read_only`. A request that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns the day close of one outlet and one business date: the totals per tender, the cash of the shifts added up, the shifts opened on the date, and the devices that may still hold sales of the day. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A `businessDate` that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet answers 400 `E-100008`. The server applies the cut-off and the time zone the outlet had on that date. Every figure is computed on each read from what the tills have pushed, and there is no day lock, so the report changes when a device that was offline syncs or when a refund is made. `isComplete` false means the totals are not final. `tenderTotals`, `cash` and `shifts` cover the shifts whose `businessDate` is the day: a sale counts in the day of its shift, whatever its own date, and a refund that names a shift counts in the day of that shift. A refund that names no shift, which is a non-cash refund made without one, counts in `tenderTotals` and in the non-cash payments of the day in which it was made, and in no shift. A sale that names a shift the server does not hold is in no total, and `unknownShiftOperationCount` counts it until the shift arrives. `listDayCloseTenderPayments` lists the non-cash payments. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("businessDate" = String, Path, format = Date, description = "The business date, written `YYYY-MM-DD`.", example = "2026-12-20"),
@@ -437,12 +468,12 @@ pub(in crate::api) async fn get_day_close_report(
 ) -> Result<Json<DayCloseReportBody>, Response> {
     principal.require(Permission::DayCloseReportsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
-    date_shape(&business_date, "businessDate")?;
+    check_date(&business_date, "businessDate")?;
     let session = &principal.session;
     in_scope(session, outlet_id)?;
 
     let tx = report_tx(&database, session.tenant_id).await?;
-    let (date, _) = read_days(&tx, outlet_id, &business_date, &business_date, ONE_DAY).await?;
+    let date = read_day(&tx, outlet_id, &business_date).await?;
     let facts = day::facts(&tx, outlet_id, date).await?;
     let report = day::report(&tx, facts).await?;
     tx.commit().await.map_err(database_error)?;
@@ -455,7 +486,7 @@ pub(in crate::api) async fn get_day_close_report(
     operation_id = "listDayCloseReports",
     tag = crate::api::TILL_CLOSE_TAG,
     summary = "List the day closes of an outlet over a range of business dates",
-    description = "Returns one summary for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, so the owner sees which days are incomplete without opening each one. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD` or that no day has, `businessDateFrom` after `businessDateTo`, a range of more than 93 days, a `businessDateTo` after the current business date of the outlet, and a `sort` that is not listed answer 400 `E-100008`. Each summary is worked out on the same basis as `getDayCloseReport`, so a past day changes when a device syncs or a refund is made. The days are cut into pages by `page` and `pageSize`, and `meta.total` is the number of days in the range. It works when the tenant is `read_only`. A request that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns one summary for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, so the owner sees which days are incomplete without opening each one. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD` or that no day has, `businessDateFrom` after `businessDateTo`, a range of more than 93 days, a `businessDateTo` after the current business date of the outlet, and a `sort` that is not listed answer 400 `E-100008`. Each summary is worked out on the same basis as `getDayCloseReport`, so a past day changes when a device syncs or a refund is made. The days are cut into pages by `page` and `pageSize`, and `meta.total` is the number of days in the range. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         DayCloseListQuery,
@@ -483,17 +514,10 @@ pub(in crate::api) async fn list_day_close_reports(
         query.page,
         Some(query.page_size.unwrap_or(DEFAULT_DAY_PAGE_SIZE)),
     )?;
-    let newest_first = match query.sort.as_deref() {
-        None | Some("-businessDate") => true,
-        Some("businessDate") => false,
-        Some(_) => {
-            return Err(invalid_query(
-                "`sort` is `businessDate`, with `-` in front for the newest first.".to_owned(),
-            ));
-        }
-    };
-    date_shape(&query.business_date_from, "businessDateFrom")?;
-    date_shape(&query.business_date_to, "businessDateTo")?;
+    let newest_first = newest_first(query.sort.as_deref())?;
+    check_date(&query.business_date_from, "businessDateFrom")?;
+    check_date(&query.business_date_to, "businessDateTo")?;
+    check_order(&query.business_date_from, &query.business_date_to)?;
     let session = &principal.session;
     in_scope(session, outlet_id)?;
 
@@ -503,28 +527,9 @@ pub(in crate::api) async fn list_day_close_reports(
         outlet_id,
         &query.business_date_from,
         &query.business_date_to,
-        DAY_RANGE,
     )
     .await?;
-    if first > last {
-        return Err(invalid_query(
-            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
-        ));
-    }
-    let count = i64::from(last.to_julian_day()) - i64::from(first.to_julian_day()) + 1;
-    if count > MAX_DAYS {
-        return Err(invalid_query(format!(
-            "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_DAYS} days.",
-            MAX_DAYS - 1
-        )));
-    }
-    let mut days: Vec<TimeDate> = std::iter::successors(Some(first), |day| {
-        day.next_day().filter(|next| *next <= last)
-    })
-    .collect();
-    if newest_first {
-        days.reverse();
-    }
+    let days = days_of(first, last, newest_first)?;
     let (page, total) = paging.slice(&days);
     let mut summaries = Vec::with_capacity(page.len());
     for date in page {

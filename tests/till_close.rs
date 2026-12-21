@@ -406,6 +406,140 @@ async fn an_open_shift_or_a_close_with_no_count_leaves_the_counted_cash_null() {
     assert_eq!(report["cash"]["cashDifference"], Value::Null);
 }
 
+// ---- The business day across a change of the schedule ---------------------------------------
+
+impl Shop {
+    // A change of the schedule of the first outlet that holds from the instant, which is a start
+    // of a business date under the new values, as `updateOutlet` makes it.
+    async fn schedule(&mut self, from: &str, zone: &str, cutoff: &str) {
+        self.f
+            .run(&format!(
+                "insert into outlet_business_day
+                     (tenant_id, outlet_id, effective_from, time_zone, business_day_cutoff)
+                 select tenant_id, id, '{from}', '{zone}', '{cutoff}'
+                 from outlet where id = '{}'",
+                id(1)
+            ))
+            .await;
+    }
+
+    async fn first_schedule(&mut self, zone: &str, cutoff: &str) {
+        self.f
+            .run(&format!(
+                "update outlet_business_day set time_zone = '{zone}', business_day_cutoff = '{cutoff}'
+                 where outlet_id = '{}' and effective_from = '-infinity'",
+                id(1)
+            ))
+            .await;
+    }
+
+    async fn bounds(&self, date: &str) -> (String, String, String) {
+        let report = self.report(date).await;
+        let text = |key: &str| report[key].as_str().unwrap().to_owned();
+        (
+            text("businessDayStartsAt"),
+            text("businessDayEndsAt"),
+            text("timeZone"),
+        )
+    }
+}
+
+fn bounds(start: &str, end: &str, zone: &str) -> (String, String, String) {
+    (start.to_owned(), end.to_owned(), zone.to_owned())
+}
+
+#[tokio::test]
+async fn an_outlet_in_wita_or_wit_has_its_business_day_in_its_own_zone() {
+    let mut s = shop().await;
+    s.first_schedule("Asia/Makassar", "00:00").await;
+    assert_eq!(
+        s.bounds(DAY).await,
+        bounds(
+            "2025-05-31T16:00:00.000Z",
+            "2025-06-01T16:00:00.000Z",
+            "Asia/Makassar"
+        )
+    );
+    s.first_schedule("Asia/Jayapura", "03:30").await;
+    assert_eq!(
+        s.bounds(DAY).await,
+        bounds(
+            "2025-05-31T18:30:00.000Z",
+            "2025-06-01T18:30:00.000Z",
+            "Asia/Jayapura"
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_earlier_cut_off_makes_one_short_day_and_the_next_starts_where_it_ends() {
+    let mut s = shop().await;
+    s.first_schedule("Asia/Jakarta", "04:00").await;
+    // The change was made while 10 June ran on 04:00, so it holds from the first start of a date
+    // under 02:00 after the end of 10 June under 04:00: 02:00 on 11 June.
+    s.schedule("2025-06-10T19:00:00Z", "Asia/Jakarta", "02:00")
+        .await;
+    let zone = "Asia/Jakarta";
+    assert_eq!(
+        s.bounds("2025-06-09").await,
+        bounds("2025-06-08T21:00:00.000Z", "2025-06-09T21:00:00.000Z", zone)
+    );
+    // 22 hours.
+    assert_eq!(
+        s.bounds("2025-06-10").await,
+        bounds("2025-06-09T21:00:00.000Z", "2025-06-10T19:00:00.000Z", zone)
+    );
+    assert_eq!(
+        s.bounds("2025-06-11").await,
+        bounds("2025-06-10T19:00:00.000Z", "2025-06-11T19:00:00.000Z", zone)
+    );
+}
+
+#[tokio::test]
+async fn a_later_cut_off_makes_one_long_day() {
+    let mut s = shop().await;
+    s.first_schedule("Asia/Jakarta", "02:00").await;
+    s.schedule("2025-06-09T21:00:00Z", "Asia/Jakarta", "04:00")
+        .await;
+    let zone = "Asia/Jakarta";
+    assert_eq!(
+        s.bounds("2025-06-09").await,
+        bounds("2025-06-08T19:00:00.000Z", "2025-06-09T19:00:00.000Z", zone)
+    );
+    // 26 hours.
+    assert_eq!(
+        s.bounds("2025-06-10").await,
+        bounds("2025-06-09T19:00:00.000Z", "2025-06-10T21:00:00.000Z", zone)
+    );
+    assert_eq!(
+        s.bounds("2025-06-11").await,
+        bounds("2025-06-10T21:00:00.000Z", "2025-06-11T21:00:00.000Z", zone)
+    );
+}
+
+#[tokio::test]
+async fn a_move_to_another_zone_changes_the_zone_of_the_days_after_it() {
+    let mut s = shop().await;
+    s.schedule("2025-06-10T15:00:00Z", "Asia/Jayapura", "00:00")
+        .await;
+    assert_eq!(
+        s.bounds("2025-06-10").await,
+        bounds(
+            "2025-06-09T17:00:00.000Z",
+            "2025-06-10T15:00:00.000Z",
+            "Asia/Jakarta"
+        )
+    );
+    assert_eq!(
+        s.bounds("2025-06-11").await,
+        bounds(
+            "2025-06-10T15:00:00.000Z",
+            "2025-06-11T15:00:00.000Z",
+            "Asia/Jayapura"
+        )
+    );
+}
+
 // ---- Devices -------------------------------------------------------------------------------
 
 #[tokio::test]
@@ -509,6 +643,29 @@ async fn the_payments_are_found_by_reference_and_ordered() {
     assert_eq!(ok(&reply).as_array().unwrap().len(), 1);
     let reply = s.payments(&format!("tenderId={}", s.cash)).await;
     assert_eq!(reply.body["meta"]["total"], 0);
+}
+
+#[tokio::test]
+async fn payments_that_tie_never_repeat_or_skip_across_pages() {
+    let s = shop().await;
+    let c = &s.ctx;
+    // Two sales of a till that gave the payment of each the same id, which only the sale tells apart.
+    let same = |n: u32| {
+        changed(
+            s.card_bill(n, 1, Some("QR-1")),
+            &[("/tenders/0/id", json!(id(6900)))],
+        )
+    };
+    s.push(&[c.open(1, 1, 0), c.sale(2, same(1)), c.sale(3, same(2))])
+        .await;
+    for sort in ["amount", "-amount", "referenceNumber"] {
+        let first = s.payments(&format!("sort={sort}&pageSize=1")).await;
+        let second = s.payments(&format!("sort={sort}&pageSize=1&page=2")).await;
+        let mut receipts = column(ok(&first), "receiptNumber");
+        receipts.extend(column(ok(&second), "receiptNumber"));
+        receipts.sort_unstable();
+        assert_eq!(receipts, ["A01-000001", "A01-000002"], "{sort}");
+    }
 }
 
 #[tokio::test]
