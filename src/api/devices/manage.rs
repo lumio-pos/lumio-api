@@ -164,6 +164,7 @@ fn sort_order(raw: Option<&str>) -> Result<(device::Column, Order), Response> {
         "lastContactAt" => device::Column::LastContactAt,
         _ => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `name`, `enrolledAt` or `lastContactAt`, with `-` in front for descending order."
                     .to_owned(),
             ));

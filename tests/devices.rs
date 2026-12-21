@@ -775,21 +775,21 @@ async fn the_list_pages_sorts_and_filters_by_outlet_and_by_state_before_it_pages
     .collect();
     assert_eq!(by_id, sorted);
 
-    for query in [
-        "sort=outletId",
-        "sort=--name",
-        "state=asleep",
-        "state=",
-        "page=0",
-        "pageSize=0",
-        "pageSize=201",
-        "outletId=not-a-uuid",
+    for (query, field) in [
+        ("sort=outletId", "sort"),
+        ("sort=--name", "sort"),
+        ("state=asleep", "_root"),
+        ("state=", "_root"),
+        ("page=0", "page"),
+        ("pageSize=0", "pageSize"),
+        ("pageSize=201", "pageSize"),
+        ("outletId=not-a-uuid", "outletId"),
     ] {
         assert_error(
             &f.get(&format!("{DEVICES}?{query}"), &owner).await,
             StatusCode::BAD_REQUEST,
             "E-100008",
-            "_root",
+            field,
         );
     }
 }
@@ -1095,7 +1095,7 @@ async fn a_rename_follows_the_name_rules_and_a_same_name_writes_no_audit_entry()
             .await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "deviceId",
     );
 
     // A tenant in read-only cannot rename, and can still read.
@@ -1147,7 +1147,7 @@ async fn a_repeat_revoke_returns_the_first_record_and_audits_once() {
         &f.post(&revoke_path("not-a-uuid"), &owner, &json!({})).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "deviceId",
     );
 }
 

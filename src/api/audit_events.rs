@@ -1,6 +1,7 @@
 use axum::{Json, extract::State, response::Response};
 use sea_orm::{
-    ColumnTrait, EntityTrait, ExprTrait, FromQueryResult, Order, QueryFilter, QuerySelect,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, ExprTrait, FromQueryResult, Order,
+    QueryFilter, QuerySelect, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::{Alias, Expr, SimpleExpr},
 };
@@ -16,9 +17,9 @@ use super::{
     envelope::{array_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
-        PermissionRefused, database_error, invalid_query, sqlstate,
+        PermissionRefused, database_error, invalid_query,
     },
-    fields::path_uuid,
+    fields::{path_uuid, text_param},
     principal::Principal,
     query::ApiQuery,
     subscription::utc_text,
@@ -224,10 +225,44 @@ fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response
     if is_date_time(text) {
         Ok(Expr::value(text.to_owned()).cast_as(Alias::new("timestamptz")))
     } else {
-        Err(invalid_query(format!(
-            "`{field}` is an RFC 3339 date-time with its zone, such as `2026-12-19T09:00:00Z`."
-        )))
+        Err(invalid_query(
+            field,
+            format!(
+                "`{field}` is an RFC 3339 date-time with its zone, such as `2026-12-19T09:00:00Z`."
+            ),
+        ))
     }
+}
+
+// A value of the right shape that no instant has, such as month 13, fails the list statement in
+// the database. PostgreSQL's own rules decide, because a copy of them in the code would be wrong at
+// the edges, such as `T24:00:00Z`, which it accepts. The check is its own statement so that the
+// list statement does not fail on a time. The other text filters are checked before the
+// transaction, so the list statement fails only for a fault of the server.
+async fn check_instants(
+    tx: &TenantTx,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(), Response> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select coalesce(pg_input_is_valid($1::text, 'timestamptz'), true) as from_ok,
+                    coalesce(pg_input_is_valid($2::text, 'timestamptz'), true) as to_ok",
+            [from.map(str::to_owned).into(), to.map(str::to_owned).into()],
+        ))
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| database_error(DbErr::RecordNotFound("validity check".to_owned())))?;
+    for (field, column) in [("from", "from_ok"), ("to", "to_ok")] {
+        if !row.try_get::<bool>("", column).map_err(database_error)? {
+            return Err(invalid_query(
+                field,
+                format!("`{field}` is an instant that exists, such as `2026-12-19T09:00:00Z`."),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[utoipa::path(
@@ -267,7 +302,7 @@ pub(super) async fn list_audit_events(
     if let Some(to) = &query.to {
         select = select.filter(Expr::col(audit_event::Column::At).lt(instant_bound(to, "to")?));
     }
-    if let Some(entity_type) = &query.entity_type {
+    if let Some(entity_type) = text_param(query.entity_type.as_deref(), "entityType")? {
         select = select.filter(audit_event::Column::EntityType.eq(entity_type));
     }
     if let Some(entity_id) = &query.entity_id {
@@ -281,7 +316,7 @@ pub(super) async fn list_audit_events(
         select = select
             .filter(audit_event::Column::ActorDeviceId.eq(path_uuid(actor, "actorDeviceId")?));
     }
-    if let Some(action) = &query.action {
+    if let Some(action) = text_param(query.action.as_deref(), "action")? {
         select = select.filter(audit_event::Column::Action.eq(action));
     }
     let select = paging.page(
@@ -294,18 +329,14 @@ pub(super) async fn list_audit_events(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let mut rows = select.into_model::<Row>().all(&tx).await.map_err(|error| {
-        // A value of the right shape that no instant has, such as month 13, is an error of the
-        // class 22, data exception.
-        if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-            invalid_query(
-                "`from` and `to` are instants that exist, such as `2026-12-19T09:00:00Z`."
-                    .to_owned(),
-            )
-        } else {
-            database_error(error).into()
-        }
-    })?;
+    if query.from.is_some() || query.to.is_some() {
+        check_instants(&tx, query.from.as_deref(), query.to.as_deref()).await?;
+    }
+    let mut rows = select
+        .into_model::<Row>()
+        .all(&tx)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.at, row.id));
     let events = rows

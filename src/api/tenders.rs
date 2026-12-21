@@ -432,6 +432,7 @@ fn parse_sort(raw: Option<&str>) -> Result<(tender::Column, Order), Response> {
         "createdAt" => tender::Column::CreatedAt,
         _ => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `sortOrder`, `name` or `createdAt`, with `-` in front for descending order."
                     .to_owned(),
             ));

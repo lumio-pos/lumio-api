@@ -357,7 +357,7 @@ async fn a_user_of_some_outlets_reads_the_tenant_but_changes_only_their_own() {
     let malformed = f
         .get(&format!("{OUTLETS}/not-a-uuid/bill-settings"), &owner)
         .await;
-    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "outletId");
     assert_eq!(ok(&f.get(&outlet_bill(7), &other).await)["outletId"], id(7));
 }
 
@@ -879,7 +879,7 @@ async fn a_tender_is_renamed_moved_and_turned_off_and_a_change_that_changes_noth
             &json!({"name": "X"}),
         )
         .await;
-    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "tenderId");
     for (body, field) in [
         (json!({"name": ""}), "name"),
         (json!({"name": " X"}), "name"),
@@ -1152,7 +1152,7 @@ async fn a_list_of_an_outlet_that_is_not_valid_is_refused_and_leaves_the_old_one
             &json!({"tenderIds": [cash]}),
         )
         .await;
-    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    assert_error(&malformed, StatusCode::BAD_REQUEST, "E-100008", "outletId");
     assert_eq!(selected(&f, &owner, 1).await, [cash]);
     assert_eq!(f.audit_entries("outlet_tenders.replace").await, 0);
 }
@@ -1997,9 +1997,9 @@ async fn updatediscount_refuses_the_other_value_a_name_in_use_and_an_unknown_dis
     let reply = f
         .patch(&format!("{DISCOUNTS}/not-a-uuid"), &owner, &json!({}))
         .await;
-    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "discountId");
     let reply = f.get(&format!("{DISCOUNTS}/not-a-uuid"), &owner).await;
-    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "_root");
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "discountId");
 
     // A name in use is refused ignoring letter case, a discount that is off included, and its own
     // name in another case is its own.

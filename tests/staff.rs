@@ -357,12 +357,17 @@ async fn profiles_are_listed_filtered_paged_and_read() {
         "E-180002",
         "_root",
     );
-    for query in ["outletId=x", "sort=role", "pageSize=0", "isActive=maybe"] {
+    for (query, field) in [
+        ("outletId=x", "outletId"),
+        ("sort=role", "sort"),
+        ("pageSize=0", "pageSize"),
+        ("isActive=maybe", "_root"),
+    ] {
         assert_error(
             &f.get(&format!("{STAFF}?{query}"), &owner).await,
             StatusCode::BAD_REQUEST,
             "E-100008",
-            "_root",
+            field,
         );
     }
 
@@ -378,7 +383,7 @@ async fn profiles_are_listed_filtered_paged_and_read() {
         &f.get(&format!("{STAFF}/x"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "staffId",
     );
 
     // staff.view reads, and the Cashier template lacks it.
@@ -976,7 +981,7 @@ async fn only_a_profile_that_no_record_names_is_deleted() {
         &f.delete("/api/staff/x", &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "staffId",
     );
 }
 

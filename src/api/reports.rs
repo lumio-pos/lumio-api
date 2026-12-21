@@ -231,6 +231,7 @@ impl ReportKind {
     fn parse(text: &str) -> Result<Self, Response> {
         Self::deserialize(StrDeserializer::<serde::de::value::Error>::new(text)).map_err(|_| {
             invalid_query(
+                "report",
                 "`report` is `sales_summary`, `item_sales` or `sales_refunds`.".to_owned(),
             )
         })

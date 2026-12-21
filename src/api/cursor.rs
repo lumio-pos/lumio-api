@@ -14,6 +14,11 @@ use super::{
 
 const MICROS_TO_NANOS: i128 = 1_000;
 
+// PostgreSQL's first `timestamptz`, 4714-11-24 00:00:00 UTC BC, in Unix microseconds. Binding an
+// earlier time fails the whole statement, so such a cursor is refused here as a malformed one. Its
+// last instant is above `i64::MAX`, so there is no upper bound to check.
+const FIRST_MICROS: i64 = -210_866_803_200_000_000;
+
 /// The place a page of a cursor list ends: the time and the id of its last row. The list is
 /// ordered by time and then id, both in the same direction, so the pair names one place even when
 /// rows share a time. The text carries no tenant data and is not trusted, because the tenant
@@ -45,7 +50,11 @@ impl Cursor {
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        let nanos = i128::from(micros.parse::<i64>().ok()?) * MICROS_TO_NANOS;
+        let micros = micros
+            .parse::<i64>()
+            .ok()
+            .filter(|&at| at >= FIRST_MICROS)?;
+        let nanos = i128::from(micros) * MICROS_TO_NANOS;
         Some(Self {
             at: TimeDateTimeWithTimeZone::from_unix_timestamp_nanos(nanos).ok()?,
             id: fields::uuid(id)?,
@@ -76,7 +85,10 @@ pub(super) fn order_of(sort: Option<&str>, field: &str) -> Result<Order, Respons
         None => Ok(Order::Desc),
         Some(sort) if sort.strip_prefix('-') == Some(field) => Ok(Order::Desc),
         Some(sort) if sort == field => Ok(Order::Asc),
-        Some(_) => Err(invalid_query(format!("`sort` is `{field}` or `-{field}`."))),
+        Some(_) => Err(invalid_query(
+            "sort",
+            format!("`sort` is `{field}` or `-{field}`."),
+        )),
     }
 }
 
@@ -90,9 +102,10 @@ impl CursorPaging {
     pub(super) fn new(cursor: Option<&str>, limit: Option<u64>) -> Result<Self, Response> {
         let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
         if !(1..=MAX_PAGE_SIZE).contains(&limit) {
-            return Err(invalid_query(format!(
-                "`limit` is from 1 to {MAX_PAGE_SIZE}."
-            )));
+            return Err(invalid_query(
+                "limit",
+                format!("`limit` is from 1 to {MAX_PAGE_SIZE}."),
+            ));
         }
         let after = cursor
             .map(|text| Cursor::parse(text).ok_or(ApiError::InvalidCursor))
@@ -148,6 +161,14 @@ mod tests {
             let text = format!("{micros}~{ID}");
             assert_eq!(Cursor::parse(&text).unwrap().text(), text);
         }
+    }
+
+    #[test]
+    fn a_time_before_the_first_instant_of_postgresql_is_refused() {
+        let first = format!("{FIRST_MICROS}~{ID}");
+        assert_eq!(Cursor::parse(&first).unwrap().text(), first);
+        let before = format!("{}~{ID}", FIRST_MICROS - 1);
+        assert!(Cursor::parse(&before).is_none());
     }
 
     #[test]

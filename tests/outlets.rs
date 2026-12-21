@@ -10,7 +10,7 @@ use common::{
     denied,
     device::revoke_path,
     fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
-    post_json, run, send, sign_up,
+    post_json, query_refused, run, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -437,18 +437,43 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
         "name",
     );
 
-    // A path or query parameter is E-100008.
-    let query = |reply: Reply| assert_error(&reply, StatusCode::BAD_REQUEST, "E-100008", "_root");
-    query(f.get(&format!("{OUTLETS}/not-a-uuid"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?page=0"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?page=x"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?pageSize=201"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?pageSize=0"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?sort=address"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?isActive=maybe"), &owner).await);
-    query(f.get(&format!("{OUTLETS}?legalEntityId=x"), &owner).await);
-    query(f.get(&format!("{LEGAL_ENTITIES}?page=-1"), &owner).await);
-    query(f.patch(&format!("{OUTLETS}/x"), &owner, &json!({})).await);
+    // A path or query parameter is E-100008 on its name. A query that cannot be read as a whole,
+    // such as a number that is not a number, is on `_root`.
+    let query = |reply: Reply, field: &str| query_refused(&reply, field);
+    query(
+        f.get(&format!("{OUTLETS}/not-a-uuid"), &owner).await,
+        "outletId",
+    );
+    query(f.get(&format!("{OUTLETS}?page=0"), &owner).await, "page");
+    query(f.get(&format!("{OUTLETS}?page=x"), &owner).await, "_root");
+    query(
+        f.get(&format!("{OUTLETS}?pageSize=201"), &owner).await,
+        "pageSize",
+    );
+    query(
+        f.get(&format!("{OUTLETS}?pageSize=0"), &owner).await,
+        "pageSize",
+    );
+    query(
+        f.get(&format!("{OUTLETS}?sort=address"), &owner).await,
+        "sort",
+    );
+    query(
+        f.get(&format!("{OUTLETS}?isActive=maybe"), &owner).await,
+        "_root",
+    );
+    query(
+        f.get(&format!("{OUTLETS}?legalEntityId=x"), &owner).await,
+        "legalEntityId",
+    );
+    query(
+        f.get(&format!("{LEGAL_ENTITIES}?page=-1"), &owner).await,
+        "_root",
+    );
+    query(
+        f.patch(&format!("{OUTLETS}/x"), &owner, &json!({})).await,
+        "outletId",
+    );
 
     let outlets = f.count("outlet").await;
     assert_eq!(outlets, 0);

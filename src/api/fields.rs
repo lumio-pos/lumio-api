@@ -48,13 +48,28 @@ pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Resul
 }
 
 /// An id in the path.
-pub(super) fn path_uuid(raw: &str, name: &str) -> Result<Uuid, Response> {
-    uuid(raw).ok_or_else(|| invalid_query(format!("`{name}` is not a UUID.")))
+pub(super) fn path_uuid(raw: &str, name: &'static str) -> Result<Uuid, Response> {
+    uuid(raw).ok_or_else(|| invalid_query(name, format!("`{name}` is not a UUID.")))
 }
 
 /// An optional id in the query.
-pub(super) fn uuid_param(raw: Option<&str>, name: &str) -> Result<Option<Uuid>, Response> {
+pub(super) fn uuid_param(raw: Option<&str>, name: &'static str) -> Result<Option<Uuid>, Response> {
     raw.map(|raw| path_uuid(raw, name)).transpose()
+}
+
+/// A text filter of a query that may be absent. PostgreSQL cannot hold a NUL in a text, so one in a
+/// filter would fail the statement in the database, as a server fault.
+pub(super) fn text_param<'a>(
+    raw: Option<&'a str>,
+    name: &'static str,
+) -> Result<Option<&'a str>, Response> {
+    match raw {
+        Some(text) if text.contains('\0') => Err(invalid_query(
+            name,
+            format!("`{name}` has no NUL character."),
+        )),
+        other => Ok(other),
+    }
 }
 
 /// The value of an enum of the API that a column stores by its name.

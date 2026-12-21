@@ -318,7 +318,7 @@ async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_n
         f.get(&format!("{GROUPS}/not-an-id"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "modifierGroupId",
     );
     assert_eq!(f.count("modifier_option").await, 1);
 }

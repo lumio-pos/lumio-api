@@ -3,18 +3,18 @@
 
 use axum::response::Response;
 use sea_orm::{
-    ColumnTrait, DbErr, ExprTrait, QueryFilter,
+    ColumnTrait, ExprTrait, QueryFilter,
     sea_query::{Alias, Expr, SimpleExpr},
 };
 
-use super::error::{database_error, invalid_query, sqlstate};
+use super::error::invalid_query;
 
 /// The most days one list or report call covers between `businessDateFrom` and `businessDateTo`,
 /// both included.
 pub(super) const MAX_RANGE_DAYS: i64 = 93;
 
 // A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
-// as `today` and other forms of a date, and a date that does not exist fails there.
+// as `today` and other forms of a date.
 fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
@@ -24,35 +24,73 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-/// A date parameter that is written `YYYY-MM-DD`. Whether the day exists is for the database.
-pub(super) fn check_date(text: &str, field: &str) -> Result<(), Response> {
-    if is_date(text) {
-        Ok(())
-    } else {
-        Err(invalid_query(format!(
-            "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
-        )))
+/// A date parameter that is written `YYYY-MM-DD` and is a day that exists. Returns the day number
+/// of `day_number`. The check is in the code, not the database, so each bound names itself.
+pub(super) fn check_date(text: &str, field: &'static str) -> Result<i64, Response> {
+    if !is_date(text) {
+        return Err(invalid_query(
+            field,
+            format!("`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."),
+        ));
     }
+    day_number(text).ok_or_else(|| {
+        invalid_query(
+            field,
+            format!("`{field}` is a day that exists, such as `2026-12-20`."),
+        )
+    })
 }
 
 /// A `from` after the `to`. Two dates in the contract shape compare as text.
 pub(super) fn check_order(from: &str, to: &str) -> Result<(), Response> {
     if is_date(from) && is_date(to) && from > to {
         return Err(invalid_query(
+            "businessDateFrom",
             "`businessDateFrom` is after `businessDateTo`.".to_owned(),
         ));
     }
     Ok(())
 }
 
-fn date_bound(text: &str, field: &str) -> Result<SimpleExpr, Response> {
+// The number of days from 0000-03-01 to a date written `YYYY-MM-DD`, or none when no such day
+// exists. Dates are compared and counted in the code, so a range that is refused costs no round
+// trip. PostgreSQL has no year 0, so year 0 is no day either. It is written out because `time`,
+// which has this, is not a direct dependency of the crate. It matches PostgreSQL for every
+// four-digit year, so it must grow with `is_date` if that ever takes more digits.
+fn day_number(text: &str) -> Option<i64> {
+    let year: i64 = text.get(0..4)?.parse().ok()?;
+    let month: i64 = text.get(5..7)?.parse().ok()?;
+    let day: i64 = text.get(8..10)?.parse().ok()?;
+    if year == 0 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    // The year starts in March, so the leap day is the last day of the year.
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    Some(
+        shifted_year * 365 + shifted_year / 4 - shifted_year / 100
+            + shifted_year / 400
+            + day_of_year,
+    )
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     check_date(text, field)?;
     Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
 }
 
 /// `select` limited to the days from `from` to `to` of `column`, each bound being optional. A bound
-/// that is not written `YYYY-MM-DD`, or a `from` after the `to`, answers `E-100008`. A day that
-/// does not exist passes here and fails in the database, which `date_error` answers.
+/// that is not written `YYYY-MM-DD` or is a day that does not exist, or a `from` after the `to`,
+/// answers `E-100008`.
 pub(super) fn filter_range<S: QueryFilter>(
     select: S,
     column: impl ColumnTrait,
@@ -70,19 +108,6 @@ pub(super) fn filter_range<S: QueryFilter>(
         select = select.filter(Expr::col(column).lte(date_bound(to, "businessDateTo")?));
     }
     Ok(select)
-}
-
-/// The answer to an error of a query that `filter_range` limited. A date of the right shape that
-/// no day has, such as the 30th of February, is an error of the class 22, data exception.
-pub(super) fn date_error(error: DbErr) -> Response {
-    if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-        invalid_query(
-            "`businessDateFrom` and `businessDateTo` are days that exist, such as `2026-12-20`."
-                .to_owned(),
-        )
-    } else {
-        database_error(error).into()
-    }
 }
 
 #[cfg(test)]
@@ -106,6 +131,59 @@ mod tests {
             "+2026-12-20",
         ] {
             assert!(!is_date(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn consecutive_days_are_one_apart_across_months_years_and_leap_days() {
+        for (earlier, later) in [
+            ("2026-12-20", "2026-12-21"),
+            ("2026-12-31", "2027-01-01"),
+            ("2026-02-28", "2026-03-01"),
+            ("2028-02-28", "2028-02-29"),
+            ("2028-02-29", "2028-03-01"),
+            ("2100-02-28", "2100-03-01"),
+            ("2000-02-29", "2000-03-01"),
+            ("0001-01-01", "0001-01-02"),
+        ] {
+            assert_eq!(
+                day_number(later).unwrap() - day_number(earlier).unwrap(),
+                1,
+                "{earlier} {later}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_day_that_no_calendar_has_is_none() {
+        for text in [
+            "2026-02-29",
+            "2026-02-30",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-12-00",
+            "0000-01-01",
+            "2100-02-29",
+        ] {
+            assert_eq!(day_number(text), None, "{text}");
+        }
+        assert!(day_number("2028-02-29").is_some());
+        assert!(day_number("2000-02-29").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_date_that_does_not_exist_is_refused_and_names_its_field() {
+        assert!(check_date("2026-12-20", "businessDateTo").is_ok());
+        for text in ["2026-02-30", "0000-01-01"] {
+            let response = check_date(text, "businessDateTo").unwrap_err();
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["errors"][0]["code"], "E-100008", "{text}");
+            assert_eq!(body["errors"][0]["field"], "businessDateTo", "{text}");
         }
     }
 }

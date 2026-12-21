@@ -12,7 +12,7 @@ use common::{
     EMAIL, SignedIn, assert_error, bad_body, denied,
     device::KEY_A,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
-    id_conflict, invalid_query, out_of_scope,
+    id_conflict, invalid_query, out_of_scope, query_refused,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -1194,8 +1194,17 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
         .await;
     assert_eq!(column(ok(&page), "itemName"), ["Sugar"]);
     assert_eq!(page.body["meta"]["total"], 3);
-    for query in ["sort=price", "status=huge", "page=0", "pageSize=201"] {
-        invalid_query(&f.get(&format!("{}?{query}", levels(1)), &owner).await);
+    for (query, field) in [
+        ("sort=price", "sort"),
+        ("status=huge", "_root"),
+        ("page=0", "page"),
+        ("pageSize=201", "pageSize"),
+        ("search=%00", "search"),
+    ] {
+        query_refused(
+            &f.get(&format!("{}?{query}", levels(1)), &owner).await,
+            field,
+        );
     }
 
     // An item that stops being stocked keeps its level and its ledger, and takes no more writes.
@@ -1638,19 +1647,28 @@ async fn the_ledger_is_filtered_and_paged_without_skipping_rows_of_one_instant()
         .await;
     assert_eq!(ok(&after).as_array().unwrap().len(), 4);
 
-    for query in [
-        "businessDateFrom=2026-02-01&businessDateTo=2026-01-01",
-        "businessDateFrom=2026-02-30",
-        "businessDateFrom=today",
-        "businessDateTo=2026-1-1",
-        "type=huge",
-        "reason=huge",
-        "sort=price",
-        "limit=0",
-        "limit=201",
-        "itemId=nope",
+    // `type` and `reason` are enums that the query is read into, so a value outside them is on
+    // `_root`. Every other answer names its parameter.
+    for (query, field) in [
+        (
+            "businessDateFrom=2026-02-01&businessDateTo=2026-01-01",
+            "businessDateFrom",
+        ),
+        ("businessDateFrom=2026-02-30", "businessDateFrom"),
+        ("businessDateTo=2026-02-30", "businessDateTo"),
+        ("businessDateFrom=today", "businessDateFrom"),
+        ("businessDateTo=2026-1-1", "businessDateTo"),
+        ("type=huge", "_root"),
+        ("reason=huge", "_root"),
+        ("sort=price", "sort"),
+        ("limit=0", "limit"),
+        ("limit=201", "limit"),
+        ("itemId=nope", "itemId"),
     ] {
-        invalid_query(&f.get(&format!("{}?{query}", movements(1)), &owner).await);
+        query_refused(
+            &f.get(&format!("{}?{query}", movements(1)), &owner).await,
+            field,
+        );
     }
     assert_error(
         &f.get(&format!("{}?cursor=garbage", movements(1)), &owner)
@@ -2425,15 +2443,21 @@ async fn counts_are_listed_newest_first_with_no_lines_and_paged() {
         .await;
     assert_eq!(column(ok(&on_day), "id"), [id(COUNT_1)]);
 
-    for query in [
-        "businessDateFrom=2026-02-01&businessDateTo=2026-01-01",
-        "businessDateFrom=2026-02-30",
-        "businessDateTo=today",
-        "businessDateFrom=2026-1-1",
-        "limit=0",
-        "limit=201",
+    for (query, field) in [
+        (
+            "businessDateFrom=2026-02-01&businessDateTo=2026-01-01",
+            "businessDateFrom",
+        ),
+        ("businessDateFrom=2026-02-30", "businessDateFrom"),
+        ("businessDateTo=today", "businessDateTo"),
+        ("businessDateFrom=2026-1-1", "businessDateFrom"),
+        ("limit=0", "limit"),
+        ("limit=201", "limit"),
     ] {
-        invalid_query(&f.get(&format!("{}?{query}", counts(1)), &owner).await);
+        query_refused(
+            &f.get(&format!("{}?{query}", counts(1)), &owner).await,
+            field,
+        );
     }
     assert_error(
         &f.get(&format!("{}?cursor=garbage", counts(1)), &owner)

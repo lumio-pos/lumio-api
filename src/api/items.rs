@@ -28,7 +28,7 @@ use super::{
         PermissionRefused, TenantSettingWriteRefused, constraint, database_error, invalid_field,
         invalid_query, response_examples, response_type,
     },
-    fields::{body_uuid, display_text, path_uuid, uuid},
+    fields::{body_uuid, display_text, path_uuid, text_param, uuid},
     item_photos::{ItemPhoto, photo_of, photo_of_item, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
@@ -876,7 +876,7 @@ pub(super) async fn list_items(
     let mut select = item::Entity::find();
     if let Some(category_id) = &query.category_id {
         let category_id = uuid(category_id)
-            .ok_or_else(|| invalid_query("`categoryId` is not a UUID.".to_owned()))?;
+            .ok_or_else(|| invalid_query("categoryId", "`categoryId` is not a UUID.".to_owned()))?;
         select = select.filter(item::Column::CategoryId.eq(category_id));
     }
     if let Some(is_active) = query.is_active {
@@ -888,16 +888,17 @@ pub(super) async fn list_items(
     if let Some(barcode) = &query.barcode {
         select = select.filter(item::Column::Barcode.eq(barcode.as_str()));
     }
-    if let Some(search) = &query.search {
+    if let Some(search) = text_param(query.search.as_deref(), "search")? {
         if !(1..=SEARCH_MAX).contains(&search.chars().count()) {
-            return Err(invalid_query(format!(
-                "`search` is 1 to {SEARCH_MAX} characters."
-            )));
+            return Err(invalid_query(
+                "search",
+                format!("`search` is 1 to {SEARCH_MAX} characters."),
+            ));
         }
         select = select.filter(
             Condition::any()
                 .add(item::Column::Name.ilike(contains_pattern(search)))
-                .add(item::Column::Barcode.eq(search.as_str())),
+                .add(item::Column::Barcode.eq(search)),
         );
     }
     let select = sort.apply(select, &[item::Column::Id]);

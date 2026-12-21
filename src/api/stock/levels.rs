@@ -26,7 +26,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn,
             PayloadTooLarge, database_error, invalid_query, response_examples,
         },
-        fields::path_uuid,
+        fields::{path_uuid, text_param},
         items::contains_pattern,
         json::ApiJson,
         outlets::{OutletMissing, find_in_scope},
@@ -368,6 +368,7 @@ pub(in crate::api) async fn list_stock_levels(
         Some("-onHand") => "l.on_hand_milli desc",
         Some(_) => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `itemName` or `onHand`, with `-` in front for descending order."
                     .to_owned(),
             ));
@@ -383,7 +384,8 @@ pub(in crate::api) async fn list_stock_levels(
         StockLevelStatus::Low => sql.push_str(" and (l.is_low or l.is_negative)"),
         StockLevelStatus::Negative => sql.push_str(" and l.is_negative"),
     }
-    if let Some(search) = query.search.as_deref().filter(|text| !text.is_empty()) {
+    let search = text_param(query.search.as_deref(), "search")?;
+    if let Some(search) = search.filter(|text| !text.is_empty()) {
         values.push(contains_pattern(search).into());
         sql.push_str(&format!(" and i.name ilike ${}", values.len()));
     }

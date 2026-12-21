@@ -166,6 +166,7 @@ pub(super) fn item_order(sort: Option<&str>) -> Result<String, Response> {
         "itemsAmount" => ("r.items_amount", TIES),
         _ => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `businessDate`, `quantity` or `itemsAmount`, with `-` in front for descending order."
                     .to_owned(),
             ));

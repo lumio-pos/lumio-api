@@ -24,7 +24,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn,
             database_error, invalid_query,
         },
-        fields::{path_uuid, stored_name, uuid_param},
+        fields::{path_uuid, stored_name, text_param, uuid_param},
         paging::Paging,
         principal::Principal,
         query::ApiQuery,
@@ -211,16 +211,6 @@ pub(super) async fn count(tx: &TenantTx, day: &BusinessDay) -> Result<i64, ApiEr
     .await
 }
 
-// PostgreSQL cannot hold a NUL in a text, so one in a filter would fail in the database.
-fn reference_filter(raw: Option<&str>) -> Result<Option<&str>, Response> {
-    match raw {
-        Some(text) if text.contains('\0') => Err(invalid_query(
-            "`referenceNumber` has no NUL character.".to_owned(),
-        )),
-        other => Ok(other),
-    }
-}
-
 // The order of the list: the sort field, then the sale and the payment in the same direction, so
 // rows that tie never skip or repeat across pages. A payment id is unique only within its sale.
 fn order_of(sort: Option<&str>) -> Result<String, Response> {
@@ -234,6 +224,7 @@ fn order_of(sort: Option<&str>) -> Result<String, Response> {
         "referenceNumber" => ("p.reference_number", " nulls last"),
         _ => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `paidAt`, `amount` or `referenceNumber`, with `-` in front for descending order."
                     .to_owned(),
             ));
@@ -280,7 +271,7 @@ pub(in crate::api) async fn list_day_close_tender_payments(
     let tender_id = uuid_param(query.tender_id.as_deref(), "tenderId")?;
     let device_id = uuid_param(query.device_id.as_deref(), "deviceId")?;
     let shift_id = uuid_param(query.shift_id.as_deref(), "shiftId")?;
-    let reference_number = reference_filter(query.reference_number.as_deref())?;
+    let reference_number = text_param(query.reference_number.as_deref(), "referenceNumber")?;
     check_date(&business_date, "businessDate")?;
     let session = &principal.session;
     in_scope(session, outlet_id)?;

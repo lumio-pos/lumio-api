@@ -14,7 +14,7 @@ use common::{
     denied,
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, column, created, id, item, ok},
-    invalid_query, out_of_scope, post_json, send, sign_up,
+    out_of_scope, post_json, query_refused, send, sign_up,
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
@@ -390,9 +390,15 @@ async fn pages_follow_the_time_then_the_id_without_skipping_or_repeating() {
         let reply = s.list(&format!("cursor={cursor}")).await;
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100011", "cursor");
     }
-    for limit in ["0", "201", "x"] {
-        invalid_query(&s.list(&format!("limit={limit}")).await);
+    // A limit that is not a number cannot be read as a whole, so it is on `_root`.
+    for (limit, field) in [("0", "limit"), ("201", "limit"), ("x", "_root")] {
+        query_refused(&s.list(&format!("limit={limit}")).await, field);
     }
+    // The first instant PostgreSQL holds is a cursor time, and one microsecond before it is not.
+    let id = "0196a3f0-7b3c-7d2e-9c1a-000000000001";
+    ok(&s.list(&format!("cursor=-210866803200000000~{id}")).await);
+    let reply = s.list(&format!("cursor=-210866803200000001~{id}")).await;
+    assert_error(&reply, StatusCode::BAD_REQUEST, "E-100011", "cursor");
 }
 
 #[tokio::test]
@@ -445,12 +451,12 @@ async fn an_order_or_receipt_number_needs_an_outlet_or_a_date_range() {
 
     for (name, value) in [("receiptNumber", "A01-000002"), ("orderNumber", "A-017")] {
         let reply = s.list(&format!("{name}={value}")).await;
-        invalid_query(&reply);
+        query_refused(&reply, name);
         let message = reply.body["errors"][0]["message"].as_str().unwrap();
         assert!(message.contains(&format!("`{name}`")), "{message}");
         // One bound of the range is not a range.
-        invalid_query(&s.list(&format!("{name}={value}&{from}")).await);
-        invalid_query(&s.list(&format!("{name}={value}&{to}")).await);
+        query_refused(&s.list(&format!("{name}={value}&{from}")).await, name);
+        query_refused(&s.list(&format!("{name}={value}&{to}")).await, name);
         ok(&s.list(&format!("{name}={value}&{from}&{to}")).await);
         ok(&s.list(&format!("{name}={value}&outletId={outlet}")).await);
     }
@@ -476,7 +482,15 @@ async fn an_order_or_receipt_number_needs_an_outlet_or_a_date_range() {
     let till = &s.counters[1].till;
     let reply = as_till(&s.f, till, &format!("{SALES}?receiptNumber=A01-000004")).await;
     assert_eq!(ids(&reply), sale_ids(&[4]));
-    invalid_query(&s.list(&format!("orderNumber=%00&outletId={outlet}")).await);
+    query_refused(
+        &s.list(&format!("orderNumber=%00&outletId={outlet}")).await,
+        "orderNumber",
+    );
+    query_refused(
+        &s.list(&format!("receiptNumber=%00&outletId={outlet}"))
+            .await,
+        "receiptNumber",
+    );
 }
 
 #[tokio::test]
@@ -539,16 +553,25 @@ async fn the_date_filters_bound_the_business_date_and_include_both_days() {
     assert_eq!(count(format!("businessDateFrom={after}")).await, 0);
     assert_eq!(count(format!("businessDateTo={before}")).await, 0);
 
-    for query in [
-        format!("businessDateFrom={after}&businessDateTo={before}"),
-        format!("businessDateFrom={date}&businessDateTo={before}x"),
-        "businessDateFrom=2026-02-30".to_owned(),
-        "businessDateTo=2026-13-01".to_owned(),
-        "businessDateFrom=2026-2-3".to_owned(),
-        "businessDateFrom=today".to_owned(),
-        "businessDateFrom=2026-12-20&businessDateTo=2026-12-19".to_owned(),
+    for (query, field) in [
+        (
+            format!("businessDateFrom={after}&businessDateTo={before}"),
+            "businessDateFrom",
+        ),
+        (
+            format!("businessDateFrom={date}&businessDateTo={before}x"),
+            "businessDateTo",
+        ),
+        ("businessDateFrom=2026-02-30".to_owned(), "businessDateFrom"),
+        ("businessDateTo=2026-13-01".to_owned(), "businessDateTo"),
+        ("businessDateFrom=2026-2-3".to_owned(), "businessDateFrom"),
+        ("businessDateFrom=today".to_owned(), "businessDateFrom"),
+        (
+            "businessDateFrom=2026-12-20&businessDateTo=2026-12-19".to_owned(),
+            "businessDateFrom",
+        ),
     ] {
-        invalid_query(&s.list(&query).await);
+        query_refused(&s.list(&query).await, field);
     }
 }
 
@@ -587,18 +610,18 @@ async fn the_other_filters_narrow_the_list() {
         ok(&s.f.get(&sale_path(2), &s.owner).await)["status"],
         "partially_refunded"
     );
-    for query in [
-        "status=void",
-        "tenderKind=cheque",
-        "sort=name",
-        "sort=-id",
-        "outletId=x",
-        "shiftId=x",
-        "staffId=x",
-        "deviceId=x",
-        "tenderId=x",
+    for (query, field) in [
+        ("status=void", "_root"),
+        ("tenderKind=cheque", "_root"),
+        ("sort=name", "sort"),
+        ("sort=-id", "sort"),
+        ("outletId=x", "outletId"),
+        ("shiftId=x", "shiftId"),
+        ("staffId=x", "staffId"),
+        ("deviceId=x", "deviceId"),
+        ("tenderId=x", "tenderId"),
     ] {
-        invalid_query(&s.list(query).await);
+        query_refused(&s.list(query).await, field);
     }
 }
 
@@ -806,5 +829,8 @@ async fn a_sale_of_another_tenant_is_not_listed_or_found() {
     not_found(&s.f.get(&sale_path(1), &other).await);
     ok(&s.f.get(&sale_path(1), &s.owner).await);
     // A sale id that is not an id.
-    invalid_query(&s.f.get(&format!("{SALES}/not-an-id"), &s.owner).await);
+    query_refused(
+        &s.f.get(&format!("{SALES}/not-an-id"), &s.owner).await,
+        "saleId",
+    );
 }

@@ -10,7 +10,7 @@ use common::{
     Reply, SignedIn, assert_error, bad_body, bearer, denied,
     device::{KEY_B, Till},
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
-    id_conflict, invalid_query, out_of_scope, send,
+    id_conflict, invalid_query, out_of_scope, query_refused, send,
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
 };
 
@@ -1039,15 +1039,22 @@ async fn refunds_are_listed_with_filters_and_a_cursor_that_survives_equal_times(
         [id(8001)]
     );
     assert!(s.ids("businessDateFrom=2026-12-21").await.is_empty());
-    for query in [
-        "sort=total",
-        "reason=nope",
-        "tenderKind=nope",
-        "businessDateFrom=2026-12-21&businessDateTo=2026-12-19",
-        "businessDateFrom=2026-02-30",
-        "outletId=x",
+    for (query, field) in [
+        ("sort=total", "sort"),
+        ("reason=nope", "_root"),
+        ("tenderKind=nope", "_root"),
+        (
+            "businessDateFrom=2026-12-21&businessDateTo=2026-12-19",
+            "businessDateFrom",
+        ),
+        ("businessDateFrom=2026-02-30", "businessDateFrom"),
+        ("businessDateTo=2026-02-30", "businessDateTo"),
+        ("outletId=x", "outletId"),
     ] {
-        invalid_query(&s.f.get(&format!("{REFUNDS}?{query}"), &s.owner).await);
+        query_refused(
+            &s.f.get(&format!("{REFUNDS}?{query}"), &s.owner).await,
+            field,
+        );
     }
 
     // One row at a time, following each `nextCursor`, in both directions.

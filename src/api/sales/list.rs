@@ -13,14 +13,14 @@ use utoipa::{IntoParams, ToSchema, openapi::Schema};
 use super::{SaleCaller, SaleFlag, SaleStatus, flags_of, flags_schema, status_of, tenders_of};
 use crate::{
     api::{
-        business_dates::{date_error, filter_range},
+        business_dates::filter_range,
         cursor::{Cursor, CursorPaging, order_of},
         envelope::{array_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
             database_error, invalid_query, response_examples,
         },
-        fields::{stored_name, uuid_param},
+        fields::{stored_name, text_param, uuid_param},
         query::ApiQuery,
         subscription::utc_text,
         tenders::TenderKind,
@@ -239,16 +239,6 @@ response_examples!(
     ]
 );
 
-// PostgreSQL cannot hold a NUL in a text, so one in a filter would fail in the database.
-fn text_param<'a>(raw: Option<&'a str>, name: &str) -> Result<Option<&'a str>, Response> {
-    match raw {
-        Some(text) if text.contains('\0') => Err(invalid_query(format!(
-            "`{name}` holds a character that no number has."
-        ))),
-        other => Ok(other),
-    }
-}
-
 // A sale with a payment that matches the filter, whatever else it was paid with. Both conditions
 // are on the same payment, and no join is made, so a sale paid in two parts is listed once.
 fn paid_with(tender_id: Option<Uuid>, kind: Option<TenderKind>) -> Condition {
@@ -360,9 +350,12 @@ pub(in crate::api) async fn list_sales(
         ("receiptNumber", receipt_number),
     ] {
         if value.is_some() && !narrowed {
-            return Err(invalid_query(format!(
-                "`{name}` needs `outletId`, or `businessDateFrom` and `businessDateTo` together."
-            )));
+            return Err(invalid_query(
+                name,
+                format!(
+                    "`{name}` needs `outletId`, or `businessDateFrom` and `businessDateTo` together."
+                ),
+            ));
         }
     }
 
@@ -400,7 +393,7 @@ pub(in crate::api) async fn list_sales(
     let tx = TenantTx::begin(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
-    let mut rows = select.all(&tx).await.map_err(date_error)?;
+    let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.sold_at, row.id));
     let mut tenders = tenders_of(&tx, rows.iter().map(|row| row.id).collect()).await?;
     tx.commit().await.map_err(database_error)?;
