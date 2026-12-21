@@ -370,7 +370,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ## Events for the owner app
 
-One push event, `low_stock`, goes with team item 24 (a push carries only the event type, the app loads the data after a tap). A movement raises it when it takes `onHand` from above the threshold to at or below it, and the level has a threshold. It is raised once per crossing and re-armed when on-hand rises above the threshold. The sender and the job are in the push area. Going negative with no threshold raises nothing. Proposal (C78).
+One push event, `low_stock`, goes with team item 24 (a push carries only the event type, the app loads the data after a tap). A movement raises it when it takes `onHand` from above the threshold to at or below it, and the level has a threshold. It is raised once per crossing and re-armed when on-hand rises above the threshold. The sender and the job are in the push area. Going negative with no threshold raises nothing. Proposal (C78). Settled by the session on 21 December 2026 (LUM-67): the crossing is detected where the levels are written, for a sale, receipt, adjustment, waste entry and count alike, only for an active, stocked item of an outlet that is not archived. Setting a threshold raises nothing, and a sale that is refused or quarantined raises nothing because the alert is written inside its savepoint. Who gets it is in `reports-owner-app.md`, `registerPushToken`.
 
 ## Open questions
 

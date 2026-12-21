@@ -139,7 +139,7 @@ SSE frame: `event:` is an `OwnerDashboardEventName`, `id:` is an opaque string, 
 
 | Field | Type, format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| token | string | required | min_length 1, max_length 4096 (Proposal C54) | The FCM registration token of this app install. |
+| token | string | required | min_length 1, max_length 4096 (Proposal C54), pattern `^[!-~]{1,4096}$` | The FCM registration token of this app install. Settled by the session on 21 December 2026 (LUM-67): printable ASCII with no space, which is what FCM gives. |
 
 ### PushTokenRegistration
 
@@ -275,11 +275,18 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Caller: owner app, after sign-in and whenever FCM gives a new token. Bearer access token.
 - Request: body `PushTokenRequest`.
 - Response: 200, `result` is `PushTokenRegistration`.
-- Errors: `invalid_body`: the token is empty or too long. Field `token`.
+- Errors: `invalid_body`: the token is empty, too long, or holds a space, a control character or a character outside ASCII. Field `token`.
 - Rules:
   - Idempotent. `current` means the caller's own owner-app sign-in session. Proposal (C64): one token per sign-in session, and the call replaces the stored one, so a changed FCM token needs no delete first. No per-outlet alert switch.
   - The FCM sender is a background job (team items 6 and 24). It sends a data message that holds only `PushAlertType`.
   - The residency check for FCM follows the Azure region (`../stack.md`, layer 15).
+  - Settled by the session on 21 December 2026 (LUM-67): the route takes the app access token only. It needs no permission, answers in a read-only tenant, writes no audit entry and takes no CSRF token. A cookie session, alone or next to a token, answers 401 `E-110006`. A token that another session of the tenant holds moves to the caller, so a phone that signs in again keeps one registration.
+  - Settled by the session on 21 December 2026 (LUM-67): who gets an alert. A person gets it only when they work in the outlet of the event (or in all outlets) and their role holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock`, `devices.view` for `device_silent`. The Owner role holds every permission. A deactivated staff member gets nothing, and the token is deleted.
+  - Settled by the session on 21 December 2026 (LUM-67): what raises an alert. `shift_closed`: a till closes a shift that was open. A repeat close, the close of a shift the server never saw open, and `forceCloseShift` raise none. `low_stock`: a sale, receipt, adjustment, waste entry or count takes a stocked, active item of a live outlet from above its threshold to at or below it, detected once where the levels are written, so a sale that is quarantined raises none. Setting or raising a threshold raises none. `device_silent`: a device that is not revoked has had no contact for 24 hours, checked every 15 minutes. One alert for each silence, and the next one needs contact first.
+  - Settled by the session on 21 December 2026 (LUM-67): delivery. Alerts are written in the transaction of the event and sent after it commits, by a job that runs every minute and sends at most 100 messages or 45 seconds a run, one after the other. Alerts of one kind for one token that wait together go out as one message, and the message sets `collapse_key` to the kind, so a phone shows one of them. The message has `android.priority` `HIGH` and a time to live of 24 hours. An alert still unsent after 24 hours is never sent and the hourly purge deletes it. FCM answers: a 404 `UNREGISTERED` or 403 `SENDER_ID_MISMATCH` deletes the token, but only while the row still holds the token that FCM refused, because the app registers a new token when FCM rotates one and that keeps the row; 400 drops the message and keeps the token; 429, 5xx, a timeout and any other answer to a message (such as a 404 that is not `UNREGISTERED`) keep the rows and retry after 1 minute doubling to 1 hour, or the `Retry-After` when it is longer (never over 1 hour), and end the run, so one odd answer never blocks the messages behind it; a failed token exchange and a 401 end the run and change nothing, and a 401 also drops the cached access token. Latency is a few minutes at most: the tick of the job is one minute, and a run can be held up by the jobs before it and last about a minute.
+  - Settled by the session on 21 December 2026 (LUM-67): a token is dropped when its sign-in session ends (sign-out, a reused refresh token, a password change, a deactivation). The sender lists only messages of a live session, so a revoked session never gets an alert, and the hourly purge job (which runs also when push is off) deletes the token and its rows.
+  - Settled by the session on 21 December 2026 (LUM-67): FCM is off when `LUMIO_FCM_SERVICE_ACCOUNT_FILE` is not set. The routes and the outbox work, nothing is sent, and the rows wait for up to 24 hours.
+  - Settled by the session on 21 December 2026 (LUM-67): no staff-lock alert in release 1. A later option adds a fourth `PushAlertType` value.
 - Status: Working default (team item 24, A). The route shape is a proposal (C64).
 
 ### deletePushToken

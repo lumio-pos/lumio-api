@@ -16996,6 +16996,163 @@
         ]
       }
     },
+    "/api/push-tokens/current": {
+      "put": {
+        "tags": [
+          "push-tokens"
+        ],
+        "summary": "Register the push token of the owner app",
+        "description": "Stores the FCM token of the sign-in session of the caller, so the server can send push alerts to this install. It is idempotent: the call replaces the token that the session stored, so a new token from FCM needs no delete first. A token that another session of the tenant stored, such as a phone that signed in again, moves to this session. There is one token per session and no switch per outlet. The server sends a high-priority data message that holds only `PushAlertPayload`, so the app loads the data after a tap. The kinds are described in `PushAlertType`. A person gets an alert only when the profile is active, works in the outlet of the event and holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock` and `devices.view` for `device_silent`. The permission and the outlets are read when the event happens. The alert arrives within a few minutes of the event, and a phone that was offline gets one message of each kind at most. A message that could not be sent for 24 hours is dropped. The server drops the token when the session ends or when FCM says the token is no longer valid. A shift that a manager closes with `forceCloseShift` sends no alert. It needs no permission beyond the session, it works in a tenant in `read_only`, a cookie session gets 401 `E-110006`, and the write is not recorded in the audit log.",
+        "operationId": "registerPushToken",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The FCM token of this install.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushTokenRequest"
+              },
+              "example": {
+                "token": "fE3kQ9xJTt2m8Zp1vL0aWb:APA91bHq7sDnY4cR2uVfK6eXoG1iMjN5tB8wZyPz3hLqA0rCdE9gSkUv"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The token is stored.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushTokenRegistrationBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`). A field rule names the field.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "push-tokens"
+        ],
+        "summary": "Delete the push token of the owner app",
+        "description": "Deletes the FCM token that the sign-in session of the caller stored, with the alerts that were waiting for it. The app calls it when the user signs out. It is idempotent: it answers 200 also when the session has no token. It needs no permission beyond the session, and it works in a tenant in `read_only`. A session of the cookie of the back office gets 401 `E-110006`. The write is not recorded in the audit log.",
+        "operationId": "deletePushToken",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session has no token any more.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/refunds": {
       "get": {
         "tags": [
@@ -34055,6 +34212,188 @@
           }
         }
       },
+      "PushAlertPayload": {
+        "type": "object",
+        "description": "The data of a push message, which is all of the message.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PushAlertType"
+              }
+            ],
+            "type": "string",
+            "description": "The kind of alert. The app loads the data after a tap.",
+            "examples": [
+              "shift_closed"
+            ]
+          }
+        }
+      },
+      "PushAlertType": {
+        "type": "string",
+        "description": "The kinds of push alert. The push message carries only the kind, so the app loads the data after a tap.\n\n- `shift_closed`: a shift was closed on a device.\n- `low_stock`: the quantity on hand of an item fell to its low-stock threshold or below. An item without a threshold sends no alert. It alerts once when the quantity crosses the threshold, and again only after the quantity has risen above it.\n- `device_silent`: a device has had no contact for 24 hours. It alerts once, and again only after the device made contact and went silent again.",
+        "enum": [
+          "shift_closed",
+          "low_stock",
+          "device_silent"
+        ],
+        "examples": [
+          "shift_closed"
+        ]
+      },
+      "PushTokenRegistration": {
+        "type": "object",
+        "description": "The token the server stored.",
+        "required": [
+          "registeredAt"
+        ],
+        "properties": {
+          "registeredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server stored the token.",
+            "examples": [
+              "2026-12-21T02:00:00.000Z"
+            ]
+          }
+        }
+      },
+      "PushTokenRegistrationBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the registration of a push token.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PushTokenRegistration"
+              }
+            ],
+            "type": "object",
+            "description": "The time the token was stored.",
+            "examples": [
+              {
+                "registeredAt": "2026-12-21T02:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "PushTokenRequest": {
+        "type": "object",
+        "description": "Request body of `registerPushToken`.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The FCM registration token of this install of the app, as FCM gave it: 1 to 4096 printable\nASCII characters with no space. The server keeps it as the app sends it.",
+            "examples": [
+              "fE3kQ9xJTt2m8Zp1vL0aWb:APA91bHq7sDnY4cR2uVfK6eXoG1iMjN5tB8wZyPz3hLqA0rCdE9gSkUv"
+            ],
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[!-~]{1,4096}$"
+          }
+        }
+      },
       "ReceiptSettings": {
         "type": "object",
         "description": "The receipt and order ticket settings of one outlet.",
@@ -44456,6 +44795,10 @@
     {
       "name": "printers",
       "description": "The printers of a cashier device: the device, or a manager for it, records each printer it prints to, and one of them is the default. Printing happens on the device. The server never prints."
+    },
+    {
+      "name": "push-tokens",
+      "description": "The push token of the owner app: the app registers the FCM token of its sign-in session, and the server sends push alerts to it for a shift closed on a device, an item that fell to its low-stock threshold and a device that went silent. Only the owner app calls them."
     },
     {
       "name": "receipt-settings",

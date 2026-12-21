@@ -251,20 +251,7 @@ impl MailTransport {
         key: ResendApiKey,
         from: MailFrom,
     ) -> Result<Self, MailClientError> {
-        install_crypto_provider();
-        let client = Client::builder()
-            .timeout(SEND_TIMEOUT)
-            // A redirect would send the key to wherever the answer points.
-            .redirect(Policy::none())
-            // The VM reaches Resend directly, so a proxy variable must not reroute the key.
-            .no_proxy()
-            .build()
-            .map_err(|error| {
-                MailClientError(
-                    std::error::Error::source(&error)
-                        .map_or_else(|| error.to_string(), ToString::to_string),
-                )
-            })?;
+        let client = hardened_client(SEND_TIMEOUT).map_err(MailClientError)?;
         Ok(Self(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
@@ -272,6 +259,22 @@ impl MailTransport {
             from,
         }))))
     }
+}
+
+/// The HTTP client of a service that is sent a secret (a key, an assertion or a SAS). A redirect
+/// would send the secret to wherever the answer points, and the VM reaches these services
+/// directly, so a proxy variable must not reroute it. The error is the reason, because reqwest's
+/// own text for a builder failure is only "builder error".
+pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
+    install_crypto_provider();
+    Client::builder()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|error| {
+            std::error::Error::source(&error).map_or_else(|| error.to_string(), ToString::to_string)
+        })
 }
 
 /// Installs ring as the process-wide rustls provider. reqwest, built with `rustls-no-provider`,

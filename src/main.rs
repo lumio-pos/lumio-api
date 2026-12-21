@@ -1,7 +1,8 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config, MailConfig, MailTransport, PhotoStorage, RESEND_ENDPOINT, Runner,
+    Config, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage, RESEND_ENDPOINT,
+    Runner,
     db::{self, Database},
 };
 use tokio::{
@@ -72,6 +73,13 @@ async fn serve(config: Config) -> io::Result<()> {
         .map(PhotoStorage::new)
         .transpose()
         .map_err(io::Error::other)?;
+    let fcm = match config.fcm {
+        Some(account) => Some(FcmClient::new(FCM_ENDPOINT, account).map_err(io::Error::other)?),
+        None => {
+            tracing::warn!("LUMIO_FCM_SERVICE_ACCOUNT_FILE is not set, so push alerts are off");
+            None
+        }
+    };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
@@ -81,6 +89,7 @@ async fn serve(config: Config) -> io::Result<()> {
     if let Some(storage) = photos.clone() {
         runner = runner.with_photos(storage);
     }
+    runner = runner.with_push(fcm);
     let jobs = runner.spawn(JOB_TICK, jobs_stopped);
     // The jobs stop first and drop a run in flight, so none holds a connection while the open
     // requests drain.

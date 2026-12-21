@@ -1,6 +1,9 @@
 use std::{ffi::OsString, net::SocketAddr, os::unix::ffi::OsStringExt};
 
-use lumio_api::{Config, ConfigError, MailConfig, database_url};
+use lumio_api::{Config, ConfigError, MailConfig, ServiceAccountError, database_url};
+
+mod common;
+use common::fcm::{GOOGLE_TOKEN_URI, PRIVATE_KEY, key_file, key_file_with};
 
 const OWNER_DATABASE_URL: &str = "LUMIO_OWNER_DATABASE_URL";
 const WEB_ORIGIN: (&str, &str) = ("LUMIO_WEB_ORIGIN", "https://app.lumio.test");
@@ -12,7 +15,7 @@ const DATABASE_URL: (&str, &str) = (
     "postgres://lumio_app:s3cret@127.0.0.1:5432/lumio",
 );
 
-fn lookup(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
         vars.iter()
             .find(|(var, _)| *var == name)
@@ -20,7 +23,7 @@ fn lookup(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsSt
     }
 }
 
-fn lookup_dev(vars: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+fn lookup_dev<'a>(vars: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     let all: Vec<_> = std::iter::once(DEVELOPMENT)
         .chain(vars.iter().copied())
         .collect();
@@ -628,5 +631,133 @@ fn a_minimum_version_that_is_not_a_dotted_number_stops_startup() {
             error.to_string(),
             format!("{name} must be a version of 1 to 4 numbers separated by dots, such as 1.4.2")
         );
+    }
+}
+
+// A key file of the test's own, removed when the guard drops.
+struct KeyFile(std::path::PathBuf);
+
+impl KeyFile {
+    fn write(name: &str, content: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("lumio-fcm-{}-{name}.json", std::process::id()));
+        std::fs::write(&path, content).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        // A leftover in the temp folder harms nothing, so a failure is not worth a panic in a drop.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn fcm_of(
+    environment: &str,
+    file: Option<&str>,
+) -> Result<Option<lumio_api::FcmServiceAccount>, ConfigError> {
+    let mut vars = vec![
+        DATABASE_URL,
+        WEB_ORIGIN,
+        API_KEY,
+        MAIL_FROM,
+        PHOTO_URL,
+        PHOTO_SAS,
+        ("LUMIO_ENV", environment),
+    ];
+    if let Some(file) = file {
+        vars.push(("LUMIO_FCM_SERVICE_ACCOUNT_FILE", file));
+    }
+    Config::from_lookup(lookup(&vars)).map(|config| config.fcm)
+}
+
+#[test]
+fn without_a_key_file_push_is_off_in_both_environments() {
+    for environment in ["development", "production"] {
+        assert!(
+            fcm_of(environment, None).unwrap().is_none(),
+            "{environment}"
+        );
+    }
+}
+
+#[test]
+fn a_key_file_selects_push_and_debug_output_hides_the_key() {
+    let file = KeyFile::write("usable", &key_file(GOOGLE_TOKEN_URI).to_string());
+    let account = fcm_of("production", Some(file.path())).unwrap().unwrap();
+    let debug = format!("{account:?}");
+    assert!(debug.contains("hidden"), "{debug}");
+    assert!(!debug.contains("PRIVATE"), "{debug}");
+    assert!(
+        !debug.contains(PRIVATE_KEY.lines().nth(1).unwrap()),
+        "{debug}"
+    );
+}
+
+#[test]
+fn a_missing_key_file_stops_startup_without_its_path() {
+    let error = fcm_of("development", Some("/nonexistent/lumio-fcm.json")).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigError::UnreadableFcmServiceAccountFile(std::io::ErrorKind::NotFound)
+        ),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("nonexistent"), "{error}");
+}
+
+#[test]
+fn a_key_file_that_cannot_be_used_stops_startup_without_quoting_it() {
+    let secret = "TOPSECRETVALUE";
+    let armoured = format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----\n");
+    let pkcs1 = "-----BEGIN RSA PRIVATE KEY-----\nMAA=\n-----END RSA PRIVATE KEY-----\n";
+    let cases = [
+        ("not-json", format!("{{ {secret}")),
+        ("no-fields", format!(r#"{{"type": "{secret}"}}"#)),
+        ("wrong-type", key_file_with("type", secret)),
+        (
+            "project-id",
+            key_file_with("project_id", &format!("Lumio_{secret}")),
+        ),
+        ("empty-email", key_file_with("client_email", "")),
+        ("token-uri", key_file_with("token_uri", secret)),
+        ("armour-only", key_file_with("private_key", &armoured)),
+        ("pkcs1", key_file_with("private_key", pkcs1)),
+        ("not-a-key", key_file_with("private_key", secret)),
+    ];
+    for (name, content) in cases {
+        let file = KeyFile::write(name, &content);
+        let error = fcm_of("development", Some(file.path())).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidFcmServiceAccount(_)),
+            "{name}: {error:?}"
+        );
+        assert!(!error.to_string().contains(secret), "{name}: {error}");
+        assert!(!error.to_string().contains("MAA="), "{name}: {error}");
+    }
+}
+
+#[test]
+fn production_takes_only_the_token_endpoint_of_google_and_development_any() {
+    for (name, uri) in [
+        ("http", "http://127.0.0.1:9099/token"),
+        ("other-host", "https://oauth2.example.test/token"),
+    ] {
+        let file = KeyFile::write(name, &key_file_with("token_uri", uri));
+        let error = fcm_of("production", Some(file.path())).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ConfigError::InvalidFcmServiceAccount(ServiceAccountError::ForeignTokenUri)
+            ),
+            "{name}: {error:?}"
+        );
+        assert!(fcm_of("development", Some(file.path())).unwrap().is_some());
     }
 }

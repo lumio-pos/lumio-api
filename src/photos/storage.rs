@@ -1,11 +1,11 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use axum::{body::Bytes, http::Uri};
-use reqwest::{Client, StatusCode, redirect::Policy};
+use reqwest::{Client, StatusCode};
 use sea_orm::prelude::Uuid;
 
 use super::thumbnails::THUMBNAIL_WIDTHS;
-use crate::mail::install_crypto_provider;
+use crate::mail::hardened_client;
 
 // One put of 5 MiB or one decode-sized get must not hold a job or a request for long.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -164,20 +164,7 @@ pub struct PhotoStorage(Arc<Inner>);
 
 impl PhotoStorage {
     pub fn new(config: PhotoConfig) -> Result<Self, PhotoClientError> {
-        install_crypto_provider();
-        let client = Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            // A redirect would send the SAS to wherever the answer points.
-            .redirect(Policy::none())
-            // The VM reaches the storage directly, so a proxy variable must not reroute the SAS.
-            .no_proxy()
-            .build()
-            .map_err(|error| {
-                PhotoClientError(
-                    std::error::Error::source(&error)
-                        .map_or_else(|| error.to_string(), ToString::to_string),
-                )
-            })?;
+        let client = hardened_client(REQUEST_TIMEOUT).map_err(PhotoClientError)?;
         Ok(Self(Arc::new(Inner {
             client,
             container: config.container_url,

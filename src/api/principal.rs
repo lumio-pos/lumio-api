@@ -2,6 +2,7 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::{HeaderName, request::Parts},
 };
+use sea_orm::prelude::Uuid;
 
 use super::{
     bearer, cookie,
@@ -36,6 +37,8 @@ pub(super) struct AnyPrincipal {
 /// this. The owner app is the only caller of the owner dashboard (`docs/contract/reports-owner-app.md`).
 pub(super) struct AppPrincipal {
     pub(super) session: Session,
+    /// The token family of the access token, which names the sign-in session of the app.
+    pub(super) family_id: Uuid,
 }
 
 /// The signed-in back-office user of a request that carries the session cookie. A bearer token
@@ -150,9 +153,10 @@ where
         let Credential::Bearer(token) = credential(parts)? else {
             return Err(ApiError::NotSignedIn);
         };
-        Ok(Self {
-            session: app_session(state, &token).await?,
-        })
+        let session = app_session(state, &token).await?;
+        // The lookup of an app access token always finds its family.
+        let family_id = session.family_id.ok_or(ApiError::Internal)?;
+        Ok(Self { session, family_id })
     }
 }
 

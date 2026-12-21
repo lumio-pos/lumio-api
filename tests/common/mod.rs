@@ -3,6 +3,7 @@
 
 pub mod blob;
 pub mod device;
+pub mod fcm;
 pub mod fixture;
 pub mod sync;
 

@@ -12,6 +12,7 @@ use crate::{
     identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
     photos::{PhotoConfig, PhotoContainerUrl, PhotoSas},
+    push::{FcmServiceAccount, ServiceAccountError},
 };
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
@@ -22,6 +23,7 @@ const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
 const PHOTO_CONTAINER_URL: &str = "LUMIO_PHOTO_CONTAINER_URL";
 const PHOTO_CONTAINER_SAS: &str = "LUMIO_PHOTO_CONTAINER_SAS";
+const FCM_SERVICE_ACCOUNT_FILE: &str = "LUMIO_FCM_SERVICE_ACCOUNT_FILE";
 const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
 const MIN_VERSION_CASHIER_ANDROID: &str = "LUMIO_MIN_VERSION_CASHIER_ANDROID";
 const MIN_VERSION_CASHIER_DESKTOP: &str = "LUMIO_MIN_VERSION_CASHIER_DESKTOP";
@@ -37,6 +39,9 @@ pub struct Config {
     pub mail: MailConfig,
     /// None only in development: item photos are off, and `uploadItemPhoto` answers 503.
     pub photos: Option<PhotoConfig>,
+    /// None when no key file is set: push alerts are off in any environment, and the API says so
+    /// when it starts.
+    pub fcm: Option<FcmServiceAccount>,
     pub pin_iterations: PinIterations,
     pub min_versions: MinVersions,
 }
@@ -130,6 +135,11 @@ pub enum ConfigError {
         "LUMIO_PHOTO_CONTAINER_SAS must be the query string of a container SAS: printable ASCII with no spaces and no leading ?, with sr=c, a sig, and sp holding r, c, w and d"
     )]
     InvalidPhotoSas,
+    // The file is left out of both: it holds the key.
+    #[error("LUMIO_FCM_SERVICE_ACCOUNT_FILE cannot be read: {0}")]
+    UnreadableFcmServiceAccountFile(std::io::ErrorKind),
+    #[error("LUMIO_FCM_SERVICE_ACCOUNT_FILE is not a usable service account key: {0}")]
+    InvalidFcmServiceAccount(ServiceAccountError),
     #[error("LUMIO_PIN_ITERATIONS must be a whole number from 1 to 2147483647")]
     InvalidPinIterations,
     #[error("{name} must be a version of 1 to 4 numbers separated by dots, such as 1.4.2")]
@@ -238,6 +248,22 @@ fn photo_config(
     Ok(Some(PhotoConfig { container_url, sas }))
 }
 
+// The path of the key file that Google gives for a service account. Unset means no push alerts,
+// which every environment may run without until the Firebase project exists.
+fn fcm_config(
+    development: bool,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<FcmServiceAccount>, ConfigError> {
+    let Some(path) = optional_setting(FCM_SERVICE_ACCOUNT_FILE, lookup)? else {
+        return Ok(None);
+    };
+    let json = std::fs::read_to_string(path)
+        .map_err(|error| ConfigError::UnreadableFcmServiceAccountFile(error.kind()))?;
+    FcmServiceAccount::parse(&json, development)
+        .map(Some)
+        .map_err(ConfigError::InvalidFcmServiceAccount)
+}
+
 fn pin_iterations(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PinIterations, ConfigError> {
@@ -286,6 +312,7 @@ impl Config {
         }
         let mail = mail_config(development, &lookup)?;
         let photos = photo_config(development, &lookup)?;
+        let fcm = fcm_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
         let min_versions = MinVersions {
             cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
@@ -297,6 +324,7 @@ impl Config {
             web_origin,
             mail,
             photos,
+            fcm,
             pin_iterations,
             min_versions,
         })

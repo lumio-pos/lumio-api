@@ -12,6 +12,8 @@ pub struct Session {
     pub email: String,
     /// None for a session of an app access token, which needs none.
     pub csrf_token: Option<CsrfToken>,
+    /// The token family of an app access token, which names the sign-in session. None for a cookie.
+    pub family_id: Option<Uuid>,
     pub idle_expires_at: String,
     pub expires_at: String,
     pub role: Role,
@@ -68,7 +70,8 @@ impl Identity {
     /// The live session of a token, or none. Expiry is judged by the database clock.
     pub async fn session(&self, token: &SessionToken) -> Result<Option<Session>, IdentityError> {
         self.load_session(
-            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
+            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at,
+                    null::uuid as family_id
              from identity_find_session($1)",
             token.hash(),
         )
@@ -82,7 +85,8 @@ impl Identity {
         token: &AppAccessToken,
     ) -> Result<Option<Session>, IdentityError> {
         self.load_session(
-            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at
+            "select account_id, tenant_id, email, csrf_token, idle_expires_at, expires_at,
+                    family_id
              from identity_find_app_session($1)",
             token.hash(),
         )
@@ -139,6 +143,7 @@ impl Identity {
             csrf_token: row
                 .try_get::<Option<String>>("", "csrf_token")?
                 .map(CsrfToken::from_stored),
+            family_id: row.try_get("", "family_id")?,
             idle_expires_at: row.try_get("", "idle_expires_at")?,
             expires_at: row.try_get("", "expires_at")?,
             role: Role {
