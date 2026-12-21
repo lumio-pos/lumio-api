@@ -15,11 +15,29 @@ const DATABASE_URL: (&str, &str) = (
     "postgres://lumio_app:s3cret@127.0.0.1:5432/lumio",
 );
 
+// Made-up plan prices and bank details, which every environment must set. A test that is about
+// something else gets them from `lookup`, and a test that is about them names its own first.
+const BILLING: [(&str, &str); 5] = [
+    ("LUMIO_PLAN_MONTHLY_PER_OUTLET", "10000"),
+    ("LUMIO_PLAN_YEARLY_PER_OUTLET", "100000"),
+    ("LUMIO_BANK_NAME", "Bank Uji"),
+    ("LUMIO_BANK_ACCOUNT_NUMBER", "000-000-0000"),
+    ("LUMIO_BANK_ACCOUNT_HOLDER", "PT Uji Lumio"),
+];
+
+fn billing_var(name: &str) -> Option<OsString> {
+    BILLING
+        .iter()
+        .find(|(var, _)| *var == name)
+        .map(|(_, value)| value.into())
+}
+
 fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
         vars.iter()
             .find(|(var, _)| *var == name)
             .map(|(_, value)| value.into())
+            .or_else(|| billing_var(name))
     }
 }
 
@@ -155,7 +173,7 @@ fn non_utf8_database_url_is_rejected_without_echoing_it() {
         )),
         "LUMIO_WEB_ORIGIN" => Some(WEB_ORIGIN.1.into()),
         "LUMIO_ENV" => Some(DEVELOPMENT.1.into()),
-        _ => None,
+        _ => billing_var(name),
     })
     .unwrap_err();
     assert!(
@@ -316,7 +334,7 @@ fn a_key_that_is_not_utf8_is_refused_without_echoing_it() {
         "LUMIO_DATABASE_URL" => Some(DATABASE_URL.1.into()),
         "LUMIO_WEB_ORIGIN" => Some(WEB_ORIGIN.1.into()),
         "LUMIO_RESEND_API_KEY" => Some(OsString::from_vec(b"re_s3\xffcret".to_vec())),
-        _ => None,
+        _ => billing_var(name),
     })
     .unwrap_err();
     assert!(
@@ -527,7 +545,7 @@ fn an_empty_or_non_utf8_environment_is_read_like_the_mail_settings() {
         "LUMIO_DATABASE_URL" => Some(DATABASE_URL.1.into()),
         "LUMIO_WEB_ORIGIN" => Some(WEB_ORIGIN.1.into()),
         "LUMIO_ENV" => Some(OsString::from_vec(b"develop\xffment".to_vec())),
-        _ => None,
+        _ => billing_var(name),
     })
     .unwrap_err();
     assert!(
@@ -760,4 +778,138 @@ fn production_takes_only_the_token_endpoint_of_google_and_development_any() {
         );
         assert!(fcm_of("development", Some(file.path())).unwrap().is_some());
     }
+}
+
+const PLAN_MONTHLY: &str = "LUMIO_PLAN_MONTHLY_PER_OUTLET";
+const PLAN_YEARLY: &str = "LUMIO_PLAN_YEARLY_PER_OUTLET";
+const BANK_NAME: &str = "LUMIO_BANK_NAME";
+const BANK_ACCOUNT_NUMBER: &str = "LUMIO_BANK_ACCOUNT_NUMBER";
+const BANK_ACCOUNT_HOLDER: &str = "LUMIO_BANK_ACCOUNT_HOLDER";
+
+// A development environment where `name` is set to `value`, or is not set at all.
+fn billing_of(name: &'static str, value: Option<&'static str>) -> Result<Config, ConfigError> {
+    Config::from_lookup(|var| {
+        if var == name {
+            value.map(Into::into)
+        } else {
+            lookup_dev(&[DATABASE_URL, WEB_ORIGIN])(var)
+        }
+    })
+}
+
+#[test]
+fn the_prices_and_the_bank_account_are_read_from_the_environment() {
+    let config = Config::from_lookup(lookup_dev(&[
+        DATABASE_URL,
+        WEB_ORIGIN,
+        (PLAN_MONTHLY, "10500"),
+        (PLAN_YEARLY, "1000000000"),
+        (BANK_NAME, "  Bank Uji  "),
+        (BANK_ACCOUNT_NUMBER, "111 222-333"),
+        (BANK_ACCOUNT_HOLDER, "PT Lain"),
+    ]))
+    .unwrap();
+    assert_eq!(
+        format!("{:?}", config.billing.prices),
+        "PlanPrices { monthly_per_outlet: 10500, yearly_per_outlet: 1000000000 }"
+    );
+    let debug = format!("{:?}", config.billing);
+    assert!(debug.contains("Bank Uji"), "{debug}");
+    assert!(debug.contains("PT Lain"), "{debug}");
+}
+
+#[test]
+fn each_price_and_bank_detail_is_required_in_every_environment() {
+    for name in [
+        PLAN_MONTHLY,
+        PLAN_YEARLY,
+        BANK_NAME,
+        BANK_ACCOUNT_NUMBER,
+        BANK_ACCOUNT_HOLDER,
+    ] {
+        // An empty value counts as unset, as a blank line of an env file is meant.
+        for value in [None, Some("")] {
+            let error = billing_of(name, value).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::MissingSetting { name: missing } if missing == name),
+                "{name}: {error:?}"
+            );
+            assert!(error.to_string().starts_with(name), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_price_that_is_not_a_whole_amount_of_rupiah_from_1_to_a_billion_stops_startup() {
+    for name in [PLAN_MONTHLY, PLAN_YEARLY] {
+        for value in [
+            "0",
+            "-1",
+            "+100",
+            "1.5",
+            "1e5",
+            "10 000",
+            "10,000",
+            " 100",
+            "abc",
+            "1000000001",
+            "99999999999999999999",
+        ] {
+            let error = billing_of(name, Some(value)).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::InvalidPlanPrice { name: failed } if failed == name),
+                "{name} {value:?}: {error:?}"
+            );
+            // The whole message is fixed, so the value is not in it.
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{name} must be a whole number of rupiah from 1 to 1000000000, in digits only"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bank_detail_that_is_not_valid_stops_startup_without_echoing_it() {
+    let too_long: &'static str = Box::leak("x".repeat(101).into_boxed_str());
+    let number_too_long: &'static str = Box::leak("1".repeat(41).into_boxed_str());
+    for (name, value) in [
+        (BANK_NAME, "   "),
+        (BANK_NAME, too_long),
+        (BANK_NAME, "Bank\nUji"),
+        (BANK_ACCOUNT_HOLDER, too_long),
+        (BANK_ACCOUNT_HOLDER, "PT\tUji"),
+        (BANK_ACCOUNT_NUMBER, "12a45"),
+        (BANK_ACCOUNT_NUMBER, "12.345"),
+        (BANK_ACCOUNT_NUMBER, "- -"),
+        (BANK_ACCOUNT_NUMBER, number_too_long),
+    ] {
+        let error = billing_of(name, Some(value)).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidBankDetail { name: failed } if failed == name),
+            "{name} {value:?}: {error:?}"
+        );
+        // The whole message is fixed, so the value is not in it.
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{name} is not valid: a bank name and a holder are 1 to 100 printable characters, and an account number is up to 40 digits, spaces and dashes with at least one digit"
+            )
+        );
+    }
+}
+
+#[test]
+fn debug_output_hides_the_account_number() {
+    let config = Config::from_lookup(lookup_dev(&[
+        DATABASE_URL,
+        WEB_ORIGIN,
+        (BANK_ACCOUNT_NUMBER, "987654321"),
+    ]))
+    .unwrap();
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("987654321"), "{debug}");
+    assert!(!format!("{:?}", config.billing.bank).contains("987654321"));
 }

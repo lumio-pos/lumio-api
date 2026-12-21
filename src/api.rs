@@ -3,6 +3,7 @@ mod audit_events;
 mod auth;
 mod bearer;
 mod bill_settings;
+mod billing;
 mod browser_errors;
 mod business_dates;
 mod business_day;
@@ -84,6 +85,7 @@ use utoipa_axum::{
 
 use crate::{
     WebOrigin,
+    billing::BillingConfig,
     client_version::MinVersions,
     db::Database,
     identity::{Identity, PinIterations},
@@ -147,6 +149,7 @@ struct AppState {
     export_budget: reports::ExportBudget,
     photos: Option<PhotoStorage>,
     hub: owner_dashboard::Hub,
+    billing: BillingConfig,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -203,6 +206,12 @@ impl FromRef<AppState> for owner_dashboard::Hub {
     }
 }
 
+impl FromRef<AppState> for BillingConfig {
+    fn from_ref(state: &AppState) -> Self {
+        state.billing.clone()
+    }
+}
+
 impl FromRef<AppState> for Option<PhotoStorage> {
     fn from_ref(state: &AppState) -> Self {
         state.photos.clone()
@@ -222,6 +231,7 @@ pub fn app(
     pin_iterations: PinIterations,
     min_versions: MinVersions,
     photos: Option<PhotoStorage>,
+    billing: BillingConfig,
 ) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
@@ -240,6 +250,7 @@ pub fn app(
                 export_budget: reports::ExportBudget::new(),
                 photos,
                 hub: owner_dashboard::Hub::new(),
+                billing,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -304,6 +315,13 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
         .routes(routes!(subscription::get_subscription_status))
+        .routes(routes!(
+            billing::get_subscription,
+            billing::update_subscription_interval
+        ))
+        .routes(routes!(billing::get_billing_plan))
+        .routes(routes!(billing::list_invoices))
+        .routes(routes!(billing::get_invoice))
         .routes(routes!(tenant::get_tenant, tenant::update_tenant))
         .routes(routes!(outlets::list_outlets, outlets::create_outlet))
         .routes(routes!(outlets::get_outlet, outlets::update_outlet))
@@ -484,7 +502,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(BILLING_TAG)
-                .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell."))
+                .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell. The web back office also reads the subscription, the price of the plan and the invoices with the bank details to pay them, and picks monthly or yearly billing. The API issues each invoice 14 days before a period ends."))
                 .build(),
             TagBuilder::new()
                 .name(CATALOGUE_TAG)
@@ -656,6 +674,15 @@ fn base_document() -> OpenApi {
                 .schema_from::<stock::levels::StockAlert>()
                 .schema_from::<audit_events::AuditEvent>()
                 .schema_from::<subscription::SubscriptionStatus>()
+                .schema_from::<billing::Subscription>()
+                .schema_from::<billing::PlanPrice>()
+                .schema_from::<billing::Invoice>()
+                .schema_from::<billing::InvoiceTransfer>()
+                .schema_from::<billing::InvoiceLine>()
+                .schema_from::<billing::InvoiceStatus>()
+                .schema_from::<billing::InvoiceLineKind>()
+                .schema_from::<billing::InvoiceTaxMode>()
+                .schema_from::<crate::billing::BillingInterval>()
                 .schema_from::<app_session::AppTokens>()
                 .schema_from::<devices::Device>()
                 .schema_from::<devices::DeviceState>()

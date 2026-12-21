@@ -44,6 +44,8 @@ as applied.
 LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=https://app.example.com cargo run
 ```
 
+The command needs the five `LUMIO_PLAN_*` and `LUMIO_BANK_*` variables of the table below as well.
+
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
 It sets no timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
 to cut slow clients. Do not expose it directly.
@@ -70,6 +72,11 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_FCM_SERVICE_ACCOUNT_FILE` | none | Path of the Firebase service-account JSON file (project id, `client_email`, `private_key`, `token_uri`) that the API signs in with to send push alerts through FCM. Unset: push is off and startup logs a warning. A missing file or a file that cannot be used stops startup without quoting the file. In production `token_uri` must be `https://oauth2.googleapis.com/token`. The key is never logged. |
 | `LUMIO_MIN_VERSION_CASHIER_ANDROID` | `0` | Lowest version of the Android cashier app that the server asks for, 1 to 4 numbers of up to 9 digits separated by dots, such as `1.4.2`. A pull from a lower version answers `updateRequired` true. It never blocks selling. Startup refuses any other value. |
 | `LUMIO_MIN_VERSION_CASHIER_DESKTOP` | `0` | The same for the desktop cashier app. |
+| `LUMIO_PLAN_MONTHLY_PER_OUTLET` | none, required | Price of one outlet for one month, in whole rupiah written in digits, from 1 to 1000000000. Invoices copy it when they are issued, so a change applies to the next invoice. |
+| `LUMIO_PLAN_YEARLY_PER_OUTLET` | none, required | The same for one year. |
+| `LUMIO_BANK_NAME` | none, required | Bank of the account tenants pay invoices into, 1 to 100 characters. |
+| `LUMIO_BANK_ACCOUNT_NUMBER` | none, required | The account number, up to 40 digits, spaces and dashes with at least one digit. It is shown on open invoices. |
+| `LUMIO_BANK_ACCOUNT_HOLDER` | none, required | The name on the account, 1 to 100 characters. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |

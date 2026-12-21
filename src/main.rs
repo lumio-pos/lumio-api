@@ -89,7 +89,7 @@ async fn serve(config: Config) -> io::Result<()> {
     if let Some(storage) = photos.clone() {
         runner = runner.with_photos(storage);
     }
-    runner = runner.with_push(fcm);
+    runner = runner.with_push(fcm).with_billing(config.billing.prices);
     let jobs = runner.spawn(JOB_TICK, jobs_stopped);
     // The jobs stop first and drop a run in flight, so none holds a connection while the open
     // requests drain.
@@ -112,6 +112,7 @@ async fn serve(config: Config) -> io::Result<()> {
             config.pin_iterations,
             config.min_versions,
             photos,
+            config.billing,
         ),
         shutdown,
         SHUTDOWN_DRAIN,

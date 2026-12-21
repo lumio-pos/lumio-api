@@ -26,7 +26,8 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    MailFrom, MailTransport, MinVersions, PhotoStorage, PinIterations, ResendApiKey, WebOrigin,
+    BankAccount, BillingConfig, MailFrom, MailTransport, MinVersions, PhotoStorage, PinIterations,
+    PlanPrices, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -77,6 +78,19 @@ pub const SENDER: &str = "Lumio <no-reply@lumio.test>";
 // Far below the default of 100,000, which would slow every test that sets a PIN.
 pub const PIN_ITERATIONS: u32 = 1000;
 const POSTGRES_TAG: &str = "18.7";
+// Made-up plan prices and bank details: no test holds a real price or a real account.
+pub const PLAN_MONTHLY_PER_OUTLET: i64 = 10_000;
+pub const PLAN_YEARLY_PER_OUTLET: i64 = 100_000;
+pub const BANK_NAME: &str = "Bank Uji";
+pub const BANK_ACCOUNT_NUMBER: &str = "000-000-0000";
+pub const BANK_ACCOUNT_HOLDER: &str = "PT Uji Lumio";
+
+pub fn billing() -> BillingConfig {
+    BillingConfig {
+        prices: PlanPrices::new(PLAN_MONTHLY_PER_OUTLET, PLAN_YEARLY_PER_OUTLET).unwrap(),
+        bank: BankAccount::new(BANK_NAME, BANK_ACCOUNT_NUMBER, BANK_ACCOUNT_HOLDER).unwrap(),
+    }
+}
 
 // The pool is lazy, so only a readiness request tries to connect, and port 1 refuses it.
 pub fn unreachable_database() -> Database {
@@ -132,6 +146,7 @@ fn app_with_pin_iterations(
         PinIterations::new(pin_iterations).unwrap(),
         min_versions,
         photos,
+        billing(),
     )
     .layer(middleware::map_request(assign_peer))
 }

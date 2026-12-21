@@ -1,6 +1,9 @@
+mod billing;
 mod photos;
 mod purge;
 mod push;
+
+pub use billing::sync_invoices;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -12,6 +15,7 @@ use tokio::{
 };
 
 use crate::{
+    billing::PlanPrices,
     db::Database,
     photos::{PhotoStorage, PhotoStorageError},
     push::FcmClient,
@@ -113,6 +117,13 @@ impl Runner {
     /// with rows nobody sends.
     pub fn with_push(mut self, client: Option<FcmClient>) -> Self {
         self.jobs.extend(due_now(push::jobs(client)));
+        self
+    }
+
+    /// Adds the job that issues the invoices of the subscriptions, 14 days before a period ends, and
+    /// keeps the open ones right when outlets are added or archived. It prices them with `prices`.
+    pub fn with_billing(mut self, prices: PlanPrices) -> Self {
+        self.jobs.extend(due_now(billing::jobs(prices)));
         self
     }
 
