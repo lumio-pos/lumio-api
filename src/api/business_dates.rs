@@ -172,12 +172,18 @@ mod tests {
         assert!(day_number("2000-02-29").is_some());
     }
 
-    #[test]
-    fn a_date_that_does_not_exist_is_refused_and_names_its_field() {
+    #[tokio::test]
+    async fn a_date_that_does_not_exist_is_refused_and_names_its_field() {
         assert!(check_date("2026-12-20", "businessDateTo").is_ok());
         for text in ["2026-02-30", "0000-01-01"] {
             let response = check_date(text, "businessDateTo").unwrap_err();
             assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["errors"][0]["code"], "E-100008", "{text}");
+            assert_eq!(body["errors"][0]["field"], "businessDateTo", "{text}");
         }
     }
 }

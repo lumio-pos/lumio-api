@@ -19,7 +19,7 @@ use super::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
         PermissionRefused, database_error, invalid_query,
     },
-    fields::path_uuid,
+    fields::{path_uuid, text_param},
     principal::Principal,
     query::ApiQuery,
     subscription::utc_text,
@@ -237,7 +237,8 @@ fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response
 // A value of the right shape that no instant has, such as month 13, fails the list statement in
 // the database. PostgreSQL's own rules decide, because a copy of them in the code would be wrong at
 // the edges, such as `T24:00:00Z`, which it accepts. The check is its own statement so that the
-// list statement can only fail for a fault of the server.
+// list statement does not fail on a time. The other text filters are checked before the
+// transaction, so the list statement fails only for a fault of the server.
 async fn check_instants(
     tx: &TenantTx,
     from: Option<&str>,
@@ -301,7 +302,7 @@ pub(super) async fn list_audit_events(
     if let Some(to) = &query.to {
         select = select.filter(Expr::col(audit_event::Column::At).lt(instant_bound(to, "to")?));
     }
-    if let Some(entity_type) = &query.entity_type {
+    if let Some(entity_type) = text_param(query.entity_type.as_deref(), "entityType")? {
         select = select.filter(audit_event::Column::EntityType.eq(entity_type));
     }
     if let Some(entity_id) = &query.entity_id {
@@ -315,7 +316,7 @@ pub(super) async fn list_audit_events(
         select = select
             .filter(audit_event::Column::ActorDeviceId.eq(path_uuid(actor, "actorDeviceId")?));
     }
-    if let Some(action) = &query.action {
+    if let Some(action) = text_param(query.action.as_deref(), "action")? {
         select = select.filter(audit_event::Column::Action.eq(action));
     }
     let select = paging.page(

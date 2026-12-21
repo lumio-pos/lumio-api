@@ -156,6 +156,9 @@ async fn limit_and_filters_are_checked_before_the_log_is_read() {
         ("to=2026-13-45T00:00:00Z", "to"),
         ("from=2026-02-30T00:00:00Z", "from"),
         ("from=2026-02-30T00:00:00Z&to=2026-13-45T00:00:00Z", "from"),
+        // PostgreSQL cannot hold a NUL in a text.
+        ("entityType=%00", "entityType"),
+        ("action=a%00b", "action"),
     ] {
         query_refused(&f.get(&format!("{AUDIT}?{query}"), &owner).await, field);
     }

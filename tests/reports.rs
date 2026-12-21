@@ -19,7 +19,7 @@ use common::{
     Reply, SignedIn, assert_error, bearer, denied,
     device::{KEY_B, Till},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
-    invalid_query, out_of_scope, send, sign_up,
+    invalid_query, out_of_scope, query_refused, send, sign_up,
     sync::{
         COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, sync_post,
         till_shop,
@@ -1653,10 +1653,11 @@ async fn a_query_that_is_not_valid_is_refused_with_the_one_code() {
         "day_close",
         "sales-refunds",
     ] {
-        invalid_query(&s.get(&export_path(report, &day)).await);
+        query_refused(&s.get(&export_path(report, &day)).await, "report");
     }
     // The message names the three reports.
     let refused = s.get(&export_path("nope", &day)).await;
+    query_refused(&refused, "report");
     let message = refused.body["errors"][0]["message"].as_str().unwrap();
     assert!(message.contains("`sales_refunds`"), "{message}");
 }

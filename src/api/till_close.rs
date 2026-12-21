@@ -408,14 +408,9 @@ fn newest_first(sort: Option<&str>) -> Result<bool, Response> {
     }
 }
 
-/// Every day from `first` to `last`, at most `MAX_RANGE_DAYS`.
+/// Every day from `first` to `last`, at most `MAX_RANGE_DAYS`. `check_order` has refused a `first`
+/// after the `last` before this runs.
 fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<TimeDate>, Response> {
-    if first > last {
-        return Err(invalid_query(
-            "businessDateFrom",
-            "`businessDateFrom` is after `businessDateTo`.".to_owned(),
-        ));
-    }
     if (last - first).whole_days() + 1 > MAX_RANGE_DAYS {
         return Err(invalid_query(
             "businessDateTo",

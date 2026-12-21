@@ -871,18 +871,16 @@ pub(super) fn invalid_body(message: String) -> Response {
 
 // The caller's own text says what is wrong with this query or path parameter, and `field` names it.
 pub(super) fn invalid_query(field: impl Into<Cow<'static, str>>, message: String) -> Response {
-    let field = field.into();
-    let mut body = ApiError::InvalidQuery.body(Cow::Owned(message));
-    for detail in &mut body.errors {
-        detail.field = field.clone();
-    }
-    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+    field_error(ApiError::InvalidQuery, field.into(), message)
 }
 
 // A rule of the body that one field breaks, which the schema alone cannot say.
 pub(super) fn invalid_field(field: impl Into<Cow<'static, str>>, message: String) -> Response {
-    let field = field.into();
-    let mut body = ApiError::InvalidBody.body(Cow::Owned(message));
+    field_error(ApiError::InvalidBody, field.into(), message)
+}
+
+fn field_error(error: ApiError, field: Cow<'static, str>, message: String) -> Response {
+    let mut body = error.body(Cow::Owned(message));
     for detail in &mut body.errors {
         detail.field = field.clone();
     }

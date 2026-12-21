@@ -20,7 +20,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
             database_error, invalid_query, response_examples,
         },
-        fields::{stored_name, uuid_param},
+        fields::{stored_name, text_param, uuid_param},
         query::ApiQuery,
         subscription::utc_text,
         tenders::TenderKind,
@@ -238,17 +238,6 @@ response_examples!(
         ),
     ]
 );
-
-// PostgreSQL cannot hold a NUL in a text, so one in a filter would fail in the database.
-fn text_param<'a>(raw: Option<&'a str>, name: &'static str) -> Result<Option<&'a str>, Response> {
-    match raw {
-        Some(text) if text.contains('\0') => Err(invalid_query(
-            name,
-            format!("`{name}` holds a character that no number has."),
-        )),
-        other => Ok(other),
-    }
-}
 
 // A sale with a payment that matches the filter, whatever else it was paid with. Both conditions
 // are on the same payment, and no join is made, so a sale paid in two parts is listed once.

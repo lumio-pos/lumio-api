@@ -1194,8 +1194,17 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
         .await;
     assert_eq!(column(ok(&page), "itemName"), ["Sugar"]);
     assert_eq!(page.body["meta"]["total"], 3);
-    for query in ["sort=price", "status=huge", "page=0", "pageSize=201"] {
-        invalid_query(&f.get(&format!("{}?{query}", levels(1)), &owner).await);
+    for (query, field) in [
+        ("sort=price", "sort"),
+        ("status=huge", "_root"),
+        ("page=0", "page"),
+        ("pageSize=201", "pageSize"),
+        ("search=%00", "search"),
+    ] {
+        query_refused(
+            &f.get(&format!("{}?{query}", levels(1)), &owner).await,
+            field,
+        );
     }
 
     // An item that stops being stocked keeps its level and its ledger, and takes no more writes.
@@ -1652,11 +1661,9 @@ async fn the_ledger_is_filtered_and_paged_without_skipping_rows_of_one_instant()
         ("type=huge", "_root"),
         ("reason=huge", "_root"),
         ("sort=price", "sort"),
-        ("sort=x", "sort"),
         ("limit=0", "limit"),
         ("limit=201", "limit"),
         ("itemId=nope", "itemId"),
-        ("itemId=x", "itemId"),
     ] {
         query_refused(
             &f.get(&format!("{}?{query}", movements(1)), &owner).await,

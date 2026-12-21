@@ -929,7 +929,7 @@ async fn listitems_filters_searches_sorts_and_pages() {
     assert!(listed(&list("?search=%25").await).len() == 1);
     assert!(listed(&list("?search=_ea").await).is_empty());
     assert!(listed(&list("?search=%5C").await).is_empty());
-    for search in ["", &"a".repeat(121)] {
+    for search in ["", &"a".repeat(121), "%00"] {
         assert_error(
             &list(&format!("?search={search}")).await,
             StatusCode::BAD_REQUEST,
