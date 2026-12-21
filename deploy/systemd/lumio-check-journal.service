@@ -1,0 +1,9 @@
+[Unit]
+Description=Lumio journal and unit check
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lumio/heartbeats.env
+# Holds the journal cursor between runs.
+StateDirectory=lumio-check-journal
+ExecStart=/opt/lumio/deploy/bin/check-journal
