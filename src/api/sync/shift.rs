@@ -25,6 +25,7 @@ use crate::{
     audit::{self, Actor},
     db::TenantTx,
     permission::{Permission, role_holds},
+    push::{self, PushAlertType},
 };
 
 // The names of the payload fields of the operations. A test of `push.rs` keeps them equal to the
@@ -757,6 +758,11 @@ pub(super) async fn close(
                     ],
                 ))
                 .await?;
+                // A repeat, a second close and the close of a shift that a manager closed are
+                // not the first close, so each shift raises the alert at most once.
+                if !closed {
+                    push::enqueue(tx, PushAlertType::ShiftClosed, outlet_id).await?;
+                }
             }
             raise(tx, close.shift_id, &raised).await?;
         }

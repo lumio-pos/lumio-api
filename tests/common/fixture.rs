@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::{
-    DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb, app_with_inbox,
-    app_with_photos, app_with_slow_pins, post_json, run, scalar, send, sign_up,
+    APP_SIGN_IN, DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb,
+    app_with_inbox, app_with_photos, app_with_slow_pins, post_json, run, scalar, send, sign_up,
 };
 
 pub struct Fixture {
@@ -21,6 +21,12 @@ pub struct Fixture {
     pub app: Router,
     pub inbox: Inbox,
     pub superuser: PgConnection,
+}
+
+// The tokens of one sign-in of the owner app.
+pub struct AppTokens {
+    pub access: String,
+    pub refresh: String,
 }
 
 impl Fixture {
@@ -133,6 +139,21 @@ impl Fixture {
 
     pub async fn post(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
         self.call(Method::POST, path, who, Some(body)).await
+    }
+
+    // Signs the person in to the owner app, with the password the tests give every account.
+    pub async fn sign_in_app(&self, email: &str) -> AppTokens {
+        let reply = post_json(
+            &self.app,
+            APP_SIGN_IN,
+            json!({"email": email, "password": PASSWORD}),
+        )
+        .await;
+        let result = ok(&reply);
+        AppTokens {
+            access: result["accessToken"].as_str().unwrap().to_owned(),
+            refresh: result["refreshToken"].as_str().unwrap().to_owned(),
+        }
     }
 
     pub async fn put(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {

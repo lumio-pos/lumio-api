@@ -25,6 +25,7 @@ use sea_orm::{
 use crate::{
     api::error::{ApiError, database_error},
     db::{TenantTx, entity::item},
+    push::{self, PushAlertType},
 };
 
 /// The most the quantity on hand holds in either direction: 12 whole digits and 3 decimals, which
@@ -115,39 +116,60 @@ pub(super) async fn lock_levels(
 
 /// Stores the quantity and the average of levels that the caller has locked: one entry for each
 /// item, as the item, its quantity on hand and its average cost.
+///
+/// This is where every change of a level passes, so it is also where the low-stock alert is
+/// raised, once for the call. A level crosses when it was above its threshold and now is at or
+/// below it, by the rule of the stored low flag itself, so an item with no threshold never crosses and one
+/// that stays low does not alert again. An inactive or unstocked item and an archived outlet are
+/// left out, as `listStockAlerts` leaves them out.
 pub(super) async fn write_levels(
     tx: &TenantTx,
     outlet_id: Uuid,
     levels: &[(Uuid, i64, i64)],
 ) -> Result<(), DbErr> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "update stock_level as l
-         set on_hand_milli = v.on_hand_milli, average_cost_e4 = v.average_cost_e4
-         from unnest($3::uuid[], $4::bigint[], $5::bigint[])
-              as v (item_id, on_hand_milli, average_cost_e4)
-         where l.tenant_id = $1 and l.outlet_id = $2 and l.item_id = v.item_id",
-        [
-            tx.tenant_id().into(),
-            outlet_id.into(),
-            levels
-                .iter()
-                .map(|level| level.0)
-                .collect::<Vec<_>>()
-                .into(),
-            levels
-                .iter()
-                .map(|level| level.1)
-                .collect::<Vec<_>>()
-                .into(),
-            levels
-                .iter()
-                .map(|level| level.2)
-                .collect::<Vec<_>>()
-                .into(),
-        ],
-    ))
-    .await?;
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "with changed as (
+                 update stock_level as l
+                 set on_hand_milli = v.on_hand_milli, average_cost_e4 = v.average_cost_e4
+                 from unnest($3::uuid[], $4::bigint[], $5::bigint[])
+                      as v (item_id, on_hand_milli, average_cost_e4)
+                 where l.tenant_id = $1 and l.outlet_id = $2 and l.item_id = v.item_id
+                 returning l.item_id, old.is_low as was_low, new.is_low as is_low
+             )
+             select exists (
+                 select from changed c
+                 join item i on i.tenant_id = $1 and i.id = c.item_id
+                 join outlet o on o.tenant_id = $1 and o.id = $2
+                 where c.is_low and not c.was_low
+                     and i.is_active and i.is_stocked and o.archived_at is null
+             ) as crossed",
+            [
+                tx.tenant_id().into(),
+                outlet_id.into(),
+                levels
+                    .iter()
+                    .map(|level| level.0)
+                    .collect::<Vec<_>>()
+                    .into(),
+                levels
+                    .iter()
+                    .map(|level| level.1)
+                    .collect::<Vec<_>>()
+                    .into(),
+                levels
+                    .iter()
+                    .map(|level| level.2)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the levels write returned no row".to_owned()))?;
+    if row.try_get::<bool>("", "crossed")? {
+        push::enqueue(tx, PushAlertType::LowStock, outlet_id).await?;
+    }
     Ok(())
 }
 

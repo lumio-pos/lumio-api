@@ -1,5 +1,6 @@
 mod photos;
 mod purge;
+mod push;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -13,6 +14,7 @@ use tokio::{
 use crate::{
     db::Database,
     photos::{PhotoStorage, PhotoStorageError},
+    push::FcmClient,
 };
 
 pub type JobFuture = Pin<Box<dyn Future<Output = Result<i64, JobError>> + Send>>;
@@ -92,7 +94,8 @@ impl Runner {
         }
     }
 
-    /// The hourly purge of expired credentials, registrations, invitations and enrolment codes.
+    /// The hourly purge of expired credentials, registrations, invitations, enrolment codes, sync
+    /// tombstones, and the push tokens of ended sign-ins and the alerts a day old.
     pub fn purge(database: Database) -> Self {
         Self::new(database, purge::jobs())
     }
@@ -101,6 +104,15 @@ impl Runner {
     /// and removed ones.
     pub fn with_photos(mut self, storage: PhotoStorage) -> Self {
         self.jobs.extend(due_now(photos::jobs(storage)));
+        self
+    }
+
+    /// Adds the job that sends the push alerts and the job that raises the alert of a device that
+    /// went silent. Without a client nothing is sent, and the silent check still runs. The purge
+    /// job drops the tokens of ended sign-ins and the alerts a day old, so the outbox does not fill
+    /// with rows nobody sends.
+    pub fn with_push(mut self, client: Option<FcmClient>) -> Self {
+        self.jobs.extend(due_now(push::jobs(client)));
         self
     }
 

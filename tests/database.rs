@@ -35,7 +35,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 52] = [
+const TABLES: [&str; 54] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -88,6 +88,8 @@ const TABLES: [&str; 52] = [
     "refund_line",
     "daily_sales_rollup",
     "daily_item_sales_rollup",
+    "push_token",
+    "push_outbox",
 ];
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
@@ -101,7 +103,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 32] = [
+const IDENTITY_FUNCTIONS: [&str; 35] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
@@ -114,6 +116,7 @@ const IDENTITY_FUNCTIONS: [&str; 32] = [
     "identity_confirm_registration",
     "identity_delete_session",
     "identity_due_photo_blob_deletions",
+    "identity_due_pushes",
     "identity_find_account",
     "identity_find_app_session",
     "identity_find_device_refresh",
@@ -125,6 +128,7 @@ const IDENTITY_FUNCTIONS: [&str; 32] = [
     "identity_purge_enrolment_code",
     "identity_purge_invitation",
     "identity_purge_pending_registration",
+    "identity_purge_push",
     "identity_purge_registration_failure",
     "identity_purge_sync_change",
     "identity_refresh_credential",
@@ -133,6 +137,7 @@ const IDENTITY_FUNCTIONS: [&str; 32] = [
     "identity_reset_password",
     "identity_revoke_family",
     "identity_revoke_staff_credentials",
+    "identity_silent_devices",
     "identity_start_registration",
 ];
 
@@ -162,6 +167,7 @@ struct Hierarchy {
     sale_line: Uuid,
     sale_tender: Uuid,
     refund: Uuid,
+    push_token: Uuid,
 }
 
 impl TestDb {
@@ -372,6 +378,11 @@ impl TestDb {
                                counted_milli, difference_milli, difference_cost_e4)
                           select cnt.tenant_id, cnt.id, sl.item_id, 'Item', 5000, 5000, 0, 0
                           from cnt, sl returning tenant_id),
+                  pt as (insert into push_token (tenant_id, id, family_id, staff_id, token)
+                         select tenant_id, gen_random_uuid(), gen_random_uuid(), id, 'fcm-token'
+                         from s returning tenant_id, id),
+                  po as (insert into push_outbox (tenant_id, push_token_id, alert_type)
+                         select tenant_id, id, 'shift_closed' from pt returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -384,10 +395,11 @@ impl TestDb {
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
                     sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
-                    sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund
+                    sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund,
+                    pt.id as push_token
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, sq",
+                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -420,6 +432,7 @@ impl TestDb {
             sale_line: row.get("sale_line"),
             sale_tender: row.get("sale_tender"),
             refund: row.get("refund"),
+            push_token: row.get("push_token"),
         }
     }
 }
@@ -549,7 +562,8 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 (select count(*) from pg_policy p
                  where p.polrelid = c.oid and p.polroles <> '{0}'
                    and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change',
-                                          'item_photo', 'photo_blob_deletion')
+                                          'item_photo', 'photo_blob_deletion', 'device',
+                                          'push_token', 'push_outbox')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -1138,6 +1152,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("sale_line", a.sale_line),
         ("sale_tender", a.sale_tender),
         ("refund", a.refund),
+        ("push_token", a.push_token),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1177,6 +1192,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("refund_line", "refund_id", a.refund),
         ("daily_sales_rollup", "outlet_id", a.outlet),
         ("daily_item_sales_rollup", "item_id", a.item),
+        ("push_outbox", "push_token_id", a.push_token),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1622,6 +1638,23 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "insert into photo_blob_deletion (tenant_id, item_id, upload_id, due_at)
          select tenant_id, id, gen_random_uuid(), now() from item",
         "truncate photo_blob_deletion",
+        // A token keeps its key and its family, and the server sets the time it was stored. An
+        // alert keeps its token and its kind, and only the sender moves its retry.
+        "update push_token set family_id = family_id",
+        "update push_token set id = gen_random_uuid()",
+        "update push_token set tenant_id = tenant_id",
+        "insert into push_token (tenant_id, family_id, staff_id, token, registered_at)
+         select tenant_id, gen_random_uuid(), staff_id, 'x', now() from push_token",
+        "truncate push_token",
+        "update push_outbox set created_at = now()",
+        "update push_outbox set alert_type = 'low_stock'",
+        "update push_outbox set push_token_id = push_token_id",
+        "update push_outbox set id = gen_random_uuid()",
+        "insert into push_outbox (tenant_id, push_token_id, alert_type, attempts)
+         select tenant_id, push_token_id, 'low_stock', 9 from push_outbox",
+        "insert into push_outbox (tenant_id, push_token_id, alert_type, next_attempt_at)
+         select tenant_id, push_token_id, 'low_stock', now() + interval '1 day' from push_outbox",
+        "truncate push_outbox",
         // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
         // The sum of the cash refunds is updated by a refund and never inserted, and the cash of
         // the sales is written by the sales operations.

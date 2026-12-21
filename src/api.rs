@@ -29,6 +29,7 @@ mod paging;
 mod password;
 mod principal;
 mod printers;
+mod push_tokens;
 mod quantity;
 mod query;
 mod rate_limit;
@@ -88,6 +89,7 @@ use crate::{
     mail::{MailTransport, Mailer},
     permission,
     photos::{PhotoStorage, PhotoUrls},
+    push::{PushAlertPayload, PushAlertType},
 };
 use error::ApiError;
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
@@ -109,6 +111,7 @@ const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const OWNER_DASHBOARD_TAG: &str = "owner-dashboard";
 const PRINTERS_TAG: &str = "printers";
+const PUSH_TOKENS_TAG: &str = "push-tokens";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const REFUNDS_TAG: &str = "refunds";
 const REPORTS_TAG: &str = "reports";
@@ -420,6 +423,10 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reports::export_report))
         .routes(routes!(owner_dashboard::get_owner_dashboard))
         .routes(routes!(owner_dashboard::stream::stream_owner_dashboard))
+        .routes(routes!(
+            push_tokens::register_push_token,
+            push_tokens::delete_push_token
+        ))
         .routes(routes!(till_close::get_day_close_report))
         .routes(routes!(till_close::list_day_close_reports))
         .routes(routes!(
@@ -499,6 +506,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(PRINTERS_TAG)
                 .description(Some("The printers of a cashier device: the device, or a manager for it, records each printer it prints to, and one of them is the default. Printing happens on the device. The server never prints."))
+                .build(),
+            TagBuilder::new()
+                .name(PUSH_TOKENS_TAG)
+                .description(Some("The push token of the owner app: the app registers the FCM token of its sign-in session, and the server sends push alerts to it for a shift closed on a device, an item that fell to its low-stock threshold and a device that went silent. Only the owner app calls them."))
                 .build(),
             TagBuilder::new()
                 .name(RECEIPT_SETTINGS_TAG)
@@ -614,6 +625,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<owner_dashboard::OwnerDashboard>()
                 .schema_from::<owner_dashboard::OwnerDashboardEventName>()
                 .schema_from::<owner_dashboard::DashboardStreamClosing>()
+                .schema_from::<push_tokens::PushTokenRegistration>()
+                .schema_from::<PushAlertPayload>()
+                .schema_from::<PushAlertType>()
                 .schema_from::<till_close::DayCloseReport>()
                 .schema_from::<till_close::DayCloseCashSummary>()
                 .schema_from::<till_close::DayCloseDevice>()
