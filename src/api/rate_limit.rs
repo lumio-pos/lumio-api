@@ -82,6 +82,18 @@ const RESET_PER_EMAIL: Budget = Budget::new(3, Duration::from_secs(15 * 60));
 // is counted by the handler, per device.
 const REFUND_PIN: Budget = Budget::new(30, Duration::from_secs(10 * 60));
 
+// A browser error report is anonymous and each one becomes a log line of up to about 60 KB on the
+// one VM's disk. A page that fails in a loop sends a few reports a second, so 30 a minute per
+// address lets a real tab report its errors for a while and caps a flood from one address
+// (assessment).
+const BROWSER_ERRORS: Budget = Budget::new(30, Duration::from_secs(60));
+
+// The per-address budgets multiply with the addresses an attacker has, so the reports that pass
+// validation also share one budget for the whole service. 60 a minute is far above the traffic of
+// release 1 and caps the log at about 3.6 MB a minute. Reports are best effort, so losing some in
+// a flood is acceptable (assessment).
+const BROWSER_ERRORS_TOTAL: Budget = Budget::new(60, Duration::from_secs(60));
+
 // Every scanned address or invented email adds a key, so each map has a hard cap and never grows
 // past it. A key costs about 100 bytes, so a table is about 1 MB.
 const MAX_KEYS: usize = 10_000;
@@ -108,12 +120,13 @@ enum Group {
     StaffPin,
     Enrolment,
     DeviceRefresh,
+    BrowserErrors,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
 // tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 7] = [
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -160,6 +173,12 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 7] = [
         DEVICE_REFRESH,
         Method::POST,
         &["/devices/refresh"],
+    ),
+    (
+        Group::BrowserErrors,
+        BROWSER_ERRORS,
+        Method::POST,
+        &["/browser-errors"],
     ),
 ];
 
@@ -240,10 +259,13 @@ struct Tables {
     // The hash of the normalised address, so the map never holds an address.
     emails: Table<(EmailGroup, [u8; 32])>,
     devices: Table<Uuid>,
+    // One key, `()`: the window of `BROWSER_ERRORS_TOTAL` for the whole service.
+    browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN and device routes and for the
-/// PIN checks of a device, kept in memory in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device and browser error
+/// routes, for the PIN checks of a device and for the browser error reports of the whole service,
+/// kept in memory in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
@@ -297,6 +319,14 @@ impl RateLimiter {
             return true;
         }
         tables.emails.count(key, group.budget(), now).is_ok()
+    }
+
+    /// Counts one browser error report against the budget of the whole service, and says how long
+    /// to wait when it is spent. A refused report is not counted.
+    pub(super) fn browser_error_within_budget(&self, now: Instant) -> Result<(), Duration> {
+        self.lock()
+            .browser_errors
+            .count((), BROWSER_ERRORS_TOTAL, now)
     }
 
     /// Counts one PIN check of a refund for the device, and says how long to wait when the device
@@ -494,6 +524,21 @@ mod tests {
         );
         let end = start + REFUND_PIN.window;
         assert_eq!(limiter.device_pin_within_budget(till, end), Ok(()));
+    }
+
+    #[test]
+    fn the_service_has_sixty_browser_error_reports_per_window() {
+        let limiter = RateLimiter::new();
+        let start = Instant::now();
+        for _ in 0..BROWSER_ERRORS_TOTAL.limit {
+            assert_eq!(limiter.browser_error_within_budget(start), Ok(()));
+        }
+        assert_eq!(
+            limiter.browser_error_within_budget(start),
+            Err(BROWSER_ERRORS_TOTAL.window)
+        );
+        let end = start + BROWSER_ERRORS_TOTAL.window;
+        assert_eq!(limiter.browser_error_within_budget(end), Ok(()));
     }
 
     #[test]

@@ -157,11 +157,13 @@ No page contents, no form values, no session identifiers (`research/client-needs
 
 | Field | Type, format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| message | string | required | min_length 1, max_length 1000 (Proposal C54) | Error text. |
+| message | string | required | min_length 1, max_length 1000 (Proposal C54) | Error text. May hold line breaks. |
 | stack | string | nullable | max_length 8000 (Proposal C54) | Stack trace with file paths and line numbers. |
-| pagePath | string | required | path only, no query, no fragment | Path of the page where it happened. |
-| appVersion | string | required | | Version of the web app build. |
-| occurredAt | string, date-time | required | | Browser clock. The server also logs its own receive time. |
+| pagePath | string | required | min_length 1, max_length 1000, starts with `/`, no `?`, no `#`, no control character | Path of the page where it happened. A path with a query or a fragment is refused, not cut. |
+| appVersion | string | required | min_length 1, max_length 64, no control character | Version of the web app build. |
+| occurredAt | string, date-time | required | RFC 3339 instant in UTC, ending in `Z`, with an optional fraction of 1 to 9 digits | Browser clock. The server also logs its own receive time. |
+
+Settled by the session on 21 December 2026 (LUM-68): lengths count Unicode characters, as a JSON Schema `maxLength` does, not bytes and not UTF-16 units, so a client that cuts by `String.length` always passes. `occurredAt` is checked for its shape only, as the sync times are, so a date that does not exist, such as month 13, passes and is only logged. A field the schema does not name is ignored and never logged. Each failed rule answers 400 `E-100005` with the field in `field`.
 
 ## Operations
 
@@ -303,15 +305,18 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 - Method and path: `POST /api/browser-errors`
 - Caller: web back office, including pages before sign-in.
-- Permission: none, because errors happen on the sign-in page too. There is no session, so no CSRF token. Proposal (C75): the `Origin` check and Fetch Metadata of team item 23 apply as on every unsafe method, with a rate limit per IP (team item 4) and a small body limit of its own.
-- Request: body `BrowserErrorReport`.
-- Response: 200, `EmptySuccessBody`.
-- Errors: `invalid_body`: a field is missing or too long. `payload_too_large`. `rate_limited`.
+- Permission: none, because errors happen on the sign-in page too. There is no session, so no CSRF token. Proposal (C75): the `Origin` check and Fetch Metadata of team item 23 apply as on every unsafe method, with a rate limit per IP (team item 4) and a small body limit of its own. Settled by the session on 21 December 2026 (LUM-68): the origin check is the layer that runs around every route, so a cross-site post gets 403 `E-110007` before the limits and the handler. The body limit is 64 KiB, and a body over it answers 413 `E-100006` with and without a `Content-Length`. The per-IP budget is 30 reports a minute in a fixed window, counted before the body is read, and the service as a whole takes 60 valid reports a minute, counted after the fields pass and before any database call. Over either, 429 `E-100007` with `Retry-After`. The service budget exists because this is the only anonymous route that turns each request into a log write, and per-IP budgets multiply with the addresses a sender has. Reports are best effort, so losing some in a flood is accepted.
+- Request: body `BrowserErrorReport`. The client sends `Content-Type: application/json`. A `sendBeacon` call with a string sends `text/plain` and gets 400.
+- Response: 200, `EmptySuccessBody`. The answer is the same whether a session was found or not.
+- Errors: `invalid_body`: a field is missing, too long or breaks its rule. `payload_too_large`. `rate_limited`. The 403 of the origin check. No 401: a missing, malformed, unknown or expired cookie is an anonymous report. No 503: a lookup that fails is logged as a warning and the report is logged without a tenant.
 - Rules:
   - Writes one JSON log line with the request id and the tenant id if a session exists. Personal fields are redacted (`stack.md`, layer 13). Proposal (11): error data goes to the own JSON logs, with no hosted service until a residency check.
+  - Settled by the session on 21 December 2026 (LUM-68): the line is an `info` event with target `browser_error`, the fixed message `browser error reported` and the fields `error_message`, `stack` (absent when null), `page_path`, `app_version`, `occurred_at` and `tenant_id` (absent without a session). The report text goes in `error_message` and not in `message`, because the log-based alerts of `stack.md`, layer 13, match events by their message, and report text there would let anyone forge or hide an alert line. The level is `info` for the same reason. Values are logged as strings, which the JSON formatter escapes, so a line break in a report cannot start a second line. No header, cookie, token or client address is logged. The server receive time is the timestamp of the event. An operator can silence the events with `browser_error=off` in `RUST_LOG`, which needs a restart.
+  - Settled by the session on 21 December 2026 (LUM-68): the tenant comes from the session cookie only. The `Authorization` header is ignored, because only the web back office sends reports. The lookup is a read of its own that writes nothing and does not move the idle limit of the session, so a page that reports errors in a loop cannot keep a session alive up to its 12-hour limit. No CSRF check: the route changes nothing and the origin layer has refused cross-site browsers. The lookup runs only when the cookie holds a well-formed token and the report passed every check and the service budget. A cookie without a live session, and a database that cannot be read, give the same 200.
+  - Settled by the session on 21 December 2026 (LUM-68): redaction is hand-written and applies to `message`, `stack`, `pagePath` and `appVersion`. In order: DEL, the C1 controls (U+007F to U+009F) and the bidirectional controls (U+202A to U+202E, U+2066 to U+2069) become U+FFFD, because the JSON formatter escapes only the controls below U+0020 and a journal reader or a terminal acts on the rest. In every URL (a word with `://`, which runs to a space or one of ``"'<>(){}` ``) the user name and password before the last `@` of the address are dropped, and the query and the fragment are cut, keeping a trailing `:line` or `:line:column`. A word that starts with `/` is cut the same way, and any other word is cut at its `?` when a `/` comes before it. An email address is replaced by `[email]`, where an address has text before `@` (letters of any script count) and a domain with a dot whose last label has a letter, so `react@18.2.0` and `user@localhost` stay. A run of 32 or more ASCII hex digits that is a whole word is replaced by `[hex]`, which covers the 64-digit session, app, device, CSRF and reset tokens and leaves chunk hashes and UUIDs. Not redacted: JWTs, phone numbers, names, a query value with a space in it after the cut, and free-form values, so the web client sends none of them. Redaction is best effort.
   - Stores nothing in the database.
   - Not idempotent, and a repeat only adds a log line.
-  - The route is open, so the subscription state does not apply.
+  - The route is open, so the subscription state does not apply. It works in a tenant in `read_only` and does not call `ensure_writable`.
 - Status: Proposal (`lumio-web` O5).
 
 ## Open questions

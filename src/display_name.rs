@@ -8,11 +8,16 @@ const BLANKS: [char; 19] = [
     '\u{205f}', '\u{3000}', '\u{feff}',
 ];
 
+/// Whether the character is a control character of the `display_name` domain. The separators of a
+/// line and a paragraph count as control characters.
+pub fn is_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// Whether the `display_name` domain accepts the text, with `len` as its length in characters:
 /// no blank at either end and no control character.
 pub fn is_valid(text: &str, len: RangeInclusive<usize>) -> bool {
     let is_blank = |c: char| BLANKS.contains(&c);
-    let is_control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     len.contains(&text.chars().count())
         && !text.starts_with(is_blank)
         && !text.ends_with(is_blank)

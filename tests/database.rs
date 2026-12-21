@@ -103,7 +103,7 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 35] = [
+const IDENTITY_FUNCTIONS: [&str; 36] = [
     "identity_accept_invitation",
     "identity_change_password",
     "identity_check_enrolment_code",
@@ -137,6 +137,7 @@ const IDENTITY_FUNCTIONS: [&str; 35] = [
     "identity_reset_password",
     "identity_revoke_family",
     "identity_revoke_staff_credentials",
+    "identity_session_tenant",
     "identity_silent_devices",
     "identity_start_registration",
 ];

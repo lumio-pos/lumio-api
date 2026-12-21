@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 
 mod common;
 use common::{
-    ACCEPT_INVITATION, APP_SIGN_IN, CHANGE, CONFIRM, EMAIL, ENROL_DEVICE, Inbox, REFRESH,
-    REFRESH_DEVICE, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app, app_with_inbox,
-    assert_error, assert_ok, from_peer, http_client, post_json, send, unreachable_database,
+    ACCEPT_INVITATION, APP_SIGN_IN, BROWSER_ERRORS, CHANGE, CONFIRM, EMAIL, ENROL_DEVICE, Inbox,
+    REFRESH, REFRESH_DEVICE, REQUEST_RESET, RESET, Reply, SIGN_IN, START, TestDb, app,
+    app_with_inbox, assert_error, assert_ok, from_peer, http_client, post_json, send,
+    unreachable_database,
 };
 
 const SHOP: &str = "203.0.113.7:50000";
@@ -49,7 +50,7 @@ fn assert_rate_limited(reply: &Reply) {
 }
 
 #[tokio::test]
-async fn the_request_after_the_limit_gets_429_on_each_of_the_eleven_routes() {
+async fn the_request_after_the_limit_gets_429_on_each_of_the_twelve_routes() {
     let routes = [
         (START, 20),
         (CONFIRM, 20),
@@ -62,6 +63,7 @@ async fn the_request_after_the_limit_gets_429_on_each_of_the_eleven_routes() {
         (ACCEPT_INVITATION, 20),
         (ENROL_DEVICE, 20),
         (REFRESH_DEVICE, 300),
+        (BROWSER_ERRORS, 30),
     ];
     for (path, limit) in routes {
         let app = app(unreachable_database());

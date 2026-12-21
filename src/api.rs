@@ -3,6 +3,7 @@ mod audit_events;
 mod auth;
 mod bearer;
 mod bill_settings;
+mod browser_errors;
 mod business_dates;
 mod business_day;
 mod categories;
@@ -103,6 +104,7 @@ const AUTH_TAG: &str = "auth";
 const BILL_SETTINGS_TAG: &str = "bill-settings";
 const BILLING_TAG: &str = "billing";
 const CATALOGUE_TAG: &str = "catalogue";
+const CLIENT_REPORTS_TAG: &str = "client-reports";
 const DEVICES_TAG: &str = "devices";
 const DISCOUNTS_TAG: &str = "discounts";
 const HEALTH_TAG: &str = "health";
@@ -444,6 +446,11 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(stock::counts::list_stock_counts))
         .routes(routes!(stock::counts::get_stock_count))
         .routes(routes!(audit_events::list_audit_events))
+        // Answers before a session exists, so it has no session extractor, and its body is small.
+        .routes(
+            routes!(browser_errors::create_browser_error)
+                .layer(DefaultBodyLimit::max(browser_errors::BODY_LIMIT)),
+        )
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
@@ -482,6 +489,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(CATALOGUE_TAG)
                 .description(Some("The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office, and the tills get them in their pull."))
+                .build(),
+            TagBuilder::new()
+                .name(CLIENT_REPORTS_TAG)
+                .description(Some("What the web back office reports about itself: the errors its pages hit in the browser. A report becomes one line of the server log and is never stored."))
                 .build(),
             TagBuilder::new()
                 .name(DEVICES_TAG)

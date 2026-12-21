@@ -64,6 +64,7 @@ pub const REQUEST_RESET: &str = "/api/auth/request-password-reset";
 pub const RESET: &str = "/api/auth/reset-password";
 pub const ACCEPT_INVITATION: &str = "/api/invitations/accept";
 pub const CHANGE: &str = "/api/auth/change-password";
+pub const BROWSER_ERRORS: &str = "/api/browser-errors";
 pub const SUBSCRIPTION_STATUS: &str = "/api/subscription/status";
 pub const EMAIL: &str = "siti@warungsiti.example";
 pub const PASSWORD: &str = "kopi-tubruk-pagi";
