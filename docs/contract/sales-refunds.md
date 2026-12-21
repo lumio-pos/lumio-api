@@ -170,12 +170,22 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - `sort` enum `soldAt` or `-soldAt`, default `-soldAt`. Ties break by `id`.
   - `limit` and `cursor` as in `conventions.md`, "Paging and sorting" (cursor list, no total).
 - Response: 200, `result` is an array of `SaleSummary`.
-- Errors: `invalid_cursor`, and `invalid_query` for an invalid filter value, for example `businessDateFrom` after `businessDateTo`, with `field` naming the parameter.
+- Errors: `invalid_cursor`, and `invalid_query` for an invalid filter value, for example `businessDateFrom` after `businessDateTo`. The message names the parameter. `field` is `_root`, as in every list.
 - Rules:
   - A filter on `orderNumber` or `receiptNumber` needs `outletId` or a business date range with it.
   - Business dates are the stored `businessDate`, never converted by the client.
   - A sale appears after its push is acknowledged, flagged or not. A quarantined op holds no sale and is not listed.
   - The database needs an index per filter used with `outletId`. A list with no outlet and no date range is allowed and is bounded by `limit`.
+  - Settled by the session on 21 December 2026 (LUM-62):
+    - A device is its own scope. Its outlet counts as `outletId`, so it may filter on `orderNumber` or `receiptNumber` alone. Another `outletId` is refused with 403 `E-180002`, and a `deviceId` of another outlet finds nothing. A user is refused the same way for an outlet outside the outlets the user works in, and a user who works in every outlet reads archived outlets too.
+    - A value that is not valid is `invalid_query`, and its message names the parameter. The message of the missing outlet or date range names `orderNumber` or `receiptNumber`.
+    - `tenderId` and `tenderKind` together match one payment of the sale, not two. A sale with several payments is listed once.
+    - The cursor stays `<time>~<id>` with no direction. Send a cursor only with the sort it came from.
+    - `flags` lists the flags of the sale in alphabetical order. The reasons behind them are not shown.
+    - A device with a lapsed offline window (locked) and a read-only tenant can read. A revoked device is refused with 403 `E-170005`. A read does not count as contact for the device.
+    - Indexes: `(tenant, soldAt, id)` for the newest page of a caller who works in every outlet, `(tenant, outlet, soldAt, id)` for one outlet and the filters that follow the order, `(tenant, outlet, businessDate)` for the day close and the reports, which read one business date of one outlet, `(tenant, receiptNumber)`, and `(tenant, outlet, orderNumberKey)`. A range of business dates with the newest page first is served by the `soldAt` indexes, which the planner prefers, so a range far in the past reads and discards the newer rows (about 120 ms on 300000 sales in one outlet).
+    - `orderNumberKey` is a stored column of the sale, the first 64 characters of the order number in lower case, and it is not in any response. Row-level security keeps the planner from using an index on `lower(order_number)`, because `lower` is not leakproof, and a plain equals on a column is. The filter compares the key first and the whole number after it. The order number is kept up to 1000 characters (`sync.md`), so the key holds only 64 of them, to stay far under the size of a btree entry. Measured on 300000 sales in one tenant, as the app role under row-level security, the index is used with an outlet (under 0.1 ms) and without one, with a range of business dates (1.2 ms for the last 7 days, 0.5 ms for a range of 100 years). Settled by the session on 21 December 2026 (LUM-62).
+    - A filter with a rare `tenderKind`, `tenderId` or `status` walks the sale index until the page is full, and a rare tender reads `sale_tender` in full (about 20 ms for 300000 payments). An index on the payments waits until a tenant needs it.
 - Status: Proposal (O1.SAL).
 
 ### getSale
@@ -186,6 +196,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 - Response: 200, `result` is `Sale`.
 - Errors: 404 `E-400001`: no such sale for this tenant, or the sale is in an outlet outside the caller's scope. The two cases look the same.
 - Rules: returns the snapshots as pushed. A later catalogue, price, staff or tender rename never changes it. `lines[].refundedQuantity`, `refundedAmount` and `refunds` show the refund state.
+  - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and for a line that took no stock out. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` is empty until the refund routes exist, and the refund columns of a line are 0. `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
 - Status: Proposal (O1.SAL, O4, O6).
 
 ### createRefund

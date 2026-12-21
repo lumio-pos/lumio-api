@@ -123,6 +123,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-220004`: status 400, the field names which. A unit cost is negative.
 /// - `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.
 /// - `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.
+/// - `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -296,6 +297,8 @@ pub enum ApiError {
     StockReasonInvalid,
     #[serde(rename = "E-220006")]
     StockLinesInvalid,
+    #[serde(rename = "E-400001")]
+    SaleNotFound,
 }
 
 /// One reason the request failed.
@@ -621,6 +624,7 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The lines are empty, more than the operation takes, or name an item twice.",
             ),
+            Self::SaleNotFound => (StatusCode::NOT_FOUND, "The sale is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -1161,4 +1165,11 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
             ApiError::Internal
         }
     }
+}
+
+// A value that the API does not know, read from a column that holds one of its names, is a fault of
+// the server: it is logged and answered as `E-100001`, and never passed on.
+pub(super) fn internal(what: &str, value: &str) -> ApiError {
+    tracing::error!(value, "a stored {what} is not one the API knows");
+    ApiError::Internal
 }

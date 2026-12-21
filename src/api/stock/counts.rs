@@ -14,7 +14,7 @@ use axum::{
 use sea_orm::{
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, Order, QueryFilter, QueryOrder,
-    QuerySelect, Statement,
+    Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 use serde::{Deserialize, Serialize};
@@ -765,23 +765,18 @@ pub(in crate::api) async fn list_stock_counts(
     let session = &principal.session;
     let costs = Costs::of(session);
 
-    let mut select = filter_range(
+    let select = filter_range(
         stock_count::Entity::find().filter(stock_count::Column::OutletId.eq(outlet_id)),
         stock_count::Column::BusinessDate,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
-    if let Some(after) = paging.after() {
-        select = select.filter(after.rows_after(
-            Order::Desc,
-            stock_count::Column::CountedAt,
-            stock_count::Column::Id,
-        ));
-    }
-    let select = select
-        .order_by_desc(stock_count::Column::CountedAt)
-        .order_by_desc(stock_count::Column::Id)
-        .limit(paging.fetch_limit());
+    let select = paging.page(
+        select,
+        Order::Desc,
+        stock_count::Column::CountedAt,
+        stock_count::Column::Id,
+    );
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await

@@ -6,9 +6,7 @@ use axum::{
     extract::{Path, State},
     response::Response,
 };
-use sea_orm::{
-    ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, prelude::Uuid,
-};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, prelude::Uuid};
 use serde::Deserialize;
 use utoipa::IntoParams;
 
@@ -19,12 +17,11 @@ use super::{
 use crate::{
     api::{
         business_dates::{date_error, filter_range},
-        cursor::{Cursor, CursorPaging},
+        cursor::{Cursor, CursorPaging, order_of},
         error::{
-            DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
-            database_error, invalid_query,
+            DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn, database_error,
         },
-        fields::path_uuid,
+        fields::{path_uuid, uuid_param},
         outlets::{OutletMissing, find_in_scope},
         principal::Principal,
         query::ApiQuery,
@@ -97,20 +94,8 @@ pub(in crate::api) async fn list_stock_movements(
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let ApiQuery(query) = query?;
     let paging = CursorPaging::new(query.cursor.as_deref(), query.limit)?;
-    let order = match query.sort.as_deref() {
-        None | Some("-occurredAt") => Order::Desc,
-        Some("occurredAt") => Order::Asc,
-        Some(_) => {
-            return Err(invalid_query(
-                "`sort` is `occurredAt` or `-occurredAt`.".to_owned(),
-            ));
-        }
-    };
-    let item_id = query
-        .item_id
-        .as_deref()
-        .map(|id| path_uuid(id, "itemId"))
-        .transpose()?;
+    let order = order_of(query.sort.as_deref(), "occurredAt")?;
+    let item_id = uuid_param(query.item_id.as_deref(), "itemId")?;
     let session = &principal.session;
     let costs = Costs::of(session);
 
@@ -125,23 +110,18 @@ pub(in crate::api) async fn list_stock_movements(
     if let Some(reason) = query.reason {
         select = select.filter(stock_movement::Column::Reason.eq(reason.name()));
     }
-    let mut select = filter_range(
+    let select = filter_range(
         select,
         stock_movement::Column::BusinessDate,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;
-    if let Some(after) = paging.after() {
-        select = select.filter(after.rows_after(
-            order.clone(),
-            stock_movement::Column::OccurredAt,
-            stock_movement::Column::Id,
-        ));
-    }
-    let select = select
-        .order_by(stock_movement::Column::OccurredAt, order.clone())
-        .order_by(stock_movement::Column::Id, order)
-        .limit(paging.fetch_limit());
+    let select = paging.page(
+        select,
+        order,
+        stock_movement::Column::OccurredAt,
+        stock_movement::Column::Id,
+    );
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await

@@ -27,7 +27,7 @@ use self::ledger::ItemInfo;
 use super::{
     decimal,
     envelope::{array_result, object_result, success_body},
-    error::{ApiError, invalid_field, response_examples},
+    error::{ApiError, internal, invalid_field, response_examples},
     outlets::find_shared_in_scope,
     principal,
     quantity::{field as quantity_field, text as quantity_text},
@@ -173,6 +173,12 @@ pub(super) struct Costs(bool);
 impl Costs {
     pub(super) fn of(session: &Session) -> Self {
         Self(principal::require(session, Permission::CostsView).is_ok())
+    }
+
+    /// A caller that never holds `costs.view`, such as a cashier device (`docs/contract/conventions.md`,
+    /// "Cost fields").
+    pub(super) fn none() -> Self {
+        Self(false)
     }
 
     /// A cost in ten-thousandths of a rupiah as the API writes it, or none without `costs.view`.
@@ -426,11 +432,11 @@ fn movement_of(
     costs: Costs,
 ) -> Result<StockMovement, ApiError> {
     let kind = StockMovementType::from_name(&row.kind)
-        .ok_or_else(|| stored_unknown("movement type", &row.kind))?;
+        .ok_or_else(|| internal("movement type", &row.kind))?;
     let reason = row
         .reason
         .as_deref()
-        .map(|name| StockReason::from_name(name).ok_or_else(|| stored_unknown("reason", name)))
+        .map(|name| StockReason::from_name(name).ok_or_else(|| internal("reason", name)))
         .transpose()?;
     let item = items.get(&row.item_id).ok_or_else(|| {
         tracing::error!(item_id = %row.item_id, "the item of a movement is not there");
@@ -465,11 +471,6 @@ fn movement_of(
         business_date: row.business_date.to_string(),
         created_at: utc_text(row.created_at),
     })
-}
-
-fn stored_unknown(what: &str, value: &str) -> ApiError {
-    tracing::error!(value, "a stored {what} is not one the API knows");
-    ApiError::Internal
 }
 
 response_examples!(

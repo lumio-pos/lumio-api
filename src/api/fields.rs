@@ -2,8 +2,12 @@ use std::borrow::Cow;
 
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
+use serde::de::{
+    DeserializeOwned,
+    value::{Error, StrDeserializer},
+};
 
-use super::error::{invalid_field, invalid_query};
+use super::error::{ApiError, internal, invalid_field, invalid_query};
 use crate::display_name;
 
 /// A name field of a body: 1 to `max` characters, with no blank at either end and no control
@@ -36,6 +40,16 @@ pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Resul
 /// An id in the path.
 pub(super) fn path_uuid(raw: &str, name: &str) -> Result<Uuid, Response> {
     uuid(raw).ok_or_else(|| invalid_query(format!("`{name}` is not a UUID.")))
+}
+
+/// An optional id in the query.
+pub(super) fn uuid_param(raw: Option<&str>, name: &str) -> Result<Option<Uuid>, Response> {
+    raw.map(|raw| path_uuid(raw, name)).transpose()
+}
+
+/// The value of an enum of the API that a column stores by its name.
+pub(super) fn stored_name<T: DeserializeOwned>(what: &str, name: &str) -> Result<T, ApiError> {
+    T::deserialize(StrDeserializer::<Error>::new(name)).map_err(|_| internal(what, name))
 }
 
 // parse_str also takes the simple, braced and URN forms, which no client sends.

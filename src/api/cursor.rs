@@ -1,6 +1,6 @@
 use axum::response::Response;
 use sea_orm::{
-    ExprTrait, Order,
+    EntityTrait, ExprTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::{Expr, Iden, SimpleExpr},
 };
@@ -69,6 +69,17 @@ impl Cursor {
     }
 }
 
+/// The order of a list that `sort` names: the field for oldest first, `-` and the field for newest
+/// first, and newest first when `sort` is absent.
+pub(super) fn order_of(sort: Option<&str>, field: &str) -> Result<Order, Response> {
+    match sort {
+        None => Ok(Order::Desc),
+        Some(sort) if sort.strip_prefix('-') == Some(field) => Ok(Order::Desc),
+        Some(sort) if sort == field => Ok(Order::Asc),
+        Some(_) => Err(invalid_query(format!("`sort` is `{field}` or `-{field}`."))),
+    }
+}
+
 /// The `cursor` and `limit` of a cursor list (`docs/contract/conventions.md`, "Paging and sorting").
 pub(super) struct CursorPaging {
     limit: u64,
@@ -89,13 +100,23 @@ impl CursorPaging {
         Ok(Self { limit, after })
     }
 
-    pub(super) fn after(&self) -> Option<Cursor> {
-        self.after
-    }
-
-    /// One row more than a page, so that row says whether rows follow.
-    pub(super) fn fetch_limit(&self) -> u64 {
-        self.limit + 1
+    /// The rows after the cursor, in the order `at`, then `id`, both in the direction `order`,
+    /// and one row more than a page, so that row says whether rows follow.
+    pub(super) fn page<E: EntityTrait>(
+        &self,
+        select: Select<E>,
+        order: Order,
+        at: E::Column,
+        id: E::Column,
+    ) -> Select<E> {
+        let select = match self.after {
+            Some(after) => select.filter(after.rows_after(order.clone(), at, id)),
+            None => select,
+        };
+        select
+            .order_by(at, order.clone())
+            .order_by(id, order)
+            .limit(self.limit + 1)
     }
 
     /// Cuts the extra row off `rows` and returns the `meta` of the page.

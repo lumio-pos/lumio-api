@@ -10,7 +10,7 @@ use common::{
     Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
-    sync::{Ctx, envelope, error, flags, results, statuses, till_shop},
+    sync::{Ctx, error, flags, results, statuses, till_shop},
 };
 
 const LATTE: u32 = 3001;
@@ -34,12 +34,6 @@ struct Shop {
     ctx: Ctx,
     // The sequence of the next operation of the till.
     next: i64,
-}
-
-impl Ctx {
-    fn sale(&self, sequence: i64, payload: Value) -> Value {
-        envelope(self, sequence, "sale.create", "saleCreate", payload)
-    }
 }
 
 // A free sale: no price, no tax and no payment, so the amounts add up whatever the lines hold.

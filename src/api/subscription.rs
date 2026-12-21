@@ -16,13 +16,12 @@ use utoipa::{
 };
 
 use super::{
-    devices::principal::DevicePrincipal,
     envelope::{Meta, meta, no_errors, success_true},
     error::{
         ApiError, DatabaseUnavailable, ErrorDetail, Internal, NotSignedIn, database_error,
         response_type,
     },
-    principal::AnyPrincipal,
+    principal::{AnyPrincipal, UserOrDevice, user_or_device},
 };
 use crate::{
     db::{Database, TenantTx, entity::subscription},
@@ -141,17 +140,9 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        // A device token has the shape of an owner-app token, so the lookup of the owner app finds
-        // no session for it, and the device lookup is the next to try.
-        let tenant_id = match AnyPrincipal::from_request_parts(parts, state).await {
-            Ok(principal) => principal.session.tenant_id,
-            Err(ApiError::NotSignedIn) => {
-                DevicePrincipal::from_request_parts(parts, state)
-                    .await?
-                    .session
-                    .tenant_id
-            }
-            Err(error) => return Err(error),
+        let tenant_id = match user_or_device::<AnyPrincipal, _>(parts, state).await? {
+            UserOrDevice::User(principal) => principal.session.tenant_id,
+            UserOrDevice::Device(session) => session.tenant_id,
         };
         Ok(Self { tenant_id })
     }
