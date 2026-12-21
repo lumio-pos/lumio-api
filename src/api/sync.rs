@@ -26,6 +26,7 @@ pub(super) use push::{
 };
 pub(super) use sale::{
     SaleCreatePayload, SaleLine, SaleLineDiscount, SaleLineModifier, SaleTax, SaleTender,
+    discounts_schema, modifiers_schema, taxes_schema, tenders_schema,
 };
 pub(super) use shift::{
     CashMovementCreatePayload, CashMovementPayloadKind, ShiftClosePayload, ShiftOpenPayload,

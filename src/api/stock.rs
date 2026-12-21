@@ -175,6 +175,12 @@ impl Costs {
         Self(principal::require(session, Permission::CostsView).is_ok())
     }
 
+    /// A caller that never holds `costs.view`, such as a cashier device (`docs/contract/conventions.md`,
+    /// "Cost fields").
+    pub(super) fn none() -> Self {
+        Self(false)
+    }
+
     /// A cost in ten-thousandths of a rupiah as the API writes it, or none without `costs.view`.
     pub(super) fn show(self, e4: i128) -> Option<String> {
         self.0.then(|| cost_text(e4))

@@ -106,6 +106,7 @@ const OUTLETS_TAG: &str = "outlets";
 const PRINTERS_TAG: &str = "printers";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const ROLES_TAG: &str = "roles";
+const SALES_TAG: &str = "sales";
 const SHIFTS_TAG: &str = "shifts";
 const STAFF_TAG: &str = "staff";
 const STOCK_TAG: &str = "stock";
@@ -380,6 +381,8 @@ fn api_router() -> OpenApiRouter<AppState> {
             routes!(sync::push::push_operations)
                 .layer(DefaultBodyLimit::max(sync::budget::BODY_LIMIT)),
         )
+        .routes(routes!(sales::list_sales))
+        .routes(routes!(sales::get_sale))
         .routes(routes!(shifts::list_shifts))
         .routes(routes!(shifts::get_shift))
         .routes(routes!(shifts::list_shift_cash_movements))
@@ -464,6 +467,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
             TagBuilder::new()
+                .name(SALES_TAG)
+                .description(Some("The sales that the cashier devices have pushed: the back office and the owner app list and open them with their lines, taxes, payments and flags, and a till that is online finds a sale of its own outlet. A sale is never edited."))
+                .build(),
+            TagBuilder::new()
                 .name(SHIFTS_TAG)
                 .description(Some("The shifts of the tills: a till opens a shift, adds the cash that goes in and out of its drawer and closes it, and the back office reads them with the expected cash and the flags the server set. A manager can close a shift on a till that is lost."))
                 .build(),
@@ -523,6 +530,14 @@ fn base_document() -> OpenApi {
                 .schema_from::<roles::Role>()
                 .schema_from::<staff::Staff>()
                 .schema_from::<staff::invitations::Invitation>()
+                .schema_from::<sales::Sale>()
+                .schema_from::<sales::SaleSummary>()
+                .schema_from::<sales::SaleTenderSummary>()
+                .schema_from::<sales::SaleLineDetail>()
+                .schema_from::<sales::SaleStatus>()
+                .schema_from::<sales::SaleFlag>()
+                .schema_from::<sales::RefundSummary>()
+                .schema_from::<sales::RefundReason>()
                 .schema_from::<shifts::StaffRef>()
                 .schema_from::<shifts::Shift>()
                 .schema_from::<shifts::ShiftFlag>()

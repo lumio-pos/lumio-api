@@ -921,3 +921,163 @@ pub mod stock_count_line {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+// Without `flag_reasons`, which no response shows, and `payload_hash`. Money is in rupiah.
+pub mod sale {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sale")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Uuid,
+        pub device_id: Uuid,
+        pub shift_id: Uuid,
+        pub staff_id: Uuid,
+        pub sold_at: TimeDateTimeWithTimeZone,
+        pub business_date: TimeDate,
+        pub received_at: TimeDateTimeWithTimeZone,
+        pub order_number: String,
+        pub receipt_number: String,
+        pub order_note: Option<String>,
+        pub is_tax_inclusive: bool,
+        pub items_amount: i64,
+        pub discount_amount: i64,
+        pub tax_amount: i64,
+        pub total_amount: i64,
+        pub change_amount: i64,
+        pub status: String,
+        pub flags: Vec<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// `tax_rate_bp` is in hundredths of a percent and `cost_e4` in ten-thousandths of a rupiah.
+pub mod sale_line {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sale_line")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub position: i32,
+        pub item_id: Uuid,
+        pub item_name: String,
+        pub barcode: Option<String>,
+        pub recipe_version_id: Option<Uuid>,
+        pub quantity: i32,
+        pub list_unit_price: i64,
+        pub note: Option<String>,
+        pub tax_rate_bp: Option<i16>,
+        pub line_amount: i64,
+        pub net_amount: i64,
+        pub total_amount: i64,
+        pub cost_e4: Option<i64>,
+        pub refunded_quantity: i32,
+        pub refunded_amount: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// `percent_bp` is in hundredths of a percent. There is no entity for `sale_line_modifier`, because
+// its ingredient deltas are jsonb, which the enabled sea-orm features cannot map.
+pub mod sale_line_discount {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sale_line_discount")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_line_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub ordinal: i16,
+        pub application_id: Uuid,
+        pub discount_id: Option<Uuid>,
+        pub name: String,
+        pub kind: String,
+        pub scope: String,
+        pub origin: String,
+        pub percent_bp: Option<i32>,
+        pub amount: i64,
+        pub reason: Option<String>,
+        pub beneficiary_staff_id: Option<Uuid>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// `rate_bp` is in hundredths of a percent.
+pub mod sale_tax {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sale_tax")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub ordinal: i16,
+        pub tax_type: String,
+        pub rate_bp: i16,
+        pub base_amount: i64,
+        pub amount: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// Without `fee_amount`, which is 0 in release 1 and not in the payload.
+pub mod sale_tender {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sale_tender")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub position: i16,
+        pub tender_id: Uuid,
+        pub kind: String,
+        pub name: String,
+        pub amount: i64,
+        pub tendered_amount: Option<i64>,
+        pub reference_number: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

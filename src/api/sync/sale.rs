@@ -31,17 +31,22 @@ use super::{
 };
 use crate::{
     api::{
+        bill_settings::rate_text,
         decimal::{self, PERCENT, RATE},
         discounts::{DiscountKind, DiscountScope},
         envelope::capped_array_result,
+        error::ApiError,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
-        sales::SaleFlag,
+        sales::{SaleFlag, stored_name},
         shifts::ShiftStatus,
         stock::sales::{Plan, SoldLine, plan},
         tenders::TenderKind,
     },
     audit,
-    db::TenantTx,
+    db::{
+        TenantTx,
+        entity::{sale_line_discount, sale_tax, sale_tender},
+    },
     permission::Permission,
 };
 
@@ -208,7 +213,7 @@ pub(in crate::api) struct SaleLine {
 }
 
 /// A modifier option chosen on a line, as the till held it.
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SaleLineModifier {
     /// The option chosen. The server keeps it as sent.
@@ -236,7 +241,7 @@ pub(in crate::api) struct SaleLineModifier {
 }
 
 /// The share of a discount that one line carries.
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SaleLineDiscount {
     /// Shared by every line that carries a share of one order discount. For a line discount it belongs to that discount alone.
@@ -281,7 +286,7 @@ pub(in crate::api) struct SaleLineDiscount {
 }
 
 /// A tax of the bill.
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SaleTax {
     #[schema(inline)]
@@ -298,7 +303,7 @@ pub(in crate::api) struct SaleTax {
 }
 
 /// One payment of a sale.
-#[derive(Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SaleTender {
     /// Payment id made on the till. It is unique inside the sale, and a repeat of it in the same sale is quarantined.
@@ -357,7 +362,7 @@ fn lines_schema() -> Schema {
         .into()
 }
 
-fn taxes_schema() -> Schema {
+pub(in crate::api) fn taxes_schema() -> Schema {
     capped_array_result(
         "SaleTax",
         "The taxes of the bill, 0 to 4. Empty when the outlet charges none.",
@@ -371,7 +376,7 @@ fn taxes_schema() -> Schema {
     )
 }
 
-fn tenders_schema() -> Schema {
+pub(in crate::api) fn tenders_schema() -> Schema {
     capped_array_result(
         "SaleTender",
         "How the sale was paid, 0 to 5 payments. More than one is a split payment. Empty exactly when `totalAmount` is 0, and any other combination flags the sale `totals_mismatch`.",
@@ -388,7 +393,7 @@ fn tenders_schema() -> Schema {
     )
 }
 
-fn modifiers_schema() -> Schema {
+pub(in crate::api) fn modifiers_schema() -> Schema {
     capped_array_result(
         "SaleLineModifier",
         "The modifier options chosen on the line, 0 to 20.",
@@ -403,7 +408,7 @@ fn modifiers_schema() -> Schema {
     )
 }
 
-fn discounts_schema() -> Schema {
+pub(in crate::api) fn discounts_schema() -> Schema {
     capped_array_result(
         "SaleLineDiscount",
         "The shares of discounts that this line carries, 0 to 5.",
@@ -428,6 +433,75 @@ fn ingredient_deltas_schema() -> Schema {
         "The ingredient changes of the option as the till held them at the sale, 0 to 20. A negative quantity takes an ingredient away. Stock reads these and never the current catalogue.",
         DELTAS_MAX,
     )
+}
+
+// The parts of a stored sale as a read shows them (`sales.rs`). A value that the API does not
+// know is a fault of the server, so it is an `Internal` and never passed on.
+impl SaleLineModifier {
+    pub(in crate::api) fn stored(
+        modifier_id: Uuid,
+        modifier_group_id: Uuid,
+        name: String,
+        price_delta: i64,
+        ingredient_deltas: Vec<IngredientQuantity>,
+    ) -> Self {
+        Self {
+            modifier_id: modifier_id.to_string(),
+            modifier_group_id: modifier_group_id.to_string(),
+            name,
+            price_delta,
+            ingredient_deltas,
+        }
+    }
+}
+
+impl TryFrom<&sale_line_discount::Model> for SaleLineDiscount {
+    type Error = ApiError;
+
+    fn try_from(row: &sale_line_discount::Model) -> Result<Self, ApiError> {
+        Ok(Self {
+            application_id: row.application_id.to_string(),
+            discount_id: row.discount_id.map(|id| id.to_string()),
+            name: row.name.clone(),
+            kind: stored_name("discount kind", &row.kind)?,
+            scope: stored_name("discount scope", &row.scope)?,
+            origin: stored_name("discount origin", &row.origin)?,
+            // Hundredths of a percent, the places of `PERCENT`.
+            percent: row.percent_bp.map(|bp| decimal::text(bp.into(), 2)),
+            amount: row.amount,
+            reason: row.reason.clone(),
+            beneficiary_staff_id: row.beneficiary_staff_id.map(|id| id.to_string()),
+        })
+    }
+}
+
+impl TryFrom<&sale_tax::Model> for SaleTax {
+    type Error = ApiError;
+
+    fn try_from(row: &sale_tax::Model) -> Result<Self, ApiError> {
+        Ok(Self {
+            tax_type: stored_name("tax type", &row.tax_type)?,
+            rate_percent: rate_text(row.rate_bp),
+            base_amount: row.base_amount,
+            amount: row.amount,
+        })
+    }
+}
+
+impl TryFrom<&sale_tender::Model> for SaleTender {
+    type Error = ApiError;
+
+    fn try_from(row: &sale_tender::Model) -> Result<Self, ApiError> {
+        Ok(Self {
+            id: row.id.to_string(),
+            tender_id: row.tender_id.to_string(),
+            kind: stored_name("tender kind", &row.kind)?,
+            name: row.name.clone(),
+            amount: row.amount,
+            tendered_amount: row.tendered_amount,
+            reference_number: row.reference_number.clone(),
+        })
+    }
 }
 
 /// What the server needs of a `sale.create` that passed its checks. The rows of the parts are
