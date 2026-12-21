@@ -1,5 +1,5 @@
-// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`
-// (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
+// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`, with the list of sales and
+// refunds that it exports (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
 // as a till does, and every refund through `createRefund`, so the figures under test are the ones
 // the server keeps as it stores them, and each is checked against a direct sum over the stored
 // rows. A past business date has a fixed instant, so no test depends on the day it runs on.
@@ -1074,6 +1074,376 @@ async fn a_client_that_reads_nothing_cannot_hold_the_export_slot_for_ever() {
     assert!(stopped.is_err());
 }
 
+// ---- The list of sales and refunds ----------------------------------------------------------
+
+const LINES_HEADER: &str = "businessDate,outletId,outletName,occurredAt,rowType,saleId,refundId,\
+     receiptNumber,orderNumber,saleLineId,itemId,itemName,quantity,itemsAmount,discountAmount,\
+     amount,isTaxInclusive,taxRatePercent,reason,stockAction";
+const BUSINESS_DATE: usize = 0;
+const OUTLET_ID: usize = 1;
+const OUTLET_NAME: usize = 2;
+const OCCURRED_AT: usize = 3;
+const ROW_TYPE: usize = 4;
+const SALE_ID: usize = 5;
+const REFUND_ID: usize = 6;
+const RECEIPT_NUMBER: usize = 7;
+const ORDER_NUMBER: usize = 8;
+const SALE_LINE_ID: usize = 9;
+const ITEM_NAME: usize = 11;
+const QUANTITY: usize = 12;
+const ITEMS_AMOUNT: usize = 13;
+const DISCOUNT_AMOUNT: usize = 14;
+const AMOUNT: usize = 15;
+const IS_TAX_INCLUSIVE: usize = 16;
+const TAX_RATE_PERCENT: usize = 17;
+const REASON: usize = 18;
+const STOCK_ACTION: usize = 19;
+
+// The rows of a list file, each as its 20 cells, after the check of the header.
+fn line_rows(file: &File) -> Vec<Vec<String>> {
+    let records = file.records();
+    assert_eq!(records[0], LINES_HEADER);
+    records[1..]
+        .iter()
+        .map(|record| {
+            let row = cells(record);
+            assert_eq!(row.len(), 20, "{record}");
+            row
+        })
+        .collect()
+}
+
+// The sum of a number column, where an empty cell is no number.
+fn column_sum(rows: &[Vec<String>], column: usize) -> i64 {
+    rows.iter()
+        .filter(|row| !row[column].is_empty())
+        .map(|row| row[column].parse::<i64>().unwrap())
+        .sum()
+}
+
+// What a row of the list names, which is unique in the file.
+fn line_key(row: &[String]) -> String {
+    format!(
+        "{},{},{},{}",
+        row[ROW_TYPE], row[SALE_ID], row[REFUND_ID], row[SALE_LINE_ID]
+    )
+}
+
+#[tokio::test]
+async fn the_list_has_a_row_for_each_sale_line_and_each_refund_line() {
+    let mut s = Shop::month().await;
+    // A free sale, whose line has no tax, on the first day of the first outlet.
+    let c = s.ctx.clone();
+    let free = free_sale(&c, 7, vec![free_line(5007, 1, COFFEE, 1, None, &[])]);
+    s.push(&s.till, &[c.sale(7, free)]).await;
+
+    let query = both_days();
+    let file = s.export(&export_path("sales_refunds", &query)).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(
+        file.headers[header::CONTENT_TYPE],
+        "text/csv; charset=utf-8"
+    );
+    assert_eq!(
+        file.headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"sales_refunds_{DAY1}_{DAY2}.csv\"")
+    );
+    assert!(!file.records()[0].to_lowercase().contains("cost"));
+    let rows = line_rows(&file);
+    // The date, the outlet, the time, and then the sale and the line.
+    let lines: Vec<&str> = rows.iter().map(|row| row[SALE_LINE_ID].as_str()).collect();
+    let expected: Vec<String> = [5001, 5002, 5003, 5503, 5007, 5006, 5004, 5005]
+        .map(id)
+        .to_vec();
+    assert_eq!(lines, expected);
+    assert!(rows.iter().all(|row| row[ROW_TYPE] == "sale_line"));
+    assert!(
+        rows.iter()
+            .all(|row| row[REFUND_ID].is_empty() && row[REASON].is_empty())
+    );
+
+    // The first line as the till sold it: two coffees, PBJT of 10 percent on top.
+    assert_eq!(
+        file.records()[1],
+        format!(
+            "{DAY1},{},Kedai 1,{AT1},sale_line,{},,A01-000001,A-017,{},{},Es kopi susu,2,44000,\
+             4000,44000,false,10,,",
+            id(1),
+            id(4001),
+            id(5001),
+            id(COFFEE)
+        )
+    );
+    // The sale with the tax inside the price, and the line with no tax.
+    assert_eq!(rows[1][IS_TAX_INCLUSIVE], "true");
+    assert_eq!(rows[1][AMOUNT], "40000");
+    assert_eq!(rows[4][SALE_ID], id(4007));
+    assert_eq!(rows[4][TAX_RATE_PERCENT], "");
+    assert_eq!(rows[4][RECEIPT_NUMBER], "R-000007");
+    assert_eq!(rows[4][ORDER_NUMBER], "A-001");
+    // The second outlet's line comes after the first outlet's lines of the same day.
+    assert_eq!(rows[5][OUTLET_ID], id(2));
+    assert_eq!(rows[5][OUTLET_NAME], "Kedai 2");
+    assert_eq!(rows[6][BUSINESS_DATE], DAY2);
+
+    // The sale rows add up to the item sales and, for sales that add up, to the summary.
+    let items = s.export(&export_path("item_sales", &query)).await;
+    let item_rows: Vec<Vec<String>> = items.records()[1..].iter().map(|r| cells(r)).collect();
+    assert_eq!(column_sum(&rows, QUANTITY), column_sum(&item_rows, 5));
+    assert_eq!(column_sum(&rows, ITEMS_AMOUNT), column_sum(&item_rows, 6));
+    assert_eq!(
+        column_sum(&rows, DISCOUNT_AMOUNT),
+        column_sum(&item_rows, 7)
+    );
+    let summary = ok(&s.get(&summary_path(&query)).await).clone();
+    let grand = &summary["grandTotals"];
+    assert_eq!(column_sum(&rows, ITEMS_AMOUNT), grand["itemsAmount"]);
+    assert_eq!(column_sum(&rows, DISCOUNT_AMOUNT), grand["discountAmount"]);
+    assert_eq!(column_sum(&rows, AMOUNT), grand["totalAmount"]);
+
+    // Three refunds, made now: two of one line of the first sale and one of the third.
+    created(&s.refund(1, 1).await);
+    created(&s.refund(3, 2).await);
+    created(&s.refund(1, 3).await);
+    // The sales are on their own dates, so the first range is as it was.
+    let again = s.export(&export_path("sales_refunds", &query)).await;
+    assert_eq!(again.bytes, file.bytes);
+
+    // A range that holds only the date of the refunds has their rows and no sale row.
+    let today = s.today().await;
+    let query = one_day(&today);
+    let file = s.export(&export_path("sales_refunds", &query)).await;
+    let refunds = line_rows(&file);
+    assert_eq!(
+        refunds.iter().map(|row| line_key(row)).collect::<Vec<_>>(),
+        [
+            format!("refund_line,{},{},{}", id(4001), id(8001), id(5001)),
+            format!("refund_line,{},{},{}", id(4003), id(8002), id(5003)),
+            format!("refund_line,{},{},{}", id(4001), id(8003), id(5001)),
+        ]
+    );
+    let first = &refunds[0];
+    assert_eq!(first[BUSINESS_DATE], today);
+    assert_eq!(first[OUTLET_ID], id(1));
+    assert_eq!(first[RECEIPT_NUMBER], "A01-000001");
+    assert_eq!(first[ORDER_NUMBER], "A-017");
+    assert_eq!(first[ITEM_NAME], "Es kopi susu");
+    assert_eq!(first[QUANTITY], "1");
+    assert_eq!(first[ITEMS_AMOUNT], "");
+    assert_eq!(first[DISCOUNT_AMOUNT], "");
+    assert_eq!(first[IS_TAX_INCLUSIVE], "false");
+    assert_eq!(first[TAX_RATE_PERCENT], "10");
+    assert_eq!(first[REASON], "customer_returned");
+    assert_eq!(first[STOCK_ACTION], "return_to_stock");
+    let created_at: String =
+        s.f.scalar(&format!(
+            "select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+             from refund where id = '{}'",
+            id(8001)
+        ))
+        .await;
+    assert_eq!(first[OCCURRED_AT], created_at);
+    // The numbers are the ones stored, and they are the ones of the summary of the date.
+    let paid: i64 =
+        s.f.scalar("select sum(amount)::bigint from refund_line")
+            .await;
+    assert!(paid > 0);
+    assert_eq!(column_sum(&refunds, AMOUNT), paid);
+    let summary = ok(&s.get(&summary_path(&query)).await).clone();
+    assert_eq!(summary["grandTotals"]["refundAmount"], paid);
+}
+
+#[tokio::test]
+async fn the_list_writes_text_that_needs_care_as_the_other_files_do() {
+    let s = shop().await;
+    let c = s.ctx.clone();
+    let sale = changed(
+        s.exclusive(AT1, 1),
+        &[
+            ("/orderNumber", json!("=A-017")),
+            ("/receiptNumber", json!("-R-1")),
+            ("/lines/0/itemName", json!("Kopi, \"susu\"")),
+        ],
+    );
+    s.push(&s.till, &[c.open(1, 1, 0), c.sale(2, sale)]).await;
+    let file = s
+        .export(&export_path("sales_refunds", &one_day(DAY1)))
+        .await;
+    let records = file.records();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records[1].contains(",\"'-R-1\",\"'=A-017\","),
+        "{}",
+        records[1]
+    );
+    assert!(
+        records[1].contains(",\"Kopi, \"\"susu\"\"\","),
+        "{}",
+        records[1]
+    );
+    let row = cells(records[1]);
+    assert_eq!(row[RECEIPT_NUMBER], "'-R-1");
+    assert_eq!(row[ORDER_NUMBER], "'=A-017");
+    assert_eq!(row[ITEM_NAME], "Kopi, \"susu\"");
+    // The numbers are never quoted.
+    assert!(records[1].contains(",2,44000,4000,44000,false,10,,"));
+}
+
+#[tokio::test]
+async fn the_list_writes_a_flagged_sale_as_stored() {
+    let mut s = shop().await;
+    let c = s.ctx.clone();
+    // No quantity, and a line that gives money back: a till can send both, and the server keeps
+    // the sale and flags it.
+    let sale = changed(
+        s.exclusive(AT1, 1),
+        &[
+            ("/lines/0/quantity", json!(0)),
+            ("/lines/0/lineAmount", json!(-1_000)),
+            ("/lines/0/netAmount", json!(-500)),
+            ("/lines/0/totalAmount", json!(-550)),
+        ],
+    );
+    s.push(&s.till, &[c.open(1, 1, 0), c.sale(2, sale)]).await;
+    let flags: String = s.f.scalar("select flags::text from sale").await;
+    assert!(flags.contains("totals_mismatch"), "{flags}");
+
+    let query = one_day(DAY1);
+    let file = s.export(&export_path("sales_refunds", &query)).await;
+    let rows = line_rows(&file);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][QUANTITY], "0");
+    assert_eq!(rows[0][ITEMS_AMOUNT], "-1000");
+    assert_eq!(rows[0][DISCOUNT_AMOUNT], "-500");
+    assert_eq!(rows[0][AMOUNT], "-550");
+    // The item sales hold the same figures.
+    let items = s.export(&export_path("item_sales", &query)).await;
+    let item = cells(items.records()[1]);
+    assert_eq!(item[5..], ["0", "-1000", "-500"]);
+}
+
+#[tokio::test]
+async fn the_list_reads_the_outlet_asked_for_and_nothing_of_another_tenant() {
+    let mut s = Shop::month().await;
+    let query = format!("{}&outletId={}", both_days(), id(2));
+    let file = s.export(&export_path("sales_refunds", &query)).await;
+    assert_eq!(
+        file.headers[header::CONTENT_DISPOSITION],
+        format!(
+            "attachment; filename=\"sales_refunds_{DAY1}_{DAY2}_{}.csv\"",
+            id(2)
+        )
+    );
+    let rows = line_rows(&file);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][OUTLET_ID], id(2));
+    assert_eq!(rows[0][OUTLET_NAME], "Kedai 2");
+
+    // A refund is in the outlet of its sale.
+    created(&s.refund(1, 1).await);
+    let today = s.today().await;
+    let file = s
+        .export(&export_path(
+            "sales_refunds",
+            &format!("{}&outletId={}", one_day(&today), id(2)),
+        ))
+        .await;
+    assert_eq!(line_rows(&file).len(), 0);
+    let file = s
+        .export(&export_path("sales_refunds", &one_day(&today)))
+        .await;
+    assert_eq!(line_rows(&file).len(), 1);
+}
+
+#[tokio::test]
+async fn the_list_is_sent_in_chunks_and_rows_of_one_instant_are_never_lost_or_repeated() {
+    let mut s = shop().await;
+    let c = s.ctx.clone();
+    // The sale that the rows below copy.
+    s.push(&s.till, &[c.open(1, 1, 0), c.sale(2, s.exclusive(AT1, 1))])
+        .await;
+    // Three sales of one instant with 3,333 lines each, which are 9,999 rows, and two refunds of
+    // one line at that very instant. The instant has microseconds, and the file has only
+    // milliseconds, so a chunk that took its next key from the text would repeat rows. The first
+    // chunk of 5,000 rows ends inside the second sale, and the second ends on the first refund,
+    // so the rest of the tie is the second refund.
+    const INSTANT: &str = "2025-06-10 03:00:00.123456+00";
+    s.f.run(&format!(
+        "insert into sale (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at,
+                          business_date, order_number, receipt_number, is_tax_inclusive,
+                          items_amount, discount_amount, tax_amount, total_amount,
+                          change_amount, payload_hash)
+         select tenant_id, ('00000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0'))::uuid,
+                outlet_id, device_id, shift_id, staff_id, '{INSTANT}', '2025-06-10',
+                'A-' || g, 'R-' || g, is_tax_inclusive, items_amount, discount_amount,
+                tax_amount, total_amount, change_amount, payload_hash
+         from sale, generate_series(1, 3) g where id = '{}'",
+        id(4001)
+    ))
+    .await;
+    s.f.run(
+        "insert into sale_line (tenant_id, sale_id, id, position, item_id, item_name, quantity,
+                                list_unit_price, tax_rate_bp, line_amount, net_amount,
+                                total_amount)
+         select s.tenant_id, s.id,
+                ('00000000-0000-4000-9000-' || lpad(to_hex(n), 12, '0'))::uuid, n,
+                '00000000-0000-4000-a000-000000000001', 'Item ' || n, 1, 1000, 1000, 1000, 900,
+                990
+         from sale s, generate_series(1, 3333) n where s.business_date = '2025-06-10'",
+    )
+    .await;
+    for (refund, sale) in [(1, 2), (2, 2)] {
+        s.f.run(&format!(
+            "insert into refund (tenant_id, id, sale_id, outlet_id, business_date, created_at,
+                                 reason, tender_id, kind, total_amount, tax_amount, staff_id,
+                                 staff_name, create_hash)
+             select tenant_id, '00000000-0000-4000-b000-00000000000{refund}', id, outlet_id,
+                    business_date, '{INSTANT}', 'customer_returned', '{}', 'edc_qris', 990, 0,
+                    staff_id, 'Dewi', decode(repeat('00', 32), 'hex')
+             from sale where id = '00000000-0000-4000-8000-00000000000{sale}'",
+            s.qris
+        ))
+        .await;
+        s.f.run(&format!(
+            "insert into refund_line (tenant_id, refund_id, sale_id, sale_line_id, quantity,
+                                      amount, tax_amount, stock_action)
+             select tenant_id, '00000000-0000-4000-b000-00000000000{refund}', id,
+                    '00000000-0000-4000-9000-000000000007', 1, 990, 0, 'waste'
+             from sale where id = '00000000-0000-4000-8000-00000000000{sale}'"
+        ))
+        .await;
+    }
+
+    // A key that repeats a row would make the export endless, so a bug shows as a timeout.
+    let path = export_path("sales_refunds", &one_day("2025-06-10"));
+    let file = tokio::time::timeout(Duration::from_secs(120), s.export(&path))
+        .await
+        .expect("the export ends");
+    let rows = line_rows(&file);
+    let mut expected = Vec::new();
+    for sale in 1..=3 {
+        for line in 1..=3333 {
+            expected.push(format!(
+                "sale_line,00000000-0000-4000-8000-{sale:012x},,00000000-0000-4000-9000-{line:012x}"
+            ));
+        }
+    }
+    for refund in 1..=2 {
+        expected.push(format!(
+            "refund_line,00000000-0000-4000-8000-000000000002,00000000-0000-4000-b000-00000000000{refund},00000000-0000-4000-9000-000000000007"
+        ));
+    }
+    assert_eq!(rows.len(), 10_001);
+    assert_eq!(
+        rows.iter().map(|row| line_key(row)).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row[OCCURRED_AT] == "2025-06-10T03:00:00.123Z")
+    );
+}
+
 // ---- The paging and the order of the item list ----------------------------------------------
 
 type Key = (String, String, String);
@@ -1150,17 +1520,18 @@ async fn a_range_of_more_than_93_days_or_a_reversed_one_is_refused() {
     let reversed = "businessDateFrom=2025-06-02&businessDateTo=2025-06-01";
     ok(&s.get(&summary_path(longest)).await);
     ok(&s.get(&items_path(longest)).await);
-    assert_eq!(
-        s.export(&export_path("sales_summary", longest))
-            .await
-            .status,
-        StatusCode::OK
-    );
+    for report in ["sales_summary", "sales_refunds"] {
+        assert_eq!(
+            s.export(&export_path(report, longest)).await.status,
+            StatusCode::OK
+        );
+    }
     for path in [
         summary_path(too_long),
         items_path(too_long),
         export_path("sales_summary", too_long),
         export_path("item_sales", too_long),
+        export_path("sales_refunds", too_long),
     ] {
         assert_error(
             &s.get(&path).await,
@@ -1174,6 +1545,7 @@ async fn a_range_of_more_than_93_days_or_a_reversed_one_is_refused() {
         items_path(reversed),
         export_path("sales_summary", reversed),
         export_path("item_sales", reversed),
+        export_path("sales_refunds", reversed),
     ] {
         assert_error(
             &s.get(&path).await,
@@ -1221,9 +1593,19 @@ async fn a_query_that_is_not_valid_is_refused_with_the_one_code() {
     ] {
         invalid_query(&s.get(&items_path(&query)).await);
     }
-    for report in ["sales", "SALES_SUMMARY", "sales-summary", "day_close"] {
+    for report in [
+        "sales",
+        "SALES_SUMMARY",
+        "sales-summary",
+        "day_close",
+        "sales-refunds",
+    ] {
         invalid_query(&s.get(&export_path(report, &day)).await);
     }
+    // The message names the three reports.
+    let refused = s.get(&export_path("nope", &day)).await;
+    let message = refused.body["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("`sales_refunds`"), "{message}");
 }
 
 // ---- Who may read ---------------------------------------------------------------------------
@@ -1241,6 +1623,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
         items_path(&day),
         export_path("sales_summary", &day),
         export_path("item_sales", &day),
+        export_path("sales_refunds", &day),
     ];
 
     // The manager works in the first outlet only: without `outletId` the rows are its own.
@@ -1258,14 +1641,20 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     let file = s.download(&paths[2], &manager).await;
     assert_eq!(file.status, StatusCode::OK);
     assert_eq!(file.records().len(), 3);
+    // The five sales of the first outlet hold six lines.
+    let file = s.download(&paths[4], &manager).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.records().len(), 7);
+    assert!(line_rows(&file).iter().all(|row| row[OUTLET_ID] == id(1)));
 
-    // Another outlet and an unknown one are the same refusal, in all three operations.
+    // Another outlet and an unknown one are the same refusal, in every operation.
     for outlet in [id(2), id(900)] {
         let query = format!("{day}&outletId={outlet}");
         for path in [
             summary_path(&query),
             items_path(&query),
             export_path("sales_summary", &query),
+            export_path("sales_refunds", &query),
         ] {
             out_of_scope(&s.f.get(&path, &manager).await);
         }
@@ -1291,6 +1680,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     ok(&s.f.get(&paths[1], &manager).await);
     denied(&s.f.get(&paths[2], &manager).await);
     denied(&s.f.get(&paths[3], &manager).await);
+    denied(&s.f.get(&paths[4], &manager).await);
     s.f.run(
         "update role set permissions = array_remove(permissions, 'reports.view')
          where name = 'Manager'",
@@ -1321,6 +1711,12 @@ async fn a_tenant_reads_its_own_sales_only() {
     assert_eq!(items.body["meta"]["total"], 0);
     let file = s.download(&export_path("item_sales", &day), &other).await;
     assert_eq!(file.records().len(), 1);
+    // The list of sales and refunds holds the header and not a line of the first tenant.
+    let file = s
+        .download(&export_path("sales_refunds", &day), &other)
+        .await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.records(), [LINES_HEADER]);
     // An outlet of the first tenant is no outlet of this one.
     out_of_scope(
         &s.f.get(&summary_path(&format!("{day}&outletId={}", id(1))), &other)
@@ -1341,7 +1737,7 @@ async fn a_read_only_tenant_still_reads_and_exports_the_reports() {
     let day = both_days();
     ok(&s.get(&summary_path(&day)).await);
     ok(&s.get(&items_path(&day)).await);
-    for report in ["sales_summary", "item_sales"] {
+    for report in ["sales_summary", "item_sales", "sales_refunds"] {
         let file = s.export(&export_path(report, &day)).await;
         assert_eq!(file.status, StatusCode::OK);
         assert!(file.records().len() > 1);

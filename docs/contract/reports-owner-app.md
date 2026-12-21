@@ -5,7 +5,7 @@ Draft for the owner to review. No code. Error block `60`, so codes read `E-60nnn
 ## Scope
 
 - Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row (team item 21, working default). Which reports exist and which fields they carry is a proposal. Proposal (O1.REP): two reports, sales summary and item sales, plus the day-close report of the shifts area. No tender, hour or staff report yet.
-- Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant).
+- Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant). Besides the two reports it exports a list of sales and refunds, one row for each sale line and refund line (C95). Settled by the session on 21 December 2026 (LUM-73).
 - Rollups: no endpoint. Daily rollup rows per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included. Settled by the session on 21 December 2026 (LUM-65): there is no rollup job. Each new sale adds itself to the rows of its outlet and business date, and each new refund to the row of its own business date, in the transaction that stores it (`daily_sales_rollup` and `daily_item_sales_rollup`), so a sale that is stored is in the rows at once and a sale or refund that is seen twice counts once. A sale the server defers or refuses leaves no figure.
 - Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
 - Push alerts: token registration endpoints for the owner app (team item 24, working default A). The sender is a background job, not an endpoint. Three alerts: shift closed, low stock, device silent too long.
@@ -70,7 +70,41 @@ One tenant switch decides whether item prices include PBJT (owner decision of 18
 
 ### ReportKind
 
-Enum for the export path. `sales_summary`: the sales summary report. `item_sales`: the item sales report.
+Enum for the export path. `sales_summary`: the sales summary report. `item_sales`: the item sales report. `sales_refunds`: every line of every sale and every refund of the range, one row each. It has no JSON report. Settled by the session on 21 December 2026 (LUM-73).
+
+### SalesRefundsRow
+
+The row of the `sales_refunds` export, a CSV record and not a JSON object. Settled by the session on 21 December 2026 (LUM-73): there is no JSON report for it, so there is no schema in the OpenAPI document. A row is a line of a sale or a line of a refund. The columns are in this order.
+
+| Column | Type in the file | Sale row | Refund row |
+|---|---|---|---|
+| businessDate | date | `businessDate` of the sale | `businessDate` of the refund, which is the day it was made, whatever the date of its sale (C2) |
+| outletId | uuid | outlet of the sale | outlet of the refund, which is the outlet of its sale |
+| outletName | text | name the outlet has now | the same |
+| occurredAt | date-time, UTC, milliseconds, `Z` | `soldAt`, the clock of the till | `createdAt`, the clock of the server |
+| rowType | text | `sale_line` | `refund_line` |
+| saleId | uuid | the sale | the sale that was refunded |
+| refundId | uuid | empty | the refund |
+| receiptNumber | text | of the sale | of the sale refunded |
+| orderNumber | text | of the sale | of the sale refunded |
+| saleLineId | uuid | the sale line | the sale line refunded |
+| itemId | uuid | item of the sale line | the same |
+| itemName | text | name on the sale line | the same |
+| quantity | integer | units sold, as stored | units refunded, at least 1 |
+| itemsAmount | integer, rupiah | the line amount before discounts | empty |
+| discountAmount | integer, rupiah | the line amount minus its net amount, order discounts included, as the item sales do | empty |
+| amount | integer, rupiah | the total of the line, with PBJT | the rupiah paid back for the line, never negative |
+| isTaxInclusive | `true` or `false` | the price setting of the sale | the price setting of the sale refunded |
+| taxRatePercent | decimal text, no trailing zero | PBJT rate of the line, such as `10` or `10.5`, empty when the line carried no tax | the same |
+| reason | text | empty | the reason of the refund |
+| stockAction | text | empty | `return_to_stock` or `waste` |
+
+Settled by the session on 21 December 2026 (LUM-73), the rules of the columns:
+
+- `isTaxInclusive` comes from the sale, because the sale line does not hold it.
+- Every number is written as stored. A refund row is never negative, and `rowType` says that the money went back. A sale row of a flagged sale can be 0 or negative in `quantity`, `itemsAmount`, `discountAmount` or `amount`, as the till sent it, with the same wording as `ItemSalesRow`. The file is the record of what is stored, so no row is turned positive.
+- There is no cost, staff, tender, flag, note, per-line tax amount or refund tax column. The tax of a refund is in `refundTaxAmount` of the sales summary, and the free text of a refund note stays out.
+- The rows are in the order `businessDate`, `outletId`, `occurredAt`, then sale rows before refund rows of the same instant, then `saleId` for a sale row or `refundId` for a refund row, then `saleLineId`. That key is unique, which a key of the sale id, the row type and the line is not: two refunds of one line at one instant tie on it. The order puts the outlet before the time, as the other two files do, and it is the order of the indexes, so a file is read by range scans.
 
 ### OwnerDashboardOutlet
 
@@ -176,14 +210,23 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Caller: web back office.
 - Permission: `reports.export`. Proposal (C50, O1.REP): it may be held by the same templates as `reports.view`.
 - Request: path `report` (`ReportKind`); query `businessDateFrom`, `businessDateTo`, `outletId` as above.
-- Response: 200, a CSV file in UTF-8. Proposal (C35: CSV, UTF-8; C73: a direct download within the 93-day range cap, with no job, link or file storage). The response is not an envelope (see the exception above). The numbers equal the matching report for the same query, and money in the file is whole rupiah.
+- Response: 200, a CSV file in UTF-8. Proposal (C35: CSV, UTF-8; C73: a direct download within the 93-day range cap, with no job, link or file storage). The response is not an envelope (see the exception above). The numbers equal the matching report for the same query, and money in the file is whole rupiah. For `sales_refunds` there is no matching report, and its sums are in the rules below.
 - Errors: `E-600001` and `E-600002` as above, `invalid_query` for a `report` that is not listed or a bad query, 403 `E-110011` without `reports.export`, 403 `E-180002` for an outlet outside the caller's outlets, and 503 `E-600003` when the one export slot is taken and does not come free in 30 seconds (`Retry-After` tells when to try again). They and any failure before the file begins are an `ErrorBody`.
 - Rules: `Content-Disposition` names a file with the report, the dates and the outlet. The size limit is the range cap.
-  - Settled by the session on 21 December 2026 (LUM-65), the file: UTF-8 with a byte order mark, so Excel on Windows reads non-ASCII names right. Commas between cells, and a CRLF after every record, the last one included (RFC 4180). The first record holds the camelCase names of the columns. A cell that holds a comma, a double quote, a carriage return or a line feed is quoted and its quotes are doubled. A text cell (`itemName`, `outletName`) that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and the whole cell is quoted (OWASP, "CSV injection"), so a spreadsheet never runs it as a formula. A name that starts with one of them is changed by the quote. A number cell is written from the integer and never changed, so `-5000` stays a number.
-  - Columns of `sales_summary`: `businessDate`, `outletId`, `outletName`, `salesCount`, `itemsAmount`, `discountAmount`, `taxAmount`, `totalAmount`, `salesExcludingTaxAmount`, `refundAmount`, `refundTaxAmount`. Columns of `item_sales`: `businessDate`, `outletId`, `outletName`, `itemId`, `itemName`, `quantity`, `itemsAmount`, `discountAmount`. `outletName` is the one column beyond the JSON row, added because an owner cannot read a UUID, and it holds the name the outlet has now. There is no row for the sum. The rows are in the order `businessDate`, `outletId`, `itemId`.
+  - Settled by the session on 21 December 2026 (LUM-65), the file: UTF-8 with a byte order mark, so Excel on Windows reads non-ASCII names right. Commas between cells, and a CRLF after every record, the last one included (RFC 4180). The first record holds the camelCase names of the columns. A cell that holds a comma, a double quote, a carriage return or a line feed is quoted and its quotes are doubled. A text cell (`itemName`, `outletName`, and in `sales_refunds` also `receiptNumber` and `orderNumber`) that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and the whole cell is quoted (OWASP, "CSV injection"), so a spreadsheet never runs it as a formula. A name that starts with one of them is changed by the quote. A number cell is written from the integer and never changed, so `-5000` stays a number.
+  - Columns of `sales_summary`: `businessDate`, `outletId`, `outletName`, `salesCount`, `itemsAmount`, `discountAmount`, `taxAmount`, `totalAmount`, `salesExcludingTaxAmount`, `refundAmount`, `refundTaxAmount`. Columns of `item_sales`: `businessDate`, `outletId`, `outletName`, `itemId`, `itemName`, `quantity`, `itemsAmount`, `discountAmount`. Columns of `sales_refunds`: see `SalesRefundsRow`. `outletName` is the one column beyond the JSON row, added because an owner cannot read a UUID, and it holds the name the outlet has now. There is no row for the sum. The rows are in the order `businessDate`, `outletId`, `itemId`.
   - Settled by the session on 21 December 2026 (LUM-65), the headers: `Content-Type: text/csv; charset=utf-8` and `Content-Disposition: attachment; filename="<report>_<from>_<to>.csv"`, with `_<outletId>` before `.csv` when `outletId` is given. The name is ASCII, so no `filename*`.
   - Settled by the session on 21 December 2026 (LUM-65), the memory: the file is read from the rollup in chunks of 5,000 rows by key, each chunk in a transaction of its own, and each chunk is sent before the next is read, as a streaming body. The API stays near its measured memory whatever the range, and no database connection is held while a slow client downloads. The server makes one export at a time, so a second waits up to 30 seconds for the first and then answers 503 `E-600003` with `Retry-After` (block 60 holds the next serial after `E-600002`, and `E-600004` stays with the dashboard stream cap). A chunk waits at most 60 seconds for the client to take the ones before it, so a client that stops reading ends its own download and frees the slot. The body ends with an end marker. A chunk that fails after the 200 has begun, a client that stops reading and a task that stops for any other reason all close the body without the marker, which makes the body fail, so the client sees a broken download and never a short file that looks whole. The failure is logged. The rows are read chunk by chunk while sales keep arriving, so the rows of the current business date can come from slightly different moments, and a file of past dates is exact. A row that is created behind the key of the download is missing from it, as in two report calls.
-- Not drafted: Proposal (C95) says the export also offers a sales and refunds list, one row per sale line and refund line, in the same range limit. That needs a new `ReportKind` value and a row schema from the sales-refunds area, and the draft has neither.
+- `sales_refunds`, Settled by the session on 21 December 2026 (LUM-73) (C95): the list of every sale line and refund line of the range, with the columns and the order of `SalesRefundsRow`. The range limit, the scope of the outlets, the permission, the file format, the headers, the one export slot and the end marker are those of the other two reports, and so is the read-only tenant. Its rules:
+  - It reads the sales and refunds themselves and not a rollup, so it is the one export that grows with the number of sales. A range of 93 days with 2,000 sales a day is about 560,000 rows, which are 112 chunks of 5,000 rows. A row is about 330 bytes, so a chunk is about 2 MB (assessment).
+  - A chunk is one statement with a branch for the sale lines and a branch for the refund lines. Each branch has its own order and its limit of one chunk and reads the index that has its order, and the statement merges the two. The key of the next chunk is made of the values of the last row as the database holds them, with their microseconds, and never of the text in the file, which has milliseconds, so rows of one millisecond are never skipped or repeated.
+  - Measured as the app role under row-level security on 186,000 sales with 558,000 lines in two outlets over 93 days and 3,700 refunds, PostgreSQL 18.7 on a development machine: the first chunk took 70 ms and a chunk in the middle 55 ms. The sale branch is an index scan with a limit on the new index. The comparison of the whole key holds a column of the sale line, which no index has, so the statement also compares the first three values of the key, which are on the sale or the refund, and that is the part the index uses. The refund branch reads every refund of the range after the key, joined and sorted, about 25 ms for 3,700 refunds, so a file costs about 7 seconds (assessment, 112 chunks, not measured on the 1 vCPU VM). Refunds are rare, so that stays small.
+  - A refund is in the range by its own business date. The branch of the refunds never looks at the date of the sale, so a refund of a sale before the range is in the file and a refund of a sale in the range, made after it, is not.
+  - For the same query the `quantity`, `itemsAmount` and `discountAmount` of the sale rows add up to the lines of the item sales report, and the `amount` of the refund rows to `refundAmount` of the sales summary. The sale rows add up to the sales summary only for sales whose lines add up to their totals, because a `totals_mismatch` sale carries totals of its own that its lines may not reach.
+  - Indexes, added by this issue: `sale (tenant, businessDate, outlet, soldAt, id)` and `refund (tenant, businessDate, outlet, createdAt, id)`. A refund had no index on its business date. The index of the sales that has the outlet before the date stays for `listSales`.
+  - A sale with `clock_out_of_range` shows the time of its till in `occurredAt`, which can be far from the time the server received it. Its row is still on its own business date.
+  - A refund has the outlet of its sale because the code that makes it copies it, and the database does not enforce it. A refund path that comes later must keep it, because the list filters refunds by the outlet of the refund.
+  - A spreadsheet with Indonesian regional settings can read `10.5` in `taxRatePercent` as text. The contract writes a rate with a dot everywhere.
 - Status: Proposal.
 
 ### getOwnerDashboard
