@@ -124,6 +124,13 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.
 /// - `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.
 /// - `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
+/// - `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
+/// - `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.
+/// - `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.
+/// - `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.
+/// - `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.
+/// - `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.
+/// - `E-400008`: status 400, field `note`. The reason is `other` and there is no note.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -299,6 +306,20 @@ pub enum ApiError {
     StockLinesInvalid,
     #[serde(rename = "E-400001")]
     SaleNotFound,
+    #[serde(rename = "E-400002")]
+    RefundNotFound,
+    #[serde(rename = "E-400003")]
+    RefundLineInvalid,
+    #[serde(rename = "E-400004")]
+    RefundQuantityTooHigh,
+    #[serde(rename = "E-400005")]
+    RefundTenderInvalid,
+    #[serde(rename = "E-400006")]
+    RefundShiftRequired,
+    #[serde(rename = "E-400007")]
+    RefundShiftNotOpen,
+    #[serde(rename = "E-400008")]
+    RefundNoteRequired,
 }
 
 /// One reason the request failed.
@@ -625,6 +646,31 @@ impl ApiError {
                 "The lines are empty, more than the operation takes, or name an item twice.",
             ),
             Self::SaleNotFound => (StatusCode::NOT_FOUND, "The sale is not found."),
+            Self::RefundNotFound => (StatusCode::NOT_FOUND, "The refund is not found."),
+            Self::RefundLineInvalid => (
+                StatusCode::BAD_REQUEST,
+                "A refund line names a line that is not on the sale, or names a line twice.",
+            ),
+            Self::RefundQuantityTooHigh => (
+                StatusCode::CONFLICT,
+                "The quantity is above what remains refundable on the line.",
+            ),
+            Self::RefundTenderInvalid => (
+                StatusCode::BAD_REQUEST,
+                "The tender is unknown, is off, or is not accepted at the outlet of the sale.",
+            ),
+            Self::RefundShiftRequired => (
+                StatusCode::BAD_REQUEST,
+                "A cash refund needs the shift the cash leaves from.",
+            ),
+            Self::RefundShiftNotOpen => (
+                StatusCode::CONFLICT,
+                "The shift is not an open shift of the outlet of the sale.",
+            ),
+            Self::RefundNoteRequired => (
+                StatusCode::BAD_REQUEST,
+                "A refund for the reason `other` needs a note.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -666,6 +712,12 @@ impl ApiError {
             Self::StockReasonInvalid => "reason",
             Self::StockLinesInvalid => "lines",
             Self::StockItemNotFound | Self::ItemNotStocked => "itemId",
+            // The handler names the position, as `lines.2.saleLineId`, for the two that name a line.
+            Self::RefundLineInvalid => "lines",
+            Self::RefundQuantityTooHigh => "quantity",
+            Self::RefundTenderInvalid => "tenderId",
+            Self::RefundShiftRequired | Self::RefundShiftNotOpen => "shiftId",
+            Self::RefundNoteRequired => "note",
             _ => ROOT_FIELD,
         }
     }

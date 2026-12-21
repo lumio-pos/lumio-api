@@ -34,6 +34,7 @@ mod rate_limit;
 mod read_only;
 mod receipt_settings;
 mod recipe_versions;
+mod refunds;
 mod roles;
 mod sales;
 mod session;
@@ -105,6 +106,7 @@ const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const PRINTERS_TAG: &str = "printers";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
+const REFUNDS_TAG: &str = "refunds";
 const ROLES_TAG: &str = "roles";
 const SALES_TAG: &str = "sales";
 const SHIFTS_TAG: &str = "shifts";
@@ -383,6 +385,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(sales::list::list_sales))
         .routes(routes!(sales::detail::get_sale))
+        .routes(routes!(refunds::create::create_refund))
+        .routes(routes!(refunds::read::list_refunds))
+        .routes(routes!(refunds::read::get_refund))
         .routes(routes!(shifts::list_shifts))
         .routes(routes!(shifts::get_shift))
         .routes(routes!(shifts::list_shift_cash_movements))
@@ -463,6 +468,10 @@ fn base_document() -> OpenApi {
                 .description(Some("What an outlet prints on its receipts: a header, a footer, the paper width, and whether the order ticket prints as a second slip. The tills print with these values after their next pull."))
                 .build(),
             TagBuilder::new()
+                .name(REFUNDS_TAG)
+                .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."))
+                .build(),
+            TagBuilder::new()
                 .name(ROLES_TAG)
                 .description(Some("The permissions Lumio defines and the roles of a tenant: a name and a list of permissions that a tenant clones from a template and edits."))
                 .build(),
@@ -536,8 +545,13 @@ fn base_document() -> OpenApi {
                 .schema_from::<sales::detail::SaleLineDetail>()
                 .schema_from::<sales::SaleStatus>()
                 .schema_from::<sales::SaleFlag>()
-                .schema_from::<sales::detail::RefundSummary>()
-                .schema_from::<sales::detail::RefundReason>()
+                .schema_from::<refunds::RefundSummary>()
+                .schema_from::<refunds::RefundReason>()
+                .schema_from::<refunds::StockAction>()
+                .schema_from::<refunds::Refund>()
+                .schema_from::<refunds::RefundLine>()
+                .schema_from::<refunds::create::RefundCreate>()
+                .schema_from::<refunds::create::RefundLineCreate>()
                 .schema_from::<shifts::StaffRef>()
                 .schema_from::<shifts::Shift>()
                 .schema_from::<shifts::ShiftFlag>()

@@ -1,4 +1,4 @@
-use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
+use sea_orm::{ColumnTrait, Condition, ConnectionTrait, DbBackend, Statement, prelude::Uuid};
 
 use super::{AppAccessToken, CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
 use crate::{db::TenantTx, permission};
@@ -20,6 +20,18 @@ pub struct Session {
     pub has_all_outlets: bool,
     /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
     pub outlet_ids: Vec<Uuid>,
+}
+
+impl Session {
+    /// Keeps the rows whose outlet `column` is one the profile works in. A profile that works in
+    /// every outlet needs no filter, and an outlet opened later is covered too.
+    pub fn outlet_filter(&self, column: impl ColumnTrait) -> Condition {
+        if self.has_all_outlets {
+            Condition::all()
+        } else {
+            Condition::all().add(column.is_in(self.outlet_ids.iter().copied()))
+        }
+    }
 }
 
 pub struct Role {

@@ -1,10 +1,13 @@
 // The rules every writer of stock follows, so two writers never read one level and overwrite each
-// other. A writer claims its document first, except a count (below), then calls `lock_levels` with every item it touches,
-// and only then works out the new quantity and average from the locked rows. The levels are
-// locked in ascending order of item, whatever the order of the request, so two writers that share
-// items wait on each other in a line and never in a cycle. The sale and the refund of the later
-// issues call the same function. A count claims its document after the levels, because its header
-// holds a total that only the locked rows give, and it writes nothing before the claim.
+// other. A writer claims its document first, except a count and a refund (below), then calls
+// `lock_levels` with every item it touches, and only then works out the new quantity and average
+// from the locked rows. The levels are locked in ascending order of item, whatever the order of the
+// request, so two writers that share items wait on each other in a line and never in a cycle. The
+// sale and the refund call the same function. A count claims its document after the levels, because
+// its header holds a total that only the locked rows give, and it writes nothing before the claim.
+// A refund claims its document after the levels too, because the header holds the time of the
+// write, which is read once the locks are held, and a refund of one sale is already one at a time
+// by the lock on the sale.
 //
 // A quantity is in thousandths of the unit and a cost in ten-thousandths of a rupiah. The sums
 // run in `i128`, which holds the largest product with room to spare, and `decimal::text` writes
@@ -31,6 +34,9 @@ const ON_HAND_MAX: i64 = 999_999_999_999_999;
 /// The most one movement holds in either direction, in thousandths of a unit: the check of the
 /// ledger table.
 pub(super) const MOVEMENT_MAX: i64 = 999_999_999_999;
+
+/// Rows of one insert of stock movements, so no statement grows with the size of a sale or a refund.
+pub(super) const MOVEMENT_CHUNK: usize = 2000;
 
 /// What a stock level holds, as read under its lock.
 pub(super) struct Level {
@@ -137,15 +143,15 @@ pub(super) async fn write_levels(
 }
 
 /// When a write happens, and the business day of the outlet that holds that time.
-pub(super) struct Clock {
-    pub(super) at: TimeDateTimeWithTimeZone,
-    pub(super) business_date: TimeDate,
+pub(in crate::api) struct Clock {
+    pub(in crate::api) at: TimeDateTimeWithTimeZone,
+    pub(in crate::api) business_date: TimeDate,
 }
 
 /// The time of a write, read after its locks are held, so the rows of two writers of one level
 /// are in time order as they are in the order the levels changed. One statement, so the date and
 /// the time agree.
-pub(super) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Clock, ApiError> {
+pub(in crate::api) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Clock, ApiError> {
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,

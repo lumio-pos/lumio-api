@@ -8,8 +8,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, Order, QueryFilter,
-    QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, Order, QueryFilter, QueryOrder,
+    QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
     sea_query::LockType,
 };
@@ -130,14 +130,6 @@ response_type!(
     "The device does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-170001`)."
 );
 
-// A caller who works in all outlets needs no filter, and an outlet opened later is covered too.
-fn in_scope(session: &Session) -> Condition {
-    if session.has_all_outlets {
-        return Condition::all();
-    }
-    Condition::all().add(device::Column::OutletId.is_in(session.outlet_ids.iter().copied()))
-}
-
 // A device the caller may see. A write locks the row, so two writes of one device run one after the other and the second sees what the first wrote.
 pub(in crate::api) async fn find(
     tx: &TenantTx,
@@ -145,8 +137,8 @@ pub(in crate::api) async fn find(
     device_id: Uuid,
     lock: bool,
 ) -> Result<device::Model, ApiError> {
-    let mut select =
-        device::Entity::find_by_id((tx.tenant_id(), device_id)).filter(in_scope(session));
+    let mut select = device::Entity::find_by_id((tx.tenant_id(), device_id))
+        .filter(session.outlet_filter(device::Column::OutletId));
     if lock {
         select = select.lock(LockType::NoKeyUpdate);
     }
@@ -218,7 +210,7 @@ pub(in crate::api) async fn list_devices(
     }
     let now = TimeDateTimeWithTimeZone::now_utc();
 
-    let mut select = device::Entity::find().filter(in_scope(session));
+    let mut select = device::Entity::find().filter(session.outlet_filter(device::Column::OutletId));
     if let Some(outlet_id) = outlet_id {
         select = select.filter(device::Column::OutletId.eq(outlet_id));
     }

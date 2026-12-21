@@ -28,6 +28,16 @@ pub(super) fn display_text(
     }
 }
 
+/// A text field of a body that may be absent or null, which is no text. Any other text is
+/// `display_text`.
+pub(super) fn optional_text(
+    raw: Option<String>,
+    field: &'static str,
+    max: usize,
+) -> Result<Option<String>, Response> {
+    raw.map(|text| display_text(text, field, max)).transpose()
+}
+
 /// An id field of a body, which is a UUID in its 36-character form.
 pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Result<Uuid, Response> {
     uuid(raw).ok_or_else(|| {

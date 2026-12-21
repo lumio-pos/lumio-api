@@ -1,0 +1,309 @@
+// The refunds area (`docs/contract/sales-refunds.md`): `createRefund` pays back part or all of a
+// sale from the back office, and `listRefunds` and `getRefund` read the refunds. A refund is a fact
+// that is never edited or deleted. It writes the refund and its lines, the refund counters of the
+// sale lines, the status of the sale, the stock ledger and, for cash, the shift, in one transaction.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::{ToSchema, openapi::Schema};
+
+use super::{envelope::array_result, tenders::TenderKind};
+
+pub(in crate::api) mod amounts;
+pub(super) mod create;
+pub(super) mod read;
+mod write;
+
+/// Why a refund was made.
+///
+/// - `customer_returned`: the customer brought the goods back.
+/// - `wrong_item`: the wrong item was sold or served.
+/// - `quality_issue`: the item or drink was spoiled or defective.
+/// - `cashier_error`: the sale was keyed wrongly.
+/// - `other`: any other reason, and then the refund has a note.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("customer_returned"))]
+pub(in crate::api) enum RefundReason {
+    CustomerReturned,
+    WrongItem,
+    QualityIssue,
+    CashierError,
+    Other,
+}
+
+impl RefundReason {
+    fn name(self) -> &'static str {
+        match self {
+            Self::CustomerReturned => "customer_returned",
+            Self::WrongItem => "wrong_item",
+            Self::QualityIssue => "quality_issue",
+            Self::CashierError => "cashier_error",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// What happens to the stock of a refunded line.
+///
+/// - `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.
+/// - `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("return_to_stock"))]
+pub(in crate::api) enum StockAction {
+    ReturnToStock,
+    Waste,
+}
+
+impl StockAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ReturnToStock => "return_to_stock",
+            Self::Waste => "waste",
+        }
+    }
+}
+
+/// A refund of a sale, as one row of the list and of the history of the sale.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct RefundSummary {
+    /// Refund id, made by the client.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")
+    )]
+    id: String,
+    /// The sale refunded.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")
+    )]
+    sale_id: String,
+    /// The outlet of the sale.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")
+    )]
+    outlet_id: String,
+    /// The business date of the refund, not of the sale.
+    #[schema(format = Date, examples("2026-12-21"))]
+    business_date: String,
+    /// The server clock when the refund was made, in UTC.
+    #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
+    created_at: String,
+    #[schema(inline)]
+    reason: RefundReason,
+    #[schema(inline)]
+    kind: TenderKind,
+    /// The amount paid back, in rupiah. It is 0 when the refund holds only free lines.
+    #[schema(format = Int64, minimum = 0, examples(22_000))]
+    total_amount: i64,
+    /// The tax inside `totalAmount`, in rupiah.
+    #[schema(format = Int64, minimum = 0, examples(2_000))]
+    tax_amount: i64,
+    /// The staff member who made the refund.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
+    )]
+    staff_id: String,
+}
+
+fn summary_example() -> Value {
+    json!({
+        "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+        "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+        "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+        "businessDate": "2026-12-21",
+        "createdAt": "2026-12-21T09:30:00.000Z",
+        "reason": "customer_returned",
+        "kind": "cash",
+        "totalAmount": 22_000,
+        "taxAmount": 2_000,
+        "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+    })
+}
+
+pub(in crate::api) fn summaries_schema() -> Schema {
+    array_result(
+        "RefundSummary",
+        "The refunds of the sale, oldest first. Empty when none.",
+        json!([summary_example()]),
+    )
+}
+
+/// One refund with its lines.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct Refund {
+    /// Refund id, made by the client.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")
+    )]
+    id: String,
+    /// The sale refunded.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")
+    )]
+    sale_id: String,
+    /// The outlet of the sale.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")
+    )]
+    outlet_id: String,
+    /// The business date of the refund, not of the sale.
+    #[schema(format = Date, examples("2026-12-21"))]
+    business_date: String,
+    /// The server clock when the refund was made, in UTC.
+    #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
+    created_at: String,
+    #[schema(inline)]
+    reason: RefundReason,
+    #[schema(inline)]
+    kind: TenderKind,
+    /// The amount paid back, in rupiah. It is 0 when the refund holds only free lines.
+    #[schema(format = Int64, minimum = 0, examples(22_000))]
+    total_amount: i64,
+    /// The tax inside `totalAmount`, in rupiah.
+    #[schema(format = Int64, minimum = 0, examples(2_000))]
+    tax_amount: i64,
+    /// The staff member who made the refund.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
+    )]
+    staff_id: String,
+    /// The shift whose cash or totals the refund moved. Null for a refund by another tender than cash that names no shift.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
+    )]
+    shift_id: Option<String>,
+    /// The cashier device that made the refund. Null when the back office did.
+    #[schema(
+        required = true,
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
+    )]
+    device_id: Option<String>,
+    /// The name of the staff member when the refund was made.
+    #[schema(min_length = 1, examples("Siti"))]
+    staff_name: String,
+    /// Free text. Required when the reason is `other`, and optional for the others.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 500,
+        examples("The cup was cracked")
+    )]
+    note: Option<String>,
+    /// The tender the money went back by.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
+    )]
+    tender_id: String,
+    /// The name of the tender now.
+    #[schema(min_length = 1, examples("Tunai"))]
+    tender_name: String,
+    /// The reference of the pay-back, for matching it by hand. Null when there is none.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 64,
+        examples("TRF-20261221-0042")
+    )]
+    reference_number: Option<String>,
+    #[schema(schema_with = lines_schema)]
+    lines: Vec<RefundLine>,
+}
+
+/// One refunded line of a sale.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct RefundLine {
+    /// The line of the sale.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01")
+    )]
+    sale_line_id: String,
+    /// The name of the item at the time of sale.
+    #[schema(examples("Es kopi susu"))]
+    item_name: String,
+    /// The quantity refunded, a whole number.
+    #[schema(format = Int32, minimum = 1, examples(1))]
+    quantity: i32,
+    /// The amount paid back for this quantity, in rupiah. It is 0 for a free line.
+    #[schema(format = Int64, minimum = 0, examples(22_000))]
+    amount: i64,
+    #[schema(inline)]
+    stock_action: StockAction,
+    /// The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: the sum of the cost of the stock rows the refund wrote for the line. Null without `costs.view`, and for a line that took no stock out when it was sold.
+    #[schema(
+        required = true,
+        pattern = "^[0-9]+(\\.[0-9]{1,4})?$",
+        examples("625.25")
+    )]
+    cost_amount: Option<String>,
+}
+
+fn line_example() -> Value {
+    json!({
+        "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+        "itemName": "Es kopi susu",
+        "quantity": 1,
+        "amount": 22_000,
+        "stockAction": "return_to_stock",
+        "costAmount": "625.25",
+    })
+}
+
+fn lines_schema() -> Schema {
+    array_result(
+        "RefundLine",
+        "The refunded lines, in the order of the receipt.",
+        json!([line_example()]),
+    )
+}
+
+fn refund_example() -> Value {
+    json!({
+        "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+        "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+        "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+        "businessDate": "2026-12-21",
+        "createdAt": "2026-12-21T09:30:00.000Z",
+        "reason": "customer_returned",
+        "kind": "cash",
+        "totalAmount": 22_000,
+        "taxAmount": 2_000,
+        "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+        "deviceId": null,
+        "staffName": "Siti",
+        "note": null,
+        "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
+        "tenderName": "Tunai",
+        "referenceNumber": null,
+        "lines": [line_example()],
+    })
+}
