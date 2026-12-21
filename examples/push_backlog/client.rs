@@ -348,13 +348,20 @@ pub struct Stats {
     pub server_errors: u64,
     pub refreshes: u64,
     pub largest_body: usize,
-    // The longest a batch took from its first send to its answer, the waits after a 429 included.
-    pub longest_batch: Duration,
+    // How long each batch took from its first send to its answer, the waits after a 429 included.
+    pub batch_times: Vec<Duration>,
     // Batches that the server stopped part way, answering the rest `not_processed`.
     pub cut_batches: u64,
     // From sending a request that answered 200 to the end of its body.
     pub latencies: Vec<Duration>,
     pub failures: Vec<String>,
+}
+
+impl Stats {
+    // The longest a batch took, which is where a till that waited for its place shows.
+    pub fn longest_batch(&self) -> Duration {
+        self.batch_times.iter().max().copied().unwrap_or_default()
+    }
 }
 
 // Pushes the log of a device in batches, one request in flight, as a till does. It waits when it
@@ -400,7 +407,7 @@ pub async fn drain(
         .await
         {
             Ok(done) => {
-                stats.longest_batch = stats.longest_batch.max(batch_started.elapsed());
+                stats.batch_times.push(batch_started.elapsed());
                 if done < end - next {
                     stats.cut_batches += 1;
                 }
