@@ -10,15 +10,15 @@ use std::{sync::Arc, time::Duration};
 use axum::response::Response;
 use sea_orm::prelude::Uuid;
 use sqlx::postgres::PgListener;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, TryAcquireError, broadcast};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, broadcast};
 
 use crate::{
-    api::error::{ApiError, dashboard_streams_full},
+    api::{
+        error::{ApiError, dashboard_streams_full},
+        reports::rollup::CHANNEL,
+    },
     db::Database,
 };
-
-/// The notification channel of the owner dashboard.
-pub(in crate::api) const CHANNEL: &str = "owner_dashboard";
 
 /// Streams open at once. One is a task, a small buffer and a socket, so 50 fit in the memory
 /// budget of the 1 GB VM (`docs/stack.md`, "Memory budget", capped SSE streams). A starting value
@@ -65,14 +65,10 @@ impl Hub {
     /// Takes one of the places for a stream, which the stream gives back when it ends, or answers
     /// 503 `E-600004`.
     pub(super) fn take_place(&self) -> Result<OwnedSemaphorePermit, Response> {
-        match Arc::clone(&self.places).try_acquire_owned() {
-            Ok(place) => Ok(place),
-            Err(TryAcquireError::NoPermits) => Err(dashboard_streams_full(RETRY_AFTER)),
-            Err(TryAcquireError::Closed) => {
-                tracing::error!("the semaphore of the owner dashboard streams is closed");
-                Err(ApiError::Internal.into())
-            }
-        }
+        // The semaphore is never closed, so a refusal means that every place is taken.
+        Arc::clone(&self.places)
+            .try_acquire_owned()
+            .map_err(|_| dashboard_streams_full(RETRY_AFTER))
     }
 
     /// Makes sure the listener is listening, which the first stream does and the others find done.
@@ -99,14 +95,17 @@ impl Hub {
 
 async fn connect(database: &Database) -> Result<PgListener, sqlx::Error> {
     let mut listener = database.listener().await?;
+    // sqlx reconnects with no pause when the error is not a refused connection, which would spin
+    // on a backend that dies at once. The relay reconnects instead, after a pause.
+    listener.eager_reconnect(false);
     listener.listen(CHANNEL).await?;
     Ok(listener)
 }
 
 // Runs for the life of the process. `try_recv` and not `recv`, because `recv` hides a connection
-// that was lost and brought back, and then notifications made in between are never heard of. With
-// `Ok(None)` the listener already listens again, so only the streams have to read. After an error
-// the listener cannot say when it listens again, so a new one is made and the streams read then.
+// that was lost and brought back, and then notifications made in between are never heard of. The
+// listener that lost its connection is dropped and a new one is made, so the streams read only
+// after a LISTEN that is in place.
 async fn relay(mut listener: PgListener, database: Database, signals: broadcast::Sender<Signal>) {
     loop {
         match listener.try_recv().await {
@@ -117,19 +116,22 @@ async fn relay(mut listener: PgListener, database: Database, signals: broadcast:
                 }
             },
             Ok(None) => {
-                tracing::warn!("the listening connection was lost and is restored");
+                tracing::warn!("the listening connection to PostgreSQL was lost");
+                listener = reconnect(&database, listener).await;
                 announce(&signals, Signal::RefreshAll);
             }
             Err(error) => {
                 tracing::warn!(%error, "listening for owner dashboard changes failed");
-                listener = reconnect(&database).await;
+                listener = reconnect(&database, listener).await;
                 announce(&signals, Signal::RefreshAll);
             }
         }
     }
 }
 
-async fn reconnect(database: &Database) -> PgListener {
+// Takes the old listener to end it first, so two connections never listen at once.
+async fn reconnect(database: &Database, lost: PgListener) -> PgListener {
+    drop(lost);
     loop {
         tokio::time::sleep(RECONNECT_WAIT).await;
         match connect(database).await {

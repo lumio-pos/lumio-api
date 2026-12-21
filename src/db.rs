@@ -122,9 +122,9 @@ impl Database {
     }
 
     // A listening connection of its own, outside the pool of the requests, so it counts as one
-    // backend next to the pool's six (`docs/stack.md`, "Memory budget"). A pool of one only
-    // serves the listener's reconnect, which is why nothing recycles its connection: a LISTEN
-    // lives as long as the connection does.
+    // backend next to the pool's six (`docs/stack.md`, "Memory budget"). `PgListener` keeps a
+    // pooled connection, so the pool has one slot and recycles nothing (`max_lifetime` and
+    // `idle_timeout` off), because a LISTEN dies with its connection.
     pub(crate) async fn listener(&self) -> Result<PgListener, sqlx::Error> {
         let options = self
             .connection

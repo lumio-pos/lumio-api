@@ -13,10 +13,10 @@ use sea_orm::{
     prelude::{TimeDate, Uuid},
 };
 
-use crate::{
-    api::{owner_dashboard::CHANNEL, stock::lock_outlet},
-    db::TenantTx,
-};
+use crate::{api::stock::lock_outlet, db::TenantTx};
+
+/// The channel that tells the owner dashboard a rollup row changed. The payload is the tenant id.
+pub(in crate::api) const CHANNEL: &str = "owner_dashboard";
 
 // Reads the stored sale, so the rollup is what the sale table holds and never a second reading of
 // the payload. The sale is counted as it is, flagged or free, because a report shows every sale.

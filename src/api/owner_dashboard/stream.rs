@@ -26,9 +26,9 @@ use tokio::{
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    ClosingReason, DashboardStreamClosing, OwnerDashboardEventName, Reading,
+    ClosingReason, DashboardStreamClosing, OwnerDashboard, OwnerDashboardEventName,
     hub::{Hub, Signal},
-    read,
+    read, read_first,
 };
 use crate::{
     api::{
@@ -47,8 +47,9 @@ const THROTTLE: Duration = Duration::from_secs(1);
 /// Events that can wait for the client. The newest state is all a client needs, so little room is
 /// enough.
 const EVENT_BACKLOG: usize = 2;
-/// How long an event waits for a client that does not read. A client that is slower than this
-/// ends its own stream, so it cannot hold a place for good.
+/// How long an event waits once the buffers of a client that does not read are full. The socket
+/// buffers take many events first, so a stalled client keeps its place for minutes and at the
+/// latest until its token expires, and then this ends the stream.
 const CLIENT_WAIT: Duration = Duration::from_secs(30);
 
 #[utoipa::path(
@@ -57,7 +58,7 @@ const CLIENT_WAIT: Duration = Duration::from_secs(30);
     operation_id = "streamOwnerDashboard",
     tag = crate::api::OWNER_DASHBOARD_TAG,
     summary = "Stream the sales of today at each outlet",
-    description = "Opens a stream of server-sent events that carries the same body as `getOwnerDashboard`. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. The stream starts with a `dashboard` event on every connect and reconnect. Another follows after a sale or a refund of the tenant is stored, at most one a second, so a busy outlet is not read on every sale. Every event holds the whole body, so a client never merges. A frame has `event:` with the name, `id:` with a number that counts the events of this stream from 1, and `data:` with the bare JSON of the schema, and the response is not an envelope. The server ignores `Last-Event-ID`, because it keeps no events to replay: after a reconnect the first event is the full state. A comment line every 15 seconds keeps the connection open. When the access token runs out, at most 15 minutes after the connect, the server sends a `closing` event with `reason` `token_expired` and ends the stream, and the app refreshes the token and connects again. The stream ends with no event when the service shuts down, when a read of the database fails, and when the client does not read an event for 30 seconds, and the client connects again. A token that is revoked, and a change of the role or the outlets of the user, take effect when the stream ends, and so does a business date that rolls over or an outlet that is renamed, until the next sale. The service holds at most 50 open streams and answers 503 `E-600004` with `Retry-After` when they are all taken. A refused request holds no place. It works when the tenant is `read_only`. A proxy in front of the service must neither buffer this response nor end it after a time.",
+    description = "Opens a stream of server-sent events that carries the same body as `getOwnerDashboard`. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. The stream starts with a `dashboard` event on every connect and reconnect. Another follows after a sale or a refund of the tenant is stored, at most one a second, so a busy outlet is not read on every sale. Every event holds the whole body, so a client never merges. A frame has `event:` with the name, `id:` with a number that counts the events of this stream from 1, and `data:` with the bare JSON of the schema, and the response is not an envelope. The server ignores `Last-Event-ID`, because it keeps no events to replay: after a reconnect the first event is the full state. A comment line every 15 seconds keeps the connection open. When the access token runs out, at most 15 minutes after the connect, the server sends a `closing` event with `reason` `token_expired` and ends the stream, and the app refreshes the token and connects again. The stream ends with no event when the service shuts down, when a read of the database fails, and when a client that stopped reading has filled its buffers, and the client connects again. A token that is revoked, and a change of the role or the outlets of the user, take effect when the stream ends, and so does a business date that rolls over or an outlet that is renamed, until the next sale. The service holds at most 50 open streams and answers 503 `E-600004` with `Retry-After` when they are all taken. A refused request holds no place. It works when the tenant is `read_only`. A proxy in front of the service must neither buffer this response nor end it after a time.",
     params(("Last-Event-ID" = Option<String>, Header, description = "The `id` of the last event the client got. The server ignores it.", example = "12")),
     security(("bearer" = [])),
     responses(
@@ -80,14 +81,15 @@ pub(in crate::api) async fn stream_owner_dashboard(
     stopping: Option<Extension<Stopping>>,
 ) -> Result<impl IntoResponse, Response> {
     principal.require(Permission::ReportsView)?;
-    // After the check, so a caller without a session cannot fill the places or find out how many
-    // are taken.
-    let place = hub.take_place()?;
-    // In this order: the listener listens, then the stream subscribes, then it reads. A sale that
-    // commits after the read is announced to the stream, and one that committed before is in it.
+    // In this order: the listener listens, then the stream takes its place, subscribes and reads.
+    // A sale that commits after the read is announced to the stream, and one that committed before
+    // is in it. The place comes after the listen, so a stream that waits for a database that is
+    // down holds none, and after the permission check, so a caller without a session cannot fill
+    // the places or find out how many are taken.
     hub.listen(&database).await?;
+    let place = hub.take_place()?;
     let signals = hub.subscribe();
-    let first = read(&database, &principal.session).await?;
+    let (first, token_left) = read_first(&database, &principal.session).await?;
 
     let (sender, receiver) = mpsc::channel(EVENT_BACKLOG);
     tokio::spawn(
@@ -95,45 +97,38 @@ pub(in crate::api) async fn stream_owner_dashboard(
             database,
             session: principal.session,
             signals,
-            sender,
+            frames: Frames { sender, last_id: 0 },
             stopping: stopping.map(|Extension(stopping)| stopping),
-            place,
+            _place: place,
         }
-        .run(first),
+        .run(first, token_left),
     );
     Ok(Sse::new(ReceiverStream::new(receiver)).keep_alive(KeepAlive::default()))
 }
 
 // What the task of one stream owns. The place goes back to the hub when the task ends, whichever
-// way it ends.
+// way it ends, because `run` keeps `self` to its end.
 struct Feed {
     database: Database,
     session: Session,
     signals: broadcast::Receiver<Signal>,
-    sender: mpsc::Sender<Result<Event, Infallible>>,
+    frames: Frames,
     stopping: Option<Stopping>,
-    place: OwnedSemaphorePermit,
+    // Only held, to be dropped with the task.
+    _place: OwnedSemaphorePermit,
 }
 
 impl Feed {
-    async fn run(self, first: Reading) {
-        let Self {
-            database,
-            session,
-            mut signals,
-            sender,
-            mut stopping,
-            place: _place,
-        } = self;
-        let mut frames = Frames { sender, last_id: 0 };
-        if !frames
-            .send(OwnerDashboardEventName::Dashboard, &first.dashboard)
+    async fn run(mut self, first: OwnerDashboard, token_left: Duration) {
+        if !self
+            .frames
+            .send(OwnerDashboardEventName::Dashboard, &first)
             .await
         {
             return;
         }
 
-        let expiry = sleep(first.token_left);
+        let expiry = sleep(token_left);
         tokio::pin!(expiry);
         // Throttle and not debounce: the wait starts at the first signal and later ones join it,
         // so a busy outlet is still read once in each wait.
@@ -142,16 +137,16 @@ impl Feed {
         let mut waiting = false;
         loop {
             tokio::select! {
-                () = frames.sender.closed() => return,
+                () = self.frames.sender.closed() => return,
                 () = &mut expiry => {
                     let closing = DashboardStreamClosing { reason: ClosingReason::TokenExpired };
-                    frames.send(OwnerDashboardEventName::Closing, &closing).await;
+                    self.frames.send(OwnerDashboardEventName::Closing, &closing).await;
                     return;
                 }
-                () = stop_requested(&mut stopping) => return,
-                signal = signals.recv() => {
+                () = stop_requested(&mut self.stopping) => return,
+                signal = self.signals.recv() => {
                     let changed = match signal {
-                        Ok(Signal::Tenant(tenant_id)) => tenant_id == session.tenant_id,
+                        Ok(Signal::Tenant(tenant_id)) => tenant_id == self.session.tenant_id,
                         Ok(Signal::RefreshAll) | Err(RecvError::Lagged(_)) => true,
                         // The hub keeps a sender for as long as the service runs.
                         Err(RecvError::Closed) => return,
@@ -165,8 +160,8 @@ impl Feed {
                     waiting = false;
                     // `database_error` has logged the cause. The client reconnects and is told
                     // by the first read of the next stream.
-                    let Ok(reading) = read(&database, &session).await else { return };
-                    if !frames.send(OwnerDashboardEventName::Dashboard, &reading.dashboard).await {
+                    let Ok(dashboard) = read(&self.database, &self.session).await else { return };
+                    if !self.frames.send(OwnerDashboardEventName::Dashboard, &dashboard).await {
                         return;
                     }
                 }

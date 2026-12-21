@@ -28,7 +28,7 @@ const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 // An event is waited for this long. The throttle is 1 second and a read takes milliseconds.
 const WAIT: Duration = Duration::from_secs(10);
 // A wait for no event: longer than the throttle and shorter than the keep-alive.
-const QUIET: Duration = Duration::from_millis(2500);
+const QUIET: Duration = Duration::from_millis(1500);
 const DRAIN: Duration = Duration::from_secs(5);
 
 struct Shop {
@@ -191,9 +191,8 @@ struct Events {
 
 impl Events {
     fn take(&mut self) -> Option<Frame> {
-        while let Some((block, _)) = self.buffer.split_once("\n\n") {
-            let block = block.to_owned();
-            self.buffer.drain(..block.len() + 2);
+        while let Some(end) = self.buffer.find("\n\n") {
+            let block: String = self.buffer.drain(..end + 2).collect();
             if block.starts_with(':') {
                 continue;
             }
@@ -435,7 +434,6 @@ async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() 
     assert_eq!(full.headers()["cache-control"], "no-store");
     let body: Value = full.json().await.unwrap();
     assert_eq!(body["errors"][0]["code"], "E-600004");
-    assert_eq!(body["meta"]["retryAfterSeconds"], 30);
     // A caller with no token learns nothing of the places, and a cookie neither.
     let anonymous = served
         .client

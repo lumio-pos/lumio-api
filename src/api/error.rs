@@ -46,7 +46,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
-/// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.
+/// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.
 /// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
@@ -139,7 +139,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
 /// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
-/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait.
+/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -829,31 +829,22 @@ pub(super) fn rate_limited(wait: Duration) -> Response {
 
 // The 503 of an export that found the one export slot taken and waited for it in vain.
 pub(super) fn export_busy(wait: Duration) -> Response {
-    let (status, body) = ApiError::ExportBusy.parts();
+    busy(ApiError::ExportBusy, wait)
+}
+
+// The 503 of an owner dashboard stream that found every place taken.
+pub(super) fn dashboard_streams_full(wait: Duration) -> Response {
+    busy(ApiError::DashboardStreamsFull, wait)
+}
+
+fn busy(error: ApiError, wait: Duration) -> Response {
+    let (status, body) = error.parts();
     (
         status,
         [(RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)))],
         Json(body),
     )
         .into_response()
-}
-
-// The 503 of an owner dashboard stream that found every place taken.
-pub(super) fn dashboard_streams_full(wait: Duration) -> Response {
-    let seconds = wait.as_secs().max(1);
-    let (status, body) = streams_full_body(seconds);
-    (
-        status,
-        [(RETRY_AFTER, HeaderValue::from(seconds))],
-        Json(body),
-    )
-        .into_response()
-}
-
-fn streams_full_body(retry_after_seconds: u64) -> (StatusCode, ErrorBody) {
-    let (status, mut body) = ApiError::DashboardStreamsFull.parts();
-    body.meta.retry_after_seconds = Some(retry_after_seconds);
-    (status, body)
 }
 
 fn rate_limited_body(retry_after_seconds: u64) -> (StatusCode, ErrorBody) {
@@ -1020,24 +1011,12 @@ fn retry_after_header() -> HeaderBuilder {
         ))
 }
 
-fn export_retry_after_header() -> HeaderBuilder {
+// The header of a 503 that says to wait, which has no `meta.retryAfterSeconds`.
+fn busy_retry_after_header(code: &str) -> HeaderBuilder {
     HeaderBuilder::new()
-        .description(Some(
-            "Only with `E-600003`. Whole seconds to wait before the same request can pass, at least 1.",
-        ))
-        .schema(Some(
-            ObjectBuilder::new()
-                .schema_type(Type::Integer)
-                .minimum(Some(1))
-                .examples([EXAMPLE_RETRY_AFTER_SECONDS]),
-        ))
-}
-
-fn streams_full_header() -> HeaderBuilder {
-    HeaderBuilder::new()
-        .description(Some(
-            "Only with `E-600004`. Whole seconds to wait before the same request can pass, at least 1. The same number is in `meta.retryAfterSeconds`.",
-        ))
+        .description(Some(format!(
+            "Only with `{code}`. Whole seconds to wait before the same request can pass, at least 1."
+        )))
         .schema(Some(
             ObjectBuilder::new()
                 .schema_type(Type::Integer)
@@ -1208,7 +1187,7 @@ impl<'r> ToResponse<'r> for ExportUnavailable {
                 ),
             ],
         )
-        .header(RETRY_AFTER.as_str(), export_retry_after_header().build());
+        .header(RETRY_AFTER.as_str(), busy_retry_after_header("E-600003").build());
         (EXPORT_UNAVAILABLE_COMPONENT, response.build().into())
     }
 }
@@ -1218,34 +1197,22 @@ pub(super) struct StreamUnavailable;
 
 impl<'r> ToResponse<'r> for StreamUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
-        let (_, unavailable) = ApiError::DatabaseUnavailable.parts();
-        let (_, full) = streams_full_body(EXAMPLE_RETRY_AFTER_SECONDS);
-        let example = |summary: &str, body| {
-            ExampleBuilder::new()
-                .summary(summary)
-                .value(Some(
-                    serde_json::to_value(body).expect("an error body serialises to JSON"),
-                ))
-                .build()
-        };
-        let response = ResponseBuilder::new()
-            .description("PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).")
-            .header(RETRY_AFTER.as_str(), streams_full_header().build())
-            .content(
-                "application/json",
-                ContentBuilder::new()
-                    .schema(Some(Ref::from_schema_name(ErrorBody::name())))
-                    .examples_from_iter([
-                        (
-                            "databaseUnavailable",
-                            example("The database cannot serve the request.", unavailable),
-                        ),
-                        (
-                            "streamsFull",
-                            example("Every place for a stream is taken.", full),
-                        ),
-                    ]),
-            );
+        let response = error_examples_response(
+            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
+            [
+                (
+                    "databaseUnavailable",
+                    "The database cannot serve the request.",
+                    ApiError::DatabaseUnavailable,
+                ),
+                (
+                    "streamsFull",
+                    "Every place for a stream is taken.",
+                    ApiError::DashboardStreamsFull,
+                ),
+            ],
+        )
+        .header(RETRY_AFTER.as_str(), busy_retry_after_header("E-600004").build());
         (STREAM_UNAVAILABLE_COMPONENT, response.build().into())
     }
 }

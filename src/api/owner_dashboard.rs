@@ -34,7 +34,7 @@ use crate::{
 mod hub;
 pub(in crate::api) mod stream;
 
-pub(in crate::api) use self::hub::{CHANNEL, Hub};
+pub(in crate::api) use self::hub::Hub;
 
 const OUTLET_EXAMPLE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0";
 
@@ -162,15 +162,13 @@ pub(in crate::api) struct DashboardStreamClosing {
     reason: ClosingReason,
 }
 
-/// The figures and how long the access token lives, read in one snapshot.
-struct Reading {
-    dashboard: OwnerDashboard,
-    token_left: Duration,
-}
-
 #[derive(FromQueryResult)]
 struct Clock {
     generated_at: TimeDateTimeWithTimeZone,
+}
+
+#[derive(FromQueryResult)]
+struct TokenLeft {
     token_left_ms: i64,
 }
 
@@ -204,34 +202,69 @@ const OUTLETS: &str =
 
 // One snapshot, so the clock and the rows agree. The default statement limit of 5 seconds is
 // enough: the reads are keyed lookups on a few rows. It needs no `ensure_writable`, because a
-// tenant that is read only still sees its sales. How long the token lives is judged by the clock
-// of the database, as the token itself is, so a phone with a wrong clock cannot make it too long.
-async fn read(database: &Database, session: &Session) -> Result<Reading, ApiError> {
+// tenant that is read only still sees its sales.
+async fn read(database: &Database, session: &Session) -> Result<OwnerDashboard, ApiError> {
     let tx = TenantTx::begin_snapshot(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let clock = Clock::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select now() as generated_at,
-                (extract(epoch from ($1::timestamptz - now())) * 1000)::bigint as token_left_ms",
+    let dashboard = figures(&tx, session).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(dashboard)
+}
+
+// The first read of a stream: the figures and how long the access token lives. That is judged by
+// the clock of the database, as the token itself is, so a phone with a wrong clock cannot make it
+// too long, and it is asked once because the expiry does not move.
+async fn read_first(
+    database: &Database,
+    session: &Session,
+) -> Result<(OwnerDashboard, Duration), ApiError> {
+    let tx = TenantTx::begin_snapshot(database, session.tenant_id)
+        .await
+        .map_err(database_error)?;
+    let dashboard = figures(&tx, session).await?;
+    let left = one::<TokenLeft>(
+        &tx,
+        "select (extract(epoch from ($1::timestamptz - now())) * 1000)::bigint as token_left_ms",
         [session.expires_at.as_str().into()],
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    // A token that ran out between the sign-in check and this read has nothing left.
+    let left = Duration::from_millis(u64::try_from(left.token_left_ms).unwrap_or(0));
+    Ok((dashboard, left))
+}
+
+async fn one<T: FromQueryResult>(
+    tx: &TenantTx,
+    sql: &str,
+    values: impl IntoIterator<Item = sea_orm::Value>,
+) -> Result<T, ApiError> {
+    T::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        sql,
+        values,
     ))
-    .one(&tx)
+    .one(tx)
     .await
     .map_err(database_error)?
     .ok_or_else(|| {
-        tracing::error!("the clock query of the owner dashboard returned no row");
+        tracing::error!("a query of the owner dashboard that always has a row returned none");
         ApiError::Internal
-    })?;
+    })
+}
+
+async fn figures(tx: &TenantTx, session: &Session) -> Result<OwnerDashboard, ApiError> {
+    // The clock row exists even when no outlet row does, so it is a query of its own.
+    let clock = one::<Clock>(tx, "select now() as generated_at", []).await?;
     let rows = OutletRow::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         OUTLETS,
         [session.outlet_ids.clone().into()],
     ))
-    .all(&tx)
+    .all(tx)
     .await
     .map_err(database_error)?;
-    tx.commit().await.map_err(database_error)?;
 
     let all_outlets = SalesTotals::of(&sum_totals(rows.iter().map(|row| &row.totals))?)?;
     let outlets = rows
@@ -245,14 +278,10 @@ async fn read(database: &Database, session: &Session) -> Result<Reading, ApiErro
             })
         })
         .collect::<Result<_, ApiError>>()?;
-    Ok(Reading {
-        dashboard: OwnerDashboard {
-            outlets,
-            all_outlets,
-            generated_at: utc_text(clock.generated_at),
-        },
-        // A token that ran out between the sign-in check and this read has nothing left.
-        token_left: Duration::from_millis(u64::try_from(clock.token_left_ms).unwrap_or(0)),
+    Ok(OwnerDashboard {
+        outlets,
+        all_outlets,
+        generated_at: utc_text(clock.generated_at),
     })
 }
 
@@ -277,9 +306,23 @@ pub(in crate::api) async fn get_owner_dashboard(
     State(database): State<Database>,
 ) -> Result<Json<OwnerDashboardBody>, ApiError> {
     principal.require(Permission::ReportsView)?;
-    let reading = read(&database, &principal.session).await?;
-    Ok(Json(OwnerDashboardBody::new(
-        reading.dashboard,
-        Meta::default(),
-    )))
+    let dashboard = read(&database, &principal.session).await?;
+    Ok(Json(OwnerDashboardBody::new(dashboard, Meta::default())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OwnerDashboardEventName;
+
+    // The frame is named by `name` and the schema by serde, so the two must agree.
+    #[test]
+    fn the_event_names_are_the_ones_the_schema_lists() {
+        for name in [
+            OwnerDashboardEventName::Dashboard,
+            OwnerDashboardEventName::Closing,
+        ] {
+            let listed = serde_json::to_value(name).unwrap();
+            assert_eq!(listed, name.name());
+        }
+    }
 }

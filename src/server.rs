@@ -16,9 +16,7 @@ pub(crate) struct Stopping(watch::Receiver<()>);
 impl Stopping {
     /// Resolves once the shutdown has started. A server that is gone counts too.
     pub(crate) async fn requested(&mut self) {
-        match self.0.changed().await {
-            Ok(()) | Err(_) => {}
-        }
+        let _ = self.0.changed().await;
     }
 }
 
@@ -33,8 +31,8 @@ pub async fn serve(
     drain: Duration,
 ) -> io::Result<()> {
     // notify_one keeps a permit when nobody waits yet, so the drain timer cannot miss it.
-    let stopping = Arc::new(Notify::new());
-    let notify = Arc::clone(&stopping);
+    let drain_start = Arc::new(Notify::new());
+    let notify = Arc::clone(&drain_start);
     let (stop, stopped) = watch::channel(());
     // The rate limiter keys clients by the peer address, so every request must carry it.
     let server = axum::serve(
@@ -52,7 +50,7 @@ pub async fn serve(
     tokio::pin!(server);
     tokio::select! {
         result = &mut server => result,
-        () = stopping.notified() => match tokio::time::timeout(drain, server).await {
+        () = drain_start.notified() => match tokio::time::timeout(drain, server).await {
             Ok(result) => result,
             Err(_) => {
                 tracing::warn!("open requests did not finish in time, they end when the runtime stops");

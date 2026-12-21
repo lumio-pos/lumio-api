@@ -130,11 +130,7 @@ where
         let credential = credential(parts)?;
         let session = match &credential {
             Credential::Cookie(token) => cookie_session(parts, state, token).await?,
-            Credential::Bearer(token) => Identity::from_ref(state)
-                .app_session(token)
-                .await
-                .map_err(identity_error)?
-                .ok_or(ApiError::NotSignedIn)?,
+            Credential::Bearer(token) => app_session(state, token).await?,
         };
         Ok(Self {
             session,
@@ -154,12 +150,9 @@ where
         let Credential::Bearer(token) = credential(parts)? else {
             return Err(ApiError::NotSignedIn);
         };
-        let session = Identity::from_ref(state)
-            .app_session(&token)
-            .await
-            .map_err(identity_error)?
-            .ok_or(ApiError::NotSignedIn)?;
-        Ok(Self { session })
+        Ok(Self {
+            session: app_session(state, &token).await?,
+        })
     }
 }
 
@@ -189,6 +182,17 @@ fn credential(parts: &Parts) -> Result<Credential, ApiError> {
             .ok_or(ApiError::NotSignedIn),
         _ => Err(ApiError::NotSignedIn),
     }
+}
+
+async fn app_session<S>(state: &S, token: &AppAccessToken) -> Result<Session, ApiError>
+where
+    Identity: FromRef<S>,
+{
+    Identity::from_ref(state)
+        .app_session(token)
+        .await
+        .map_err(identity_error)?
+        .ok_or(ApiError::NotSignedIn)
 }
 
 // Only a cookie is sent by the browser by itself, so only a cookie session needs the CSRF token.
