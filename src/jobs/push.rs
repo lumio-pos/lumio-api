@@ -30,6 +30,9 @@ const SEND_BUDGET: Duration = Duration::from_secs(45);
 // The pool's statement_timeout is 5 s, so one statement reads a bounded batch.
 const SILENT_BATCH: i32 = 1000;
 
+// No new tenant is started after this time. A tenant already started is finished.
+const SILENT_BUDGET: Duration = Duration::from_secs(45);
+
 // A failed send waits twice as long each time, from a minute up to an hour.
 const BACKOFF_START: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
@@ -205,7 +208,9 @@ async fn settle(database: &Database, due: &Due, settled: Settled) -> Result<(), 
 
 // A device is silent after a day without contact. Each tenant is flagged and enqueued in one
 // transaction, so a device is never flagged without its alert or alerted twice. A device at an
-// archived outlet is flagged too, which only keeps it out of the next run, and raises nothing.
+// archived outlet is flagged too, which only keeps it out of the next run, and raises nothing. A
+// tenant that fails does not stop the others: it is logged, and the run ends with the first error
+// after it has been through the rest.
 async fn check_silent_devices(database: Database) -> Result<i64, JobError> {
     let rows = database
         .identity_call_all(Statement::from_sql_and_values(
@@ -221,38 +226,60 @@ async fn check_silent_devices(database: Database) -> Result<i64, JobError> {
             .or_default()
             .push(row.try_get("", "device_id")?);
     }
+    let started = Instant::now();
     let mut alerted = 0;
+    let mut failure = None;
     for (tenant_id, devices) in by_tenant {
-        let tx = TenantTx::begin(&database, tenant_id).await?;
-        // The conditions are those of the function, checked again under the lock of the update:
-        // a device that made contact since is left alone.
-        let outlets = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "with flagged as (
-                     update device d set silent_alerted_at = now()
-                     where d.tenant_id = $1 and d.id = any($2::uuid[]) and d.revoked_at is null
-                         and d.last_contact_at <= now() - interval '24 hours'
-                         and (d.silent_alerted_at is null or d.silent_alerted_at < d.last_contact_at)
-                     returning d.outlet_id
-                 )
-                 select o.id as outlet_id from outlet o
-                 where o.tenant_id = $1 and o.archived_at is null
-                     and o.id in (select outlet_id from flagged)
-                 order by o.id",
-                [tenant_id.into(), devices.into()],
-            ))
-            .await?;
-        for outlet in &outlets {
-            push::enqueue(
-                &tx,
-                PushAlertType::DeviceSilent,
-                outlet.try_get("", "outlet_id")?,
-            )
-            .await?;
+        if started.elapsed() >= SILENT_BUDGET {
+            break;
         }
-        tx.commit().await?;
-        alerted += outlets.len();
+        match flag_tenant(&database, tenant_id, devices).await {
+            Ok(count) => alerted += count,
+            Err(error) => {
+                tracing::error!(%tenant_id, %error, "cannot raise the silent device alerts of a tenant");
+                failure.get_or_insert(error);
+            }
+        }
     }
-    Ok(i64::try_from(alerted).unwrap_or(i64::MAX))
+    failure.map_or(Ok(i64::try_from(alerted).unwrap_or(i64::MAX)), |error| {
+        Err(error.into())
+    })
+}
+
+// The alerts raised for the tenant.
+async fn flag_tenant(
+    database: &Database,
+    tenant_id: Uuid,
+    devices: Vec<Uuid>,
+) -> Result<usize, DbErr> {
+    let tx = TenantTx::begin(database, tenant_id).await?;
+    // The conditions are those of the function, checked again under the lock of the update:
+    // a device that made contact since is left alone.
+    let outlets = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "with flagged as (
+                 update device d set silent_alerted_at = now()
+                 where d.tenant_id = $1 and d.id = any($2::uuid[]) and d.revoked_at is null
+                     and d.last_contact_at <= now() - interval '24 hours'
+                     and (d.silent_alerted_at is null or d.silent_alerted_at < d.last_contact_at)
+                 returning d.outlet_id
+             )
+             select o.id as outlet_id from outlet o
+             where o.tenant_id = $1 and o.archived_at is null
+                 and o.id in (select outlet_id from flagged)
+             order by o.id",
+            [tenant_id.into(), devices.into()],
+        ))
+        .await?;
+    for outlet in &outlets {
+        push::enqueue(
+            &tx,
+            PushAlertType::DeviceSilent,
+            outlet.try_get("", "outlet_id")?,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(outlets.len())
 }

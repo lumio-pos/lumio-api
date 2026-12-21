@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 # Every 5 minutes, as root. Looks for a new ERROR line of the API in the journal, a restart of the
-# API by itself (a crash, a panic or an OOM kill), a failed unit and a disk over 85 % full. A hit pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at
-# once. No hit pings it plain, which resolves the incident. Only the ping leaves the VM, never a log
-# line.
+# API by itself (a crash, a panic or an OOM kill), a failed unit and a disk over 85 % full. A hit
+# pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at once. No hit pings it plain,
+# which resolves the incident. Only the ping leaves the VM, never a log line.
 set -euo pipefail
 
 : "${LUMIO_HEARTBEAT_JOURNAL:?LUMIO_HEARTBEAT_JOURNAL is not set}"
 
 state_dir=/var/lib/lumio-check-journal
 cursor=$state_dir/cursor
+next_cursor=$state_dir/cursor.next
 restarts_file=$state_dir/restarts
 max_disk_percent=85
 problems=()
 
 # The API logs one JSON object per line. Only the exact level field counts, never a substring, so
 # client text in another field cannot raise an alert. A line that is not JSON is skipped.
-errors=$(journalctl -u lumio-api --cursor-file="$cursor" -o cat --no-pager |
+# journalctl moves the cursor as it reads, so it works on a copy that replaces the cursor only after
+# the ping. A copy left by a run that failed is removed first. On the first run there is no cursor
+# to copy, and journalctl starts at the beginning of the journal.
+rm -f -- "$next_cursor"
+if [[ -f $cursor ]]; then
+	cp -- "$cursor" "$next_cursor"
+fi
+errors=$(journalctl -u lumio-api --cursor-file="$next_cursor" -o cat --no-pager |
 	jq -R 'fromjson? | select(type == "object" and .level == "ERROR") | 1' | wc -l)
 if ((errors > 0)); then
 	problems+=("$errors new ERROR lines in the lumio-api journal")
@@ -47,5 +55,9 @@ if ((${#problems[@]} > 0)); then
 	url=${url%/}/fail
 fi
 curl --fail --silent --show-error --max-time 10 --retry 2 --output /dev/null --config - <<<"url = \"$url\""
-# After the ping, so a ping that failed reports the same rise again at the next run.
+# After the ping, so a ping that failed reports the same ERROR lines and the same rise again at the
+# next run. An empty journal leaves no cursor file to move.
+if [[ -f $next_cursor ]]; then
+	mv -f -- "$next_cursor" "$cursor"
+fi
 echo "$restarts" >"$restarts_file"

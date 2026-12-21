@@ -29,12 +29,13 @@ use common::{
     device::Till,
     fcm::{PUBLIC_KEY_DER, key_file},
     fixture::{AppTokens, Fixture, ITEMS, created, id, item, ok},
-    post_json, post_json_with, send,
+    post_json, post_json_with, send, sign_up,
     sync::{Ctx, free_line, free_sale, statuses, till_shop},
 };
 
 const TOKENS: &str = "/api/push-tokens/current";
 const MANAGER: &str = "dewi@warungsiti.example";
+const OTHER_OWNER: &str = "budi@warungbudi.example";
 const CASHIER: &str = "agus@warungsiti.example";
 const OWNER_PHONE: &str = "owner-phone-token";
 const MANAGER_PHONE: &str = "manager-phone-token";
@@ -872,6 +873,78 @@ async fn a_silent_device_at_an_archived_outlet_is_flagged_and_alerts_nothing() {
             .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_tenant_that_fails_does_not_stop_the_silent_device_alerts_of_the_others() {
+    let mut w = World::start().await;
+    sign_up(&w.f.app, &mut w.f.inbox, OTHER_OWNER).await;
+    let other = w.f.sign_in(OTHER_OWNER).await;
+    w.f.add_outlet(&other, 11, "Kedai B").await;
+    w.f.add_devices(11, &["A"]).await;
+    w.owner_phone().await;
+    let app = w.f.sign_in_app(OTHER_OWNER).await;
+    ok(&w.register(&app, "other-owner-phone").await);
+    w.f.run("update device set last_contact_at = now() - interval '25 hours'")
+        .await;
+
+    // The tenant that comes first by id fails when its device is flagged.
+    let first: String =
+        w.f.scalar("select id::text from tenant order by id limit 1")
+            .await;
+    let second: String =
+        w.f.scalar("select id::text from tenant order by id desc limit 1")
+            .await;
+    w.f.run(&format!(
+        "create function refuse_flag() returns trigger language plpgsql as
+         $$ begin
+                if new.tenant_id = '{first}' then
+                    raise exception 'refused' using errcode = '23514';
+                end if;
+                return new;
+            end $$;
+         create trigger refuse_flag before update of silent_alerted_at on device
+         for each row execute function refuse_flag()"
+    ))
+    .await;
+    let reports = Runner::purge(w.f.db.database())
+        .with_push(None)
+        .run_once()
+        .await;
+    let silent = reports
+        .iter()
+        .find(|report| report.name == "check_silent_devices")
+        .unwrap();
+    assert!(matches!(silent.outcome, JobOutcome::Failed(_)));
+    assert_eq!(
+        w.f.scalar::<i64>(&format!(
+            "select count(*) from push_outbox where tenant_id = '{second}'"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(w.outbox().await, 1);
+    assert_eq!(
+        w.f.scalar::<i64>(&format!(
+            "select count(*) from device
+             where tenant_id = '{first}' and silent_alerted_at is not null"
+        ))
+        .await,
+        0
+    );
+
+    // Once the tenant works again, the next run raises its alert.
+    w.f.run("drop trigger refuse_flag on device").await;
+    let reports = Runner::purge(w.f.db.database())
+        .with_push(None)
+        .run_once()
+        .await;
+    assert!(
+        reports
+            .iter()
+            .all(|report| !matches!(report.outcome, JobOutcome::Failed(_)))
+    );
+    assert_eq!(w.outbox().await, 2);
 }
 
 // ---- who gets an alert
