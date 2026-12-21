@@ -211,6 +211,32 @@ impl Ctx {
         )
     }
 
+    // The movement has the id `id(2000 + sequence)`.
+    pub fn movement(
+        &self,
+        sequence: i64,
+        shift: u32,
+        kind: &str,
+        amount: i64,
+        note: &str,
+    ) -> Value {
+        envelope(
+            self,
+            sequence,
+            "cash_movement.create",
+            "cashMovementCreate",
+            json!({
+                "movementId": id(2000 + sequence as u32),
+                "shiftId": id(1000 + shift),
+                "kind": kind,
+                "amount": amount,
+                "note": note,
+                "createdAt": self.at,
+                "createdByStaffId": self.staff,
+            }),
+        )
+    }
+
     pub fn close(&self, sequence: i64, shift: u32, counted_cash: i64) -> Value {
         envelope(
             self,

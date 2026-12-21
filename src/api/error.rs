@@ -41,7 +41,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
-/// - `E-100004`: status 503. The database cannot serve the request now. Retry later.
+/// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.
@@ -1097,7 +1097,7 @@ impl<'r> ToResponse<'r> for Internal {
 fn database_unavailable_response() -> ResponseBuilder {
     error_response(
         ApiError::DatabaseUnavailable,
-        "PostgreSQL could not be reached or no pooled connection was free in time.",
+        "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
     )
 }
 
@@ -1230,6 +1230,13 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
             tracing::warn!(%error, "database unavailable");
             ApiError::DatabaseUnavailable
         }
+        // A statement past its `statement_timeout` (SQLSTATE 57014), such as a report on a very
+        // large day. It cannot be served now, and the same request can succeed once the load is
+        // lower, which is what E-100004 tells a client.
+        error if sqlstate(&error).as_deref() == Some("57014") => {
+            tracing::error!(%error, "statement timed out");
+            ApiError::DatabaseUnavailable
+        }
         error => {
             tracing::error!(%error, "database operation failed");
             ApiError::Internal
@@ -1242,4 +1249,68 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
 pub(super) fn internal(what: &str, value: &str) -> ApiError {
     tracing::error!(value, "a stored {what} is not one the API knows");
     ApiError::Internal
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{error::Error, fmt, sync::Arc};
+
+    use sqlx::error::ErrorKind;
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct Raised(&'static str);
+
+    impl fmt::Display for Raised {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("raised by the database")
+        }
+    }
+
+    impl Error for Raised {}
+
+    impl DatabaseError for Raised {
+        fn message(&self) -> &str {
+            "raised by the database"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    fn raised(code: &'static str) -> DbErr {
+        DbErr::Query(RuntimeErr::SqlxError(Arc::new(sqlx::Error::Database(
+            Box::new(Raised(code)),
+        ))))
+    }
+
+    #[test]
+    fn a_statement_that_timed_out_is_the_unavailable_database_and_any_other_failure_is_internal() {
+        assert!(matches!(
+            database_error(raised("57014")),
+            ApiError::DatabaseUnavailable
+        ));
+        assert!(matches!(
+            database_error(raised("23505")),
+            ApiError::Internal
+        ));
+    }
 }

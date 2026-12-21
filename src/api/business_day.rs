@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use sea_orm::{
     ConnectionTrait, DbBackend, Statement,
-    prelude::{TimeDateTimeWithTimeZone, TimeTime, Uuid},
+    prelude::{TimeDate, TimeDateTimeWithTimeZone, TimeTime, Uuid},
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use axum::response::Response;
 
-use super::error::{ApiError, database_error, invalid_field};
+use super::error::{ApiError, database_error, internal, invalid_field};
 use crate::db::TenantTx;
 
 const DAY: i64 = 24 * 60 * 60;
@@ -210,6 +210,99 @@ pub(super) async fn change(tx: &TenantTx, outlet_id: Uuid, new: Schedule) -> Res
     .await
     .map_err(database_error)?;
     Ok(())
+}
+
+/// One business date of one outlet, as the instants it covers: `starts_at` up to but not including
+/// `ends_at`.
+pub(in crate::api) struct BusinessDay {
+    pub(in crate::api) outlet_id: Uuid,
+    pub(in crate::api) date: TimeDate,
+    pub(in crate::api) starts_at: TimeDateTimeWithTimeZone,
+    pub(in crate::api) ends_at: TimeDateTimeWithTimeZone,
+}
+
+impl BusinessDay {
+    // A date starts at its cut-off in the zone of some row of the schedule, and `business_date` never
+    // goes back (`keeps_dates_in_order`). So the earliest of those instants whose own date is the
+    // wanted one or later is where the date starts, also across a change of the cut-off, and the
+    // same for the next date gives the end. A date that a change skipped starts where it ends.
+    pub(in crate::api) async fn of(
+        tx: &TenantTx,
+        outlet_id: Uuid,
+        date: TimeDate,
+    ) -> Result<Self, ApiError> {
+        let row = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "select min(c.s) filter (where business_date(c.s, $2) >= $3::date) as starts_at,
+                        min(c.s) filter (where business_date(c.s, $2) >= $3::date + 1) as ends_at
+                 from (select ($3::date + r.business_day_cutoff) at time zone r.time_zone as s
+                       from outlet_business_day r where r.tenant_id = $1 and r.outlet_id = $2
+                       union all
+                       select ($3::date + 1 + r.business_day_cutoff) at time zone r.time_zone
+                       from outlet_business_day r where r.tenant_id = $1 and r.outlet_id = $2) c",
+                [tx.tenant_id().into(), outlet_id.into(), date.into()],
+            ))
+            .await
+            .map_err(database_error)?
+            .ok_or(ApiError::Internal)?;
+        let starts_at: Option<TimeDateTimeWithTimeZone> =
+            row.try_get("", "starts_at").map_err(database_error)?;
+        let ends_at: Option<TimeDateTimeWithTimeZone> =
+            row.try_get("", "ends_at").map_err(database_error)?;
+        let (Some(starts_at), Some(ends_at)) = (starts_at, ends_at) else {
+            tracing::error!(%outlet_id, %date, "the business day of the outlet has no bounds");
+            return Err(ApiError::Internal);
+        };
+        Ok(Self {
+            outlet_id,
+            date,
+            starts_at,
+            ends_at,
+        })
+    }
+}
+
+/// The business date that the database clock gives the outlet now.
+pub(in crate::api) async fn today(tx: &TenantTx, outlet_id: Uuid) -> Result<TimeDate, ApiError> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select business_date(now(), $1) as today",
+            [outlet_id.into()],
+        ))
+        .await
+        .map_err(database_error)?
+        .ok_or(ApiError::Internal)?;
+    let today: Option<TimeDate> = row.try_get("", "today").map_err(database_error)?;
+    today.ok_or_else(|| {
+        tracing::error!(%outlet_id, "the outlet has no business day schedule");
+        ApiError::Internal
+    })
+}
+
+/// The time zone the outlet had at an instant.
+pub(in crate::api) async fn zone_at(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    at: TimeDateTimeWithTimeZone,
+) -> Result<OutletTimeZone, ApiError> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select time_zone from outlet_business_day
+             where tenant_id = $1 and outlet_id = $2 and effective_from <= $3
+             order by effective_from desc limit 1",
+            [tx.tenant_id().into(), outlet_id.into(), at.into()],
+        ))
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| {
+            tracing::error!(%outlet_id, "the outlet has no business day schedule");
+            ApiError::Internal
+        })?;
+    let zone: String = row.try_get("", "time_zone").map_err(database_error)?;
+    OutletTimeZone::from_name(&zone).ok_or_else(|| internal("time zone", &zone))
 }
 
 /// The start of the latest change of each of the outlets that has had one. An outlet whose

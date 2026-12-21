@@ -11,7 +11,7 @@ use super::error::{database_error, invalid_query, sqlstate};
 
 // A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
 // as `today` and other forms of a date, and a date that does not exist fails there.
-fn is_date(text: &str) -> bool {
+pub(super) fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
         && bytes.iter().enumerate().all(|(index, byte)| match index {

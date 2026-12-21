@@ -91,12 +91,14 @@ Totals of one tender. Shared with the sales and tender areas.
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
 | tenderId | string, uuid | required | | Tender. |
-| tenderName | string | required | | Name when the payment was taken. |
+| tenderName | string | required | max 1000 chars | Name as the till sent it with the latest payment, and the name the tender has now for a tender that was only refunded. May be empty, because a till's text is kept as sent. Settled by the session on 21 December 2026 (LUM-64). |
 | kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. |
 | paymentCount | integer | required | min 0 | Number of payments. |
-| paidAmount | integer, int64 | required | min 0 | Sum of payments. For cash, net of change. |
+| paidAmount | integer, int64 | required | | Sum of the payments, the `amount` of each, which for cash is net of change and is never reduced by the change again. A till can send an amount below 1 and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
 | refundedAmount | integer, int64 | required | min 0 | Sum paid back to this tender. |
 | netAmount | integer, int64 | required | | `paidAmount` minus `refundedAmount`. |
+
+A tender with a refund and no payment in the scope has `paymentCount` 0 and `paidAmount` 0, and a refund of 0 adds no row. Settled by the session on 21 December 2026 (LUM-64).
 
 ### ShiftDetail
 
@@ -104,7 +106,7 @@ Totals of one tender. Shared with the sales and tender areas.
 |---|---|---|---|---|
 | shift | Shift | required | | The shift. |
 | cashBreakdown | ShiftCashBreakdown | required | | Parts of expected cash. |
-| tenderTotals | array of TenderTotal | required | one per tender used | Totals per tender in this shift. |
+| tenderTotals | array of TenderTotal | required | one per tender used | Totals per tender in this shift: its payments, and the refunds that name it. `getShift`, `forceCloseShift` and `getShiftReport` all fill it. Ordered by `tenderName`. Settled by the session on 21 December 2026 (LUM-64). |
 
 ### CashMovementKind (enum)
 
@@ -132,11 +134,11 @@ Data of the printed shift report. It is `ShiftDetail` plus these fields, compute
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
 | outletName | string | required | | Outlet name. |
-| timeZone | string | required | IANA name | Outlet time zone, for showing instants. |
-| salesCount | integer | required | min 0 | Paid sales in the shift. |
-| totalAmount | integer, int64 | required | | Sum of order totals after discount and tax. |
-| discountAmount | integer, int64 | required | min 0 | Sum of discounts. |
-| taxAmount | integer, int64 | required | min 0 | PBJT collected. The bill calculation order is in `selling-settings.md`. |
+| timeZone | string | required | IANA name | Outlet time zone, for showing instants: the zone in force when the shift opened. Settled by the session on 21 December 2026 (LUM-64). |
+| salesCount | integer | required | min 0 | Sales of the shift, whatever their status. Settled by the session on 21 December 2026 (LUM-64). |
+| totalAmount | integer, int64 | required | | Sum of order totals after discount and tax. A till can send a negative amount and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
+| discountAmount | integer, int64 | required | | Sum of discounts, as kept. No minimum, for the same reason. Settled by the session on 21 December 2026 (LUM-64). |
+| taxAmount | integer, int64 | required | | PBJT collected, as kept. The bill calculation order is in `selling-settings.md`. No minimum. Settled by the session on 21 December 2026 (LUM-64). |
 | cashMovements | array of CashMovement | required | oldest first | Every pay-in, pay-out and cash refund. |
 | generatedAt | string, date-time | required | server clock | When computed. |
 
@@ -146,10 +148,10 @@ The four sales fields are owned by the sales and tax areas and follow their name
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| deviceId | string, uuid | required | | Device of the outlet, enrolled before `businessDayEndsAt`. A revoked device stays in the list until it reports an empty outbox after its revocation, or 7 days pass since it was revoked. Proposal (C118). |
+| deviceId | string, uuid | required | | Device that was enrolled to the outlet before `businessDayEndsAt` and did not leave the outlet before `businessDayStartsAt`: a device enrolled to another outlet before the day started books its later operations there, so it cannot hold the day's sales. A revoked device stays in the list until it reports an empty outbox after its revocation, or 7 days pass since it was revoked, which is the moment it can no longer push. Proposal (C118). Settled by the session on 21 December 2026 (LUM-64). |
 | deviceName | string | required | | Name. |
-| lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`). A pull, or a push that left ops in the outbox, does not move it. Null if it never did. Proposal (24). |
-| hasOpenShift | boolean | required | | An open shift of this business date or earlier is on this device. |
+| lastSyncAt | string, date-time | nullable | server clock | Time of the last push that reported `pendingOperationCount` 0 (`sync.md`), which is the `lastSyncAt` of the device. A pull, or a push that left ops in the outbox, does not move it. Null if it never did. Proposal (24). Settled by the session on 21 December 2026 (LUM-64). |
+| hasOpenShift | boolean | required | | An open shift of this business date or earlier is on this device, at this outlet. Settled by the session on 21 December 2026 (LUM-64). |
 | mayHavePendingSales | boolean | required | | True when `lastSyncAt` is null or earlier than `businessDayEndsAt`. Sales of the day may still be on the device. A backlog that is still uploading keeps this true. It looks only at devices enrolled before the business day ended, so a device enrolled later never makes a past day incomplete. Proposal (24, C118). |
 
 ### DayCloseCashSummary
@@ -161,8 +163,10 @@ Sum over every shift of the business date.
 | openingFloat | integer, int64 | required | | Sum of floats. |
 | breakdown | ShiftCashBreakdown | required | | Sum of the parts. |
 | expectedCash | integer, int64 | required | | Sum of expected cash. |
-| countedCash | integer, int64 | nullable | null if a shift is still open | Sum of counted cash. |
-| cashDifference | integer, int64 | nullable | | `countedCash` minus `expectedCash`. |
+| countedCash | integer, int64 | nullable | null if a shift is still open or was closed with no count | Sum of counted cash. Null as soon as one shift of the day has no count, because the sum would be wrong. Settled by the session on 21 December 2026 (LUM-64). |
+| cashDifference | integer, int64 | nullable | null when `countedCash` is null | `countedCash` minus `expectedCash`. |
+
+A day with no shift adds up to 0 in every field, `countedCash` and `cashDifference` included. Settled by the session on 21 December 2026 (LUM-64).
 
 ### DayCloseReport
 
@@ -170,17 +174,18 @@ Sum over every shift of the business date.
 |---|---|---|---|---|
 | outletId | string, uuid | required | | Outlet. |
 | businessDate | string, date | required | | The day. |
-| timeZone | string | required | IANA name | Outlet time zone. |
+| timeZone | string | required | IANA name | Outlet time zone: the zone in force when the business day started. Settled by the session on 21 December 2026 (LUM-64). |
 | businessDayStartsAt | string, date-time | required | | Start of the business day by the cut-off. |
 | businessDayEndsAt | string, date-time | required | | End of the business day. |
 | generatedAt | string, date-time | required | server clock | When the body was built. |
-| isComplete | boolean | required | | True when no shift of the date is open and no device has `mayHavePendingSales`. `quarantinedOperationCount` does not change it. |
+| isComplete | boolean | required | | True when no shift of the date is open and no device has `mayHavePendingSales`. `quarantinedOperationCount` and `unknownShiftOperationCount` do not change it. For the current business day it stays false while a device is listed, because the day has not ended. |
 | tenderTotals | array of TenderTotal | required | | Totals per tender for the shifts whose `businessDate` is the day, refunds that carry a `shiftId` included, and the refunds with no `shiftId` whose own business date is the day. |
 | cash | DayCloseCashSummary | required | | Cash summary over the shifts. |
 | shifts | array of Shift | required | oldest first | Shifts opened on this business date. |
 | devices | array of DayCloseDevice | required | | Devices of the outlet. |
-| nonCashPaymentCount | integer | required | min 0 | Rows behind `listDayCloseTenderPayments`. |
-| quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices whose op `createdAt` falls in the business day. Shown as a warning and never changes `isComplete`. A quarantined op is one the server could not read, so no sale can be made from it without a fix on the device, and a sale in it is not in the totals. Lumio staff review quarantined ops (C20). |
+| nonCashPaymentCount | integer | required | min 0 | Rows behind `listDayCloseTenderPayments`, with no filter. |
+| quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices whose op `createdAt` falls in the business day. Shown as a warning and never changes `isComplete`. A quarantined op is one the server could not read, so no sale can be made from it without a fix on the device, and a sale in it is not in the totals. Lumio staff review quarantined ops (C20). An op whose time the server could not read counts in the business day it arrived. Settled by the session on 21 December 2026 (LUM-64). |
+| unknownShiftOperationCount | integer | required | min 0 | Sales of the outlet made on this business date that name a shift the server does not hold, plus the shift closes and cash movements the server set aside for such a shift and received on this business date. Their cash and payments are in no total. The count falls to 0 when the `shift.open` arrives. A warning only: it never changes `isComplete`, because a shift that never arrives would keep the day open for good. Not in `DayCloseSummary`. Answers a review comment of LUM-56. Settled by the session on 21 December 2026 (LUM-64). |
 
 ### DayCloseTenderPayment
 
@@ -193,12 +198,12 @@ One non-cash payment or refund, for checking against a bank statement or EDC sli
 | saleId | string, uuid | required | | Sale. |
 | receiptNumber | string | required | | Receipt number of the sale. |
 | shiftId | string, uuid | nullable | | Shift of the sale payment, or the shift of the refund. Null for a refund made without a shift. |
-| deviceId | string, uuid | required | | Device that took it. |
+| deviceId | string, uuid | nullable | | Device that took it. Null for a refund made in the back office, which names no device. Settled by the session on 21 December 2026 (LUM-64). |
 | tenderId | string, uuid | required | | Tender. |
-| tenderName | string | required | | Name when paid. |
-| amount | integer, int64 | required | min 1 | Amount paid in. For a row of kind `refund` it is the amount paid out. |
-| referenceNumber | string | nullable | max 64 chars | Reference number the cashier typed. Null if none. |
-| paidAt | string, date-time | required | device clock | When paid. |
+| tenderName | string | required | max 1000 chars | Name as the till sent it with the payment. For a refund, the name the tender has now. May be empty. Settled by the session on 21 December 2026 (LUM-64). |
+| amount | integer, int64 | required | | Amount paid in. For a row of kind `refund` it is the amount paid out. A till can send an amount below 1 and it is kept, so there is no minimum. A refund of 0 is not listed. Settled by the session on 21 December 2026 (LUM-64). |
+| referenceNumber | string | nullable | max 1000 chars | Reference number the cashier typed, as the till sent it. Null if none. Settled by the session on 21 December 2026 (LUM-64). |
+| paidAt | string, date-time | required | device clock | When paid: the till clock for a payment, the server clock for a refund. Settled by the session on 21 December 2026 (LUM-64). |
 
 ### DayCloseTenderPaymentKind (enum)
 
@@ -215,7 +220,7 @@ One row of the day list.
 | isComplete | boolean | required | | As in `DayCloseReport`. |
 | openShiftCount | integer | required | min 0 | Open shifts. |
 | pendingDeviceCount | integer | required | min 0 | Devices with `mayHavePendingSales`. |
-| cashDifference | integer, int64 | nullable | | Day cash difference. Null if a shift is open. |
+| cashDifference | integer, int64 | nullable | | Day cash difference, as in `DayCloseCashSummary`. Null if a shift is open or was closed with no count. Settled by the session on 21 December 2026 (LUM-64). |
 | tenderTotals | array of TenderTotal | required | | Totals per tender, on the same basis as `DayCloseReport.tenderTotals`. |
 
 ### ShiftForceCloseRequest
@@ -299,7 +304,9 @@ Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is
 - `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1 and a movement `note` that is empty, blank, over 200 characters or holds a control character. Flag `value_out_of_range`.
 - `E-150012`: the staff member is not in the tenant. Reported for any of the three ops. Flag `unknown_reference`. Settled by the session on 20 December 2026 (LUM-56).
 
-A day that is closed and complete is read from the daily rollup that `reports-owner-app.md` names. Only the current day is computed from the synced data.
+There is no daily rollup for the day close in release 1. Every figure of a day, closed and complete or not, is computed on each read from the shifts, sales, refunds and devices, because with no day lock a late sync or a refund changes a past day and a rollup would need invalidating on each. C57 does not apply to the day close. Settled by the session on 21 December 2026 (LUM-64).
+
+A report call has a statement limit of 10 seconds (C56). A statement that runs past it answers 503 `E-100004`, as every route does when a statement runs past its limit. Settled by the session on 21 December 2026 (LUM-64).
 
 ### listShifts
 
@@ -320,7 +327,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Request: path `shiftId` (uuid).
 - Response: 200, `result` is `ShiftDetail`.
 - Errors: 404 `E-150001`.
-- Rules: `expectedCash` is the kept figure, updated as ops are ingested, so a shift that is still open shows the current one.
+- Rules: `expectedCash` is the kept figure, updated as ops are ingested, so a shift that is still open shows the current one. `tenderTotals` is filled, as in `getShiftReport` (`forceCloseShift` too). Settled by the session on 21 December 2026 (LUM-64).
 - Status: Proposal (O1.SHF, O1.ROL).
 
 ### listShiftCashMovements
@@ -342,7 +349,7 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Request: path `shiftId`.
 - Response: 200, `result` is `ShiftReport`.
 - Errors: 404 `E-150001`.
-- Rules: computed on every read from synced data. It can differ from the slip the device printed, because a refund made online after the close lowers cash and tender totals (C17) and an op may reach the server after the close. `taxAmount` follows the bill order of Q21, with no cash rounding in release 1. Proposal (Q21). A refund counts on its own business date. Proposal (C2).
+- Rules: computed on every read from synced data. It can differ from the slip the device printed, because a refund made online after the close lowers cash and tender totals (C17) and an op may reach the server after the close. `taxAmount` follows the bill order of Q21, with no cash rounding in release 1. Proposal (Q21). A refund counts in the shift it names, as `cashBreakdown` does (C16). C2, which keeps the sale's own date, applies to the sales reports, not here. `tenderTotals` holds the shift's payments and the refunds that name it. The shift is found as `getShift` finds it, so one outside the caller's outlets is 404. Settled by the session on 21 December 2026 (LUM-64).
 - Status: Proposal (O1.SHF, O1.ROL, C2, C17, Q21).
 
 ### forceCloseShift
@@ -365,19 +372,19 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Request: path `outletId` (uuid), `businessDate` (date).
 - Response: 200, `result` is `DayCloseReport`.
 - Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` for a malformed date or a date after the outlet's current business date.
-- Rules: the server applies the outlet cut-off and time zone (team item 21). A closed and complete day is read from the daily rollup. The current day is computed from the synced data. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. A refund with no `shiftId` counts in `tenderTotals` and in the non-cash list of its own business date, and in no shift. Sales reports keep the sale's own date. Proposal (C16).
+- Rules: the server applies the outlet cut-off and time zone (team item 21). Every day is computed from the synced data, with no rollup. The report changes when a stale device syncs, because there is no day lock in release 1. `isComplete` false means the owner should not treat the totals as final. Non-cash payments are listed by `listDayCloseTenderPayments`, and nothing records them as matched (team item 26). `tenderTotals`, `cash` and `shifts` cover the same shifts, those whose `businessDate` is the day, refunds with a `shiftId` included. A refund with no `shiftId` counts in `tenderTotals` and in the non-cash list of its own business date, and in no shift. Sales reports keep the sale's own date. Proposal (C16). A sale counts in the day of its shift, never by its own date, so a sale made after midnight on a shift opened before it, and a late sale pushed after the close, are in the day of the shift. A `businessDate` after the current business date of the outlet is `invalid_query`. Callers: the web back office and the owner app. Settled by the session on 21 December 2026 (LUM-64).
 - Status: Decided for the report content, meaning totals per tender per outlet and business date (owner, 11 December 2026). Working default for the date handling (team item 21) and the matching (team item 26). Proposal (O1.SHF, 24, C16) for the device list with `lastSyncAt`, `isComplete`, `mayHavePendingSales`, `quarantinedOperationCount` and the embedded shifts.
 
 ### listDayCloseTenderPayments
 
 - Method and path: `GET /api/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments`
 - Tag: `till-close`
-- Caller: web back office.
+- Caller: web back office, with the session cookie only. A bearer token answers 401. Settled by the session on 21 December 2026 (LUM-64).
 - Permission: `day-close-reports.view`.
-- Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`).
+- Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`). A tie is broken by `paymentId` in the same direction, and a row with no reference number comes last in either direction of `referenceNumber`. Settled by the session on 21 December 2026 (LUM-64).
 - Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
 - Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` for a bad filter or date.
-- Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. Read only: no way to mark a payment matched in release 1 (team item 26).
+- Rules: cash is never listed. Non-cash refunds are listed as rows of kind `refund`. Covers the shifts whose `businessDate` is the day, as `tenderTotals` does, and the refunds with no `shiftId` whose own business date is the day. A refund of 0 is not listed. A filter id that is not a UUID is `invalid_query`. Read only: no way to mark a payment matched in release 1 (team item 26).
 - Status: Working default (team item 26, list only).
 
 ### listDayCloseReports
@@ -388,8 +395,8 @@ A day that is closed and complete is read from the daily rollup that `reports-ow
 - Permission: `day-close-reports.view`.
 - Request: path `outletId`. Query `businessDateFrom` and `businessDateTo` (inclusive, both required), `page` (default 1), `pageSize` (default 31), `sort` (`businessDate` or `-businessDate`, default `-businessDate`).
 - Response: 200, `result` is an array of `DayCloseSummary`, one per business date in the range, newest first by default. Offset paging with a total.
-- Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` when a date is bad or `businessDateFrom` is after `businessDateTo`.
-- Rules: lets the owner see which days are incomplete without opening each one. Closed and complete days come from the daily rollup, as in `getDayCloseReport`.
+- Errors: an `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`. `invalid_query` when a date is bad or `businessDateFrom` is after `businessDateTo`, when the range is more than 93 days, when `businessDateTo` is after the current business date of the outlet, or for an unknown `sort`.
+- Rules: lets the owner see which days are incomplete without opening each one. Every day is computed on each read, as in `getDayCloseReport`, and `meta.total` is the number of days in the range. Settled by the session on 21 December 2026 (LUM-64).
 - Status: Proposal (O1.SHF).
 
 ## Open questions

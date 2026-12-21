@@ -1,8 +1,8 @@
 // `listShifts`, `getShift`, `listShiftCashMovements` and `forceCloseShift`
-// (`docs/contract/shifts-till-close.md`, "Operations"). A shift is made by the operations a till
-// pushes (`sync/shift.rs`), and these routes only read it, except the one that closes it from the
-// back office. A shift of an outlet the caller does not work in is not found, as one of another
-// tenant is (C110).
+// (`docs/contract/shifts-till-close.md`, "Operations"), and `getShiftReport` in `report`. A shift is
+// made by the operations a till pushes (`sync/shift.rs`), and these routes only read it, except the
+// one that closes it from the back office. A shift of an outlet the caller does not work in is not
+// found, as one of another tenant is (C110).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -50,6 +50,9 @@ use crate::{
     identity::Session,
     permission::Permission,
 };
+
+pub(super) mod report;
+pub(in crate::api) mod totals;
 
 /// The longest note a till sends with a cash movement, and a manager with a force close.
 pub(super) const NOTE_MAX: usize = 200;
@@ -293,7 +296,7 @@ pub(super) struct Shift {
     flags: Vec<ShiftFlag>,
 }
 
-fn shift_example() -> Value {
+pub(in crate::api) fn shift_example() -> Value {
     json!({
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
@@ -322,19 +325,19 @@ fn shift_example() -> Value {
 pub(super) struct ShiftCashBreakdown {
     /// Cash tendered for sales, less the change given, in rupiah.
     #[schema(format = Int64, examples(300_000))]
-    cash_sales: i64,
+    pub(in crate::api) cash_sales: i64,
     /// Cash paid back in refunds, in rupiah.
     #[schema(format = Int64, examples(20_000))]
-    cash_refunds: i64,
+    pub(in crate::api) cash_refunds: i64,
     /// The sum of the pay-ins, in rupiah.
     #[schema(format = Int64, examples(10_000))]
-    pay_ins: i64,
+    pub(in crate::api) pay_ins: i64,
     /// The sum of the pay-outs, in rupiah.
     #[schema(format = Int64, examples(40_000))]
-    pay_outs: i64,
+    pub(in crate::api) pay_outs: i64,
 }
 
-/// The totals of one tender in a shift.
+/// The totals of one tender in a shift or in a business day.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TenderTotal {
@@ -345,16 +348,16 @@ pub(super) struct TenderTotal {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30")
     )]
     tender_id: String,
-    /// The name of the tender when the payment was taken.
-    #[schema(min_length = 1, examples("Tunai"))]
+    /// The name of the tender as the till sent it with the latest payment. For a tender that was only refunded, the name the tender has now.
+    #[schema(max_length = 1000, examples("Tunai"))]
     tender_name: String,
     #[schema(inline)]
     kind: TenderKind,
     /// How many payments.
     #[schema(minimum = 0, examples(12))]
     payment_count: i64,
-    /// The sum of the payments, in rupiah. For cash it is net of the change given.
-    #[schema(format = Int64, minimum = 0, examples(300_000))]
+    /// The sum of the payments, in rupiah. For cash it is net of the change given. A till can send an amount below 1, so it has no minimum.
+    #[schema(format = Int64, examples(300_000))]
     paid_amount: i64,
     /// The sum paid back to this tender, in rupiah.
     #[schema(format = Int64, minimum = 0, examples(20_000))]
@@ -362,6 +365,18 @@ pub(super) struct TenderTotal {
     /// `paidAmount` minus `refundedAmount`, in rupiah.
     #[schema(format = Int64, examples(280_000))]
     net_amount: i64,
+}
+
+pub(in crate::api) fn tender_total_example() -> Value {
+    json!({
+        "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+        "tenderName": "Tunai",
+        "kind": "cash",
+        "paymentCount": 12,
+        "paidAmount": 300_000,
+        "refundedAmount": 20_000,
+        "netAmount": 280_000,
+    })
 }
 
 /// A shift with the parts of its expected cash.
@@ -380,7 +395,7 @@ fn detail_shift() -> Schema {
     object_result("Shift", "The shift.", shift_example())
 }
 
-fn breakdown_example() -> Value {
+pub(in crate::api) fn breakdown_example() -> Value {
     json!({"cashSales": 300_000, "cashRefunds": 20_000, "payIns": 10_000, "payOuts": 40_000})
 }
 
@@ -395,13 +410,17 @@ fn detail_breakdown() -> Schema {
 fn detail_tenders() -> Schema {
     array_result(
         "TenderTotal",
-        "The totals per tender used in the shift. Always empty for now.",
-        json!([]),
+        "The totals per tender used in the shift, by tender name. A tender with no payment and no refund in the shift is not in the list.",
+        json!([tender_total_example()]),
     )
 }
 
 fn detail_example() -> Value {
-    json!({"shift": shift_example(), "cashBreakdown": breakdown_example(), "tenderTotals": []})
+    json!({
+        "shift": shift_example(),
+        "cashBreakdown": breakdown_example(),
+        "tenderTotals": [tender_total_example()],
+    })
 }
 
 /// What a cash movement is.
@@ -723,7 +742,10 @@ fn shift_of(
     })
 }
 
-async fn shifts_of(tx: &TenantTx, rows: Vec<shift::Model>) -> Result<Vec<Shift>, ApiError> {
+pub(in crate::api) async fn shifts_of(
+    tx: &TenantTx,
+    rows: Vec<shift::Model>,
+) -> Result<Vec<Shift>, ApiError> {
     let (devices, names) = lookups(tx, &rows).await?;
     rows.iter()
         .map(|row| shift_of(row, &devices, &names))
@@ -740,7 +762,7 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
             pay_ins: row.pay_ins,
             pay_outs: row.pay_outs,
         },
-        tender_totals: Vec::new(),
+        tender_totals: totals::tender_totals(tx, totals::Scope::Shift(row.id)).await?,
     })
 }
 
@@ -812,7 +834,7 @@ pub(super) async fn list_shifts(
     operation_id = "getShift",
     tag = crate::api::SHIFTS_TAG,
     summary = "Get a shift with the parts of its expected cash",
-    description = "Returns one shift, open or closed, as the tills have pushed it. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `expectedCash` is the figure kept as the operations of the shift were received, so a shift that is still open shows the figure so far. `tenderTotals` is empty for now. It works when the tenant is `read_only`.",
+    description = "Returns one shift, open or closed, as the tills have pushed it. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. `expectedCash` is the figure kept as the operations of the shift were received, so a shift that is still open shows the figure so far. `tenderTotals` adds up the payments of the sales of the shift and the refunds that name it, one row for each tender. A payment counts as the till sent it, and cash is net of the change given. A refund lowers the totals of the shift it names, whenever it is made. It works when the tenant is `read_only`.",
     params(("shiftId" = String, Path, format = "uuid", description = "The shift.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")),
     security(("session" = []), ("bearer" = [])),
     responses(
