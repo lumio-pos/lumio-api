@@ -1,4 +1,5 @@
 mod billing;
+mod deletion;
 mod photos;
 mod purge;
 mod push;
@@ -124,6 +125,14 @@ impl Runner {
     /// keeps the open ones right when outlets are added or archived. It prices them with `prices`.
     pub fn with_billing(mut self, prices: PlanPrices) -> Self {
         self.jobs.extend(due_now(billing::jobs(prices)));
+        self
+    }
+
+    /// Adds the daily job that deletes the data of a tenant 12 months after it became read_only,
+    /// photo files included. It needs the photo storage, because the files of a tenant go before
+    /// its rows.
+    pub fn with_tenant_deletion(mut self, storage: PhotoStorage) -> Self {
+        self.jobs.extend(due_now(deletion::jobs(storage)));
         self
     }
 

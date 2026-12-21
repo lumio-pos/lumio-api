@@ -114,6 +114,9 @@ pub(super) struct Subscription {
     /// End of the grace period. Null unless the state is `grace`.
     #[schema(required = true, format = DateTime, examples("2027-01-25T09:00:00.000Z"))]
     grace_ends_at: Option<String>,
+    /// When the data of the tenant is deleted: 12 months after `read_only` started. Null unless the state is `read_only`. A payment before it moves the tenant out of `read_only` and removes it.
+    #[schema(required = true, format = DateTime, examples("2028-01-25T09:00:00.000Z"))]
+    deletion_scheduled_at: Option<String>,
     /// How many outlets are not archived now. An invoice counts the outlets of the period it covers, so after a period has started its count can differ from this one: an outlet archived later stays on that invoice, with no refund and no credit.
     #[schema(minimum = 0, examples(2))]
     billable_outlets: u64,
@@ -127,6 +130,7 @@ fn subscription_example() -> Value {
         "currentPeriodStart": null,
         "currentPeriodEnd": null,
         "graceEndsAt": null,
+        "deletionScheduledAt": null,
         "billableOutlets": 2,
     })
 }
@@ -548,6 +552,7 @@ async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscr
         .map_err(database_error)?;
     Ok(Subscription {
         grace_ends_at: status.grace_ends_at(),
+        deletion_scheduled_at: status.deletion_scheduled_at(),
         status,
         billing_interval: row
             .billing_interval
@@ -567,7 +572,7 @@ async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscr
     operation_id = "getSubscription",
     tag = super::BILLING_TAG,
     summary = "Get the subscription of the tenant",
-    description = "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
+    description = "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant. `deletionScheduledAt` says when the data of a `read_only` tenant is deleted.",
     security(("session" = [])),
     responses(
         (status = OK, description = "The subscription.", body = SubscriptionBody),

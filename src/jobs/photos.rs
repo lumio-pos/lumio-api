@@ -223,7 +223,7 @@ async fn delete_photo_blobs(database: Database, storage: PhotoStorage) -> Result
     Ok(deleted)
 }
 
-async fn delete_blobs(
+pub(super) async fn delete_blobs(
     storage: &PhotoStorage,
     tenant_id: Uuid,
     upload_id: Uuid,

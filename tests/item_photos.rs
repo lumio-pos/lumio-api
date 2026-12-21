@@ -1,21 +1,19 @@
 // `uploadItemPhoto`, `deleteItemPhoto`, the thumbnail job and the cleanup job, against a stand-in
 // of the blob container (`tests/common/blob.rs`).
 
-use std::io::Cursor;
-
 use axum::http::{Method, StatusCode};
-use image::{ImageFormat, Rgb, RgbImage};
-use lumio_api::{JobOutcome, Runner};
+use image::{ImageFormat, RgbImage};
+use lumio_api::Runner;
 use serde_json::{Value, json};
 
 mod common;
 use common::{
     EMAIL, Reply, SignedIn, assert_error,
-    blob::{BlobStandIn, SAS_SIGNATURE},
+    blob::{BlobStandIn, SAS_SIGNATURE, encode, jpeg, png},
     capture_logs, denied,
     device::{KEY_A, Till},
     fixture::{Fixture, ITEMS, created, id, item, item_path, ok},
-    out_of_scope,
+    out_of_scope, outcome,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -23,27 +21,6 @@ const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 
 fn photo_path(number: u32) -> String {
     format!("{}/photo", item_path(number))
-}
-
-// A picture with something in it, so it does not compress to nothing.
-fn picture(width: u32, height: u32) -> RgbImage {
-    RgbImage::from_fn(width, height, |x, y| {
-        Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8])
-    })
-}
-
-fn encode(image: &RgbImage, format: ImageFormat) -> Vec<u8> {
-    let mut bytes = Cursor::new(Vec::new());
-    image.write_to(&mut bytes, format).unwrap();
-    bytes.into_inner()
-}
-
-fn png(width: u32, height: u32) -> Vec<u8> {
-    encode(&picture(width, height), ImageFormat::Png)
-}
-
-fn jpeg(width: u32, height: u32) -> Vec<u8> {
-    encode(&picture(width, height), ImageFormat::Jpeg)
 }
 
 fn dimensions(bytes: &[u8]) -> (u32, u32) {
@@ -93,11 +70,7 @@ impl Shop {
             if report.name != name {
                 continue;
             }
-            rows = Some(match report.outcome {
-                JobOutcome::Done { rows } => Ok(rows),
-                JobOutcome::Skipped => Err("skipped".to_owned()),
-                JobOutcome::Failed(error) => Err(error.to_string()),
-            });
+            rows = Some(outcome(report));
         }
         rows.expect("the job did not run")
     }

@@ -98,6 +98,7 @@ use error::ApiError;
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
+pub(crate) use subscription::deletion_due;
 
 // Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
 const API_PREFIX: &str = "/api";
