@@ -68,7 +68,7 @@ fn pin_error(error: PinError) -> ApiError {
     operation_id = "setStaffPin",
     tag = crate::api::STAFF_TAG,
     summary = "Set the PIN of a staff profile",
-    description = "Sets the PIN of a profile, or replaces it, and releases the hard lock of the profile, so it is also the way to release one. It needs `staff.manage`. The PIN is exactly 6 digits and not an easy one, else 400 `E-160002` or `E-160003` on `pin`, and the answer never says which easy rule matched. The PIN is not written to a log or an audit entry. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. A tenant in `read_only` gets 403 `E-100010`. It works on a deactivated profile, and the same PIN as before is accepted. A profile that ever had a PIN set cannot be deleted. The write is recorded as `staff.pin_set`, with `isPinSet` and `lockState` only. Too many PIN sets from one address answer 429 `E-100007`, and too many hashes at once answer 429 `E-110009`: nothing is written, retry later.",
+    description = "Sets the PIN of a profile, or replaces it, and releases the hard lock of the profile, so it is also the way to release one. It also clears the timed lock and the count of wrong PINs that a refund on a cashier device counted. It needs `staff.manage`. The PIN is exactly 6 digits and not an easy one, else 400 `E-160002` or `E-160003` on `pin`, and the answer never says which easy rule matched. The PIN is not written to a log or an audit entry. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. A tenant in `read_only` gets 403 `E-100010`. It works on a deactivated profile, and the same PIN as before is accepted. A profile that ever had a PIN set cannot be deleted. The write is recorded as `staff.pin_set`, with `isPinSet` and `lockState` only. Too many PIN sets from one address answer 429 `E-100007`, and too many hashes at once answer 429 `E-110009`: nothing is written, retry later.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     request_body(
         content = StaffPinSet,
@@ -115,7 +115,8 @@ pub(in crate::api) async fn set_staff_pin(
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update staff
-         set pin_verifier = $1, pin_set_at = now(), lock_state = 'none', locked_at = null
+         set pin_verifier = $1, pin_set_at = now(), lock_state = 'none', locked_at = null,
+             failed_pin_count = 0, pin_locked_until = null
          where tenant_id = $2 and id = $3",
         [verifier.into(), tx.tenant_id().into(), staff_id.into()],
     ))

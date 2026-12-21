@@ -142,7 +142,7 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(result["reset"], true);
     assert_eq!(result["hasMore"], false);
     assert!(
-        result["nextCursor"].as_str().unwrap().starts_with("v5."),
+        result["nextCursor"].as_str().unwrap().starts_with("v6."),
         "{result}"
     );
     let mut local = Local::default();
@@ -946,24 +946,25 @@ async fn a_cursor_the_server_does_not_accept_starts_a_full_download() {
     let epoch = &s.till.device.epoch;
     let other_print = good.replacen(&fingerprint, "00000000", 1);
     let other_epoch = good.replacen(epoch, &id(77), 1);
-    let beyond = format!("v5.{fingerprint}.{epoch}.c.{ahead}");
+    let beyond = format!("v6.{fingerprint}.{epoch}.c.{ahead}");
     for cursor in [
         "garbage".to_owned(),
         String::new(),
-        "v5".to_owned(),
-        // The prefix before the item body gained its thumbnails, the one before it its groups and
-        // its recipe, the one before it the receipt settings and the printers, and the one before
-        // it the rate and the tenders.
-        good.replacen("v5", "v4", 1),
-        good.replacen("v5", "v3", 1),
-        good.replacen("v5", "v2", 1),
-        good.replacen("v5", "v1", 1),
+        "v6".to_owned(),
+        // The prefix before the cash refunds, the one before the item body gained its thumbnails,
+        // the one before it its groups and its recipe, the one before it the receipt settings and
+        // the printers, and the one before it the rate and the tenders.
+        good.replacen("v6", "v5", 1),
+        good.replacen("v6", "v4", 1),
+        good.replacen("v6", "v3", 1),
+        good.replacen("v6", "v2", 1),
+        good.replacen("v6", "v1", 1),
         other_print,
         other_epoch,
         beyond,
-        format!("v5.{fingerprint}.{epoch}.c.-1"),
-        format!("v5.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
-        format!("v5.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
+        format!("v6.{fingerprint}.{epoch}.c.-1"),
+        format!("v6.{fingerprint}.{epoch}.s.1.role.not-a-uuid"),
+        format!("v6.{fingerprint}.{epoch}.s.{ahead}.role.{}", id(1)),
     ] {
         let reply = s.f.pull(&s.till, Some(&cursor), 500).await;
         let result = ok(&reply);

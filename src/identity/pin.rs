@@ -28,24 +28,32 @@ pub enum PinError {
     TooEasy,
 }
 
-/// A staff PIN: 6 ASCII digits that are not easy. Its `Debug` hides the digits and it has no
-/// `Serialize`, so no log line or response can print it.
+/// A staff PIN: 6 ASCII digits. Its `Debug` hides the digits and it has no `Serialize`, so no log
+/// line or response can print it.
+#[derive(Clone)]
 pub struct Pin([u8; DIGITS]);
 
 impl Pin {
+    /// A PIN to store: 6 ASCII digits that are not easy.
     pub fn parse(raw: &str) -> Result<Self, PinError> {
-        let digits: [u8; DIGITS] = raw
-            .as_bytes()
-            .try_into()
-            .map_err(|_| PinError::NotSixDigits)?;
-        if !digits.iter().all(u8::is_ascii_digit) {
-            return Err(PinError::NotSixDigits);
-        }
+        let digits = six_digits(raw).ok_or(PinError::NotSixDigits)?;
         if is_easy(&digits) {
             return Err(PinError::TooEasy);
         }
         Ok(Self(digits))
     }
+
+    /// A PIN that someone typed to prove who they are: 6 ASCII digits, easy or not. A PIN that was
+    /// set before the easy rules changed must still verify, and an easy guess is a wrong PIN that
+    /// counts, so the rules of `parse` do not apply.
+    pub fn attempt(raw: &str) -> Option<Self> {
+        six_digits(raw).map(Self)
+    }
+}
+
+fn six_digits(raw: &str) -> Option<[u8; DIGITS]> {
+    let digits: [u8; DIGITS] = raw.as_bytes().try_into().ok()?;
+    digits.iter().all(u8::is_ascii_digit).then_some(digits)
 }
 
 impl fmt::Debug for Pin {
@@ -84,15 +92,69 @@ impl PinIterations {
     }
 }
 
+fn derive(pin: &Pin, salt: &[u8], iterations: PinIterations) -> [u8; KEY_LEN] {
+    pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, salt, iterations.get())
+}
+
 /// `pbkdf2-sha256$<iterations>$<salt>$<key>` of `docs/contract/staff.md`, "The PIN verifier".
 pub(super) fn verifier(pin: &Pin, salt: &[u8; SALT_LEN], iterations: PinIterations) -> String {
-    let key = pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, salt, iterations.get());
+    let key = derive(pin, salt, iterations);
     format!(
         "pbkdf2-sha256${}${}${}",
         iterations.get(),
         STANDARD.encode(salt),
         STANDARD.encode(key)
     )
+}
+
+/// A stored verifier that is not in the layout of `docs/contract/staff.md`. Only the server writes
+/// verifiers, so this is a fault of the service and never of the caller.
+#[derive(Debug, PartialEq, Eq, Error)]
+#[error("the stored PIN verifier is malformed")]
+pub struct VerifierError;
+
+/// Whether the PIN gives the stored key. The count and the salt are read from the verifier, as a
+/// till reads them. The keys are compared in constant time, so the time taken does not say how many
+/// bytes were right.
+pub(super) fn matches(pin: &Pin, stored: &str) -> Result<bool, VerifierError> {
+    let mut parts = stored.split('$');
+    let (Some("pbkdf2-sha256"), Some(count), Some(salt), Some(key), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return Err(VerifierError);
+    };
+    // Digits only: `u32::from_str` also takes a sign.
+    let iterations = count
+        .parse::<u32>()
+        .ok()
+        .filter(|_| count.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(PinIterations::new)
+        .ok_or(VerifierError)?;
+    let salt = STANDARD.decode(salt).map_err(|_| VerifierError)?;
+    let key: [u8; KEY_LEN] = STANDARD
+        .decode(key)
+        .map_err(|_| VerifierError)?
+        .try_into()
+        .map_err(|_| VerifierError)?;
+    if salt.len() != SALT_LEN {
+        return Err(VerifierError);
+    }
+    Ok(derive(pin, &salt, iterations)
+        .iter()
+        .zip(&key)
+        .fold(0, |difference, (a, b)| difference | (a ^ b))
+        == 0)
+}
+
+/// The work of `matches` for a profile that has no verifier, at the configured count, so an unknown
+/// profile costs what a wrong PIN costs. It always answers false.
+pub(super) fn dummy(pin: &Pin, iterations: PinIterations) -> bool {
+    std::hint::black_box(derive(pin, &[0; SALT_LEN], iterations));
+    false
 }
 
 #[cfg(test)]
@@ -153,6 +215,60 @@ mod tests {
             .filter(|number| is_refused_as_easy(&format!("{number:06}")))
             .count();
         assert_eq!(easy, 1176);
+    }
+
+    const VECTOR: &str = "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=";
+
+    #[test]
+    fn the_verifier_of_the_contract_matches_its_pin_and_no_other() {
+        assert_eq!(matches(&Pin::parse("482916").unwrap(), VECTOR), Ok(true));
+        assert_eq!(matches(&Pin::parse("482917").unwrap(), VECTOR), Ok(false));
+        assert_eq!(matches(&Pin::parse("382916").unwrap(), VECTOR), Ok(false));
+    }
+
+    #[test]
+    fn a_verifier_made_here_matches_at_its_own_count() {
+        let salt = [7; SALT_LEN];
+        let pin = Pin::parse("482916").unwrap();
+        let stored = verifier(&pin, &salt, PinIterations::new(1000).unwrap());
+        assert_eq!(matches(&pin, &stored), Ok(true));
+    }
+
+    #[test]
+    fn a_verifier_out_of_layout_is_refused_not_answered_false() {
+        let pin = Pin::parse("482916").unwrap();
+        for stored in [
+            "",
+            "482916",
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==",
+            "pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=",
+            "pbkdf2-sha256$0$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=",
+            "pbkdf2-sha256$+5$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=",
+            "pbkdf2-sha256$2147483648$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=",
+            "pbkdf2-sha256$100000$c2FsdA==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=",
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$aGFzaA==",
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$not base64",
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY=$x",
+        ] {
+            assert_eq!(matches(&pin, stored), Err(VerifierError), "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn a_typed_attempt_is_only_checked_for_its_shape() {
+        assert!(Pin::attempt("123456").is_some());
+        assert!(Pin::attempt("000000").is_some());
+        for raw in ["", "12345", "1234567", "12345a", " 12345", "４８２９１６"] {
+            assert!(Pin::attempt(raw).is_none(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn the_dummy_check_never_matches() {
+        assert!(!dummy(
+            &Pin::attempt("123456").unwrap(),
+            PinIterations::DEFAULT
+        ));
     }
 
     #[test]

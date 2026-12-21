@@ -26,6 +26,7 @@ use crate::{
         quantity::{self, IngredientQuantity, quantities_schema},
         receipt_settings::{self, PaperWidth},
         roles::Role,
+        shifts::{CashMovement, ShiftStatus, staff_names},
         staff::StaffLockState,
         subscription::utc_text,
         tenders::{self, TenderKind},
@@ -33,8 +34,8 @@ use crate::{
     db::{
         TenantTx,
         entity::{
-            category, discount, item, item_unavailable_outlet, modifier_group, modifier_option,
-            outlet, role, staff,
+            cash_movement, category, discount, item, item_unavailable_outlet, modifier_group,
+            modifier_option, outlet, role, shift, staff,
         },
     },
     photos::PhotoUrls,
@@ -295,6 +296,7 @@ pub(super) enum Body {
     Item(DeviceItem),
     ModifierGroup(DeviceModifierGroup),
     Modifier(DeviceModifier),
+    CashRefund(CashMovement),
 }
 
 /// The device that pulls, which decides what it may see.
@@ -332,6 +334,7 @@ pub(super) async fn load(
         SyncEntityType::Item => items(tx, puller, which).await,
         SyncEntityType::ModifierGroup => modifier_groups(tx, which).await,
         SyncEntityType::Modifier => modifiers(tx, which).await,
+        SyncEntityType::CashRefund => cash_refunds(tx, puller, which).await,
     }
 }
 
@@ -553,6 +556,40 @@ async fn modifiers(tx: &TenantTx, which: Which<'_>) -> Result<Vec<(Uuid, Body)>,
             )
         })
         .collect())
+}
+
+// A cash refund goes only to the device that owns the shift of the movement, because the cash left
+// that till's drawer. For every other device of the outlet the record is not loaded, and the pull
+// drops its change. A page of a full download holds only the refunds of open shifts, which is what
+// the expected cash of the till needs, and a page of changes holds the refund of a shift that
+// closed since.
+async fn cash_refunds(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let mut shifts = Query::select()
+        .column(shift::Column::Id)
+        .from(shift::Entity)
+        .and_where(shift::Column::DeviceId.eq(puller.device_id))
+        .to_owned();
+    if matches!(which, Which::After { .. }) {
+        shifts.and_where(shift::Column::Status.eq(ShiftStatus::Open.name()));
+    }
+    let select = cash_movement::Entity::find()
+        .filter(cash_movement::Column::Kind.eq("cash_refund"))
+        .filter(cash_movement::Column::ShiftId.in_subquery(shifts));
+    let rows = pick(select, cash_movement::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let names = staff_names(tx, rows.iter().map(|row| row.created_by)).await?;
+    rows.into_iter()
+        .map(|row| {
+            let id = row.id;
+            Ok((id, Body::CashRefund(CashMovement::of(row, &names)?)))
+        })
+        .collect()
 }
 
 impl DeviceItem {

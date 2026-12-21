@@ -12,6 +12,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -73,6 +74,13 @@ const START_PER_EMAIL: Budget = Budget::new(3, HOUR);
 // One mailbox gets at most 3 reset links in 15 minutes. The per-account throttle of 2 minutes
 // stays in front of the database.
 const RESET_PER_EMAIL: Budget = Budget::new(3, Duration::from_secs(15 * 60));
+
+// Every staff PIN check of a refund on a till is one PBKDF2 run on the one vCPU, and a stolen device
+// token could send them for any staff id. A till refunds a few times an hour, so 30 in 10 minutes is
+// far above a shop and is one run every 20 seconds per till (assessment). The middleware cannot
+// see the device, and would count the refunds of the back office that hash nothing, so this budget
+// is counted by the handler, per device.
+const REFUND_PIN: Budget = Budget::new(30, Duration::from_secs(10 * 60));
 
 // Every scanned address or invented email adds a key, so each map has a hard cap and never grows
 // past it. A key costs about 100 bytes, so a table is about 1 MB.
@@ -231,10 +239,11 @@ struct Tables {
     clients: Table<(Group, Option<IpAddr>)>,
     // The hash of the normalised address, so the map never holds an address.
     emails: Table<(EmailGroup, [u8; 32])>,
+    devices: Table<Uuid>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN and device routes, kept in memory
-/// in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN and device routes and for the
+/// PIN checks of a device, kept in memory in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
@@ -288,6 +297,22 @@ impl RateLimiter {
             return true;
         }
         tables.emails.count(key, group.budget(), now).is_ok()
+    }
+
+    /// Counts one PIN check of a refund for the device, and says how long to wait when the device
+    /// has used its budget. A check that is refused is not counted again. A full table lets a new
+    /// device through, as it does for an email: the budget guards the CPU, which the permits of
+    /// the hashes cap whatever this table holds.
+    pub(super) fn device_pin_within_budget(
+        &self,
+        device_id: Uuid,
+        now: Instant,
+    ) -> Result<(), Duration> {
+        let mut tables = self.lock();
+        if !tables.devices.has_room(&device_id, now) {
+            return Ok(());
+        }
+        tables.devices.count(device_id, REFUND_PIN, now)
     }
 }
 
@@ -449,6 +474,52 @@ mod tests {
         assert!(limiter.email_within_budget(EmailGroup::Start, &email(1), start));
         let end = start + RESET_PER_EMAIL.window;
         assert!(limiter.email_within_budget(EmailGroup::Reset, &email(1), end));
+    }
+
+    #[test]
+    fn a_device_has_thirty_pin_checks_per_window_and_another_device_is_not_affected() {
+        let limiter = RateLimiter::new();
+        let start = Instant::now();
+        let till = Uuid::from_u128(1);
+        for _ in 0..REFUND_PIN.limit {
+            assert_eq!(limiter.device_pin_within_budget(till, start), Ok(()));
+        }
+        assert_eq!(
+            limiter.device_pin_within_budget(till, start),
+            Err(REFUND_PIN.window)
+        );
+        assert_eq!(
+            limiter.device_pin_within_budget(Uuid::from_u128(2), start),
+            Ok(())
+        );
+        let end = start + REFUND_PIN.window;
+        assert_eq!(limiter.device_pin_within_budget(till, end), Ok(()));
+    }
+
+    #[test]
+    fn a_full_device_table_lets_a_new_device_through_and_keeps_the_counts_it_has() {
+        let limiter = RateLimiter::new();
+        let now = Instant::now();
+        for n in 0..MAX_KEYS as u128 {
+            limiter
+                .device_pin_within_budget(Uuid::from_u128(n), now)
+                .unwrap();
+        }
+        for _ in 0..=REFUND_PIN.limit {
+            let newcomer = Uuid::from_u128(MAX_KEYS as u128);
+            assert_eq!(limiter.device_pin_within_budget(newcomer, now), Ok(()));
+        }
+        for _ in 1..REFUND_PIN.limit {
+            assert_eq!(
+                limiter.device_pin_within_budget(Uuid::from_u128(0), now),
+                Ok(())
+            );
+        }
+        assert!(
+            limiter
+                .device_pin_within_budget(Uuid::from_u128(0), now)
+                .is_err()
+        );
     }
 
     #[test]

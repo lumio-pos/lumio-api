@@ -1,7 +1,7 @@
 // The cursor of `pullChanges`, which a client keeps and sends back unchanged.
 //
-// `v5.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
-// `v5.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
+// `v6.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
+// `v6.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
 // at the snapshot version has sent every record up to the one named, in the order of `ALL`.
 //
 // A cursor that does not parse, that names another epoch or fingerprint, or whose version the
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use super::change::SyncEntityType;
 use crate::{api::fields::uuid, permission};
 
-const PREFIX: &str = "v5";
+const PREFIX: &str = "v6";
 
 /// Where a pull continues from.
 pub(super) enum Cursor {

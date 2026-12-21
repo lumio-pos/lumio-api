@@ -31,5 +31,5 @@ pub(super) use sale::{
 pub(super) use shift::{
     CashMovementCreatePayload, CashMovementPayloadKind, ShiftClosePayload, ShiftOpenPayload,
 };
-pub(super) use staff_lock::{StaffLockEvent, StaffLockReportPayload};
+pub(super) use staff_lock::{StaffLockEvent, StaffLockReportPayload, stamp_locked};
 pub(super) use state::SyncDeviceState;
