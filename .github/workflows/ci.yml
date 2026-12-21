@@ -141,3 +141,29 @@ jobs:
         with:
           persist-credentials: false
       - run: deploy/drill/run.sh
+
+  # Builds the release the VM runs. It starts only on main, where a release merges, and takes no
+  # cache: pushes to main are rare, and a cold cache would only evict the caches that pull
+  # requests restore. The runner is pinned because the binary needs the glibc of the VM.
+  release-binary:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, deploy-files, restore-drill]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # lumio-migrate embeds the migrations of this release and lumio-admin calls its operator
+      # function, so all three binaries must come from the same commit.
+      - run: cargo build --release --locked --bins
+      - id: package
+        run: |
+          tarball=$(deploy/package target/release dist)
+          echo "name=$(basename "$tarball" .tar.gz)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
