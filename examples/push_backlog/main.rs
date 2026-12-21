@@ -52,11 +52,13 @@ const API_PEAK_LIMIT_KIB: u64 = 200 * 1024;
 // A call that waits for the stock lock longer than this is cut off by the database (`src/db.rs`).
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 // The constants of `src/api/sync/budget.rs` that the report prints.
-const BUDGET_CONSTANTS: [&str; 5] = [
+const BUDGET_CONSTANTS: [&str; 7] = [
     "const MAX_OPERATIONS",
     "const MAX_BATCH_MOVEMENTS",
     "const BODY_LIMIT",
     "const INGEST_CONCURRENCY",
+    "const INGEST_WAIT",
+    "const WAIT_ROOM_BYTES",
     "const RETRY_AFTER",
 ];
 // The pushes that parse a body at once (`INGEST_CONCURRENCY`), so the largest sale is sent as
