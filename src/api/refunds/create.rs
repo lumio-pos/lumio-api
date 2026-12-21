@@ -4,13 +4,15 @@
 //
 // The order of the locks is the order of the steps: the sale row, which makes every refund of one
 // sale run one after another and the twins of one id with it, then the shift (the advisory lock and
-// the row, as a push takes them), then the outlet stock lock and the levels of the items. A push of
-// a till takes the shift and the levels in the same order and never waits on a sale row, so there
-// is no cycle in normal use. One remains: a push that holds the stock lock of the outlet for a sale
-// of one shift and then takes another open shift of the same till (the flag `second_open_on_device`)
-// against a refund that names that other shift. PostgreSQL stops one of the two, and the push is
-// retried. The refund itself is claimed after the levels, because its time is read once the locks
-// are held (`stock/ledger.rs`), and the app has no right to change that time later.
+// the row, as a push takes them), then the outlet stock lock and the levels of the items, and last
+// the rollup rows of the sales reports (`reports::rollup`, which takes the stock lock again for a
+// refund that restocks nothing). A push of a till takes the shift and the levels in the same order
+// and never waits on a sale row, so there is no cycle in normal use. One remains: a push that holds
+// the stock lock of the outlet for a sale of one shift and then takes another open shift of the
+// same till (the flag `second_open_on_device`) against a refund that names that other shift.
+// PostgreSQL stops one of the two, and the push is retried. The refund itself is claimed after the
+// levels, because its time is read once the locks are held (`stock/ledger.rs`), and the app has no
+// right to change that time later.
 
 use std::collections::HashSet;
 
@@ -47,6 +49,7 @@ use crate::{
         json::ApiJson,
         rate_limit::RateLimiter,
         read_only::ensure_writable,
+        reports::rollup,
         stock::{
             self, Costs,
             refunds::{self as stock_refunds, RefundedLine},
@@ -688,6 +691,17 @@ pub(in crate::api) async fn refund_sale(
         }
         _ => None,
     };
+    // The refund counts on its own business date, which is the one of the clock and may be a later
+    // date than the sale's. A repeat of a refund returned before any write above.
+    rollup::add_refund(
+        tx,
+        sale.outlet_id,
+        clock.business_date,
+        total_amount,
+        tax_amount,
+    )
+    .await
+    .map_err(database_error)?;
 
     let after = audit_after(
         &sale,

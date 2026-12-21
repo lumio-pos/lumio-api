@@ -9,8 +9,9 @@
 // a shift, so a catalogue that moved on never refuses a sale. A sale never stamps a change and
 // never takes the change counter, because no till pulls a sale. Every statement locks in one
 // order, the device row of the push, then the shift (its advisory lock, then its row), then the
-// stock of the outlet, so a batch that carries sales of one shift waits for another and never
-// deadlocks. The sale takes its goods out of stock in the same transaction (`stock::sales`), and
+// stock of the outlet, and last the rollup rows of the sales reports (`reports::rollup`, which
+// takes the stock lock of the outlet first), so a batch that carries sales of one shift waits for
+// another and never deadlocks. The sale takes its goods out of stock in the same transaction (`stock::sales`), and
 // the stock never refuses it.
 
 use std::collections::{BTreeSet, HashSet};
@@ -35,6 +36,7 @@ use crate::{
         discounts::{DiscountKind, DiscountScope},
         envelope::capped_array_result,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
+        reports::rollup,
         sales::SaleFlag,
         shifts::ShiftStatus,
         stock::sales::{Plan, SoldLine, plan},
@@ -1060,6 +1062,9 @@ pub(super) async fn apply(
         raised.flag_for(SaleFlag::TotalsMismatch, FlagReason::StockOutOfRange);
         save_flags(tx, sale.id, &raised).await?;
     }
+    // After the movement budget and the stock, so a sale that is deferred counts nowhere, and
+    // inside the savepoint of the operation, so a sale that is refused later takes it back.
+    rollup::add_sale(tx, outlet_id, sale.id).await?;
     if let Some(shift) = &shift {
         add_cash(tx, sale, shift.closed).await?;
     }

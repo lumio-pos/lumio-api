@@ -35,6 +35,7 @@ mod read_only;
 mod receipt_settings;
 mod recipe_versions;
 mod refunds;
+mod reports;
 mod roles;
 mod sales;
 mod session;
@@ -108,6 +109,7 @@ const OUTLETS_TAG: &str = "outlets";
 const PRINTERS_TAG: &str = "printers";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const REFUNDS_TAG: &str = "refunds";
+const REPORTS_TAG: &str = "reports";
 const ROLES_TAG: &str = "roles";
 const SALES_TAG: &str = "sales";
 const SHIFTS_TAG: &str = "shifts";
@@ -135,6 +137,7 @@ struct AppState {
     limiter: RateLimiter,
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
+    export_budget: reports::ExportBudget,
     photos: Option<PhotoStorage>,
 }
 
@@ -180,6 +183,12 @@ impl FromRef<AppState> for sync::budget::PushBudget {
     }
 }
 
+impl FromRef<AppState> for reports::ExportBudget {
+    fn from_ref(state: &AppState) -> Self {
+        state.export_budget.clone()
+    }
+}
+
 impl FromRef<AppState> for Option<PhotoStorage> {
     fn from_ref(state: &AppState) -> Self {
         state.photos.clone()
@@ -214,6 +223,7 @@ pub fn app(
                 limiter: limiter.clone(),
                 min_versions,
                 push_budget: sync::budget::PushBudget::new(),
+                export_budget: reports::ExportBudget::new(),
                 photos,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
@@ -395,6 +405,9 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(shifts::list_shift_cash_movements))
         .routes(routes!(shifts::force_close_shift))
         .routes(routes!(shifts::report::get_shift_report))
+        .routes(routes!(reports::get_sales_summary_report))
+        .routes(routes!(reports::list_item_sales_report))
+        .routes(routes!(reports::export_report))
         .routes(routes!(till_close::get_day_close_report))
         .routes(routes!(till_close::list_day_close_reports))
         .routes(routes!(
@@ -427,7 +440,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument` and the CSV file that `exportReport` sends has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -478,6 +491,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(REFUNDS_TAG)
                 .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."))
+                .build(),
+            TagBuilder::new()
+                .name(REPORTS_TAG)
+                .description(Some("The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and the CSV export of both. The figures are kept up to date as the sales and refunds are stored, so a report is as fast with a million sales as with a hundred, and a range covers at most 93 days."))
                 .build(),
             TagBuilder::new()
                 .name(ROLES_TAG)
@@ -572,6 +589,11 @@ fn base_document() -> OpenApi {
                 .schema_from::<shifts::TenderTotal>()
                 .schema_from::<shifts::ShiftDetail>()
                 .schema_from::<shifts::report::ShiftReport>()
+                .schema_from::<reports::SalesTotals>()
+                .schema_from::<reports::SalesSummaryRow>()
+                .schema_from::<reports::SalesSummaryReport>()
+                .schema_from::<reports::ItemSalesRow>()
+                .schema_from::<reports::ReportKind>()
                 .schema_from::<till_close::DayCloseReport>()
                 .schema_from::<till_close::DayCloseCashSummary>()
                 .schema_from::<till_close::DayCloseDevice>()

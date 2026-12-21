@@ -14,8 +14,16 @@ use tower::ServiceExt;
 mod common;
 use common::{WEB_ORIGIN, app, unreachable_database};
 
-// The one operation whose body is the OpenAPI document itself, not an envelope.
-const RAW_BODY_OPERATION: &str = "getOpenApiDocument";
+// The two successes whose body is not an envelope: the OpenAPI document itself, and the CSV file of
+// `exportReport`. Their failures are an `ErrorBody` like every other operation's.
+const RAW_BODY_RESPONSES: [(&str, &str); 2] =
+    [("getOpenApiDocument", "200"), ("exportReport", "200")];
+
+fn is_raw_body(operation: &Value, status: &str) -> bool {
+    RAW_BODY_RESPONSES
+        .iter()
+        .any(|(id, raw_status)| operation["operationId"] == *id && status == *raw_status)
+}
 
 struct Reply {
     status: StatusCode,
@@ -341,8 +349,8 @@ async fn every_operation_is_fully_documented() {
                 response["headers"]["cache-control"]["$ref"], "#/components/headers/CacheControl",
                 "{at} {status}: no cache-control header"
             );
-            // The OpenAPI document is the one body that cannot have a named schema.
-            if operation["operationId"] != RAW_BODY_OPERATION {
+            // The OpenAPI document and the CSV file are the bodies that cannot have a named schema.
+            if !is_raw_body(operation, status) {
                 assert_named_bodies(&format!("{at} {status}"), response);
             }
         }
@@ -591,14 +599,10 @@ async fn every_reference_resolves() {
 async fn every_success_response_is_an_envelope() {
     let document = get("/api/openapi.json").await.json();
     for (path, method, operation) in operations(&document) {
-        // The OpenAPI document is the one body that is not an envelope.
-        if operation["operationId"] == RAW_BODY_OPERATION {
-            continue;
-        }
         let responses = operation["responses"].as_object().unwrap();
         for (status, response) in responses
             .iter()
-            .filter(|(status, _)| status.starts_with('2'))
+            .filter(|(status, _)| status.starts_with('2') && !is_raw_body(operation, status))
         {
             let at = format!("{method} {path} {status}");
             let content = resolve(&document, response)["content"].as_object();

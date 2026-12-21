@@ -134,6 +134,8 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.
 /// - `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.
 /// - `E-400008`: status 400, field `note`. The reason is `other` and there is no note.
+/// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
+/// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -329,6 +331,10 @@ pub enum ApiError {
     RefundShiftNotOpen,
     #[serde(rename = "E-400008")]
     RefundNoteRequired,
+    #[serde(rename = "E-600001")]
+    ReportRangeReversed,
+    #[serde(rename = "E-600002")]
+    ReportRangeTooLong,
 }
 
 /// One reason the request failed.
@@ -689,6 +695,14 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "A refund for the reason `other` needs a note.",
             ),
+            Self::ReportRangeReversed => (
+                StatusCode::BAD_REQUEST,
+                "`businessDateFrom` is after `businessDateTo`.",
+            ),
+            Self::ReportRangeTooLong => (
+                StatusCode::BAD_REQUEST,
+                "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -736,6 +750,8 @@ impl ApiError {
             Self::RefundTenderInvalid => "tenderId",
             Self::RefundShiftRequired | Self::RefundShiftNotOpen => "shiftId",
             Self::RefundNoteRequired => "note",
+            Self::ReportRangeReversed => "businessDateFrom",
+            Self::ReportRangeTooLong => "businessDateTo",
             _ => ROOT_FIELD,
         }
     }
