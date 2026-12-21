@@ -376,24 +376,26 @@ thread_local! {
     static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
 }
 
-// Clears the capture of the thread when the test ends.
-pub struct CaptureGuard;
+// Only `capture_logs` can make one, so a test cannot end another capture by mistake.
+pub struct CaptureGuard(());
 
 impl Drop for CaptureGuard {
     fn drop(&mut self) {
-        CAPTURE.with(|capture| capture.borrow_mut().take());
+        // `try_with`: a log line at thread exit must not abort the whole test binary.
+        let _ = CAPTURE.try_with(|capture| capture.borrow_mut().take());
     }
 }
 
-#[derive(Clone)]
 struct ThreadWriter;
 
 impl io::Write for ThreadWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        CAPTURE.with(|capture| match capture.borrow_mut().as_mut() {
-            Some(logs) => io::Write::write(logs, bytes),
-            None => Ok(bytes.len()),
-        })
+        CAPTURE
+            .try_with(|capture| match capture.borrow_mut().as_mut() {
+                Some(logs) => io::Write::write(logs, bytes),
+                None => Ok(bytes.len()),
+            })
+            .unwrap_or(Ok(bytes.len()))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -416,14 +418,22 @@ pub fn capture_logs() -> (Logs, CaptureGuard) {
             .json()
             .with_writer(|| ThreadWriter)
             .with_filter(dynamic_filter_fn(|_, _| {
-                CAPTURE.with(|capture| capture.borrow().is_some())
+                CAPTURE
+                    .try_with(|capture| capture.borrow().is_some())
+                    .unwrap_or(false)
             }));
         tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
             .unwrap();
+        // A callsite reached on another thread between building the dispatcher and storing it as
+        // the global default was cached as never. Rebuilding clears that.
+        tracing::callsite::rebuild_interest_cache();
     });
     let logs = Logs::default();
-    CAPTURE.with(|capture| *capture.borrow_mut() = Some(logs.clone()));
-    (logs, CaptureGuard)
+    CAPTURE.with(|capture| {
+        let earlier = capture.borrow_mut().replace(logs.clone());
+        assert!(earlier.is_none(), "one log capture per test");
+    });
+    (logs, CaptureGuard(()))
 }
 
 // A digit secret counts only as a whole token, so digits inside a timing or a timestamp do not

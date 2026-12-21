@@ -1,7 +1,3 @@
-// Alone in its own test binary: tracing caches whether a callsite is enabled, so a test in
-// another thread that logs first, with no subscriber, can hide these logs from the one set here.
-// Every test here sets a subscriber for that reason.
-
 use std::time::Duration;
 
 use axum::http::StatusCode;

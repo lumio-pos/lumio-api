@@ -1,10 +1,9 @@
 // The log capture and the whole-token match that the log tests rely on. Only one test here
-// captures logs: a second capture in the binary would rebuild the callsite interest and hide the
-// failure that the first one guards against.
-
-use common::{capture_logs, holds_token};
+// captures logs, so the binary keeps the one dispatcher that the old per-test capture had.
 
 mod common;
+
+use common::{capture_logs, holds_token};
 
 fn warn_from_a_shared_callsite() {
     tracing::warn!("a shared callsite");
