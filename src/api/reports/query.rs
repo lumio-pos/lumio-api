@@ -18,7 +18,7 @@ use crate::{
 
 /// The amounts of a group of sales, as the rollup holds them.
 #[derive(Default, FromQueryResult)]
-pub(super) struct Totals {
+pub(in crate::api) struct Totals {
     pub(super) sales_count: i64,
     pub(super) items_amount: i64,
     pub(super) discount_amount: i64,
@@ -67,11 +67,13 @@ pub(super) struct SummaryLine {
     pub(super) totals: Totals,
 }
 
-/// The sum of every line, or `Internal` when a figure passes 64 bits.
-pub(super) fn grand_total(lines: &[SummaryLine]) -> Result<Totals, ApiError> {
-    lines
-        .iter()
-        .try_fold(Totals::default(), |sum, line| sum.checked_add(&line.totals))
+/// The sum of the groups, or `Internal` when a figure passes 64 bits.
+pub(in crate::api) fn sum_totals<'a>(
+    totals: impl IntoIterator<Item = &'a Totals>,
+) -> Result<Totals, ApiError> {
+    totals
+        .into_iter()
+        .try_fold(Totals::default(), |sum, group| sum.checked_add(group))
         .ok_or_else(past_range)
 }
 

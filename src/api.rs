@@ -24,6 +24,7 @@ mod legal_entities;
 mod modifier_groups;
 mod origin;
 mod outlets;
+mod owner_dashboard;
 mod paging;
 mod password;
 mod principal;
@@ -106,6 +107,7 @@ const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
+const OWNER_DASHBOARD_TAG: &str = "owner-dashboard";
 const PRINTERS_TAG: &str = "printers";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
 const REFUNDS_TAG: &str = "refunds";
@@ -139,6 +141,7 @@ struct AppState {
     push_budget: sync::budget::PushBudget,
     export_budget: reports::ExportBudget,
     photos: Option<PhotoStorage>,
+    hub: owner_dashboard::Hub,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -189,6 +192,12 @@ impl FromRef<AppState> for reports::ExportBudget {
     }
 }
 
+impl FromRef<AppState> for owner_dashboard::Hub {
+    fn from_ref(state: &AppState) -> Self {
+        state.hub.clone()
+    }
+}
+
 impl FromRef<AppState> for Option<PhotoStorage> {
     fn from_ref(state: &AppState) -> Self {
         state.photos.clone()
@@ -225,6 +234,7 @@ pub fn app(
                 push_budget: sync::budget::PushBudget::new(),
                 export_budget: reports::ExportBudget::new(),
                 photos,
+                hub: owner_dashboard::Hub::new(),
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -408,6 +418,8 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reports::get_sales_summary_report))
         .routes(routes!(reports::list_item_sales_report))
         .routes(routes!(reports::export_report))
+        .routes(routes!(owner_dashboard::get_owner_dashboard))
+        .routes(routes!(owner_dashboard::stream::stream_owner_dashboard))
         .routes(routes!(till_close::get_day_close_report))
         .routes(routes!(till_close::list_day_close_reports))
         .routes(routes!(
@@ -440,7 +452,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument` and the CSV file that `exportReport` sends has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -479,6 +491,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(OUTLETS_TAG)
                 .description(Some("The outlets of a tenant, with their time zone and business-day cut-off, and the legal entities that outlets belong to."))
+                .build(),
+            TagBuilder::new()
+                .name(OWNER_DASHBOARD_TAG)
+                .description(Some("The live sales of the owner app: the sales and refunds of today at each outlet and at all of them, as one read and as a stream of server-sent events that sends the figures again when a sale or a refund is stored. Only the owner app calls them."))
                 .build(),
             TagBuilder::new()
                 .name(PRINTERS_TAG)
@@ -594,6 +610,10 @@ fn base_document() -> OpenApi {
                 .schema_from::<reports::SalesSummaryReport>()
                 .schema_from::<reports::ItemSalesRow>()
                 .schema_from::<reports::ReportKind>()
+                .schema_from::<owner_dashboard::OwnerDashboardOutlet>()
+                .schema_from::<owner_dashboard::OwnerDashboard>()
+                .schema_from::<owner_dashboard::OwnerDashboardEventName>()
+                .schema_from::<owner_dashboard::DashboardStreamClosing>()
                 .schema_from::<till_close::DayCloseReport>()
                 .schema_from::<till_close::DayCloseCashSummary>()
                 .schema_from::<till_close::DayCloseDevice>()

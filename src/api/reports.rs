@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use self::{
-    query::{ItemLine, SummaryLine, Totals, grand_total, past_range},
+    query::{ItemLine, SummaryLine, past_range},
     range::DateRange,
 };
 use super::{
@@ -40,7 +40,10 @@ mod query;
 mod range;
 pub(in crate::api) mod rollup;
 
-pub(in crate::api) use self::export::ExportBudget;
+pub(in crate::api) use self::{
+    export::ExportBudget,
+    query::{Totals, sum_totals},
+};
 
 const OUTLET_EXAMPLE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0";
 const ITEM_EXAMPLE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b3001";
@@ -75,7 +78,7 @@ pub(in crate::api) struct SalesTotals {
     refund_tax_amount: i64,
 }
 
-fn totals_example() -> Value {
+pub(in crate::api) fn totals_example() -> Value {
     json!({
         "salesCount": 120,
         "itemsAmount": 5_280_000,
@@ -355,7 +358,7 @@ fn outlets_of(session: &Session, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, A
 }
 
 impl SalesTotals {
-    fn of(totals: &Totals) -> Result<Self, ApiError> {
+    pub(in crate::api) fn of(totals: &Totals) -> Result<Self, ApiError> {
         Ok(Self {
             sales_count: i32::try_from(totals.sales_count).map_err(|_| past_range())?,
             items_amount: totals.items_amount,
@@ -388,7 +391,7 @@ fn summary_report(
         business_date_from: range.from,
         business_date_to: range.to,
         rows,
-        grand_totals: SalesTotals::of(&grand_total(lines)?)?,
+        grand_totals: SalesTotals::of(&sum_totals(lines.iter().map(|line| &line.totals))?)?,
         data_as_of: utc_text(data_as_of),
     })
 }

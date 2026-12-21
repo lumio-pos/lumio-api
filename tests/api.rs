@@ -14,10 +14,14 @@ use tower::ServiceExt;
 mod common;
 use common::{WEB_ORIGIN, app, unreachable_database};
 
-// The two successes whose body is not an envelope: the OpenAPI document itself, and the CSV file of
-// `exportReport`. Their failures are an `ErrorBody` like every other operation's.
-const RAW_BODY_RESPONSES: [(&str, &str); 2] =
-    [("getOpenApiDocument", "200"), ("exportReport", "200")];
+// The three successes whose body is not an envelope: the OpenAPI document itself, the CSV file of
+// `exportReport` and the event stream of `streamOwnerDashboard`. Their failures are an `ErrorBody`
+// like every other operation's.
+const RAW_BODY_RESPONSES: [(&str, &str); 3] = [
+    ("getOpenApiDocument", "200"),
+    ("exportReport", "200"),
+    ("streamOwnerDashboard", "200"),
+];
 
 fn is_raw_body(operation: &Value, status: &str) -> bool {
     RAW_BODY_RESPONSES

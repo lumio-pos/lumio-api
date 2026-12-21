@@ -101,7 +101,7 @@ Ctrl-C and SIGTERM stop the API and remove the container. After SIGKILL the kern
 ## OpenAPI
 
 `openapi.json` is the route reference. The service also serves it at `GET /api/openapi.json`.
-Every body except `GET /api/openapi.json` and the CSV file of `exportReport` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
+Every body except `GET /api/openapi.json`, the CSV file of `exportReport` and the event stream of `streamOwnerDashboard` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
 `openapi.json` is generated. After changing a route or a schema, regenerate and commit it:
 
 ```

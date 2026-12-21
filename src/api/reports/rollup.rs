@@ -15,8 +15,16 @@ use sea_orm::{
 
 use crate::{api::stock::lock_outlet, db::TenantTx};
 
+/// The channel that tells the owner dashboard a rollup row changed. The payload is the tenant id.
+pub(in crate::api) const CHANNEL: &str = "owner_dashboard";
+
 // Reads the stored sale, so the rollup is what the sale table holds and never a second reading of
 // the payload. The sale is counted as it is, flagged or free, because a report shows every sale.
+//
+// The `returning` tells the owner dashboard that a row changed. PostgreSQL delivers a notification
+// when the transaction commits and drops it when the transaction or the savepoint rolls back, so a
+// sale that is refused, deferred or lost to a failed push never reaches a stream, and a stream that
+// reads after the notification sees the row. The payload is the tenant and nothing else.
 const ADD_SALE: &str = "insert into daily_sales_rollup as r
          (tenant_id, business_date, outlet_id, sales_count, items_amount, discount_amount,
           tax_amount, total_amount)
@@ -29,7 +37,8 @@ const ADD_SALE: &str = "insert into daily_sales_rollup as r
          items_amount = r.items_amount + excluded.items_amount,
          discount_amount = r.discount_amount + excluded.discount_amount,
          tax_amount = r.tax_amount + excluded.tax_amount,
-         total_amount = r.total_amount + excluded.total_amount";
+         total_amount = r.total_amount + excluded.total_amount
+     returning pg_notify($3, r.tenant_id::text)";
 
 // One row for each item, so two lines of one item in a sale reach the upsert as one row: a
 // statement that updates a row twice is refused, and that refusal would end the whole push. The
@@ -56,7 +65,8 @@ const ADD_REFUND: &str = "insert into daily_sales_rollup as r
      values ($1, $2, $3, $4, $5)
      on conflict (tenant_id, business_date, outlet_id) do update set
          refund_amount = r.refund_amount + excluded.refund_amount,
-         refund_tax_amount = r.refund_tax_amount + excluded.refund_tax_amount";
+         refund_tax_amount = r.refund_tax_amount + excluded.refund_tax_amount
+     returning pg_notify($6, r.tenant_id::text)";
 
 /// Adds a sale that was just stored, with its lines, to the rollups of its outlet and business
 /// date. The caller reaches it only for a sale that is new, after the lines are stored, so a sale
@@ -67,14 +77,18 @@ pub(in crate::api) async fn add_sale(
     sale_id: Uuid,
 ) -> Result<(), DbErr> {
     lock_outlet(tx, outlet_id).await?;
-    for sql in [ADD_SALE, ADD_ITEMS] {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            sql,
-            [tx.tenant_id().into(), sale_id.into()],
-        ))
-        .await?;
-    }
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        ADD_SALE,
+        [tx.tenant_id().into(), sale_id.into(), CHANNEL.into()],
+    ))
+    .await?;
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        ADD_ITEMS,
+        [tx.tenant_id().into(), sale_id.into()],
+    ))
+    .await?;
     Ok(())
 }
 
@@ -101,6 +115,7 @@ pub(in crate::api) async fn add_refund(
             outlet_id.into(),
             total_amount.into(),
             tax_amount.into(),
+            CHANNEL.into(),
         ],
     ))
     .await?;
