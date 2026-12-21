@@ -155,6 +155,17 @@ On the server, for the PIN check of `createRefund` only (Proposal, C99, C121):
 
 The server count and the till counts are separate.
 
+Settled by the session on 21 December 2026 (LUM-74), as the following points:
+
+- The check is three short transactions with the hash between them, so no row and no connection of the small pool is held while PBKDF2 runs. First a read of the device, the tenant and the profile, in which a locked profile is refused with `E-160006` at once, with no hash and no count. Then the hash, outside any transaction, against the verifier that was read. Then one conditional update that counts the result and commits before the answer goes out, so the count of a wrong PIN and the reset of a right one stay whatever a later rule of the refund says. The refund runs in a transaction of its own, which reads the profile again (active, works in the outlet, role) and never locks it.
+- The update matches only the verifier that was hashed and only a profile that is not locked. A new PIN or a lock that landed since the read leaves the row alone and counts nothing: the answer is `E-160006` if the profile is locked now and `E-160005` if not.
+- A typed `staffPin` is checked for its shape only (6 ASCII digits). The easy-PIN rule is for setting a PIN, so an easy guess such as `123456` is a wrong PIN that counts, not `E-160003`, and a PIN that was set before the rules changed still verifies.
+- The timed lock is set by the fifth wrong PIN in a row, for 15 minutes. After it the count stays at 5, so the tenth wrong PIN in a row is the hard lock. The timed lock is not pulled and not shown in `StaffProfile`, because no reader needs it. The hard lock writes `staff.lock` with the device as the actor and `after` `{"event": "hard_lock", "applied": true}` and stamps the profile, in the transaction of the tenth wrong PIN. A wrong PIN or a timed lock writes no audit entry. A report of a till that hard-locks the profile does not touch the server count.
+- A request whose body alone cannot refund (a duplicate sale line, `other` without a note, a malformed field) is refused before any transaction and counts nothing. A tenant in `read_only` and a revoked device are refused before the PIN and count nothing. A check that is refused for want of a hash (`E-110009`) or of budget (`E-100007`) counts nothing.
+- Every check that hashes counts against a budget of 30 in 10 minutes for the device (`conventions.md`, "Shared failures"), an unknown profile included. The check of a locked profile does not hash and is not counted in it.
+- A profile with no PIN, an unknown id and a verifier that no longer matches cost the same hash as a wrong PIN, at the configured iteration count. A stored verifier that is not in the layout of "The PIN verifier" is a fault of the service and answers 500.
+- `setStaffPin` sets the server count to 0 and clears the timed lock, besides releasing the hard lock.
+
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:
@@ -273,7 +284,7 @@ A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C
 - `E-160006`: status 403. The profile is locked, timed or hard. The right PIN does not help.
 - `E-160007`: status 403. The PIN is right, but the profile is not active in the outlet of the call.
 
-`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121).
+`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74).
 
 ## Open questions
 

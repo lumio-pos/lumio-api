@@ -110,7 +110,7 @@ Totals of one tender. Shared with the sales and tender areas.
 
 - `pay_in`: cash put in the drawer. Made on the device.
 - `pay_out`: cash taken out. Made on the device.
-- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`).
+- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
 
 ### CashMovement
 

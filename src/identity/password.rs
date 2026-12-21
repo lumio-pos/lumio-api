@@ -11,7 +11,7 @@ use tokio::{sync::Semaphore, task::JoinError};
 use super::{
     Identity, IdentityError,
     input::Password,
-    pin::{self, Pin, PinIterations},
+    pin::{self, Pin, PinIterations, VerifierError},
 };
 
 // OWASP's Argon2id row of 19 MiB with 2 iterations and 1 lane. A working default until the
@@ -35,6 +35,8 @@ pub enum HashError {
     Argon2(String),
     #[error("the hashing task did not finish: {0}")]
     Task(#[from] JoinError),
+    #[error(transparent)]
+    Verifier(#[from] VerifierError),
 }
 
 /// What a password check found, for the identity function that then counts it or acts on it.
@@ -67,10 +69,19 @@ impl Identity {
     pub async fn pin_verifier(&self, pin: Pin) -> Result<String, IdentityError> {
         Ok(self.hasher.pin_verifier(pin, self.pin_iterations).await?)
     }
+
+    /// Whether a typed PIN matches the verifier of a profile. A profile with no verifier costs the
+    /// same work and answers false, so the time and the answer do not say which profiles have a PIN.
+    pub async fn check_pin(&self, pin: Pin, stored: Option<String>) -> Result<bool, IdentityError> {
+        Ok(self
+            .hasher
+            .check_pin(pin, stored, self.pin_iterations)
+            .await?)
+    }
 }
 
-/// Hashes and verifies passwords with Argon2id, and makes PIN verifiers with PBKDF2, on blocking
-/// threads, a few at a time.
+/// Hashes and verifies passwords with Argon2id, and makes and checks PIN verifiers with PBKDF2, on
+/// blocking threads, a few at a time.
 #[derive(Clone)]
 pub struct PasswordHasher {
     permits: Arc<Semaphore>,
@@ -123,6 +134,28 @@ impl PasswordHasher {
             let mut salt = [0; pin::SALT_LEN];
             SysRng.try_fill_bytes(&mut salt)?;
             Ok(pin::verifier(&pin, &salt, iterations))
+        })
+        .await?
+    }
+
+    /// Whether the PIN matches the stored verifier, at the count the verifier names. With none it
+    /// runs the same work at `iterations` and answers false. It shares the permits of the password
+    /// hashes and fails with `Busy` like `hash`.
+    pub(super) async fn check_pin(
+        &self,
+        pin: Pin,
+        stored: Option<String>,
+        iterations: PinIterations,
+    ) -> Result<bool, HashError> {
+        let permit = Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .map_err(|_| HashError::Busy)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            Ok(match stored {
+                Some(stored) => pin::matches(&pin, &stored)?,
+                None => pin::dummy(&pin, iterations),
+            })
         })
         .await?
     }

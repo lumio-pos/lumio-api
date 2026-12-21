@@ -84,6 +84,12 @@ pub const ALL: [Permission; 35] = [
     Permission::AuditView,
 ];
 
+/// Whether a role holds the permission: the Owner role holds every one, even one added after its
+/// list was stored, and any other role holds the ones it lists.
+pub(crate) fn role_holds(is_owner: bool, listed: &[String], permission: Permission) -> bool {
+    is_owner || listed.iter().any(|held| held == permission.name())
+}
+
 impl Permission {
     /// The name a role stores for the permission.
     pub fn name(self) -> &'static str {

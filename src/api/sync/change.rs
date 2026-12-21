@@ -28,7 +28,7 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group or a modifier.
+/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier or a cash refund.
 // The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot. A new entity goes last, and a parent comes
 // before its children.
@@ -44,11 +44,12 @@ pub(in crate::api) enum SyncEntityType {
     Item,
     ModifierGroup,
     Modifier,
+    CashRefund,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::Outlet,
         Self::Role,
         Self::StaffProfile,
@@ -57,6 +58,7 @@ impl SyncEntityType {
         Self::Item,
         Self::ModifierGroup,
         Self::Modifier,
+        Self::CashRefund,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -69,6 +71,7 @@ impl SyncEntityType {
             Self::Item => "item",
             Self::ModifierGroup => "modifier_group",
             Self::Modifier => "modifier",
+            Self::CashRefund => "cash_refund",
         }
     }
 
@@ -153,6 +156,26 @@ pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) ->
         })
         .collect();
     stamp(tx, &changes).await
+}
+
+/// Stamps a cash refund in the scope of the outlet of its sale. Only the device that owns the shift
+/// of the movement is given a body for it, and the loader of the pull drops it for any other device
+/// of the outlet. Call it after the last write of the transaction.
+pub(in crate::api) async fn stamp_cash_refund(
+    tx: &TenantTx,
+    movement_id: Uuid,
+    outlet_id: Uuid,
+) -> Result<(), DbErr> {
+    stamp(
+        tx,
+        &[Change {
+            entity: SyncEntityType::CashRefund,
+            record_id: movement_id,
+            scope_outlet_id: outlet_id,
+            action: SyncChangeAction::Upsert,
+        }],
+    )
+    .await
 }
 
 /// Stamps a change of a record that every device of the tenant pulls (the nil scope).

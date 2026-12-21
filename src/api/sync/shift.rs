@@ -24,7 +24,7 @@ use crate::{
     api::shifts::{MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus},
     audit::{self, Actor},
     db::TenantTx,
-    permission::Permission,
+    permission::{Permission, role_holds},
 };
 
 // The names of the payload fields of the operations. A test of `push.rs` keeps them equal to the
@@ -380,13 +380,8 @@ pub(super) struct StaffCheck {
 }
 
 impl StaffCheck {
-    // The Owner role holds every permission.
     pub(super) fn holds(&self, permission: Permission) -> bool {
-        self.is_owner
-            || self
-                .permissions
-                .iter()
-                .any(|held| held == permission.name())
+        role_holds(self.is_owner, &self.permissions, permission)
     }
 }
 

@@ -64,12 +64,14 @@ pub(super) async fn refund_tender(
 }
 
 // Locks the shift as a push does, the advisory lock first and then the row, and checks that it is
-// an open shift of the outlet. A shift that does not exist is not told apart from one that is
-// not open.
+// an open shift of the outlet, and of the device when a device refunds. A shift that does not exist
+// is not told apart from one that is not open or is not the caller's. A push that closes the shift
+// takes the same locks, so a refund never lands on a shift that closes under it.
 pub(super) async fn lock_open_shift(
     tx: &TenantTx,
     outlet_id: Uuid,
     shift_id: Uuid,
+    device_id: Option<Uuid>,
 ) -> Result<(), Response> {
     lock_shift(tx, shift_id).await.map_err(database_error)?;
     let row = shift::Entity::find_by_id((tx.tenant_id(), shift_id))
@@ -77,7 +79,11 @@ pub(super) async fn lock_open_shift(
         .one(tx)
         .await
         .map_err(database_error)?;
-    if row.is_some_and(|row| row.outlet_id == outlet_id && row.status == ShiftStatus::Open.name()) {
+    if row.is_some_and(|row| {
+        row.outlet_id == outlet_id
+            && row.status == ShiftStatus::Open.name()
+            && device_id.is_none_or(|device_id| row.device_id == device_id)
+    }) {
         Ok(())
     } else {
         Err(ApiError::RefundShiftNotOpen.into())

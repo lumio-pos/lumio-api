@@ -437,7 +437,7 @@ impl CashMovementKind {
 /// Cash put in or taken out of a drawer during a shift.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CashMovement {
+pub(in crate::api) struct CashMovement {
     /// Movement id, made on the till, or by the server for a cash refund.
     #[schema(
         format = "uuid",
@@ -468,6 +468,28 @@ pub(super) struct CashMovement {
     /// The server clock when it received the movement.
     #[schema(format = DateTime, examples("2026-12-20T10:15:02.000Z"))]
     received_at: String,
+}
+
+impl CashMovement {
+    /// The movement as a response shows it. `names` holds the name of each staff member that made
+    /// one of the movements read together.
+    pub(in crate::api) fn of(
+        row: cash_movement::Model,
+        names: &HashMap<Uuid, String>,
+    ) -> Result<Self, ApiError> {
+        let kind = CashMovementKind::from_name(&row.kind)
+            .ok_or_else(|| internal("cash movement kind", &row.kind))?;
+        Ok(Self {
+            id: row.id.to_string(),
+            shift_id: row.shift_id.to_string(),
+            kind,
+            amount: row.amount,
+            note: row.note,
+            created_by: staff_ref(row.created_by, names),
+            created_at: utc_text(row.created_at),
+            received_at: utc_text(row.received_at),
+        })
+    }
 }
 
 fn movement_example() -> Value {
@@ -623,7 +645,7 @@ async fn find(
         .ok_or(ApiError::ShiftNotFound)
 }
 
-async fn staff_names(
+pub(in crate::api) async fn staff_names(
     tx: &TenantTx,
     ids: impl IntoIterator<Item = Uuid>,
 ) -> Result<HashMap<Uuid, String>, ApiError> {
@@ -876,20 +898,7 @@ pub(super) async fn list_shift_cash_movements(
     tx.commit().await.map_err(database_error)?;
     let movements = rows
         .into_iter()
-        .map(|row| {
-            let kind = CashMovementKind::from_name(&row.kind)
-                .ok_or_else(|| internal("cash movement kind", &row.kind))?;
-            Ok(CashMovement {
-                id: row.id.to_string(),
-                shift_id: row.shift_id.to_string(),
-                kind,
-                amount: row.amount,
-                note: row.note,
-                created_by: staff_ref(row.created_by, &names),
-                created_at: utc_text(row.created_at),
-                received_at: utc_text(row.received_at),
-            })
-        })
+        .map(|row| CashMovement::of(row, &names))
         .collect::<Result<_, ApiError>>()?;
     Ok(Json(CashMovementListBody::new(
         movements,

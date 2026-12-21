@@ -1,18 +1,52 @@
 // The refunds area (`docs/contract/sales-refunds.md`): `createRefund` pays back part or all of a
-// sale from the back office, and `listRefunds` and `getRefund` read the refunds. A refund is a fact
-// that is never edited or deleted. It writes the refund and its lines, the refund counters of the
-// sale lines, the status of the sale, the stock ledger and, for cash, the shift, in one transaction.
+// sale from the back office or from a cashier device that is online, and `listRefunds` and
+// `getRefund` read the refunds. A refund is a fact that is never edited or deleted. It writes the
+// refund and its lines, the refund counters of the sale lines, the status of the sale, the stock
+// ledger and, for cash, the shift, in one transaction.
 
+use axum::{
+    extract::{FromRef, FromRequestParts},
+    http::request::Parts,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::{envelope::array_result, tenders::TenderKind};
+use super::{
+    envelope::array_result,
+    error::ApiError,
+    principal::{Principal, UserOrDevice, user_or_device},
+    tenders::TenderKind,
+};
+use crate::identity::{DeviceSession, Identity};
 
 pub(in crate::api) mod amounts;
 pub(super) mod create;
+mod pin;
 pub(super) mod read;
 mod write;
+
+/// Who calls `createRefund`: a signed-in user of the back office, or the cashier device itself. The
+/// owner app is read-only at launch, so its token is refused as a user and as a device.
+pub(super) enum RefundCaller {
+    User(Principal),
+    Device(DeviceSession),
+}
+
+impl<S> FromRequestParts<S> for RefundCaller
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        Ok(match user_or_device::<Principal, _>(parts, state).await? {
+            UserOrDevice::User(principal) => Self::User(principal),
+            UserOrDevice::Device(session) => Self::Device(session),
+        })
+    }
+}
 
 /// Why a refund was made.
 ///

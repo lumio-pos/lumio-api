@@ -840,10 +840,10 @@ async fn a_user_needs_the_permission_and_a_lapsed_tenant_cannot_refund() {
     denied(&s.f.get(REFUNDS, &cashier).await);
     denied(&s.f.get(&refund_path(1), &cashier).await);
 
-    // A cashier device is not a user: the route takes a session only.
+    // A token that is neither a session nor a device is not signed in.
     let reply = send(
         &s.f.app,
-        bearer(Method::POST, &refunds_path(1), &s.counters[0].till.access),
+        bearer(Method::POST, &refunds_path(1), &"0".repeat(64)),
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);

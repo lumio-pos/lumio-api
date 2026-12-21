@@ -89,6 +89,9 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
+/// - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile and a profile with no PIN are not told apart from a wrong PIN.
+/// - `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.
+/// - `E-160007`: status 403. The PIN is right, but the staff profile is not active in the outlet of the device.
 /// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 /// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
 /// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.
@@ -236,6 +239,12 @@ pub enum ApiError {
     PinTooEasy,
     #[serde(rename = "E-160004")]
     StaffHasRecords,
+    #[serde(rename = "E-160005")]
+    WrongStaffPin,
+    #[serde(rename = "E-160006")]
+    StaffPinLocked,
+    #[serde(rename = "E-160007")]
+    StaffNotInOutlet,
     #[serde(rename = "E-170001")]
     DeviceNotFound,
     #[serde(rename = "E-170002")]
@@ -530,6 +539,15 @@ impl ApiError {
             Self::StaffHasRecords => (
                 StatusCode::CONFLICT,
                 "A record names the staff profile, so it cannot be deleted. Deactivate it instead.",
+            ),
+            Self::WrongStaffPin => (StatusCode::FORBIDDEN, "The staff PIN is wrong."),
+            Self::StaffPinLocked => (
+                StatusCode::FORBIDDEN,
+                "The staff profile is locked. Try again later or ask a manager.",
+            ),
+            Self::StaffNotInOutlet => (
+                StatusCode::FORBIDDEN,
+                "The staff profile is not active in the outlet of this device.",
             ),
             Self::DeviceNotFound => (StatusCode::NOT_FOUND, "The device is not found."),
             Self::InvalidEnrolmentCode => (

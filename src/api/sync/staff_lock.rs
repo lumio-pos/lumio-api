@@ -156,7 +156,7 @@ pub(super) async fn apply(
 /// stays locked until the commit, so everything the profiles need is read first and the stamps are
 /// the last statements of the transaction. Two batches that lock profiles in opposite order could
 /// otherwise wait for each other.
-pub(super) async fn stamp_locked(
+pub(in crate::api) async fn stamp_locked(
     tx: &TenantTx,
     staff_ids: &BTreeSet<Uuid>,
 ) -> Result<(), ApiError> {
