@@ -27,8 +27,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # The job has taken about 5 minutes since the argon2 crate is optimised.
-    timeout-minutes: 15
+    # The test step takes about 14 minutes with 960 tests, so 30 leaves room
+    # and still ends a hung test.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
