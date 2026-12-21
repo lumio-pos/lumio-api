@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
-use super::letter;
+use super::{letter, manage};
 use crate::{
     api::{
         envelope::{Meta, object_result, success_body},
@@ -28,6 +28,7 @@ use crate::{
         },
         fields::{body_uuid, path_uuid},
         json::ApiJson,
+        outlets,
         principal::Principal,
         read_only::ensure_writable,
         subscription::utc_text,
@@ -35,7 +36,7 @@ use crate::{
     audit::{self, Actor},
     db::{
         Database, TenantTx,
-        entity::{device, device_enrolment_code, outlet, staff},
+        entity::{device_enrolment_code, staff},
     },
     identity::{EnrolmentCode as NewCode, claim_enrolment_handle},
     permission::Permission,
@@ -287,8 +288,6 @@ pub(in crate::api) async fn create_enrolment_code(
         .map(|id| body_uuid(id, "deviceId"))
         .transpose()?;
     let session = &principal.session;
-    let works_in =
-        |outlet_id: &Uuid| session.has_all_outlets || session.outlet_ids.contains(outlet_id);
 
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
@@ -308,32 +307,16 @@ pub(in crate::api) async fn create_enrolment_code(
     if device_id.is_none() {
         ensure_writable(&tx).await?;
     }
-    if !works_in(&outlet_id) {
-        return Err(ApiError::OutletOutOfScope.into());
-    }
     // `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` of `archiveOutlet`, so a code cannot be
     // made while an archive is in flight.
-    let outlet = outlet::Entity::find_by_id((tx.tenant_id(), outlet_id))
-        .lock(LockType::Share)
-        .one(&tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::OutletNotFound)?;
+    let outlet = outlets::find_shared_in_scope(&tx, session, outlet_id).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
 
     // Locked, so two codes for one device end each other's predecessors one after the other.
     let device = match device_id {
-        Some(id) => Some(
-            device::Entity::find_by_id((tx.tenant_id(), id))
-                .lock(LockType::NoKeyUpdate)
-                .one(&tx)
-                .await
-                .map_err(database_error)?
-                .filter(|row| works_in(&row.outlet_id))
-                .ok_or(ApiError::DeviceNotFound)?,
-        ),
+        Some(id) => Some(manage::find(&tx, session, id, true).await?),
         None => None,
     };
     if device.as_ref().is_some_and(|row| row.revoked_at.is_some()) {

@@ -408,6 +408,9 @@ async fn a_code_is_made_only_by_who_may_and_for_what_may_have_one() {
         .await;
     let reply = f.post(&codes_path(1), &manager, &json!({})).await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-180002", "_root");
+    // An outlet that does not exist is not found, also for a user who works in some outlets only.
+    let reply = f.post(&codes_path(99), &manager, &json!({})).await;
+    assert_error(&reply, StatusCode::NOT_FOUND, "E-180001", "_root");
     created(&f.post(&codes_path(2), &manager, &json!({})).await);
     // A device of an outlet the manager does not work in does not exist for them.
     let reply = f
