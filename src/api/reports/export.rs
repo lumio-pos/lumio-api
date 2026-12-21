@@ -1,4 +1,4 @@
-// The body of `exportReport`, written as it is read. The rollup is read in chunks of
+// The body of `exportReport`, written as it is read. The rows are read in chunks of
 // `CHUNK_ROWS` rows by key, each chunk in a transaction of its own, and each chunk goes to the
 // client before the next is read. So the memory of an export is a few chunks, whatever the range,
 // and no database connection is held while a slow client downloads. The API runs on 1 GB and
@@ -18,6 +18,7 @@ use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 use super::{
     ReportKind,
     csv::{self, BYTE_ORDER_MARK, Cell},
+    lines,
     query::{ITEM_COLUMNS, ItemLine, RANGE_FILTER, SUMMARY_COLUMNS, SummaryLine, range_values},
     range::DateRange,
 };
@@ -29,8 +30,9 @@ use crate::{
     db::Database,
 };
 
-/// Rows in one chunk. A chunk is about a few hundred KB of text and the same rows in memory.
-const CHUNK_ROWS: usize = 5_000;
+/// Rows in one chunk. A chunk is a few hundred KB of text for the rollups and about 2 MB for the
+/// list of sales and refunds, and the same rows in memory.
+pub(super) const CHUNK_ROWS: usize = 5_000;
 /// Chunks that can wait for the client. With the one being read and the one the client is
 /// receiving, no more than four chunks are in memory.
 const CHANNEL_CHUNKS: usize = 2;
@@ -110,8 +112,9 @@ pub(super) struct Export {
 }
 
 // Where the next chunk starts: the values of the key of the last row written, which is the
-// date and the outlet of a summary line and also the item of an item line.
-type After = Vec<Value>;
+// date and the outlet of a summary line, also the item of an item line, and six values for a
+// line of `lines`.
+pub(super) type After = Vec<Value>;
 
 struct Chunk {
     text: String,
@@ -239,6 +242,7 @@ impl ReportKind {
         let names = match self {
             Self::SalesSummary => SUMMARY_HEADER.as_slice(),
             Self::ItemSales => ITEM_HEADER.as_slice(),
+            Self::SalesRefunds => lines::HEADER.as_slice(),
         };
         let cells: Vec<Cell<'_>> = names.iter().map(|name| Cell::Text(name)).collect();
         csv::record(out, &cells);
@@ -249,6 +253,7 @@ impl ReportKind {
     // no key. The name of the outlet is the one it has now.
     fn chunk_sql(self, after_key: bool) -> String {
         let (table, columns, key, key_types) = match self {
+            Self::SalesRefunds => return lines::sql(after_key),
             Self::SalesSummary => (
                 "daily_sales_rollup",
                 SUMMARY_COLUMNS,
@@ -325,6 +330,7 @@ impl ReportKind {
                     line.item_id.into(),
                 ])
             }
+            Self::SalesRefunds => lines::write_row(row, &outlet_name, out),
         }
     }
 }
