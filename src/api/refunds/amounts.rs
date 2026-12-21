@@ -11,7 +11,7 @@
 use sea_orm::prelude::Uuid;
 
 /// What a sale line holds that a refund needs.
-pub(super) struct SoldLine {
+pub(super) struct LineFacts {
     pub(super) id: Uuid,
     pub(super) position: i32,
     /// Units sold. A line of 0 or less has nothing to refund, so a caller never asks for its share.
@@ -29,8 +29,9 @@ pub(super) struct Share {
     pub(super) tax: i64,
 }
 
-// `n * k / d` rounded half up, for `n >= 0`, `k >= 0` and `d > 0`.
-fn half_up(n: i128, k: i128, d: i128) -> i128 {
+/// `n * k / d` rounded half up, for `n >= 0`, `k >= 0` and `d > 0`. The one rounding rule of a
+/// running total, for amounts, tax and stock.
+pub(in crate::api) fn half_up(n: i128, k: i128, d: i128) -> i128 {
     (2 * n * k + d) / (2 * d)
 }
 
@@ -52,13 +53,14 @@ fn tax_in(paid: i64, line_tax: i64, total: i64) -> i64 {
         return 0;
     }
     let tax = half_up(i128::from(paid), i128::from(line_tax), i128::from(total));
+    // At most `line_tax`, which is an `i64`.
     i64::try_from(tax).unwrap_or(i64::MAX)
 }
 
 /// The share of a line that the next `quantity` units pay back, with `refunded` units refunded
 /// before. `line_tax` is the tax inside the line total. The line sold 1 unit or more, and
 /// `refunded + quantity` is at most that.
-pub(super) fn share(line: &SoldLine, line_tax: i64, refunded: i32, quantity: i32) -> Share {
+pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i32) -> Share {
     let before = paid_back(line.total_amount, line.quantity, refunded);
     let after = paid_back(line.total_amount, line.quantity, refunded + quantity);
     let total = line.total_amount.max(0);
@@ -77,7 +79,7 @@ pub(super) fn share(line: &SoldLine, line_tax: i64, refunded: i32, quantity: i32
 /// leftover rupiah go one each to the largest fractions, ties to the lowest position and then the
 /// lowest id. The tax of a line is never negative and never above its total, whatever a flagged sale
 /// holds.
-pub(super) fn line_taxes(lines: &[SoldLine], is_tax_inclusive: bool, sale_tax: i64) -> Vec<i64> {
+pub(super) fn line_taxes(lines: &[LineFacts], is_tax_inclusive: bool, sale_tax: i64) -> Vec<i64> {
     let mut taxes = if is_tax_inclusive {
         split_by_net(lines, sale_tax.max(0))
     } else {
@@ -98,8 +100,8 @@ pub(super) fn line_taxes(lines: &[SoldLine], is_tax_inclusive: bool, sale_tax: i
     taxes
 }
 
-fn split_by_net(lines: &[SoldLine], tax: i64) -> Vec<i64> {
-    let weight = |line: &SoldLine| {
+fn split_by_net(lines: &[LineFacts], tax: i64) -> Vec<i64> {
+    let weight = |line: &LineFacts| {
         if line.is_taxed {
             i128::from(line.net_amount.max(0))
         } else {
@@ -115,6 +117,7 @@ fn split_by_net(lines: &[SoldLine], tax: i64) -> Vec<i64> {
         .map(|line| i128::from(tax) * weight(line))
         .collect();
     // The floors, and what is left of the tax after them.
+    // Each is at most `tax`, which is an `i64`.
     let mut shares: Vec<i64> = exact
         .iter()
         .map(|exact| i64::try_from(exact / sum).unwrap_or(i64::MAX))
@@ -140,8 +143,8 @@ mod tests {
 
     use super::*;
 
-    fn line(position: i32, is_taxed: bool, net_amount: i64, total_amount: i64) -> SoldLine {
-        SoldLine {
+    fn line(position: i32, is_taxed: bool, net_amount: i64, total_amount: i64) -> LineFacts {
+        LineFacts {
             id: Uuid::from_u128(position.try_into().unwrap()),
             position,
             quantity: 1,
@@ -153,7 +156,7 @@ mod tests {
 
     // The shares of a line refunded in the parts given, which must add up to its quantity.
     fn run(total: i64, sold: i32, tax: i64, parts: &[i32]) -> Vec<Share> {
-        let line = SoldLine {
+        let line = LineFacts {
             quantity: sold,
             ..line(1, true, total, total)
         };
@@ -312,7 +315,7 @@ mod tests {
             nets in proptest::collection::vec(1_i64..=1_000_000, 1..10),
             tax in 0_i64..=100_000,
         ) {
-            let lines: Vec<SoldLine> = nets
+            let lines: Vec<LineFacts> = nets
                 .iter()
                 .enumerate()
                 .map(|(index, net)| line(i32::try_from(index).unwrap(), true, *net, *net))

@@ -14,8 +14,7 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{
-    Refund, RefundLine, RefundReason, RefundSummary, StockAction, in_scope, refund_example,
-    summary_example,
+    Refund, RefundLine, RefundReason, RefundSummary, StockAction, refund_example, summary_example,
 };
 use crate::{
     api::{
@@ -268,7 +267,7 @@ pub(in crate::api) async fn list_refunds(
         return Err(ApiError::OutletOutOfScope.into());
     }
 
-    let mut select = refund::Entity::find().filter(in_scope(session, refund::Column::OutletId));
+    let mut select = refund::Entity::find().filter(session.outlet_filter(refund::Column::OutletId));
     for (column, value) in [
         (refund::Column::OutletId, outlet_id),
         (refund::Column::SaleId, sale_id),
@@ -335,7 +334,7 @@ pub(in crate::api) async fn get_refund(
         .await
         .map_err(database_error)?;
     let row = refund::Entity::find_by_id((tx.tenant_id(), refund_id))
-        .filter(in_scope(session, refund::Column::OutletId))
+        .filter(session.outlet_filter(refund::Column::OutletId))
         .one(&tx)
         .await
         .map_err(database_error)?

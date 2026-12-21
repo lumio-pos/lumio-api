@@ -125,7 +125,7 @@ Everything in `RefundSummary`, plus:
 | `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. |
 | `amount` | integer, int64 | required | >= 0 | Amount refunded for this quantity. 0 for a free line. |
 | `stockAction` | `StockAction` | required | | Stock effect. |
-| `costAmount` | string, decimal | nullable | | Cost of the refunded quantity, taken from the sale line. Null when the line cost is null. Cost field rule as on the sale line. |
+| `costAmount` | string, decimal | nullable | | Cost of the refunded quantity: the sum of the stock rows the refund wrote for the line (`stock.md`, item 8). Null when the sale line moved no stock. Cost field rule as on the sale line. |
 
 ### RefundCreate
 
@@ -217,7 +217,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - 400 `E-400003`: a `saleLineId` is not a line of this sale, or a line is listed twice. `field` is `lines.<n>.saleLineId`.
   - 400 `E-400005`: `tenderId` is unknown or not enabled at the sale's outlet.
   - 400 `E-400006`: the tender is cash and `shiftId` is missing.
-  - 400 `E-400008`: `reason` is `other` and `note` is empty.
+  - 400 `E-400008`: `reason` is `other` and `note` is missing or null. A blank note is `invalid_body` on `note` (`E-100005`).
   - 400 `invalid_body`: a device caller sent no `staffId` or no `staffPin`, or a back-office caller sent either.
   - 403 `E-160005` wrong PIN, 403 `E-160006` profile locked, 403 `E-160007` profile not active in the sale's outlet, 403 `E-110011` role without `sales.refund` (`staff.md`, "Wrong PINs and locks").
   - 409 `E-400004`: a quantity is above what remains refundable on its line. `field` is `lines.<n>.quantity`.
@@ -245,7 +245,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
     - The shift: `shiftId` is required for cash (`E-400006`). When it is given, for any kind, it must be an open shift of the sale's outlet, from any till, else 409 `E-400007` on `shiftId`, an unknown id included. The shift of the sale itself, its status and its till play no part. A refund by another tender that names a shift stores it and changes no cash.
     - A cash refund of more than 0 writes one cash movement of the kind `cash_refund` in the shift and adds the amount to the cash refunds of the shift, in the same transaction, so the expected cash falls. The cashier device learns the movement when the pull carries it, with the issue that adds the device caller. A till slip that differs until then is accepted (`shifts-till-close.md`).
     - A sale of an archived outlet can be refunded: the money for a sale that happened is still owed. The tender must still be enabled at the outlet.
-    - Locks, in this order: the sale, the shift (the lock on its id, then its row), the stock lock of the outlet and the levels. Refunds of one sale run one after another, so two refunds of the last unit give one 201 and one 409 `E-400004`. A repeat of an `id` is answered from the stored refund with 200, also for a tenant in `read_only`, which is refused first as for every stock write, and the same `id` on another sale is `id_conflict`.
+    - Locks, in this order: the sale, the shift (the lock on its id, then its row), the stock lock of the outlet and the levels. Refunds of one sale run one after another, so two refunds of the last unit give one 201 and one 409 `E-400004`. A push of a till takes the shift and the levels in the same order, so in normal use a refund and a push never wait on each other in a cycle. The exception is a till with a second open shift (flag `second_open_on_device`): a push that holds the stock lock for a sale of one shift and then takes the other shift can meet a refund that names that shift, and PostgreSQL stops one of the two. The push is retried and the refund answers 500. A repeat of an `id` is answered with 200 and the stored refund. A tenant in `read_only` gets 403 `E-100010` first, a repeat included, as for every stock write. The same `id` on another sale is `id_conflict`.
     - The order of the lines in the body does not change the refund, nor its hash.
     - The sale `status` is `refunded` once no line has a quantity left, and `partially_refunded` before. It never returns to `paid`.
     - A refund of the largest sale writes as many stock rows in one request as the sale did, and holds the stock lock of the outlet for that time.

@@ -11,7 +11,7 @@ use common::{
     device::{KEY_B, Till},
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, statuses, till_shop},
+    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -126,73 +126,6 @@ async fn shop() -> Shop {
         ok(&shop.f.push(&c.till, &[open], 0).await);
     }
     shop
-}
-
-// A free sale: no price, no tax and no payment, so the amounts add up whatever the lines hold.
-fn free_sale(ctx: &Ctx, n: u32, lines: Vec<Value>) -> Value {
-    json!({
-        "id": sale_id(n),
-        "shiftId": id(1001),
-        "staffId": ctx.staff,
-        "soldAt": ctx.at,
-        "orderNumber": "A-001",
-        "receiptNumber": format!("R-{n:06}"),
-        "orderNote": null,
-        "lines": lines,
-        "isTaxInclusive": false,
-        "taxes": [],
-        "itemsAmount": 0,
-        "discountAmount": 0,
-        "taxAmount": 0,
-        "totalAmount": 0,
-        "tenders": [],
-        "changeAmount": 0,
-    })
-}
-
-// A free line at a place, with the version of the recipe and the change one option makes to it.
-fn free_line(
-    line_id: u32,
-    position: i32,
-    item: u32,
-    quantity: i64,
-    version: Option<u32>,
-    deltas: &[(u32, &str)],
-) -> Value {
-    let modifiers = if deltas.is_empty() {
-        json!([])
-    } else {
-        json!([{
-            "modifierId": id(3201),
-            "modifierGroupId": id(3202),
-            "name": "Option",
-            "priceDelta": 0,
-            "ingredientDeltas": deltas
-                .iter()
-                .map(|(ingredient, quantity)| json!({
-                    "ingredientId": id(*ingredient),
-                    "quantity": quantity,
-                }))
-                .collect::<Vec<_>>(),
-        }])
-    };
-    json!({
-        "id": id(line_id),
-        "position": position,
-        "itemId": id(item),
-        "itemName": "Item",
-        "barcode": null,
-        "recipeVersionId": version.map(id),
-        "quantity": quantity,
-        "listUnitPrice": 0,
-        "modifiers": modifiers,
-        "note": null,
-        "taxRatePercent": null,
-        "lineAmount": 0,
-        "discounts": [],
-        "netAmount": 0,
-        "totalAmount": 0,
-    })
 }
 
 // A refund of sale lines, each as (line id number, quantity, stock action). The refund `n` has
@@ -1148,4 +1081,80 @@ async fn refunds_are_listed_with_filters_and_a_cursor_that_survives_equal_times(
         }
         assert_eq!(found, expected, "{sort}");
     }
+}
+
+#[tokio::test]
+async fn an_inclusive_sale_gives_back_the_tax_that_its_prices_held() {
+    let mut s = shop().await;
+    // Two coffees of 44000 less 4000 of discount, 40000 with the tax inside: 10 percent of the
+    // 40000 is 3636, and the base is the rest.
+    let payload = changed(
+        bill(&s.counters[0].ctx, &s.cash, 1, 1),
+        &[
+            ("/isTaxInclusive", json!(true)),
+            ("/taxes/0/baseAmount", json!(36_364)),
+            ("/taxes/0/amount", json!(3_636)),
+            ("/taxAmount", json!(3_636)),
+            ("/totalAmount", json!(40_000)),
+            ("/lines/0/netAmount", json!(40_000)),
+            ("/lines/0/totalAmount", json!(40_000)),
+            ("/tenders/0/amount", json!(40_000)),
+            ("/changeAmount", json!(10_000)),
+        ],
+    );
+    s.sell(0, payload).await;
+    let cash = s.cash.clone();
+    let line = [(5001, 1, "return_to_stock")];
+    let first = s.refund(1, &refund(1, &line, &cash, Some(1))).await;
+    let first = created(&first);
+    assert_eq!(first["totalAmount"], 20_000);
+    assert_eq!(first["taxAmount"], 1_818);
+    let second = s.refund(1, &refund(2, &line, &cash, Some(1))).await;
+    let second = created(&second);
+    assert_eq!(second["totalAmount"], 20_000);
+    // Together they take out all the tax of the line, and no more.
+    assert_eq!(second["taxAmount"], 1_818);
+    let tax: i64 =
+        s.f.scalar("select sum(tax_amount)::bigint from refund")
+            .await;
+    assert_eq!(tax, 3_636);
+}
+
+#[tokio::test]
+async fn a_flagged_sale_refunds_what_its_lines_allow() {
+    let mut s = shop().await;
+    // A line of 0 units, and a line that was charged less than nothing: the sale is flagged and
+    // kept as the till sent it.
+    let empty = {
+        let mut line = free_line(5201, 1, BREAD, 1, None, &[]);
+        line["quantity"] = json!(0);
+        line
+    };
+    let negative = {
+        let mut line = free_line(5202, 2, BREAD, 1, None, &[]);
+        line["netAmount"] = json!(-500);
+        line["totalAmount"] = json!(-500);
+        line
+    };
+    s.free(23, vec![empty, negative]).await;
+    let cash = s.cash.clone();
+
+    // A line of 0 units has nothing to refund.
+    let body = refund(1, &[(5201, 1, "waste")], &cash, Some(1));
+    assert_error(
+        &s.refund(23, &body).await,
+        StatusCode::CONFLICT,
+        "E-400004",
+        "lines.0.quantity",
+    );
+    // A negative total pays back nothing, and the unit still goes back.
+    let body = refund(2, &[(5202, 1, "waste")], &cash, Some(1));
+    let reply = s.refund(23, &body).await;
+    let result = created(&reply);
+    assert_eq!(result["totalAmount"], 0);
+    assert_eq!(result["taxAmount"], 0);
+    assert_eq!(lines_of(result, "amount"), [json!(0)]);
+    let sale = s.sale(23).await;
+    assert_eq!(sale["lines"][1]["refundedQuantity"], 1);
+    assert_eq!(sale["lines"][1]["refundedAmount"], 0);
 }

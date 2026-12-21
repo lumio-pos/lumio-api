@@ -3,17 +3,16 @@
 // that is never edited or deleted. It writes the refund and its lines, the refund counters of the
 // sale lines, the status of the sale, the stock ledger and, for cash, the shift, in one transaction.
 
-use sea_orm::{ColumnTrait, Condition};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
 use super::{envelope::array_result, tenders::TenderKind};
-use crate::identity::Session;
 
-mod amounts;
+pub(in crate::api) mod amounts;
 pub(super) mod create;
 pub(super) mod read;
+mod write;
 
 /// Why a refund was made.
 ///
@@ -206,7 +205,7 @@ pub(in crate::api) struct Refund {
     /// The name of the staff member when the refund was made.
     #[schema(min_length = 1, examples("Siti"))]
     staff_name: String,
-    /// Free text. Present when the reason is `other`.
+    /// Free text. Required when the reason is `other`, and optional for the others.
     #[schema(
         required = true,
         min_length = 1,
@@ -258,7 +257,7 @@ pub(in crate::api) struct RefundLine {
     amount: i64,
     #[schema(inline)]
     stock_action: StockAction,
-    /// The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero. Null without `costs.view`, and for a line that took no stock out when it was sold.
+    /// The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: the sum of the cost of the stock rows the refund wrote for the line. Null without `costs.view`, and for a line that took no stock out when it was sold.
     #[schema(
         required = true,
         pattern = "^[0-9]+(\\.[0-9]{1,4})?$",
@@ -307,15 +306,4 @@ fn refund_example() -> Value {
         "referenceNumber": null,
         "lines": [line_example()],
     })
-}
-
-/// The condition that keeps the rows of `column`, the outlet of a record, to the outlets the user
-/// works in. A user who works in every outlet needs no filter, and an outlet opened later is
-/// covered too.
-fn in_scope(session: &Session, column: impl ColumnTrait) -> Condition {
-    if session.has_all_outlets {
-        Condition::all()
-    } else {
-        Condition::all().add(column.is_in(session.outlet_ids.iter().copied()))
-    }
 }

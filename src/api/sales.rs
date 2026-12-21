@@ -149,12 +149,9 @@ impl SaleCaller {
         }
     }
 
-    // A caller who works in all outlets needs no filter, and an outlet opened later is covered too.
     fn in_scope(&self) -> Condition {
         match self {
-            Self::User(principal) if principal.session.has_all_outlets => Condition::all(),
-            Self::User(principal) => Condition::all()
-                .add(sale::Column::OutletId.is_in(principal.session.outlet_ids.iter().copied())),
+            Self::User(principal) => principal.session.outlet_filter(sale::Column::OutletId),
             Self::Device(session) => {
                 Condition::all().add(sale::Column::OutletId.eq(session.outlet_id))
             }

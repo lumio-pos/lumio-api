@@ -13,13 +13,11 @@ use std::collections::{BTreeMap, HashMap};
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde_json::{Value, json};
 
-use super::ledger::{self, Level, MOVEMENT_MAX};
+use super::ledger::{self, Level, MOVEMENT_CHUNK, MOVEMENT_MAX};
 use crate::db::TenantTx;
 
 /// A whole unit in thousandths, for an item that is sold as itself.
 const UNIT_MILLI: i128 = 1000;
-// Rows of one insert of the movements of a sale.
-const MOVEMENT_CHUNK: usize = 2000;
 
 /// A line of a sale as stock reads it: what was sold and the copy of the changes that the options
 /// chosen on the line make to its recipe, which the till held at the sale.

@@ -16,18 +16,15 @@ use serde_json::{Value, json};
 
 use super::{
     Clock,
-    ledger::{self, MOVEMENT_MAX},
+    ledger::{self, MOVEMENT_CHUNK, MOVEMENT_MAX},
 };
 use crate::{
     api::{
         error::{ApiError, database_error},
-        refunds::StockAction,
+        refunds::{StockAction, amounts::half_up},
     },
     db::TenantTx,
 };
-
-// Rows of one insert of the movements of a refund.
-const MOVEMENT_CHUNK: usize = 2000;
 
 /// A line of a refund as stock reads it.
 pub(in crate::api) struct RefundedLine {
@@ -89,8 +86,7 @@ impl Plan {
         if self.rows.is_empty() {
             return Ok(());
         }
-        // In chunks, so no statement grows with the size of the sale, as the rows of the sale
-        // were written. The count of the rows that went in is summed over the chunks.
+        // The rows go in chunks, as the rows of the sale did.
         let mut written = 0;
         for chunk in self.rows.chunks(MOVEMENT_CHUNK) {
             written += self
@@ -122,9 +118,7 @@ impl Plan {
     ) -> Result<u64, DbErr> {
         let rows = serde_json::to_string(chunk)
             .map_err(|error| DbErr::Custom(format!("the movements of a refund: {error}")))?;
-        // The rows go in as one JSON text, so a refund of many lines does not reach the limit of
-        // parameters of a statement, and `n` makes the ids, which are the order of the ledger
-        // within one instant, follow the order the plan ran in.
+        // As the rows of a sale go in: one JSON text, and `n` keeps the ids in the order of the plan.
         let result = tx
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
@@ -199,9 +193,7 @@ async fn read_deductions(
 // give back: the running total of the row at the units after the refund less the one before it,
 // rounded half up. Whatever the split, the shares of a row add up to the row.
 fn share_of(taken_milli: i128, line: &RefundedLine) -> i128 {
-    let running = |units: i32| {
-        (2 * taken_milli * i128::from(units) + i128::from(line.sold)) / (2 * i128::from(line.sold))
-    };
+    let running = |units: i32| half_up(taken_milli, i128::from(units), i128::from(line.sold));
     running(line.refunded + line.quantity) - running(line.refunded)
 }
 
@@ -269,11 +261,10 @@ pub(in crate::api) async fn plan(
         .await
         .map_err(database_error)?;
     // The quantity on hand and the average cost of each item as the rows leave them.
-    let mut running: BTreeMap<Uuid, (i64, i64)> = BTreeMap::new();
-    for item_id in &item_ids {
-        let level = ledger::level_of(&levels, *item_id)?;
-        running.insert(*item_id, (level.on_hand_milli, level.average_cost_e4));
-    }
+    let mut running: BTreeMap<Uuid, (i64, i64)> = levels
+        .iter()
+        .map(|(item_id, level)| (*item_id, (level.on_hand_milli, level.average_cost_e4)))
+        .collect();
     let mut plan = Plan::default();
     let mut costs: HashMap<Uuid, i128> = HashMap::new();
     let mut changed: BTreeSet<Uuid> = BTreeSet::new();
@@ -329,13 +320,10 @@ pub(in crate::api) async fn plan(
         let cost = i64::try_from(cost).map_err(|_| too_big("the cost of a line", cost))?;
         plan.line_costs.insert(line_id, cost);
     }
-    plan.levels = changed
+    plan.levels = running
         .into_iter()
-        .filter_map(|item_id| {
-            running
-                .get(&item_id)
-                .map(|(on_hand, average)| (item_id, *on_hand, *average))
-        })
+        .filter(|(item_id, _)| changed.contains(item_id))
+        .map(|(item_id, (on_hand, average))| (item_id, on_hand, average))
         .collect();
     Ok(plan)
 }

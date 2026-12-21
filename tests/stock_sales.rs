@@ -10,7 +10,7 @@ use common::{
     Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
-    sync::{Ctx, error, flags, results, statuses, till_shop},
+    sync::{Ctx, error, flags, free_line as line, free_sale, results, statuses, till_shop},
 };
 
 const LATTE: u32 = 3001;
@@ -36,72 +36,10 @@ struct Shop {
     next: i64,
 }
 
-// A free sale: no price, no tax and no payment, so the amounts add up whatever the lines hold.
+// A free sale of the shop: no price, no tax and no payment, so the amounts add up whatever the
+// lines hold.
 fn sale(shop: &Shop, n: u32, lines: Vec<Value>) -> Value {
-    json!({
-        "id": id(4000 + n),
-        "shiftId": id(1001),
-        "staffId": shop.ctx.staff,
-        "soldAt": shop.ctx.at,
-        "orderNumber": "A-001",
-        "receiptNumber": format!("R-{n:06}"),
-        "orderNote": null,
-        "lines": lines,
-        "isTaxInclusive": false,
-        "taxes": [],
-        "itemsAmount": 0,
-        "discountAmount": 0,
-        "taxAmount": 0,
-        "totalAmount": 0,
-        "tenders": [],
-        "changeAmount": 0,
-    })
-}
-
-// A line of the sale with its id, its place, the item, the quantity and the version of the recipe,
-// and one option that changes the recipe by `deltas`.
-fn line(
-    line_id: u32,
-    position: i32,
-    item: u32,
-    quantity: i64,
-    version: Option<u32>,
-    deltas: &[(u32, &str)],
-) -> Value {
-    let modifiers = if deltas.is_empty() {
-        json!([])
-    } else {
-        json!([{
-            "modifierId": id(3201),
-            "modifierGroupId": id(3202),
-            "name": "Option",
-            "priceDelta": 0,
-            "ingredientDeltas": deltas
-                .iter()
-                .map(|(ingredient, quantity)| json!({
-                    "ingredientId": id(*ingredient),
-                    "quantity": quantity,
-                }))
-                .collect::<Vec<_>>(),
-        }])
-    };
-    json!({
-        "id": id(line_id),
-        "position": position,
-        "itemId": id(item),
-        "itemName": "Item",
-        "barcode": null,
-        "recipeVersionId": version.map(id),
-        "quantity": quantity,
-        "listUnitPrice": 0,
-        "modifiers": modifiers,
-        "note": null,
-        "taxRatePercent": null,
-        "lineAmount": 0,
-        "discounts": [],
-        "netAmount": 0,
-        "totalAmount": 0,
-    })
+    free_sale(&shop.ctx, n, lines)
 }
 
 // The one line of a sale, number `n`.

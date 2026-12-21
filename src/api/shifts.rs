@@ -12,8 +12,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect,
-    Statement, prelude::Uuid, sea_query::LockType,
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
+    prelude::Uuid, sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -603,14 +603,6 @@ response_type!(
     "The shift is closed already (`E-150003`)."
 );
 
-// A caller who works in all outlets needs no filter, and an outlet opened later is covered too.
-fn in_scope(session: &Session) -> Condition {
-    if session.has_all_outlets {
-        return Condition::all();
-    }
-    Condition::all().add(shift::Column::OutletId.is_in(session.outlet_ids.iter().copied()))
-}
-
 // A shift the caller may see. A write locks the row, so a close from the till that is applied at the
 // same moment waits for this one.
 async fn find(
@@ -619,8 +611,8 @@ async fn find(
     shift_id: Uuid,
     lock: bool,
 ) -> Result<shift::Model, ApiError> {
-    let mut select =
-        shift::Entity::find_by_id((tx.tenant_id(), shift_id)).filter(in_scope(session));
+    let mut select = shift::Entity::find_by_id((tx.tenant_id(), shift_id))
+        .filter(session.outlet_filter(shift::Column::OutletId));
     if lock {
         select = select.lock(LockType::NoKeyUpdate);
     }
@@ -764,7 +756,7 @@ pub(super) async fn list_shifts(
         return Err(ApiError::OutletOutOfScope.into());
     }
 
-    let mut select = shift::Entity::find().filter(in_scope(session));
+    let mut select = shift::Entity::find().filter(session.outlet_filter(shift::Column::OutletId));
     if let Some(outlet_id) = outlet_id {
         select = select.filter(shift::Column::OutletId.eq(outlet_id));
     }

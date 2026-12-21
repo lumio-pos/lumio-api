@@ -34,7 +34,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
             response_examples,
         },
-        fields::{body_uuid, display_text, path_uuid},
+        fields::{body_uuid, optional_text, path_uuid},
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
@@ -226,16 +226,6 @@ response_examples!(
         ),
     ]
 );
-
-// The optional text of a body: absent and null are no text, and any other text is 1 to `max`
-// characters.
-fn optional_text(
-    raw: Option<String>,
-    field: &'static str,
-    max: usize,
-) -> Result<Option<String>, Response> {
-    raw.map(|text| display_text(text, field, max)).transpose()
-}
 
 // The same note of an adjustment or a waste entry, after the reason is known.
 fn note_for(reason: StockReason, raw: Option<String>) -> Result<Option<String>, Response> {

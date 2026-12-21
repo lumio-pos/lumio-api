@@ -35,6 +35,9 @@ const ON_HAND_MAX: i64 = 999_999_999_999_999;
 /// ledger table.
 pub(super) const MOVEMENT_MAX: i64 = 999_999_999_999;
 
+/// Rows of one insert of stock movements, so no statement grows with the size of a sale or a refund.
+pub(super) const MOVEMENT_CHUNK: usize = 2000;
+
 /// What a stock level holds, as read under its lock.
 pub(super) struct Level {
     pub(super) on_hand_milli: i64,

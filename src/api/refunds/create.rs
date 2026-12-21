@@ -1,12 +1,15 @@
 // `createRefund`. The handler reads the body and the signed-in user, and `refund_sale` does the work
-// in the transaction it is given, for whoever refunds, so a caller of another kind reuses it.
+// in the transaction it is given.
 //
 // The order of the locks is the order of the steps: the sale row, which makes every refund of one
 // sale run one after another and the twins of one id with it, then the shift (the advisory lock and
 // the row, as a push takes them), then the outlet stock lock and the levels of the items. A push of
-// a till takes the shift and the levels in the same order and never waits on a sale row, so no
-// cycle is possible. The refund itself is claimed after the levels, because its time is read once
-// the locks are held (`stock/ledger.rs`), and the app has no right to change that time later.
+// a till takes the shift and the levels in the same order and never waits on a sale row, so there
+// is no cycle in normal use. One remains: a push that holds the stock lock of the outlet for a sale
+// of one shift and then takes another open shift of the same till (the flag `second_open_on_device`)
+// against a refund that names that other shift. PostgreSQL stops one of the two, and the push is
+// retried. The refund itself is claimed after the levels, because its time is read once the locks
+// are held (`stock/ledger.rs`), and the app has no right to change that time later.
 
 use std::collections::HashSet;
 
@@ -17,8 +20,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect, Statement, prelude::Uuid, sea_query::LockType,
+    ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    prelude::Uuid, sea_query::LockType,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,9 +29,9 @@ use utoipa::ToSchema;
 
 use super::{
     RefundReason, StockAction,
-    amounts::{self, SoldLine},
-    in_scope,
+    amounts::{self, LineFacts},
     read::{self, RefundBody},
+    write::{Planned, count_refunded, lock_open_shift, pay_cash, refund_tender, set_status, sum},
 };
 use crate::{
     api::{
@@ -38,7 +41,7 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
             invalid_field, response_examples, response_type,
         },
-        fields::{body_uuid, display_text, path_uuid, stored_name},
+        fields::{body_uuid, optional_text, path_uuid},
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
@@ -46,7 +49,6 @@ use crate::{
             self, Costs,
             refunds::{self as stock_refunds, RefundedLine},
         },
-        sync::shift::lock_shift,
         tenders::TenderKind,
     },
     audit::{self, Actor},
@@ -220,16 +222,6 @@ response_examples!(
     ]
 );
 
-// The optional text of a body: absent and null are no text, and any other text is 1 to `max`
-// characters.
-fn optional_text(
-    raw: Option<String>,
-    field: &'static str,
-    max: usize,
-) -> Result<Option<String>, Response> {
-    raw.map(|text| display_text(text, field, max)).transpose()
-}
-
 struct RequestLine {
     sale_line_id: Uuid,
     quantity: i32,
@@ -330,15 +322,14 @@ impl RefundRequest {
     }
 }
 
-/// Who refunds: the staff member, and the till when a till does.
+/// Who refunds: the staff member, and the name the profile has now.
 pub(in crate::api) struct Refunder {
     pub(in crate::api) staff_id: Uuid,
     pub(in crate::api) staff_name: String,
-    pub(in crate::api) device_id: Option<Uuid>,
 }
 
 impl Refunder {
-    // The name is the one the profile has now, kept on the refund so a later rename leaves it.
+    // The name is kept on the refund, so a later rename leaves it.
     async fn user(tx: &TenantTx, session: &Session) -> Result<Self, ApiError> {
         let staff = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
             .one(tx)
@@ -351,30 +342,8 @@ impl Refunder {
         Ok(Self {
             staff_id: staff.id,
             staff_name: staff.name,
-            device_id: None,
         })
     }
-
-    fn actor(&self) -> Actor {
-        match self.device_id {
-            Some(device_id) => Actor::StaffOnDevice {
-                staff_id: self.staff_id,
-                device_id,
-            },
-            None => Actor::Staff(self.staff_id),
-        }
-    }
-}
-
-/// What `refund_sale` did.
-pub(in crate::api) struct Outcome {
-    pub(in crate::api) refund: refund::Model,
-    /// False when the `id` and the values repeat an earlier refund, which wrote nothing.
-    pub(in crate::api) is_new: bool,
-    /// The cash movement that took the cash out of the shift, when one was written. The back
-    /// office answer does not show it, so only another caller of `refund_sale` reads it.
-    #[expect(dead_code)]
-    pub(in crate::api) cash_movement_id: Option<Uuid>,
 }
 
 #[utoipa::path(
@@ -432,15 +401,14 @@ pub(in crate::api) async fn create_refund(
         .await
         .map_err(database_error)?;
     let refunder = Refunder::user(&tx, session).await?;
-    let scope = in_scope(session, sale::Column::OutletId);
-    let outcome = refund_sale(&tx, &refunder, scope, &request).await?;
-    let refund = read::detail_of(&tx, outcome.refund, Costs::of(session)).await?;
-    tx.commit().await.map_err(database_error)?;
-    let status = if outcome.is_new {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
+    let scope = session.outlet_filter(sale::Column::OutletId);
+    let created = refund_sale(&tx, &refunder, scope, &request).await?;
+    let status = match created {
+        Created::New(_) => StatusCode::CREATED,
+        Created::Repeat(_) => StatusCode::OK,
     };
+    let refund = read::detail_of(&tx, created.into_row(), Costs::of(session)).await?;
+    tx.commit().await.map_err(database_error)?;
     Ok((status, Json(RefundBody::new(refund, Meta::default()))))
 }
 
@@ -452,7 +420,7 @@ pub(in crate::api) async fn refund_sale(
     refunder: &Refunder,
     scope: Condition,
     request: &RefundRequest,
-) -> Result<Outcome, Response> {
+) -> Result<Created<refund::Model>, Response> {
     ensure_writable(tx).await?;
     // The lock serialises every refund of the sale, and so the twins of one id.
     let sale = sale::Entity::find_by_id((tx.tenant_id(), request.sale_id))
@@ -463,11 +431,7 @@ pub(in crate::api) async fn refund_sale(
         .map_err(database_error)?
         .ok_or(ApiError::SaleNotFound)?;
     if let Some(stored) = create::find::<refund::Entity>(tx, request.id, &request.hash).await? {
-        return Ok(Outcome {
-            refund: stored,
-            is_new: false,
-            cash_movement_id: None,
-        });
+        return Ok(Created::Repeat(stored));
     }
 
     let sold = sale_line::Entity::find()
@@ -478,17 +442,7 @@ pub(in crate::api) async fn refund_sale(
         .all(tx)
         .await
         .map_err(database_error)?;
-    let mut chosen: Vec<(usize, &RequestLine)> = Vec::with_capacity(request.lines.len());
-    for (index, line) in request.lines.iter().enumerate() {
-        let at = sold
-            .iter()
-            .position(|row| row.id == line.sale_line_id)
-            .ok_or_else(|| {
-                ApiError::RefundLineInvalid
-                    .into_response_in_field(format!("lines.{index}.saleLineId"))
-            })?;
-        chosen.push((at, line));
-    }
+    let chosen = choose_lines(request, &sold)?;
     let kind = refund_tender(tx, sale.outlet_id, request.tender_id).await?;
     let is_cash = matches!(kind, TenderKind::Cash);
     if is_cash && request.shift_id.is_none() {
@@ -497,47 +451,11 @@ pub(in crate::api) async fn refund_sale(
     if let Some(shift_id) = request.shift_id {
         lock_open_shift(tx, sale.outlet_id, shift_id).await?;
     }
-    for (index, (at, line)) in chosen.iter().enumerate() {
-        let row = &sold[*at];
-        if line.quantity > row.quantity.max(0) - row.refunded_quantity {
-            return Err(ApiError::RefundQuantityTooHigh
-                .into_response_in_field(format!("lines.{index}.quantity")));
-        }
-    }
+    ensure_remaining(&chosen, &sold)?;
 
-    let facts: Vec<SoldLine> = sold
-        .iter()
-        .map(|row| SoldLine {
-            id: row.id,
-            position: row.position,
-            quantity: row.quantity,
-            is_taxed: row.tax_rate_bp.is_some(),
-            net_amount: row.net_amount,
-            total_amount: row.total_amount,
-        })
-        .collect();
-    let taxes = amounts::line_taxes(&facts, sale.is_tax_inclusive, sale.tax_amount);
-    let planned: Vec<Planned> = chosen
-        .iter()
-        .map(|(at, line)| {
-            let share = amounts::share(
-                &facts[*at],
-                taxes[*at],
-                sold[*at].refunded_quantity,
-                line.quantity,
-            );
-            Planned {
-                row: &sold[*at],
-                quantity: line.quantity,
-                action: line.action,
-                amount: share.amount,
-                tax: share.tax,
-            }
-        })
-        .collect();
+    let planned = plan_lines(&sale, &sold, &chosen);
     let total_amount = sum(planned.iter().map(|line| line.amount))?;
     let tax_amount = sum(planned.iter().map(|line| line.tax))?;
-
     let stock = stock_refunds::plan(
         tx,
         sale.outlet_id,
@@ -574,20 +492,16 @@ pub(in crate::api) async fn refund_sale(
         staff_id: Set(refunder.staff_id),
         staff_name: Set(refunder.staff_name.clone()),
         shift_id: Set(request.shift_id),
-        device_id: Set(refunder.device_id),
+        // Null until a cashier device can refund.
+        device_id: Set(None),
         create_hash: Set(request.hash.clone()),
     };
     let stored =
         match create::insert::<refund::Entity>(tx, request.id, header, &request.hash).await? {
             Created::New(stored) => stored,
-            // A twin that committed while this one waited for the levels, on another sale.
-            Created::Repeat(stored) => {
-                return Ok(Outcome {
-                    refund: stored,
-                    is_new: false,
-                    cash_movement_id: None,
-                });
-            }
+            // Not reached today: the sale lock above has serialised the twins of one sale, and a twin
+            // on another sale has another hash. It stays because `insert` can answer it.
+            repeat @ Created::Repeat(_) => return Ok(repeat),
         };
 
     refund_line::Entity::insert_many(planned.iter().map(|line| refund_line::ActiveModel {
@@ -620,11 +534,123 @@ pub(in crate::api) async fn refund_sale(
     set_status(tx, sale.id).await?;
     let cash_movement_id = match request.shift_id {
         Some(shift_id) if is_cash && total_amount > 0 => {
-            Some(pay_cash(tx, shift_id, total_amount, refunder, &clock).await?)
+            Some(pay_cash(tx, shift_id, total_amount, refunder.staff_id, &clock).await?)
         }
         _ => None,
     };
 
+    let after = audit_after(
+        &sale,
+        request,
+        kind,
+        (total_amount, tax_amount),
+        &planned,
+        cash_movement_id,
+    );
+    audit::record(
+        tx,
+        Actor::Staff(refunder.staff_id),
+        "refund.create",
+        "refund",
+        request.id,
+        None,
+        Some(after),
+    )
+    .await
+    .map_err(database_error)?;
+    Ok(Created::New(stored))
+}
+
+// The line of the sale that each line of the body names, with its place in `sold`. A name that is
+// not on the sale is told by its position in the body.
+fn choose_lines<'a>(
+    request: &'a RefundRequest,
+    sold: &[sale_line::Model],
+) -> Result<Vec<(usize, &'a RequestLine)>, Response> {
+    request
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            sold.iter()
+                .position(|row| row.id == line.sale_line_id)
+                .map(|at| (at, line))
+                .ok_or_else(|| {
+                    ApiError::RefundLineInvalid
+                        .into_response_in_field(format!("lines.{index}.saleLineId"))
+                })
+        })
+        .collect()
+}
+// Each quantity is at most what remains refundable on its line. A line of 0 or less sold nothing,
+// so nothing remains.
+fn ensure_remaining(
+    chosen: &[(usize, &RequestLine)],
+    sold: &[sale_line::Model],
+) -> Result<(), Response> {
+    for (index, (at, line)) in chosen.iter().enumerate() {
+        let row = &sold[*at];
+        if line.quantity > row.quantity.max(0) - row.refunded_quantity {
+            return Err(ApiError::RefundQuantityTooHigh
+                .into_response_in_field(format!("lines.{index}.quantity")));
+        }
+    }
+    Ok(())
+}
+
+impl From<&sale_line::Model> for LineFacts {
+    fn from(row: &sale_line::Model) -> Self {
+        Self {
+            id: row.id,
+            position: row.position,
+            quantity: row.quantity,
+            is_taxed: row.tax_rate_bp.is_some(),
+            net_amount: row.net_amount,
+            total_amount: row.total_amount,
+        }
+    }
+}
+
+// What each chosen line pays back and the tax inside it. It reads no row, and the tax of a line
+// follows from every line of the sale.
+fn plan_lines<'a>(
+    sale: &sale::Model,
+    sold: &'a [sale_line::Model],
+    chosen: &[(usize, &RequestLine)],
+) -> Vec<Planned<'a>> {
+    let facts: Vec<LineFacts> = sold.iter().map(LineFacts::from).collect();
+    let taxes = amounts::line_taxes(&facts, sale.is_tax_inclusive, sale.tax_amount);
+    chosen
+        .iter()
+        .map(|(at, line)| {
+            let row = &sold[*at];
+            let share = amounts::share(
+                &facts[*at],
+                taxes[*at],
+                row.refunded_quantity,
+                line.quantity,
+            );
+            Planned {
+                row,
+                quantity: line.quantity,
+                action: line.action,
+                amount: share.amount,
+                tax: share.tax,
+            }
+        })
+        .collect()
+}
+
+// What the audit entry keeps of a refund: no cost, and the cash movement only when one was
+// written.
+fn audit_after(
+    sale: &sale::Model,
+    request: &RefundRequest,
+    kind: TenderKind,
+    (total_amount, tax_amount): (i64, i64),
+    planned: &[Planned<'_>],
+    cash_movement_id: Option<Uuid>,
+) -> Value {
     let mut after = json!({
         "saleId": sale.id.to_string(),
         "outletId": sale.outlet_id.to_string(),
@@ -646,195 +672,10 @@ pub(in crate::api) async fn refund_sale(
             }))
             .collect::<Vec<Value>>(),
     });
-    if let (Some(id), Some(fields)) = (cash_movement_id, after.as_object_mut()) {
-        fields.insert("cashMovementId".to_owned(), json!(id.to_string()));
+    if let Some(id) = cash_movement_id {
+        after["cashMovementId"] = json!(id.to_string());
     }
-    audit::record(
-        tx,
-        refunder.actor(),
-        "refund.create",
-        "refund",
-        request.id,
-        None,
-        Some(after),
-    )
-    .await
-    .map_err(database_error)?;
-    Ok(Outcome {
-        refund: stored,
-        is_new: true,
-        cash_movement_id,
-    })
-}
-
-// One line of the refund with what it pays back.
-struct Planned<'a> {
-    row: &'a sale_line::Model,
-    quantity: i32,
-    action: StockAction,
-    amount: i64,
-    tax: i64,
-}
-
-// The sum of the amounts of the lines. A line holds what the till charged, so a sum that passes an
-// `i64` is a sale the server cannot add up.
-fn sum(amounts: impl Iterator<Item = i64>) -> Result<i64, ApiError> {
-    i64::try_from(amounts.map(i128::from).sum::<i128>()).map_err(|_| {
-        tracing::error!("the amounts of a refund do not fit an i64");
-        ApiError::Internal
-    })
-}
-
-// The kind of the tender, when it is on and the outlet accepts it. The kind never changes, so it
-// is read once and kept on the refund.
-async fn refund_tender(
-    tx: &TenantTx,
-    outlet_id: Uuid,
-    tender_id: Uuid,
-) -> Result<TenderKind, Response> {
-    let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "select t.kind
-             from tender t
-             join outlet_tender o on o.tenant_id = t.tenant_id and o.tender_id = t.id
-             where t.tenant_id = $1 and t.id = $2 and o.outlet_id = $3 and t.is_active",
-            [tx.tenant_id().into(), tender_id.into(), outlet_id.into()],
-        ))
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::RefundTenderInvalid)?;
-    let kind: String = row.try_get("", "kind").map_err(database_error)?;
-    Ok(stored_name("tender kind", &kind)?)
-}
-
-// Locks the shift as a push does, the advisory lock first and then the row, and checks that it is
-// an open shift of the outlet. A shift that does not exist is not told apart from one that is
-// not open.
-async fn lock_open_shift(tx: &TenantTx, outlet_id: Uuid, shift_id: Uuid) -> Result<(), Response> {
-    lock_shift(tx, shift_id).await.map_err(database_error)?;
-    let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "select outlet_id, status from shift
-             where tenant_id = $1 and id = $2 for no key update",
-            [tx.tenant_id().into(), shift_id.into()],
-        ))
-        .await
-        .map_err(database_error)?;
-    let open = match row {
-        Some(row) => {
-            let shift_outlet: Uuid = row.try_get("", "outlet_id").map_err(database_error)?;
-            let status: String = row.try_get("", "status").map_err(database_error)?;
-            shift_outlet == outlet_id && status == "open"
-        }
-        None => false,
-    };
-    if open {
-        Ok(())
-    } else {
-        Err(ApiError::RefundShiftNotOpen.into())
-    }
-}
-
-// Adds the refund to the counters of its lines. A line that does not move means the sale changed
-// under the lock, which nothing can do.
-async fn count_refunded(
-    tx: &TenantTx,
-    sale_id: Uuid,
-    planned: &[Planned<'_>],
-) -> Result<(), ApiError> {
-    let result = tx
-        .execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "update sale_line as l
-             set refunded_quantity = l.refunded_quantity + v.quantity,
-                 refunded_amount = l.refunded_amount + v.amount
-             from unnest($3::uuid[], $4::int[], $5::bigint[]) as v (id, quantity, amount)
-             where l.tenant_id = $1 and l.sale_id = $2 and l.id = v.id",
-            [
-                tx.tenant_id().into(),
-                sale_id.into(),
-                planned
-                    .iter()
-                    .map(|line| line.row.id)
-                    .collect::<Vec<_>>()
-                    .into(),
-                planned
-                    .iter()
-                    .map(|line| line.quantity)
-                    .collect::<Vec<_>>()
-                    .into(),
-                planned
-                    .iter()
-                    .map(|line| line.amount)
-                    .collect::<Vec<_>>()
-                    .into(),
-            ],
-        ))
-        .await
-        .map_err(database_error)?;
-    if usize::try_from(result.rows_affected()).ok() != Some(planned.len()) {
-        tracing::error!(%sale_id, "a refund counted fewer lines than it names");
-        return Err(ApiError::Internal);
-    }
-    Ok(())
-}
-
-// The sale is `refunded` when no line has a quantity left, and `partially_refunded` until then. A
-// sale never goes back to `paid`.
-async fn set_status(tx: &TenantTx, sale_id: Uuid) -> Result<(), ApiError> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "update sale
-         set status = case
-             when exists (select 1 from sale_line l
-                          where l.tenant_id = $1 and l.sale_id = $2
-                            and l.refunded_quantity < greatest(l.quantity, 0))
-             then 'partially_refunded' else 'refunded' end
-         where tenant_id = $1 and id = $2",
-        [tx.tenant_id().into(), sale_id.into()],
-    ))
-    .await
-    .map_err(database_error)?;
-    Ok(())
-}
-
-// The cash that leaves the drawer: a movement of the shift, and the sum of its refunds, which
-// lowers its expected cash. The shift row is locked already.
-async fn pay_cash(
-    tx: &TenantTx,
-    shift_id: Uuid,
-    amount: i64,
-    refunder: &Refunder,
-    clock: &stock::Clock,
-) -> Result<Uuid, ApiError> {
-    let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "insert into cash_movement (tenant_id, id, shift_id, kind, amount, created_by, created_at)
-             values ($1, uuidv7(), $2, 'cash_refund', $3, $4, $5)
-             returning id",
-            [
-                tx.tenant_id().into(),
-                shift_id.into(),
-                amount.into(),
-                refunder.staff_id.into(),
-                clock.at.into(),
-            ],
-        ))
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::Internal)?;
-    let id = row.try_get("", "id").map_err(database_error)?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "update shift set cash_refunds = cash_refunds + $3 where tenant_id = $1 and id = $2",
-        [tx.tenant_id().into(), shift_id.into(), amount.into()],
-    ))
-    .await
-    .map_err(database_error)?;
-    Ok(id)
+    after
 }
 
 #[cfg(test)]

@@ -31488,7 +31488,7 @@
               "string",
               "null"
             ],
-            "description": "Free text. Present when the reason is `other`.",
+            "description": "Free text. Required when the reason is `other`, and optional for the others.",
             "examples": [
               "The cup was cracked"
             ],
@@ -31867,7 +31867,7 @@
               "string",
               "null"
             ],
-            "description": "The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero. Null without `costs.view`, and for a line that took no stock out when it was sold.",
+            "description": "The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: the sum of the cost of the stock rows the refund wrote for the line. Null without `costs.view`, and for a line that took no stock out when it was sold.",
             "examples": [
               "625.25"
             ],

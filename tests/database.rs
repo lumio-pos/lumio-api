@@ -2610,23 +2610,20 @@ async fn the_schema_holds_the_rules_of_stock() {
     // quantity delta, the wasted quantity, the unit cost, the average after, the note and the
     // reference.
     //
-    // A movement of a refund names the refund and its line, so the seed's refund and its line are
-    // joined to those rows.
+    // The return and the waste row of a refund name the refund and its line, so the seed's refund
+    // line is joined to those rows.
+    let of_refund = |values: &str| {
+        values.starts_with("'refund_return'") || values.starts_with("'waste', 'refund'")
+    };
     let movement = |values: &str| {
-        let refunded =
-            values.starts_with("'refund_return'") || values.starts_with("'waste', 'refund'");
-        let (links, from) = if refunded {
+        let (links, picked, from) = if of_refund(values) {
             (
                 ", refund_id, sale_id, sale_line_id",
+                ", r.refund_id, r.sale_id, r.sale_line_id",
                 "stock_level l, refund_line r where l.tenant_id = $1 and r.tenant_id = $1",
             )
         } else {
-            ("", "stock_level l where l.tenant_id = $1")
-        };
-        let refund = if refunded {
-            ", r.refund_id, r.sale_id, r.sale_line_id"
-        } else {
-            ""
+            ("", "", "stock_level l where l.tenant_id = $1")
         };
         format!(
             "insert into stock_movement
@@ -2634,7 +2631,7 @@ async fn the_schema_holds_the_rules_of_stock() {
                   type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
                   average_cost_after_e4, note, reference, document_id{links})
              select $1, l.outlet_id, l.item_id, now(), date '2026-12-20', false, {values},
-                    gen_random_uuid(){refund}
+                    gen_random_uuid(){picked}
              from {from}"
         )
     };
@@ -3117,11 +3114,15 @@ async fn the_schema_holds_the_rules_of_stock() {
             .await
             .expect(values);
         // A refund names one row for each item of a line, so the next refund row would collide.
-        sqlx::query("delete from stock_movement where tenant_id = $1 and refund_id is not null")
+        if of_refund(values) {
+            sqlx::query(
+                "delete from stock_movement where tenant_id = $1 and refund_id is not null",
+            )
             .bind(a.tenant)
             .execute(&mut superuser)
             .await
             .unwrap();
+        }
     }
     // A movement of a sale, with the cost of its line, and the flag reason of a deduction that the
     // ledger cannot hold.
@@ -4233,4 +4234,99 @@ async fn the_audit_list_query_uses_the_index_of_its_order() {
     tx.commit().await.unwrap();
 
     assert!(plan.contains("audit_event_tenant_id_at_id_idx"), "{plan}");
+}
+
+// A refund and its lines keep their numbers in the ranges the code works in, and a refund of cash
+// names the shift it leaves from. The counters of a sale line never pass what the line sold.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_refunds() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+
+    // A refund of tenant A, with the values that the case changes and the rest from the seed.
+    let refund = |kind: &str, reason: &str, note: &str, shift: &str, total: i64, tax: i64| {
+        format!(
+            "insert into refund
+                 (tenant_id, id, sale_id, outlet_id, business_date, created_at, reason, note,
+                  tender_id, kind, total_amount, tax_amount, staff_id, staff_name, shift_id,
+                  create_hash)
+             select tenant_id, gen_random_uuid(), sale_id, outlet_id, business_date, created_at,
+                    '{reason}', {note}, tender_id, '{kind}', {total}, {tax}, staff_id, staff_name,
+                    {shift}, create_hash
+             from refund where tenant_id = $1"
+        )
+    };
+    let line = |quantity: i32, amount: i64, tax: i64| {
+        format!(
+            "insert into refund_line
+                 (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount, tax_amount,
+                  stock_action)
+             select tenant_id, refund_id, sale_id, gen_random_uuid(), {quantity}, {amount}, {tax},
+                    'waste'
+             from refund_line where tenant_id = $1"
+        )
+    };
+    for (sql, constraint) in [
+        // Cash leaves a shift, and another tender needs none.
+        (
+            refund("cash", "wrong_item", "null", "null", 0, 0),
+            "refund_cash_shift_check",
+        ),
+        // The reason `other` has a note.
+        (
+            refund("bank_transfer", "other", "null", "null", 0, 0),
+            "refund_note_check",
+        ),
+        // The tax is inside the amount.
+        (
+            refund("bank_transfer", "wrong_item", "null", "null", 100, 101),
+            "refund_tax_amount_check",
+        ),
+        (
+            refund("bank_transfer", "wrong_item", "null", "null", 100, -1),
+            "refund_tax_amount_check",
+        ),
+        (line(1, 10, 11), "refund_line_tax_amount_check"),
+        (line(0, 10, 1), "refund_line_quantity_check"),
+        (line(1, -1, 0), "refund_line_amount_check"),
+        // A line never refunds more than it sold.
+        (
+            "update sale_line set refunded_quantity = quantity + 1 where tenant_id = $1".to_owned(),
+            "sale_line_refunded_quantity_limit_check",
+        ),
+        (
+            "update sale_line set refunded_amount = total_amount + 1 where tenant_id = $1"
+                .to_owned(),
+            "sale_line_refunded_amount_limit_check",
+        ),
+    ] {
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect_err(&sql);
+        assert_sqlstate(&error, "23514");
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+
+    // The ends of the ranges are valid: a refund of nothing, a non-cash refund with no shift, and a
+    // line that refunds all it sold.
+    for sql in [
+        refund("bank_transfer", "wrong_item", "null", "null", 0, 0),
+        refund("bank_transfer", "other", "'Wrong size'", "null", 100, 100),
+        "update sale_line set refunded_quantity = quantity, refunded_amount = total_amount
+         where tenant_id = $1"
+            .to_owned(),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect(&sql);
+    }
 }

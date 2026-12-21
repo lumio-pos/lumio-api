@@ -351,3 +351,71 @@ pub fn bill(ctx: &Ctx, cash: &str, n: u32, shift: u32) -> Value {
         "changeAmount": 6_000,
     })
 }
+
+// A free sale: no price, no tax and no payment, so the amounts add up whatever the lines hold.
+pub fn free_sale(ctx: &Ctx, n: u32, lines: Vec<Value>) -> Value {
+    json!({
+        "id": id(4000 + n),
+        "shiftId": id(1001),
+        "staffId": ctx.staff,
+        "soldAt": ctx.at,
+        "orderNumber": "A-001",
+        "receiptNumber": format!("R-{n:06}"),
+        "orderNote": null,
+        "lines": lines,
+        "isTaxInclusive": false,
+        "taxes": [],
+        "itemsAmount": 0,
+        "discountAmount": 0,
+        "taxAmount": 0,
+        "totalAmount": 0,
+        "tenders": [],
+        "changeAmount": 0,
+    })
+}
+
+// A free line of the sale with its id, its place, the item, the quantity and the version of the
+// recipe, and one option that changes the recipe by `deltas`.
+pub fn free_line(
+    line_id: u32,
+    position: i32,
+    item: u32,
+    quantity: i64,
+    version: Option<u32>,
+    deltas: &[(u32, &str)],
+) -> Value {
+    let modifiers = if deltas.is_empty() {
+        json!([])
+    } else {
+        json!([{
+            "modifierId": id(3201),
+            "modifierGroupId": id(3202),
+            "name": "Option",
+            "priceDelta": 0,
+            "ingredientDeltas": deltas
+                .iter()
+                .map(|(ingredient, quantity)| json!({
+                    "ingredientId": id(*ingredient),
+                    "quantity": quantity,
+                }))
+                .collect::<Vec<_>>(),
+        }])
+    };
+    json!({
+        "id": id(line_id),
+        "position": position,
+        "itemId": id(item),
+        "itemName": "Item",
+        "barcode": null,
+        "recipeVersionId": version.map(id),
+        "quantity": quantity,
+        "listUnitPrice": 0,
+        "modifiers": modifiers,
+        "note": null,
+        "taxRatePercent": null,
+        "lineAmount": 0,
+        "discounts": [],
+        "netAmount": 0,
+        "totalAmount": 0,
+    })
+}
