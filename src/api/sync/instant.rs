@@ -3,7 +3,7 @@
 
 /// Whether `text` is an RFC 3339 instant in UTC with a fixed shape: `2026-12-20T09:00:00Z`, with an
 /// optional fraction of 1 to 9 digits. It does not say the date exists: the database does.
-pub(super) fn is_utc_instant(text: &str) -> bool {
+pub(in crate::api) fn is_utc_instant(text: &str) -> bool {
     let Some(text) = text.strip_suffix('Z') else {
         return false;
     };

@@ -1525,6 +1525,106 @@
         ]
       }
     },
+    "/api/browser-errors": {
+      "post": {
+        "tags": [
+          "client-reports"
+        ],
+        "summary": "Report an error from the web back office",
+        "description": "Writes the report as one line of the server log. Nothing is stored. It needs no session, no permission and no CSRF token, because errors also happen on the sign-in page. A request that carries the session cookie of a live session adds the tenant to the log line. A missing, malformed, unknown or expired cookie is not an error: the report is logged without a tenant and the answer is the same 200, and the call never ends or extends a session. It works in a tenant in `read_only`. Before logging, the server cuts the query and the fragment of every URL and path in the text, and replaces email addresses and runs of 32 or more hex digits, which are tokens, with `[email]` and `[hex]`. It logs no header, no cookie and no client address. The body is at most 64 KiB and must be sent as `application/json`. A client address may send 30 reports a minute and the whole service 60 a minute, and over either budget the call answers 429 `E-100007`. Any other site than the web back office gets 403 `E-110007`.",
+        "operationId": "createBrowserError",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The error as the browser saw it.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserErrorReport"
+              },
+              "example": {
+                "message": "TypeError: Cannot read properties of undefined (reading 'name')",
+                "stack": "TypeError: Cannot read properties of undefined (reading 'name')\n    at renderRow (https://app.lumio.test/assets/items-3f9a1c5e.js:12:34)",
+                "pagePath": "/items/new",
+                "appVersion": "1.4.2",
+                "occurredAt": "2026-12-21T09:30:00.000Z"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The report is logged.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`). A field rule names the field.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100005",
+                      "field": "_root",
+                      "message": "The request body is not valid JSON or does not match the schema of this operation."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/categories": {
       "get": {
         "tags": [
@@ -25710,6 +25810,64 @@
           }
         }
       },
+      "BrowserErrorReport": {
+        "type": "object",
+        "description": "Request body of `createBrowserError`.",
+        "required": [
+          "message",
+          "pagePath",
+          "appVersion",
+          "occurredAt"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "The version of the web app build that reported the error. 1 to 64 characters with no control character.",
+            "examples": [
+              "1.4.2"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "message": {
+            "type": "string",
+            "description": "The text of the error. 1 to 1,000 characters, counted as Unicode characters and not bytes. It may hold line breaks.",
+            "examples": [
+              "TypeError: Cannot read properties of undefined (reading 'name')"
+            ],
+            "maxLength": 1000,
+            "minLength": 1
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the error happened on the browser clock. An RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`. The server logs its own receive time too.",
+            "examples": [
+              "2026-12-21T09:30:00.000Z"
+            ]
+          },
+          "pagePath": {
+            "type": "string",
+            "description": "The path of the page where the error happened. It starts with `/`, has no query and no fragment, and holds no control character. 1 to 1,000 characters.",
+            "examples": [
+              "/items/new"
+            ],
+            "maxLength": 1000,
+            "pattern": "^/[^?#]*$"
+          },
+          "stack": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stack trace of the error, with file paths and line numbers. Null or missing when the browser gave none. Up to 8,000 characters.",
+            "examples": [
+              "TypeError: Cannot read properties of undefined (reading 'name')\n    at renderRow (https://app.lumio.test/assets/items-3f9a1c5e.js:12:34)"
+            ],
+            "maxLength": 8000
+          }
+        }
+      },
       "CashMovement": {
         "type": "object",
         "description": "Cash put in or taken out of a drawer during a shift.",
@@ -44771,6 +44929,10 @@
     {
       "name": "catalogue",
       "description": "The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office, and the tills get them in their pull."
+    },
+    {
+      "name": "client-reports",
+      "description": "What the web back office reports about itself: the errors its pages hit in the browser. A report becomes one line of the server log and is never stored."
     },
     {
       "name": "devices",

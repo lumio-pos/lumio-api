@@ -7,7 +7,7 @@ pub(super) mod change;
 mod contact;
 mod cursor;
 mod ingest;
-mod instant;
+pub(super) mod instant;
 pub(super) mod pull;
 pub(super) mod push;
 mod sale;

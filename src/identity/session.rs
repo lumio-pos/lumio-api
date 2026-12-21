@@ -78,6 +78,16 @@ impl Identity {
         .await
     }
 
+    /// The tenant of the live session of a token, or none. It writes nothing, so asking does not
+    /// move the idle limit as `session` does.
+    pub async fn session_tenant(
+        &self,
+        token: &SessionToken,
+    ) -> Result<Option<Uuid>, IdentityError> {
+        self.call("select identity_session_tenant($1)", [token.hash().into()])
+            .await
+    }
+
     /// The live session of an app access token, or none. It is the same session as a cookie gives,
     /// without a CSRF token.
     pub async fn app_session(
