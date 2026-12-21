@@ -188,6 +188,12 @@ impl Api {
             .env("LUMIO_ENV", "development")
             .env("LUMIO_DATABASE_URL", database_url)
             .env("LUMIO_WEB_ORIGIN", "http://localhost:5173")
+            // Made-up plan prices and bank details, which the API needs and this load test never reads.
+            .env("LUMIO_PLAN_MONTHLY_PER_OUTLET", "10000")
+            .env("LUMIO_PLAN_YEARLY_PER_OUTLET", "100000")
+            .env("LUMIO_BANK_NAME", "Bank Uji")
+            .env("LUMIO_BANK_ACCOUNT_NUMBER", "000-000-0000")
+            .env("LUMIO_BANK_ACCOUNT_HOLDER", "PT Uji Lumio")
             .env("LUMIO_BIND_ADDR", format!("127.0.0.1:{port}"))
             .env("TOKIO_WORKER_THREADS", "1")
             .env("RUST_LOG", "info")

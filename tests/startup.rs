@@ -18,6 +18,12 @@ fn the_api_refuses_to_start_without_root_certificates_and_says_why() {
             "LUMIO_PHOTO_CONTAINER_SAS",
             "sv=2023-11-03&sr=c&sp=racwd&sig=startup_test_sig",
         )
+        // Made-up plan prices and bank details: startup reads them before it builds the HTTP client.
+        .env("LUMIO_PLAN_MONTHLY_PER_OUTLET", "10000")
+        .env("LUMIO_PLAN_YEARLY_PER_OUTLET", "100000")
+        .env("LUMIO_BANK_NAME", "Bank Uji")
+        .env("LUMIO_BANK_ACCOUNT_NUMBER", "000-000-0000")
+        .env("LUMIO_BANK_ACCOUNT_HOLDER", "PT Uji Lumio")
         // When SSL_CERT_FILE is set the roots come only from it, and /dev/null holds none.
         .env("SSL_CERT_FILE", "/dev/null")
         .output()

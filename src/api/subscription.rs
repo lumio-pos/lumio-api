@@ -72,6 +72,13 @@ impl SubscriptionStatus {
     pub(super) fn selling_allowed(&self) -> bool {
         self.selling_allowed
     }
+
+    /// The end of the grace, while the tenant is in it.
+    pub(super) fn grace_ends_at(&self) -> Option<String> {
+        self.state_ends_at
+            .clone()
+            .filter(|_| self.state == SubscriptionState::Grace)
+    }
 }
 
 /// Body of a successful response that returns the subscription state.
@@ -187,23 +194,31 @@ pub(super) async fn load(
 
 /// The state of the tenant of `tx` now, read inside that transaction.
 pub(super) async fn load_in(tx: &TenantTx) -> Result<SubscriptionStatus, ApiError> {
+    let row = row_in(tx).await?;
+    // The process clock: `status` stays pure, and the API and PostgreSQL run on the one VM.
+    Ok(status(&row, TimeDateTimeWithTimeZone::now_utc()))
+}
+
+/// The subscription row of the tenant of `tx`.
+pub(super) async fn row_in(tx: &TenantTx) -> Result<subscription::Model, ApiError> {
     let row = subscription::Entity::find()
         .one(tx)
         .await
         .map_err(database_error)?;
     // Sign-up writes the row together with the tenant, so a tenant without one is a bug, and no
     // state is made up for it.
-    let Some(row) = row else {
+    row.ok_or_else(|| {
         tracing::error!(tenant_id = %tx.tenant_id(), "the tenant has no subscription row");
-        return Err(ApiError::Internal);
-    };
-    // The process clock: `status` stays pure, and the API and PostgreSQL run on the one VM.
-    Ok(status(&row, TimeDateTimeWithTimeZone::now_utc()))
+        ApiError::Internal
+    })
 }
 
 // The state is derived, never stored. A boundary instant belongs to the later state, so every
 // range is closed at its start and open at its end.
-fn status(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> SubscriptionStatus {
+pub(super) fn status(
+    row: &subscription::Model,
+    now: TimeDateTimeWithTimeZone,
+) -> SubscriptionStatus {
     let paid = match (row.current_period_start, row.current_period_end) {
         (Some(start), Some(end)) if start <= now && now < end => Some((start, end)),
         _ => None,

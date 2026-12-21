@@ -172,6 +172,60 @@ pub mod subscription {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod invoice {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "invoice")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub number: String,
+        pub status: String,
+        pub billing_interval: String,
+        pub period_start: TimeDateTimeWithTimeZone,
+        pub period_end: TimeDateTimeWithTimeZone,
+        pub issued_at: TimeDateTimeWithTimeZone,
+        pub due_at: TimeDateTimeWithTimeZone,
+        pub paid_at: Option<TimeDateTimeWithTimeZone>,
+        pub payment_reference: Option<String>,
+        pub buyer_name: String,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub updated_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod invoice_line {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "invoice_line")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub invoice_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub position: i16,
+        pub kind: String,
+        pub description: String,
+        pub quantity: i32,
+        pub unit_amount: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod tender {
     use sea_orm::entity::prelude::*;
 

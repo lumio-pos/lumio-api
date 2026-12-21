@@ -193,7 +193,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 - Permission: web session, `billing.manage`.
 - Request: body `SubscriptionIntervalUpdate`.
 - Response: 200, `result` is `Subscription`.
-- Errors: `invalid_body` with `field` `billingInterval`. `E-120001`.
+- Errors: `invalid_body`. `E-120001`. Settled by the session on 21 December 2026 (LUM-69): a missing field, a null or a value other than `monthly` or `yearly` answers `invalid_body` with `field` `_root`, as every other enum in a body does, and not with `field` `billingInterval`.
 - Rules: sets the interval for the next invoice and changes no state. While an invoice is open, it is amended in place for the new interval. A paid invoice never changes. Moving a tenant to `active` happens only when Lumio staff mark an invoice paid, never here. Idempotent: the same body twice gives the same result. It stays open in `read_only` because billing is how a lapsed tenant leaves that state. Proposal (C38): no cancel operation, and a tenant that stops paying lapses to grace, then read-only.
 - Status: Proposal.
 
@@ -237,6 +237,31 @@ Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the 
 - It starts the paid period under the invoice period rule, and in `read_only` it moves `periodStart` to the payment date and `periodEnd` with it. It moves the subscription to `active`: it sets `currentPeriodStart` and `currentPeriodEnd`, clears `graceEndsAt` and `deletionScheduledAt`, and stamps `changedAt`.
 - An amount received that differs from the invoice `total` is for Lumio staff to settle with the tenant before they mark the invoice paid. The contract holds no partial payment.
 - Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then.
+
+### Audit actions
+
+The actions this area writes. The entry shape is `AuditEvent` in `roles.md`.
+
+| Action | Entity type | Written by |
+|---|---|---|
+| `subscription.update` | `subscription` | `updateSubscriptionInterval` |
+
+`before` and `after` hold `billingInterval`. The same interval again writes no entry. The job that issues and amends invoices writes none: it is not a person, and the issue and the amendment are rows of `invoice` that carry their own dates. The amendment that follows a change of interval is part of the `subscription.update` entry. Settled by the session on 21 December 2026 (LUM-69).
+
+### Settled by the session on 21 December 2026 (LUM-69)
+
+The points below are the session's choices, so the owner can overturn them.
+
+- The job `sync_invoices` runs every hour. It lists the tenants that need work through a function that returns tenant ids only (an active outlet, and either an open invoice that has not started, or a next period that is within 14 days and has no invoice). It then does one transaction per tenant, with the subscription row locked first and the open invoice second. A tenant that fails is logged and the run goes on. A run stops after 45 seconds and the next run picks up the rest. It lists at most 1000 tenants a run in id order, so a tenant beyond the first 1000 that always need work waits until those are done.
+- The start of the next period is the later of the end of the trial and the end of the paid period. An invoice is issued when `now` is at or after that start minus 14 days (336 hours) and no invoice has that start. A job that runs late still issues it, with a `periodStart` in the past. `dueAt` is the start. The end is the start plus one month or one year, worked out in UTC.
+- No invoice is issued, and none stays open, for a tenant with no active outlet.
+- `quantity` is the number of outlets that existed at the start of the period and were not archived by then. It is frozen once the period has started. Before that, an open invoice follows the outlets. An amendment keeps the unit price the invoice was issued with, unless the interval changes, and then it takes the configured price of the new interval. A change of price in the configuration applies only to invoices issued after it.
+- Invoice numbers come from one platform-wide sequence that starts at 100001 and has no padding: `INV-100001`. A number is never reused and can skip.
+- `amount` of a line, `subtotal` and `total` are not stored. They are worked out from `quantity` and `unitAmount`. The tax fields are constants while Lumio is not PKP: `taxMode` `none`, `taxRatePercent` null, `taxBase` null, `taxAmount` 0, `buyerTaxId` null. `InvoiceTaxMode` and `InvoiceLineKind` have one value each (`none`, `outlet_period`) until PPN and pro rata billing are built, and `coveredFrom` and `coveredTo` are null.
+- `Subscription` has no `deletionScheduledAt` yet. LUM-71 adds it with the retention job.
+- A bearer caller, an owner-app token or a device, gets `E-120001` before the permission is checked. A revoked device gets `E-170005`, as everywhere.
+- `billing.manage` is enough to choose the interval in every state, `read_only` included.
+- The prices and the bank account come from the configuration only, with no default, and the API refuses to start without them. A price is a whole number of rupiah from 1 to 1,000,000,000 written in digits. The account number holds up to 40 digits, spaces and dashes, with at least one digit. The debug output of the configuration never shows the account number.
 
 ### Errors of this area
 

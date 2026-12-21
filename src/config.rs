@@ -7,6 +7,9 @@ use std::{
 use axum::http::Uri;
 
 use crate::{
+    billing::{
+        BankAccount, BillingConfig, PlanPrices, parse_account_number, parse_bank_text, parse_price,
+    },
     client_version::{ClientVersion, MinVersions},
     db::DatabaseUrl,
     identity::PinIterations,
@@ -27,6 +30,11 @@ const FCM_SERVICE_ACCOUNT_FILE: &str = "LUMIO_FCM_SERVICE_ACCOUNT_FILE";
 const PIN_ITERATIONS: &str = "LUMIO_PIN_ITERATIONS";
 const MIN_VERSION_CASHIER_ANDROID: &str = "LUMIO_MIN_VERSION_CASHIER_ANDROID";
 const MIN_VERSION_CASHIER_DESKTOP: &str = "LUMIO_MIN_VERSION_CASHIER_DESKTOP";
+const PLAN_MONTHLY_PER_OUTLET: &str = "LUMIO_PLAN_MONTHLY_PER_OUTLET";
+const PLAN_YEARLY_PER_OUTLET: &str = "LUMIO_PLAN_YEARLY_PER_OUTLET";
+const BANK_NAME: &str = "LUMIO_BANK_NAME";
+const BANK_ACCOUNT_NUMBER: &str = "LUMIO_BANK_ACCOUNT_NUMBER";
+const BANK_ACCOUNT_HOLDER: &str = "LUMIO_BANK_ACCOUNT_HOLDER";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -44,6 +52,8 @@ pub struct Config {
     pub fcm: Option<FcmServiceAccount>,
     pub pin_iterations: PinIterations,
     pub min_versions: MinVersions,
+    /// The prices and the bank account of the subscription. They have no default in any environment.
+    pub billing: BillingConfig,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -148,6 +158,15 @@ pub enum ConfigError {
     InsecureWebOrigin,
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
+    #[error("{name} is not set, and the subscription has no default for it")]
+    MissingSetting { name: &'static str },
+    // The value is left out of all three: the bank details are not for a log.
+    #[error("{name} must be a whole number of rupiah from 1 to 1000000000, in digits only")]
+    InvalidPlanPrice { name: &'static str },
+    #[error(
+        "{name} is not valid: a bank name and a holder are 1 to 100 printable characters, and an account number is up to 40 digits, spaces and dashes with at least one digit"
+    )]
+    InvalidBankDetail { name: &'static str },
     // The value is left out: it may hold a password or the key.
     #[error("{name} is not valid UTF-8")]
     NotUtf8 { name: &'static str },
@@ -264,6 +283,47 @@ fn fcm_config(
         .map_err(ConfigError::InvalidFcmServiceAccount)
 }
 
+// A setting that has no default: unset or empty fails startup in every environment.
+fn required_setting(
+    name: &'static str,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<String, ConfigError> {
+    optional_setting(name, lookup)?.ok_or(ConfigError::MissingSetting { name })
+}
+
+fn plan_price(
+    name: &'static str,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<i64, ConfigError> {
+    parse_price(&required_setting(name, lookup)?).ok_or(ConfigError::InvalidPlanPrice { name })
+}
+
+fn bank_detail(
+    name: &'static str,
+    parse: fn(&str) -> Option<String>,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<String, ConfigError> {
+    parse(&required_setting(name, lookup)?).ok_or(ConfigError::InvalidBankDetail { name })
+}
+
+fn billing_config(
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<BillingConfig, ConfigError> {
+    let monthly_per_outlet = plan_price(PLAN_MONTHLY_PER_OUTLET, lookup)?;
+    let yearly_per_outlet = plan_price(PLAN_YEARLY_PER_OUTLET, lookup)?;
+    Ok(BillingConfig {
+        prices: PlanPrices {
+            monthly_per_outlet,
+            yearly_per_outlet,
+        },
+        bank: BankAccount {
+            bank_name: bank_detail(BANK_NAME, parse_bank_text, lookup)?,
+            account_number: bank_detail(BANK_ACCOUNT_NUMBER, parse_account_number, lookup)?,
+            account_holder: bank_detail(BANK_ACCOUNT_HOLDER, parse_bank_text, lookup)?,
+        },
+    })
+}
+
 fn pin_iterations(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PinIterations, ConfigError> {
@@ -314,6 +374,7 @@ impl Config {
         let photos = photo_config(development, &lookup)?;
         let fcm = fcm_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
+        let billing = billing_config(&lookup)?;
         let min_versions = MinVersions {
             cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
             cashier_desktop: min_version(MIN_VERSION_CASHIER_DESKTOP, &lookup)?,
@@ -327,6 +388,7 @@ impl Config {
             fcm,
             pin_iterations,
             min_versions,
+            billing,
         })
     }
 }

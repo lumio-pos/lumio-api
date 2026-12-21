@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
 mod common;
-use common::{DEVICE_KEY_A, TestDb, key_der};
+use common::{DEVICE_KEY_A, TestDb, billing, key_der};
 
 const NAMED_TABLES: [&str; 14] = [
     "tenant",
@@ -35,7 +35,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 54] = [
+const TABLES: [&str; 56] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -90,6 +90,8 @@ const TABLES: [&str; 54] = [
     "daily_item_sales_rollup",
     "push_token",
     "push_outbox",
+    "invoice",
+    "invoice_line",
 ];
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
@@ -103,8 +105,9 @@ const IDENTITY_TABLES: [&str; 5] = [
     "registration_failure",
     "reset_token",
 ];
-const IDENTITY_FUNCTIONS: [&str; 36] = [
+const IDENTITY_FUNCTIONS: [&str; 37] = [
     "identity_accept_invitation",
+    "identity_billing_due_tenants",
     "identity_change_password",
     "identity_check_enrolment_code",
     "identity_check_registration_code",
@@ -169,6 +172,7 @@ struct Hierarchy {
     sale_tender: Uuid,
     refund: Uuid,
     push_token: Uuid,
+    invoice: Uuid,
 }
 
 impl TestDb {
@@ -384,6 +388,17 @@ impl TestDb {
                          from s returning tenant_id, id),
                   po as (insert into push_outbox (tenant_id, push_token_id, alert_type)
                          select tenant_id, id, 'shift_closed' from pt returning tenant_id),
+                  inv as (insert into invoice
+                              (tenant_id, billing_interval, period_start, period_end, issued_at,
+                               due_at, buyer_name)
+                          select id, 'monthly', now() + interval '30 days',
+                                 now() + interval '60 days', now(), now() + interval '30 days', $1
+                          from t returning tenant_id, id),
+                  invl as (insert into invoice_line
+                               (tenant_id, invoice_id, position, kind, description, quantity,
+                                unit_amount)
+                           select tenant_id, id, 1, 'outlet_period', '1 outlet, monthly', 1, 10000
+                           from inv returning tenant_id),
                   sq as (insert into sync_quarantine
                              (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
                               operation)
@@ -397,10 +412,10 @@ impl TestDb {
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
                     sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
                     sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund,
-                    pt.id as push_token
+                    pt.id as push_token, inv.id as invoice
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, sq",
+                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, inv, invl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -434,6 +449,7 @@ impl TestDb {
             sale_tender: row.get("sale_tender"),
             refund: row.get("refund"),
             push_token: row.get("push_token"),
+            invoice: row.get("invoice"),
         }
     }
 }
@@ -564,7 +580,8 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                  where p.polrelid = c.oid and p.polroles <> '{0}'
                    and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change',
                                           'item_photo', 'photo_blob_deletion', 'device',
-                                          'push_token', 'push_outbox')
+                                          'push_token', 'push_outbox', 'subscription',
+                                          'invoice', 'outlet')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'
@@ -1154,6 +1171,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("sale_tender", a.sale_tender),
         ("refund", a.refund),
         ("push_token", a.push_token),
+        ("invoice", a.invoice),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1194,6 +1212,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("daily_sales_rollup", "outlet_id", a.outlet),
         ("daily_item_sales_rollup", "item_id", a.item),
         ("push_outbox", "push_token_id", a.push_token),
+        ("invoice_line", "invoice_id", a.invoice),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1894,7 +1913,7 @@ async fn a_role_the_app_role_inserts_is_not_an_owner_and_starts_at_version_1() {
 // The row is written by the sign-up function, and later by billing paths that do not go through
 // TenantTx, so the app role has no more than a read.
 #[tokio::test]
-async fn the_app_role_can_only_read_the_subscription() {
+async fn the_app_role_can_only_read_the_subscription_and_choose_its_interval() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     let database = test_db.database();
@@ -1912,11 +1931,28 @@ async fn the_app_role_can_only_read_the_subscription() {
             .unwrap_err();
         assert_denied(error);
     }
+    // The interval is the one column a tenant chooses. Its values are checked.
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
-    assert_eq!(
-        subscription::Entity::find().all(&tx).await.unwrap().len(),
-        1
-    );
+    tx.execute_raw(raw(
+        "update subscription set billing_interval = 'yearly'",
+        [],
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let error = tx
+        .execute_raw(raw(
+            "update subscription set billing_interval = 'weekly'",
+            [],
+        ))
+        .await
+        .unwrap_err();
+    assert_sqlstate(driver_error(&error), "23514");
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let rows = subscription::Entity::find().all(&tx).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].billing_interval.as_deref(), Some("yearly"));
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.
@@ -4292,6 +4328,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
         lumio_api::PinIterations::DEFAULT,
         lumio_api::MinVersions::default(),
         None,
+        billing(),
     );
     let response = app
         .oneshot(
@@ -4448,4 +4485,147 @@ async fn the_schema_holds_the_rules_of_refunds() {
             .await
             .expect(&sql);
     }
+}
+
+// Paid is final and the app role never touches what Lumio staff own: the status, the number, the
+// payment and the start of a period.
+#[tokio::test]
+async fn the_app_role_cannot_pay_renumber_or_delete_an_invoice_and_a_paid_one_never_changes() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let database = test_db.database();
+
+    for sql in [
+        "update invoice set status = 'paid', paid_at = now()",
+        "update invoice set number = 'INV-1'",
+        "update invoice set paid_at = now()",
+        "update invoice set payment_reference = 'TRF-1'",
+        "update invoice set period_start = period_start + interval '1 day'",
+        "update invoice set buyer_name = 'Lain'",
+        "delete from invoice",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx.execute_raw(raw(sql, [])).await.unwrap_err();
+        assert_denied(error);
+    }
+    // The two columns an amendment changes are open to the app while the invoice is open.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let changed = tx
+        .execute_raw(raw(
+            "update invoice set billing_interval = 'yearly', period_end = period_end + interval '1 year'",
+            [],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    tx.commit().await.unwrap();
+
+    let mut superuser = test_db.connect("postgres").await;
+    sqlx::query("update invoice set status = 'paid', paid_at = now()")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+
+    // A paid invoice matches no update and no delete of its lines, and takes no new line.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let paid = tx
+        .execute_raw(raw("update invoice set billing_interval = 'monthly'", []))
+        .await
+        .unwrap();
+    assert_eq!(paid.rows_affected(), 0);
+    let deleted = tx
+        .execute_raw(raw("delete from invoice_line", []))
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 0);
+    let error = tx
+        .execute_raw(raw(
+            "insert into invoice_line
+                 (tenant_id, invoice_id, position, kind, description, quantity, unit_amount)
+             select tenant_id, id, 2, 'outlet_period', 'One more', 1, 1 from invoice",
+            [],
+        ))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("select count(*) from invoice_line")
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+// Platform staff mark invoices paid as lumio_owner, with the tenant set. The restrictive policy
+// lets the open to paid update through, and stops any later one.
+#[tokio::test]
+async fn the_owner_role_can_mark_an_open_invoice_paid_once() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut owner = test_db.connect("lumio_owner").await;
+    sqlx::query("select set_config('app.tenant_id', $1, false)")
+        .bind(a.tenant.to_string())
+        .execute(&mut owner)
+        .await
+        .unwrap();
+
+    let paid = sqlx::query(
+        "update invoice set status = 'paid', paid_at = now(), payment_reference = 'TRF-1'",
+    )
+    .execute(&mut owner)
+    .await
+    .unwrap();
+    assert_eq!(paid.rows_affected(), 1);
+    let again = sqlx::query("update invoice set payment_reference = 'TRF-2'")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(again.rows_affected(), 0);
+    let reference: String = sqlx::query_scalar("select payment_reference from invoice")
+        .fetch_one(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(reference, "TRF-1");
+}
+
+#[tokio::test]
+async fn a_tenant_has_one_open_invoice_at_a_time() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let error = sqlx::query(
+        "insert into invoice (tenant_id, billing_interval, period_start, period_end, issued_at,
+                              due_at, buyer_name)
+         select tenant_id, 'monthly', period_end, period_end + interval '1 month', now(),
+                period_end, buyer_name
+         from invoice where tenant_id = $1",
+    )
+    .bind(a.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap_err();
+    assert_sqlstate(&error, "23505");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("invoice_tenant_id_open_key")
+    );
+}
+
+#[tokio::test]
+async fn the_billing_list_function_answers_the_app_role_with_tenant_ids_of_every_tenant() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let mut app = test_db.connect("lumio_app").await;
+    let rows = sqlx::query("select * from identity_billing_due_tenants(now(), 1000)")
+        .fetch_all(&mut app)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].columns().len(), 1);
+    let mut tenants: Vec<Uuid> = rows.iter().map(|row| row.get("tenant_id")).collect();
+    tenants.sort();
+    let mut expected = [a.tenant, b.tenant];
+    expected.sort();
+    assert_eq!(tenants, expected);
 }
