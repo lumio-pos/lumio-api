@@ -11,7 +11,7 @@ mod instant;
 pub(super) mod pull;
 pub(super) mod push;
 mod sale;
-mod shift;
+pub(super) mod shift;
 mod staff_lock;
 mod state;
 

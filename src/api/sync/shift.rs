@@ -361,7 +361,7 @@ pub(super) fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Val
 // between the movement's insert and its commit, so the movement would never be counted. A lock on
 // the id of the shift makes the second batch wait for the first. It comes after the device row,
 // which every push holds already, and before the row of the shift, so the order never changes.
-pub(super) async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
+pub(in crate::api) async fn lock_shift(tx: &TenantTx, shift_id: Uuid) -> Result<(), DbErr> {
     tx.execute_raw(statement(
         "select pg_advisory_xact_lock(hashtextextended($1::text, 0))",
         [shift_id.to_string().into()],

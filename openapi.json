@@ -16162,6 +16162,459 @@
         ]
       }
     },
+    "/api/refunds": {
+      "get": {
+        "tags": [
+          "refunds"
+        ],
+        "summary": "List the refunds of the outlets the user can see",
+        "description": "Returns one page of refunds, newest first unless `sort` says otherwise. A user needs `sales.view` and sees the refunds of the outlets the user works in. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and. The date filters bound the business date of the refund, which is not the business date of its sale, and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `reason` or `tenderKind` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so refunds made at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether refunds follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+        "operationId": "listRefunds",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Where the page starts: the `meta.nextCursor` of the previous page, sent unchanged, with the same `sort`. Absent starts at the first refund.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many refunds a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`createdAt`, or `-createdAt` for the newest first. Default `-createdAt`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-createdAt"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only the refunds of this outlet.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "saleId",
+            "in": "query",
+            "description": "Only the refunds of this sale.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+          },
+          {
+            "name": "shiftId",
+            "in": "query",
+            "description": "Only the refunds that name this shift.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+          },
+          {
+            "name": "staffId",
+            "in": "query",
+            "description": "Only the refunds made by this staff member.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+          },
+          {
+            "name": "tenderKind",
+            "in": "query",
+            "description": "Only the refunds paid back by this kind of tender.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What kind of payment a tender stands for. Every kind but `cash` is one that the cashier confirms by hand.\n\n- `cash`: cash. One per tenant, made with the tenant.\n- `edc_card`: a card paid on an EDC terminal.\n- `edc_qris`: a QRIS paid on an EDC terminal.\n- `static_qris`: the merchant's printed QRIS code.\n- `bank_transfer`: a bank transfer.",
+              "enum": [
+                "cash",
+                "edc_card",
+                "edc_qris",
+                "static_qris",
+                "bank_transfer"
+              ],
+              "examples": [
+                "edc_qris"
+              ]
+            },
+            "example": "cash"
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Only the refunds with this reason.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+              "enum": [
+                "customer_returned",
+                "wrong_item",
+                "quality_issue",
+                "cashier_error",
+                "other"
+              ],
+              "examples": [
+                "customer_returned"
+              ]
+            },
+            "example": "customer_returned"
+          },
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "Only the refunds whose business date is this day or later, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "Only the refunds whose business date is this day or earlier, written `YYYY-MM-DD`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of refunds.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidCursor": {
+                    "summary": "The cursor is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100011",
+                          "field": "cursor",
+                          "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `sales.view` (`E-110011`), or `outletId` is not an outlet the user works in (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/refunds/{refundId}": {
+      "get": {
+        "tags": [
+          "refunds"
+        ],
+        "summary": "Get a refund with its lines",
+        "description": "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and for a line that took no stock out when it was sold. It works when the tenant is `read_only`.",
+        "operationId": "getRefund",
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "description": "The refund.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The refund.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks `sales.view` (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The refund does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-400002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The refund is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-400002",
+                      "field": "_root",
+                      "message": "The refund is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/roles": {
       "get": {
         "tags": [
@@ -17648,7 +18101,7 @@
           "sales"
         ],
         "summary": "Get a sale with its lines, taxes and payments",
-        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` is empty for now. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
         "operationId": "getSale",
         "parameters": [
           {
@@ -17818,6 +18271,397 @@
           },
           {
             "device": []
+          }
+        ]
+      }
+    },
+    "/api/sales/{saleId}/refunds": {
+      "post": {
+        "tags": [
+          "refunds"
+        ],
+        "summary": "Refund part or all of a sale",
+        "description": "Pays back the lines of one sale by one tender, in one step. It needs `sales.refund`, and the sale must be in an outlet the user works in, an archived one included. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times the units refunded over the units sold, rounded half up, so the refunds of one line never add up to more than the line total and the last unit takes the rest. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund` is listed for it. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed or of another outlet 409 `E-400007`, and `other` without a note 400 `E-400008`. A tenant in `read_only` answers 403 `E-100010`. Nothing is written when any rule fails. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing. The same `id` with other values, or for another sale, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost.",
+        "operationId": "createRefund",
+        "parameters": [
+          {
+            "name": "saleId",
+            "in": "path",
+            "description": "The sale to refund.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "description": "The refund and its lines.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundCreate"
+              },
+              "example": {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+                "reason": "customer_returned",
+                "note": null,
+                "lines": [
+                  {
+                    "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                    "quantity": 1,
+                    "stockAction": "return_to_stock"
+                  }
+                ],
+                "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
+                "referenceNumber": null,
+                "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The `id` and the values repeat an earlier refund, so the stored refund is returned and nothing changed.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The refund is made.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), a refund line names a line that is not on the sale or names one twice (`E-400003`), the tender is unknown, off, or not accepted at the outlet (`E-400005`), a cash refund names no shift (`E-400006`), or the reason is `other` and there is no note (`E-400008`). The `field` of a line names its position, such as `lines.2.saleLineId`.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidBody": {
+                    "summary": "The body is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "The request body is not valid JSON or does not match the schema of this operation.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100005",
+                          "field": "_root",
+                          "message": "The request body is not valid JSON or does not match the schema of this operation."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidPath": {
+                    "summary": "A path parameter is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "lineInvalid": {
+                    "summary": "A line is not on the sale, or is named twice.",
+                    "value": {
+                      "success": false,
+                      "message": "A refund line names a line that is not on the sale, or names a line twice.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400003",
+                          "field": "lines",
+                          "message": "A refund line names a line that is not on the sale, or names a line twice."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "noteRequired": {
+                    "summary": "The reason is `other` and there is no note.",
+                    "value": {
+                      "success": false,
+                      "message": "A refund for the reason `other` needs a note.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400008",
+                          "field": "note",
+                          "message": "A refund for the reason `other` needs a note."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "shiftRequired": {
+                    "summary": "A cash refund names no shift.",
+                    "value": {
+                      "success": false,
+                      "message": "A cash refund needs the shift the cash leaves from.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400006",
+                          "field": "shiftId",
+                          "message": "A cash refund needs the shift the cash leaves from."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tenderInvalid": {
+                    "summary": "The tender cannot be paid back by here.",
+                    "value": {
+                      "success": false,
+                      "message": "The tender is unknown, is off, or is not accepted at the outlet of the sale.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400005",
+                          "field": "tenderId",
+                          "message": "The tender is unknown, is off, or is not accepted at the outlet of the sale."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `sales.refund` (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "crossSite": {
+                    "summary": "The request comes from another site.",
+                    "value": {
+                      "success": false,
+                      "message": "This request comes from another site or lacks the CSRF token of its session and is refused.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110007",
+                          "field": "_root",
+                          "message": "This request comes from another site or lacks the CSRF token of its session and is refused."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "readOnly": {
+                    "summary": "The tenant is read-only.",
+                    "value": {
+                      "success": false,
+                      "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100010",
+                          "field": "_root",
+                          "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The sale does not exist, belongs to another tenant, or is in an outlet the user does not work in (`E-400001`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The sale is not found.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-400001",
+                      "field": "_root",
+                      "message": "The sale is not found."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The `id` belongs to a refund with other values (`E-100009`), a quantity is above what remains refundable (`E-400004`), or the shift is not an open shift of the outlet of the sale (`E-400007`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "idConflict": {
+                    "summary": "The id belongs to a refund with other values.",
+                    "value": {
+                      "success": false,
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100009",
+                          "field": "_root",
+                          "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "quantityTooHigh": {
+                    "summary": "A quantity is above what remains refundable.",
+                    "value": {
+                      "success": false,
+                      "message": "The quantity is above what remains refundable on the line.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400004",
+                          "field": "quantity",
+                          "message": "The quantity is above what remains refundable on the line."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "shiftNotOpen": {
+                    "summary": "The shift is not an open shift of the outlet of the sale.",
+                    "value": {
+                      "success": false,
+                      "message": "The shift is not an open shift of the outlet of the sale.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-400007",
+                          "field": "shiftId",
+                          "message": "The shift is not an open shift of the outlet of the sale."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
           }
         ]
       }
@@ -26463,7 +27307,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header and `meta.retryAfterSeconds` give the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -26550,7 +27394,14 @@
               "E-220004",
               "E-220005",
               "E-220006",
-              "E-400001"
+              "E-400001",
+              "E-400002",
+              "E-400003",
+              "E-400004",
+              "E-400005",
+              "E-400006",
+              "E-400007",
+              "E-400008"
             ],
             "examples": [
               "E-100002"
@@ -30538,6 +31389,690 @@
           }
         }
       },
+      "Refund": {
+        "type": "object",
+        "description": "One refund with its lines.",
+        "required": [
+          "id",
+          "saleId",
+          "outletId",
+          "businessDate",
+          "createdAt",
+          "reason",
+          "kind",
+          "totalAmount",
+          "taxAmount",
+          "staffId",
+          "shiftId",
+          "deviceId",
+          "staffName",
+          "note",
+          "tenderId",
+          "tenderName",
+          "referenceNumber",
+          "lines"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date of the refund, not of the sale.",
+            "examples": [
+              "2026-12-21"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The server clock when the refund was made, in UTC.",
+            "examples": [
+              "2026-12-21T09:30:00.000Z"
+            ]
+          },
+          "deviceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The cashier device that made the refund. Null when the back office did.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Refund id, made by the client.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind of payment a tender stands for. Every kind but `cash` is one that the cashier confirms by hand.\n\n- `cash`: cash. One per tenant, made with the tenant.\n- `edc_card`: a card paid on an EDC terminal.\n- `edc_qris`: a QRIS paid on an EDC terminal.\n- `static_qris`: the merchant's printed QRIS code.\n- `bank_transfer`: a bank transfer.",
+            "enum": [
+              "cash",
+              "edc_card",
+              "edc_qris",
+              "static_qris",
+              "bank_transfer"
+            ],
+            "examples": [
+              "edc_qris"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundLine"
+            },
+            "description": "The refunded lines, in the order of the receipt.",
+            "examples": [
+              [
+                {
+                  "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "itemName": "Es kopi susu",
+                  "quantity": 1,
+                  "amount": 22000,
+                  "stockAction": "return_to_stock",
+                  "costAmount": "625.25"
+                }
+              ]
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text. Present when the reason is `other`.",
+            "examples": [
+              "The cup was cracked"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet of the sale.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+            "enum": [
+              "customer_returned",
+              "wrong_item",
+              "quality_issue",
+              "cashier_error",
+              "other"
+            ],
+            "examples": [
+              "customer_returned"
+            ]
+          },
+          "referenceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reference of the pay-back, for matching it by hand. Null when there is none.",
+            "examples": [
+              "TRF-20261221-0042"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "saleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The sale refunded.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "shiftId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The shift whose cash or totals the refund moved. Null for a refund by another tender than cash that names no shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who made the refund.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffName": {
+            "type": "string",
+            "description": "The name of the staff member when the refund was made.",
+            "examples": [
+              "Siti"
+            ],
+            "minLength": 1
+          },
+          "taxAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The tax inside `totalAmount`, in rupiah.",
+            "examples": [
+              2000
+            ],
+            "minimum": 0
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender the money went back by.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderName": {
+            "type": "string",
+            "description": "The name of the tender now.",
+            "examples": [
+              "Tunai"
+            ],
+            "minLength": 1
+          },
+          "totalAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount paid back, in rupiah. It is 0 when the refund holds only free lines.",
+            "examples": [
+              22000
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "RefundBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns one refund.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Refund"
+              }
+            ],
+            "type": "object",
+            "description": "The refund.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+                "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+                "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                "businessDate": "2026-12-21",
+                "createdAt": "2026-12-21T09:30:00.000Z",
+                "reason": "customer_returned",
+                "kind": "cash",
+                "totalAmount": 22000,
+                "taxAmount": 2000,
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                "deviceId": null,
+                "staffName": "Siti",
+                "note": null,
+                "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
+                "tenderName": "Tunai",
+                "referenceNumber": null,
+                "lines": [
+                  {
+                    "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                    "itemName": "Es kopi susu",
+                    "quantity": 1,
+                    "amount": 22000,
+                    "stockAction": "return_to_stock",
+                    "costAmount": "625.25"
+                  }
+                ]
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "RefundCreate": {
+        "type": "object",
+        "description": "Request body of `createRefund`.",
+        "required": [
+          "id",
+          "reason",
+          "lines",
+          "tenderId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the refund, made by the client. A UUID in its 36-character form.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundLineCreate"
+            },
+            "description": "The lines to refund, 1 to 200, each sale line at most once.",
+            "examples": [
+              [
+                {
+                  "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "quantity": 1,
+                  "stockAction": "return_to_stock"
+                }
+              ]
+            ],
+            "maxItems": 200
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text, 1 to 500 characters with no blank at either end and no control character. Required when `reason` is `other`.",
+            "examples": [
+              "The cup was cracked"
+            ],
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+            "enum": [
+              "customer_returned",
+              "wrong_item",
+              "quality_issue",
+              "cashier_error",
+              "other"
+            ],
+            "examples": [
+              "customer_returned"
+            ]
+          },
+          "referenceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reference of the pay-back, 1 to 64 characters with no blank at either end and no control character. Null or absent when there is none.",
+            "examples": [
+              "TRF-20261221-0042"
+            ],
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "shiftId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The open shift of the outlet of the sale that the cash leaves from. Required when the tender is cash. With another tender it is optional, and the refund then counts in the totals of that shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender to pay back by. It must be on, and accepted at the outlet of the sale. It need not be the tender the sale was paid with.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "RefundLine": {
+        "type": "object",
+        "description": "One refunded line of a sale.",
+        "required": [
+          "saleLineId",
+          "itemName",
+          "quantity",
+          "amount",
+          "stockAction",
+          "costAmount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The amount paid back for this quantity, in rupiah. It is 0 for a free line.",
+            "examples": [
+              22000
+            ],
+            "minimum": 0
+          },
+          "costAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero. Null without `costs.view`, and for a line that took no stock out when it was sold.",
+            "examples": [
+              "625.25"
+            ],
+            "pattern": "^[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "The name of the item at the time of sale.",
+            "examples": [
+              "Es kopi susu"
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The quantity refunded, a whole number.",
+            "examples": [
+              1
+            ],
+            "minimum": 1
+          },
+          "saleLineId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line of the sale.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "stockAction": {
+            "type": "string",
+            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+            "enum": [
+              "return_to_stock",
+              "waste"
+            ],
+            "examples": [
+              "return_to_stock"
+            ]
+          }
+        }
+      },
+      "RefundLineCreate": {
+        "type": "object",
+        "description": "One line of a refund.",
+        "required": [
+          "saleLineId",
+          "quantity",
+          "stockAction"
+        ],
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The quantity to refund, a whole number from 1 up to what remains refundable on the line.",
+            "examples": [
+              1
+            ],
+            "minimum": 1
+          },
+          "saleLineId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line of the sale to refund.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "stockAction": {
+            "type": "string",
+            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+            "enum": [
+              "return_to_stock",
+              "waste"
+            ],
+            "examples": [
+              "return_to_stock"
+            ]
+          }
+        }
+      },
+      "RefundListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of refunds.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundSummary"
+            },
+            "description": "The refunds of the page.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+                  "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "businessDate": "2026-12-21",
+                  "createdAt": "2026-12-21T09:30:00.000Z",
+                  "reason": "customer_returned",
+                  "kind": "cash",
+                  "totalAmount": 22000,
+                  "taxAmount": 2000,
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "RefundReason": {
         "type": "string",
         "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
@@ -30554,7 +32089,7 @@
       },
       "RefundSummary": {
         "type": "object",
-        "description": "A refund of a sale, as one row of its history.",
+        "description": "A refund of a sale, as one row of the list and of the history of the sale.",
         "required": [
           "id",
           "saleId",
@@ -30587,7 +32122,7 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "description": "Refund id.",
+            "description": "Refund id, made by the client.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
             ],
@@ -30660,11 +32195,11 @@
           "totalAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The amount paid back, in rupiah.",
+            "description": "The amount paid back, in rupiah. It is 0 when the refund holds only free lines.",
             "examples": [
               22000
             ],
-            "minimum": 1
+            "minimum": 0
           }
         }
       },
@@ -31303,9 +32838,22 @@
             "items": {
               "$ref": "#/components/schemas/RefundSummary"
             },
-            "description": "The refunds of the sale, oldest first. Always empty for now.",
+            "description": "The refunds of the sale, oldest first. Empty when none.",
             "examples": [
-              []
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001",
+                  "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "businessDate": "2026-12-21",
+                  "createdAt": "2026-12-21T09:30:00.000Z",
+                  "reason": "customer_returned",
+                  "kind": "cash",
+                  "totalAmount": 22000,
+                  "taxAmount": 2000,
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+                }
+              ]
             ]
           },
           "shiftId": {
@@ -34602,6 +36150,17 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         }
+      },
+      "StockAction": {
+        "type": "string",
+        "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+        "enum": [
+          "return_to_stock",
+          "waste"
+        ],
+        "examples": [
+          "return_to_stock"
+        ]
       },
       "StockAdjustmentCreate": {
         "type": "object",
@@ -38857,6 +40416,10 @@
     {
       "name": "receipt-settings",
       "description": "What an outlet prints on its receipts: a header, a footer, the paper width, and whether the order ticket prints as a second slip. The tills print with these values after their next pull."
+    },
+    {
+      "name": "refunds",
+      "description": "The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."
     },
     {
       "name": "roles",

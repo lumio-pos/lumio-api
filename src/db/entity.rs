@@ -1081,3 +1081,65 @@ pub mod sale_tender {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+// Money is in rupiah.
+pub mod refund {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "refund")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub sale_id: Uuid,
+        pub outlet_id: Uuid,
+        pub business_date: TimeDate,
+        pub created_at: TimeDateTimeWithTimeZone,
+        pub reason: String,
+        pub note: Option<String>,
+        pub tender_id: Uuid,
+        pub kind: String,
+        pub reference_number: Option<String>,
+        pub total_amount: i64,
+        pub tax_amount: i64,
+        pub staff_id: Uuid,
+        pub staff_name: String,
+        pub shift_id: Option<Uuid>,
+        pub device_id: Option<Uuid>,
+        pub create_hash: Vec<u8>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+// `cost_e4` is in ten-thousandths of a rupiah.
+pub mod refund_line {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "refund_line")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub refund_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub sale_line_id: Uuid,
+        pub sale_id: Uuid,
+        pub quantity: i32,
+        pub amount: i64,
+        pub tax_amount: i64,
+        pub stock_action: String,
+        pub cost_e4: Option<i64>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

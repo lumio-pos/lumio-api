@@ -35,7 +35,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 48] = [
+const TABLES: [&str; 50] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -84,6 +84,8 @@ const TABLES: [&str; 48] = [
     "sale_line_discount",
     "sale_tax",
     "sale_tender",
+    "refund",
+    "refund_line",
 ];
 // The app role inserts into these and cannot read them back.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
@@ -156,6 +158,7 @@ struct Hierarchy {
     sale: Uuid,
     sale_line: Uuid,
     sale_tender: Uuid,
+    refund: Uuid,
 }
 
 impl TestDb {
@@ -316,6 +319,20 @@ impl TestDb {
                            select sa.tenant_id, sa.id, gen_random_uuid(), 0, te.id, 'cash',
                                   'Tunai', 5000
                            from sa, te returning tenant_id, id),
+                  rf as (insert into refund
+                             (tenant_id, id, sale_id, outlet_id, business_date, created_at, reason,
+                              tender_id, kind, total_amount, tax_amount, staff_id, staff_name,
+                              shift_id, create_hash)
+                         select sa.tenant_id, gen_random_uuid(), sa.id, d.outlet_id,
+                                date '2026-12-20', now(), 'wrong_item', te.id, 'cash', 5000, 500,
+                                s.id, 'Dewi', sh.id, decode(repeat('00', 32), 'hex')
+                         from sa, d, te, s, sh returning tenant_id, id, sale_id),
+                  rfl as (insert into refund_line
+                              (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount,
+                               tax_amount, stock_action)
+                          select rf.tenant_id, rf.id, rf.sale_id, sal.id, 1, 5000, 500,
+                                 'return_to_stock'
+                          from rf, sal returning tenant_id),
                   sl as (insert into stock_level
                              (tenant_id, outlet_id, item_id, on_hand_milli, average_cost_e4)
                          select it.tenant_id, o.id, it.id, 5000, 12000 from it, o
@@ -354,10 +371,10 @@ impl TestDb {
                     mg.id as modifier_group, mo.id as modifier_option, rv.id as recipe_version,
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
                     sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
-                    sa.id as sale, sal.id as sale_line, sate.id as sale_tender
+                    sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, sl, sr, sm, cnt, cntl, sq",
+                  sate, rf, rfl, sl, sr, sm, cnt, cntl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -389,6 +406,7 @@ impl TestDb {
             sale: row.get("sale"),
             sale_line: row.get("sale_line"),
             sale_tender: row.get("sale_tender"),
+            refund: row.get("refund"),
         }
     }
 }
@@ -648,13 +666,13 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
            and ((a.attname in ('created_at', 'updated_at')
-                 -- The movement time is the till clock, and `received_at` is the server's.
-                 and not (c.relname = 'cash_movement' and a.attname = 'created_at'
+                 -- The movement time is the till clock, a refund takes the server clock once its locks are held, and `received_at` is the server's.
+                 and not (c.relname in ('cash_movement', 'refund') and a.attname = 'created_at'
                           and p.privilege = 'INSERT'))
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1106,6 +1124,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("sale", a.sale),
         ("sale_line", a.sale_line),
         ("sale_tender", a.sale_tender),
+        ("refund", a.refund),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1142,6 +1161,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("sale_line_modifier", "sale_line_id", a.sale_line),
         ("sale_line_discount", "sale_line_id", a.sale_line),
         ("sale_tax", "sale_id", a.sale),
+        ("refund_line", "refund_id", a.refund),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))
@@ -1310,6 +1330,16 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, sale_id, id, position, tender_id, kind, name, amount)
          values ($1, gen_random_uuid(), gen_random_uuid(), 0, gen_random_uuid(), 'cash', 'Tunai',
                  0)",
+        "insert into refund
+             (tenant_id, id, sale_id, outlet_id, business_date, created_at, reason, tender_id, kind,
+              total_amount, tax_amount, staff_id, staff_name, create_hash)
+         values ($1, gen_random_uuid(), gen_random_uuid(), $2, date '2026-12-20', now(),
+                 'wrong_item', gen_random_uuid(), 'bank_transfer', 0, 0, $3, 'Dewi',
+                 decode(repeat('00', 32), 'hex'))",
+        "insert into refund_line
+             (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount, tax_amount,
+              stock_action)
+         values ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 0, 0, 'waste')",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -1509,8 +1539,8 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, id, gen_random_uuid(), now() from item",
         "truncate photo_blob_deletion",
         // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
-        // The sum of the cash refunds is written by the refunds, and the cash of the sales by the
-        // sales operations.
+        // The sum of the cash refunds is updated by a refund and never inserted, and the cash of
+        // the sales is written by the sales operations.
         "update shift set id = gen_random_uuid()",
         "update shift set tenant_id = tenant_id",
         "update shift set outlet_id = outlet_id",
@@ -1520,7 +1550,6 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update shift set open_received_at = now()",
         "update shift set opened_by = opened_by",
         "update shift set opening_float = 1",
-        "update shift set cash_refunds = 1",
         "insert into shift
              (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
               opening_float, cash_refunds)
@@ -1547,10 +1576,10 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, gen_random_uuid(), gen_random_uuid(), id, outlet_id, gen_random_uuid(),
                 'shift.close', '{}'
          from device",
-        // A sale and its parts are written once and never changed or deleted. The server sets the
-        // time it arrived and the status, and the fee of a payment is zero.
+        // A sale and its parts are written once and never deleted. The server sets the time it
+        // arrived, and only a refund moves its status after it is stored. The fee of a payment is
+        // zero.
         "update sale set total_amount = 1",
-        "update sale set status = 'refunded'",
         "update sale set payload_hash = payload_hash",
         "update sale set received_at = now()",
         "update sale set shift_id = shift_id",
@@ -1585,6 +1614,19 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update sale_tax set amount = 1",
         "delete from sale_tax",
         "truncate sale_tax",
+        // A refund is written once, with its lines, and the sale and shift counters are the only
+        // rows that follow it.
+        "update refund set total_amount = 1",
+        "update refund set note = 'x'",
+        "update refund set created_at = now()",
+        "delete from refund",
+        "truncate refund",
+        "update refund_line set amount = 1",
+        "update refund_line set stock_action = 'waste'",
+        "delete from refund_line",
+        "truncate refund_line",
+        "update sale_line set refunded_amount = 1, total_amount = 1",
+        "update shift set cash_refunds = 1, opening_float = 1",
         "update sale_tender set amount = 1",
         "delete from sale_tender",
         "truncate sale_tender",
@@ -2567,15 +2609,33 @@ async fn the_schema_holds_the_rules_of_stock() {
     // A movement on the level of tenant A. The values are, in order: the type, the reason, the
     // quantity delta, the wasted quantity, the unit cost, the average after, the note and the
     // reference.
+    //
+    // A movement of a refund names the refund and its line, so the seed's refund and its line are
+    // joined to those rows.
     let movement = |values: &str| {
+        let refunded =
+            values.starts_with("'refund_return'") || values.starts_with("'waste', 'refund'");
+        let (links, from) = if refunded {
+            (
+                ", refund_id, sale_id, sale_line_id",
+                "stock_level l, refund_line r where l.tenant_id = $1 and r.tenant_id = $1",
+            )
+        } else {
+            ("", "stock_level l where l.tenant_id = $1")
+        };
+        let refund = if refunded {
+            ", r.refund_id, r.sale_id, r.sale_line_id"
+        } else {
+            ""
+        };
         format!(
             "insert into stock_movement
                  (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
                   type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
-                  average_cost_after_e4, note, reference, document_id)
-             select $1, outlet_id, item_id, now(), date '2026-12-20', false, {values},
-                    gen_random_uuid()
-             from stock_level where tenant_id = $1"
+                  average_cost_after_e4, note, reference, document_id{links})
+             select $1, l.outlet_id, l.item_id, now(), date '2026-12-20', false, {values},
+                    gen_random_uuid(){refund}
+             from {from}"
         )
     };
     let mut cases: Vec<(String, &str, &str)> = Vec::new();
@@ -2707,6 +2767,62 @@ async fn the_schema_holds_the_rules_of_stock() {
         ),
     ] {
         cases.push((movement(values), "23514", constraint));
+    }
+    // A movement names a refund exactly when it is the return or the waste row of one, and it
+    // names the line too. A return puts goods back.
+    for (sql, constraint) in [
+        (
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
+                  average_cost_after_e4)
+             select $1, outlet_id, item_id, now(), date '2026-12-20', false, 'refund_return', null,
+                    1, null, 0, 0
+             from stock_level where tenant_id = $1",
+            "stock_movement_refund_check",
+        ),
+        (
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
+                  average_cost_after_e4)
+             select $1, outlet_id, item_id, now(), date '2026-12-20', false, 'waste', 'refund',
+                    0, 5, 0, 0
+             from stock_level where tenant_id = $1",
+            "stock_movement_refund_check",
+        ),
+        (
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, unit_cost_e4, average_cost_after_e4,
+                  refund_id, sale_id, sale_line_id)
+             select $1, l.outlet_id, l.item_id, now(), date '2026-12-20', false, 'goods_in', null,
+                    1, 0, 0, r.refund_id, r.sale_id, r.sale_line_id
+             from stock_level l, refund_line r where l.tenant_id = $1 and r.tenant_id = $1",
+            "stock_movement_refund_check",
+        ),
+        (
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
+                  average_cost_after_e4, refund_id)
+             select $1, l.outlet_id, l.item_id, now(), date '2026-12-20', false, 'waste', 'refund',
+                    0, 5, 0, 0, r.refund_id
+             from stock_level l, refund_line r where l.tenant_id = $1 and r.tenant_id = $1",
+            "stock_movement_refund_sale_line_check",
+        ),
+        (
+            "insert into stock_movement
+                 (tenant_id, outlet_id, item_id, occurred_at, business_date, is_negative_after,
+                  type, reason, quantity_delta_milli, wasted_quantity_milli, unit_cost_e4,
+                  average_cost_after_e4, refund_id, sale_id, sale_line_id)
+             select $1, l.outlet_id, l.item_id, now(), date '2026-12-20', false, 'refund_return',
+                    null, -1, null, 0, 0, r.refund_id, r.sale_id, r.sale_line_id
+             from stock_level l, refund_line r where l.tenant_id = $1 and r.tenant_id = $1",
+            "stock_movement_refund_return_check",
+        ),
+    ] {
+        cases.push((sql.to_owned(), "23514", constraint));
     }
     let level = "insert into stock_level (tenant_id, outlet_id, item_id)";
     let stamped = "insert into stock_movement
@@ -3000,6 +3116,12 @@ async fn the_schema_holds_the_rules_of_stock() {
             .execute(&mut superuser)
             .await
             .expect(values);
+        // A refund names one row for each item of a line, so the next refund row would collide.
+        sqlx::query("delete from stock_movement where tenant_id = $1 and refund_id is not null")
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .unwrap();
     }
     // A movement of a sale, with the cost of its line, and the flag reason of a deduction that the
     // ledger cannot hold.

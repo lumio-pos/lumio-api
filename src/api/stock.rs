@@ -1,14 +1,14 @@
 // The stock of an item in an outlet and the ledger of every change to it
 // (`docs/contract/stock.md`). A back-office user records goods received, adjustments and waste,
 // and counts the shelves, and reads the levels, the low and negative items, the ledger and the
-// counts. A paid sale writes the same ledger through `sales`, and the refund will with its own
-// issue.
+// counts. A paid sale writes the same ledger through `sales`, and a refund through `refunds`.
 // A cashier device sends no stock operation, and stock is not pulled to devices.
 
 pub(super) mod counts;
 mod ledger;
 pub(super) mod levels;
 pub(super) mod movements;
+pub(super) mod refunds;
 pub(super) mod sales;
 pub(super) mod writes;
 
@@ -24,6 +24,7 @@ use utoipa::{
 };
 
 use self::ledger::ItemInfo;
+pub(super) use self::ledger::{Clock, clock};
 use super::{
     decimal,
     envelope::{array_result, object_result, success_body},

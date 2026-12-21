@@ -97,7 +97,7 @@ Server fields on each line of `Sale`:
 | `createdAt` | string, date-time | required | with offset | Server time of the refund. |
 | `reason` | `RefundReason` | required | | Reason. |
 | `kind` | `TenderKind` | required | | Kind of tender paid back. |
-| `totalAmount` | integer, int64 | required | > 0 | Amount paid back. |
+| `totalAmount` | integer, int64 | required | >= 0 | Amount paid back. 0 when the refund holds only free lines. |
 | `taxAmount` | integer, int64 | required | >= 0 | PBJT inside `totalAmount`. The server takes it from the tax of the refunded lines in the same proportion as their amounts (C97). |
 | `staffId` | string, uuid | required | | Staff member who refunded. |
 
@@ -123,7 +123,7 @@ Everything in `RefundSummary`, plus:
 | `saleLineId` | string, uuid | required | | Line of the sale. |
 | `itemName` | string | required | | Item name copied from the sale line. |
 | `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. |
-| `amount` | integer, int64 | required | > 0 | Amount refunded for this quantity. |
+| `amount` | integer, int64 | required | >= 0 | Amount refunded for this quantity. 0 for a free line. |
 | `stockAction` | `StockAction` | required | | Stock effect. |
 | `costAmount` | string, decimal | nullable | | Cost of the refunded quantity, taken from the sale line. Null when the line cost is null. Cost field rule as on the sale line. |
 
@@ -149,7 +149,13 @@ Everything in `RefundSummary`, plus:
 | `quantity` | integer, int32 | required | minimum 1, at most what remains | Quantity to refund, a whole number. |
 | `stockAction` | `StockAction` | required | | Stock effect of this line. |
 
-The client sends quantities, never amounts. Proposal (C27): the server computes each line amount as the line `totalAmount` times the refunded quantity over the sold quantity, rounded half up to whole rupiah, and the last remaining quantity takes the rest, so the lines of all refunds never add up to more than the line `totalAmount`. The line `totalAmount` is stored on the sale with the price mode it was billed with (`isTaxInclusive`), so a refund never reads the current tenant switch. The refund `taxAmount` is the tax inside the refunded line amounts, in the same proportion.
+The client sends quantities, never amounts. Proposal (C27): the server computes each line amount as the line `totalAmount` times the refunded quantity over the sold quantity, rounded half up to whole rupiah, and the last remaining quantity takes the rest, so the lines of all refunds never add up to more than the line `totalAmount`.
+
+  Settled by the session on 21 December 2026 (LUM-63), as the following points:
+  - The amount is a running total, not a share rounded alone. With `T` the line `totalAmount`, `Q` the units sold, `p` the units refunded before and `q` the units of this refund, `A(k)` is `T * k / Q` rounded half up, and the amount of the refund line is `A(p + q) - A(p)`. It is never negative, `A(Q)` is `T`, and so the refunds of a line add up to the line total exactly, however the quantity is split. The draft rule (round each share, the last quantity takes the rest) could make the last refund negative: a line of 2 sold in 4, refunded one at a time, gives 1, 1, 1 and then -1.
+  - A line that was free (`totalAmount` 0, for example a 100 percent discount) can be refunded: its amount is 0, the refund `totalAmount` may be 0, and the stock still moves. A refund that pays back 0 in cash writes no cash movement and does not change the shift, and it still names a shift, the one rule for every cash refund.
+  - Only the quantity of the line limits a refund. A line of a flagged sale whose `quantity` is 0 or less has nothing to refund, so any quantity on it is 409 `E-400004`. A negative `totalAmount` counts as 0. The amount follows the lines and never `totalAmount` of the sale, so a sale flagged `totals_mismatch` whose lines add up to more than the customer paid can be refunded for more than was paid: the flag is the owner's warning, and a manager can still take goods back.
+  - The tax of a refund line (C97) is worked out from the running amount the same way, `round_half_up(A(k) * X / T)` for `X` the tax inside the line, so it is never above the amount of its line and all refunds of a line take out `X` exactly. `X` is the line `totalAmount` less `netAmount` for a taxed line of a bill that added the tax on top. For a bill whose prices held the tax, the tax of the sale is split over the taxed lines by their `netAmount` with the largest remainder of `sync.md` ("Split across lines"), and `X` is held to 0 up to `T`. An untaxed line has 0. In the second case the split is the server's and may differ by a rupiah from the till's own rounding. It changes only `taxAmount`, never the amount paid back. The line `totalAmount` is stored on the sale with the price mode it was billed with (`isTaxInclusive`), so a refund never reads the current tenant switch. The refund `taxAmount` is the tax inside the refunded line amounts, in the same proportion.
 
 ## Operations
 
@@ -196,7 +202,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 - Response: 200, `result` is `Sale`.
 - Errors: 404 `E-400001`: no such sale for this tenant, or the sale is in an outlet outside the caller's scope. The two cases look the same.
 - Rules: returns the snapshots as pushed. A later catalogue, price, staff or tender rename never changes it. `lines[].refundedQuantity`, `refundedAmount` and `refunds` show the refund state.
-  - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and for a line that took no stock out. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` is empty until the refund routes exist, and the refund columns of a line are 0. `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
+  - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and for a line that took no stock out. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` lists the refunds of the sale oldest first, for every caller, and `refundedQuantity` and `refundedAmount` of a line count them (LUM-63). `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
 - Status: Proposal (O1.SAL, O4, O6).
 
 ### createRefund
@@ -233,6 +239,16 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - Tenders with a reference number appear in the day-close list so the owner can match them by hand (team item 26).
   - The refund slip carries the original receipt number and no refund number of its own (C72).
   - A refund cannot be edited or deleted. A wrong refund is fixed by the owner outside the API until a later release.
+  - Settled by the session on 21 December 2026 (LUM-63), as the following points:
+    - The back office is the only caller for now: the route takes the session cookie and the CSRF token and refuses a bearer token, and the body has no `staffId` or `staffPin` yet. The cashier device (C25, C99) comes with its own issue, which adds both fields. Reads of refunds also accept the owner-app token.
+    - `tenderId` is a tender record (C26), on and enabled at the outlet of the sale, and need not be a tender the sale was paid with. The kind of the refund is the kind of that tender. An unknown, off or not enabled tender is `E-400005` on `tenderId`.
+    - The shift: `shiftId` is required for cash (`E-400006`). When it is given, for any kind, it must be an open shift of the sale's outlet, from any till, else 409 `E-400007` on `shiftId`, an unknown id included. The shift of the sale itself, its status and its till play no part. A refund by another tender that names a shift stores it and changes no cash.
+    - A cash refund of more than 0 writes one cash movement of the kind `cash_refund` in the shift and adds the amount to the cash refunds of the shift, in the same transaction, so the expected cash falls. The cashier device learns the movement when the pull carries it, with the issue that adds the device caller. A till slip that differs until then is accepted (`shifts-till-close.md`).
+    - A sale of an archived outlet can be refunded: the money for a sale that happened is still owed. The tender must still be enabled at the outlet.
+    - Locks, in this order: the sale, the shift (the lock on its id, then its row), the stock lock of the outlet and the levels. Refunds of one sale run one after another, so two refunds of the last unit give one 201 and one 409 `E-400004`. A repeat of an `id` is answered from the stored refund with 200, also for a tenant in `read_only`, which is refused first as for every stock write, and the same `id` on another sale is `id_conflict`.
+    - The order of the lines in the body does not change the refund, nor its hash.
+    - The sale `status` is `refunded` once no line has a quantity left, and `partially_refunded` before. It never returns to `paid`.
+    - A refund of the largest sale writes as many stock rows in one request as the sale did, and holds the stock lock of the outlet for that time.
 - Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that refunds are online-only (Q13, 10 December 2026). Proposal for the rest.
 
 ### listRefunds

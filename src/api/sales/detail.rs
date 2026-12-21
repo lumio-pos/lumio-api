@@ -27,40 +27,19 @@ use crate::{
         },
         fields::{path_uuid, stored_name},
         quantity::IngredientQuantity,
+        refunds,
         stock::Costs,
         subscription::utc_text,
         sync::{
             SaleLineDiscount, SaleLineModifier, SaleTax, SaleTender, discounts_schema,
             modifiers_schema, taxes_schema, tenders_schema,
         },
-        tenders::TenderKind,
     },
     db::{
         Database, TenantTx,
         entity::{sale, sale_line, sale_line_discount, sale_tax, sale_tender},
     },
 };
-
-/// Why a refund was made.
-///
-/// - `customer_returned`: the customer brought the goods back.
-/// - `wrong_item`: the wrong item was sold or served.
-/// - `quality_issue`: the item or drink was spoiled or defective.
-/// - `cashier_error`: the sale was keyed wrongly.
-/// - `other`: any other reason, and then the refund has a note.
-// No refund exists yet, so nothing builds a reason. The refund route does, and then the compiler
-// asks for this attribute to go.
-#[expect(dead_code)]
-#[derive(Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-#[schema(examples("customer_returned"))]
-pub(in crate::api) enum RefundReason {
-    CustomerReturned,
-    WrongItem,
-    QualityIssue,
-    CashierError,
-    Other,
-}
 
 /// A line of a sale as the till sold it, with its cost and what is refunded so far.
 #[derive(Serialize, ToSchema)]
@@ -172,64 +151,6 @@ fn line_example() -> Value {
     })
 }
 
-/// A refund of a sale, as one row of its history.
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::api) struct RefundSummary {
-    /// Refund id.
-    #[schema(
-        format = "uuid",
-        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")
-    )]
-    id: String,
-    /// The sale refunded.
-    #[schema(
-        format = "uuid",
-        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")
-    )]
-    sale_id: String,
-    /// The outlet of the sale.
-    #[schema(
-        format = "uuid",
-        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")
-    )]
-    outlet_id: String,
-    /// The business date of the refund, not of the sale.
-    #[schema(format = Date, examples("2026-12-21"))]
-    business_date: String,
-    /// The server clock when the refund was made, in UTC.
-    #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
-    created_at: String,
-    #[schema(inline)]
-    reason: RefundReason,
-    #[schema(inline)]
-    kind: TenderKind,
-    /// The amount paid back, in rupiah.
-    #[schema(format = Int64, minimum = 1, examples(22_000))]
-    total_amount: i64,
-    /// The tax inside `totalAmount`, in rupiah.
-    #[schema(format = Int64, minimum = 0, examples(2_000))]
-    tax_amount: i64,
-    /// The staff member who made the refund.
-    #[schema(
-        format = "uuid",
-        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
-    )]
-    staff_id: String,
-}
-
-fn refunds_schema() -> Schema {
-    array_result(
-        "RefundSummary",
-        "The refunds of the sale, oldest first. Always empty for now.",
-        json!([]),
-    )
-}
-
 /// One paid sale as the till pushed it, with its lines, taxes and payments, and what is refunded.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -315,8 +236,8 @@ pub(in crate::api) struct Sale {
     status: SaleStatus,
     #[schema(schema_with = flags_schema)]
     flags: Vec<SaleFlag>,
-    #[schema(schema_with = refunds_schema)]
-    refunds: Vec<RefundSummary>,
+    #[schema(schema_with = refunds::summaries_schema)]
+    refunds: Vec<refunds::RefundSummary>,
 }
 
 fn sale_example() -> Value {
@@ -536,7 +457,7 @@ fn line_of(
     }
 }
 
-// The six reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`.
+// The seven reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`.
 async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale, ApiError> {
     let lines = sale_line::Entity::find()
         .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
@@ -559,6 +480,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         .await?
         .remove(&row.id)
         .unwrap_or_default();
+    let refunds = refunds::read::summaries_of(tx, row.id).await?;
     Ok(Sale {
         id: row.id.to_string(),
         shift_id: row.shift_id.to_string(),
@@ -598,7 +520,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         received_at: utc_text(row.received_at),
         status: status_of(&row)?,
         flags: flags_of(&row)?,
-        refunds: Vec::new(),
+        refunds,
     })
 }
 
@@ -608,7 +530,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
     operation_id = "getSale",
     tag = crate::api::SALES_TAG,
     summary = "Get a sale with its lines, taxes and payments",
-    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` is empty for now. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
     params(("saleId" = String, Path, format = "uuid", description = "The sale.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")),
     security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
