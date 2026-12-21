@@ -1,0 +1,12 @@
+[Unit]
+Description=Lumio PostgreSQL backup, every night
+
+[Timer]
+# One timer for the full and the differential backup, so a catch-up after downtime cannot start
+# two backups that fight over the lock.
+OnCalendar=*-*-* 02:00:00 Asia/Jakarta
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

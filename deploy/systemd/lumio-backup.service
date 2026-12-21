@@ -1,0 +1,8 @@
+[Unit]
+Description=Lumio PostgreSQL backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/opt/lumio/deploy/bin/backup

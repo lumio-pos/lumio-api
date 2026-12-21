@@ -1,0 +1,287 @@
+# Runbook
+
+How to set up, deploy, back up, restore and watch the API on its one Azure VM. The files it installs are in `deploy/`. Settled by the session on 22 December 2026 (LUM-72), so the owner can overturn it. A statement marked "assessment" is a judgement, not a sourced fact.
+
+Every value in this file is a placeholder: `example.com` hosts, `<angle brackets>` for what the owner supplies. No secret is in the repository.
+
+## The VM
+
+One VM, Ubuntu 24.04 LTS x86_64 (assessment: the binary needs glibc 2.39 or newer, so an older release cannot run it, and CI builds for x86_64 only). It runs PostgreSQL 18, Caddy, the API and pgBackRest, with no Docker.
+
+| What | Where |
+|---|---|
+| Releases | `/opt/lumio/releases/lumio-X.Y.Z/`, with `/opt/lumio/current` and `/opt/lumio/previous` as symlinks |
+| Scripts | `/opt/lumio/deploy`, a symlink to `/opt/lumio/current/deploy`, so the scripts always match the running release |
+| Site values | `/etc/lumio/`, root only |
+| Units | `/etc/systemd/system/` |
+| Database | `/var/lib/postgresql/18/main`, configuration in `/etc/postgresql/18/main/` |
+| Backups | Azure Blob container `backups`. WAL waits in `pg_wal` until pgBackRest has archived it, and its async spool in `/var/spool/pgbackrest` holds only acknowledgements |
+
+### Files and modes
+
+| File | Owner and mode | Holds |
+|---|---|---|
+| `/etc/lumio/api.env` | root, 0600 | Every site value of the API, secrets included (next table). Read by systemd as root. |
+| `/etc/lumio/owner.env` | root, 0600 | `LUMIO_OWNER_DATABASE_URL`. Read only by `deploy`, for `lumio-migrate`. |
+| `/etc/lumio/operator.env` | root, 0600 | `LUMIO_OPERATOR_DATABASE_URL`. Read only by `lumio-admin`. |
+| `/etc/lumio/caddy.env` | root, 0600 | `LUMIO_API_HOST`, the host name Caddy serves. |
+| `/etc/lumio/heartbeats.env` | root, 0600 | `LUMIO_HEARTBEAT_BACKUP` and `LUMIO_HEARTBEAT_JOURNAL`, the two heartbeat URLs. Each holds a token. |
+| `/etc/lumio/fcm-service-account.json` | root, 0600 | The Firebase service-account key. |
+| `/etc/pgbackrest/conf.d/site.conf` | root:postgres, 0640 | The storage account and the cipher pass. PostgreSQL runs `archive_command` with its own environment, so pgBackRest reads these from a file and not from `PGBACKREST_*` variables. |
+
+Database passwords are 64 hex characters from `openssl rand -hex 32`, so no file needs quoting or URL escaping.
+
+`api.env` holds one `NAME=value` per line, with no quotes:
+
+| Variable | Value |
+|---|---|
+| `LUMIO_DATABASE_URL` | `postgres://lumio_app:<hex>@127.0.0.1:5432/lumio` (secret) |
+| `LUMIO_WEB_ORIGIN` | `https://app.example.com` |
+| `LUMIO_RESEND_API_KEY` | the Resend key (secret) |
+| `LUMIO_MAIL_FROM` | `Lumio <no-reply@example.com>` |
+| `LUMIO_PHOTO_CONTAINER_URL` | `https://<account>.blob.core.windows.net/photos` |
+| `LUMIO_PHOTO_CONTAINER_SAS` | the container SAS of `photos`, without the leading `?` (secret) |
+| `LUMIO_PLAN_MONTHLY_PER_OUTLET`, `LUMIO_PLAN_YEARLY_PER_OUTLET` | whole rupiah |
+| `LUMIO_BANK_NAME`, `LUMIO_BANK_ACCOUNT_NUMBER`, `LUMIO_BANK_ACCOUNT_HOLDER` | the owner's bank account, never in the repository |
+| `LUMIO_MIN_VERSION_CASHIER_ANDROID`, `LUMIO_MIN_VERSION_CASHIER_DESKTOP` | unset at launch |
+
+The unit sets `LUMIO_ENV=production`, `LUMIO_BIND_ADDR=127.0.0.1:8080` and `RUST_LOG=info` itself. `LUMIO_PIN_ITERATIONS` and `TOKIO_WORKER_THREADS` stay unset. `LUMIO_FCM_SERVICE_ACCOUNT_FILE` comes from the drop-in `fcm.conf`, which points into the credentials directory of the unit, so the key is readable by the API alone. The README, "Run", describes every variable.
+
+## First-time setup
+
+Do these as root on a new VM. A step marked "owner" needs an input the session does not have (see "Launch checklist").
+
+1. **Region and size.** Run `az vm list-skus --location indonesiacentral --size Standard_B1s --output table`. A row with no restriction means the size is sold there. If none is, run the same with `southeastasia`, and record the fallback in `docs/stack.md`, layer 15, in the same pull request (data then leaves Indonesia, `research/data-protection.md`). A VM that already runs keeps its region.
+2. **Azure resources (owner).** One storage account with the containers `backups` and `photos` (hierarchical namespace off, public read on `photos` only, which keeps `backups` private). Turn on the VM's system-assigned managed identity and give it the role "Storage Blob Data Contributor" on the `backups` container. Open the network rules for ports 80 and 443 (TCP) from anywhere and for port 22 from the admin addresses only.
+3. **Swap (if the size has a temporary disk).** Check `lsblk` for a disk mounted at `/mnt`. Create `/var/lib/cloud/scripts/per-boot/swap.sh` as in the "Option 1" script of the Microsoft page in `docs/stack.md`, layer 15, with 1 GiB, make it executable and reboot once. `swapon --show` lists the file.
+4. **Packages.**
+   ```
+   apt-get update && apt-get install -y postgresql-common curl jq ca-certificates
+   /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+   apt-get install -y postgresql-18 pgbackrest
+   apt-get install -y debian-keyring debian-archive-keyring apt-transport-https gnupg
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+   chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+   apt-get update && apt-get install -y caddy=2.11.9
+   apt-mark hold caddy
+   ```
+   Ubuntu's own pgBackRest is too old for managed-identity sign-in, which needs 2.58 (assessment on the Ubuntu version). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated (turn on unattended-upgrades): the API refuses to start with no root certificates (LUM-77).
+5. **Get the first release.** In GitHub, Actions, the run on `main` has the artifact `lumio-X.Y.Z` with `lumio-X.Y.Z.tar.gz` and its `.sha256`. Copy both to `/root` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
+   ```
+   cd /root
+   sha256sum --check lumio-X.Y.Z.tar.gz.sha256
+   tar -xzf lumio-X.Y.Z.tar.gz -C /root
+   ```
+   The sha256 proves the copy is whole, not who built it, so download the artifact over TLS from your own GitHub session.
+6. **Directories and files.**
+   ```
+   install -d -m 755 /opt/lumio /opt/lumio/releases
+   ln -s /opt/lumio/current/deploy /opt/lumio/deploy
+   install -d -m 700 /etc/lumio
+   install -d -o postgres -g postgres -m 750 /var/spool/pgbackrest
+   D=/root/lumio-X.Y.Z/deploy
+   install -m 644 $D/systemd/lumio-*.service $D/systemd/lumio-*.timer -t /etc/systemd/system
+   install -d -m 755 /etc/systemd/system/lumio-api.service.d /etc/systemd/system/caddy.service.d /etc/systemd/journald.conf.d
+   install -m 644 $D/caddy/lumio.conf -t /etc/systemd/system/caddy.service.d
+   install -m 644 $D/journald/lumio.conf -t /etc/systemd/journald.conf.d
+   install -m 644 $D/caddy/Caddyfile -t /etc/caddy
+   install -d -m 750 -o root -g postgres /etc/pgbackrest /etc/pgbackrest/conf.d
+   install -m 640 -o root -g postgres $D/pgbackrest/pgbackrest.conf -t /etc/pgbackrest
+   install -m 640 -o root -g postgres $D/pgbackrest/azure.conf -t /etc/pgbackrest/conf.d
+   systemctl daemon-reload && systemctl restart systemd-journald
+   ```
+7. **pgBackRest account and cipher pass.** Replace `<account>` with the storage account name.
+   ```
+   umask 027
+   { echo '[global]'; echo 'repo1-azure-account=<account>'; echo "repo1-cipher-pass=$(openssl rand -hex 32)"; } > /etc/pgbackrest/conf.d/site.conf
+   chown root:postgres /etc/pgbackrest/conf.d/site.conf
+   grep cipher-pass /etc/pgbackrest/conf.d/site.conf
+   ```
+   Put that cipher pass in the owner's password manager now. **Without it no backup can be read**, and the VM is the only other place that has it.
+8. **PostgreSQL.** The restart turns on `archive_mode`.
+   ```
+   install -m 644 -o postgres -g postgres $D/postgresql/lumio.conf -t /etc/postgresql/18/main/conf.d
+   install -m 640 -o postgres -g postgres $D/postgresql/pg_hba.conf /etc/postgresql/18/main/pg_hba.conf
+   systemctl restart postgresql@18-main
+   sudo -u postgres psql -X -At -c "select count(*) from pg_hba_file_rules where error is not null"   # 0
+   sudo -u postgres pgbackrest --stanza=lumio stanza-create
+   sudo -u postgres pgbackrest --stanza=lumio check
+   ```
+9. **Database and roles.** The first `deploy` needs the roles and their passwords, so make them from the unpacked release. The file is read by root's shell, because `postgres` cannot enter `/root`.
+   ```
+   sudo -u postgres createdb lumio
+   sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/bootstrap.sql
+   set_password() {   # sets a new random password for role $1 and prints it
+     local pw; pw=$(openssl rand -hex 32)
+     echo "alter role $1 password '$pw'" | sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio
+     echo "$pw"
+   }
+   umask 077
+   echo "LUMIO_OWNER_DATABASE_URL=postgres://lumio_owner:$(set_password lumio_owner)@127.0.0.1:5432/lumio" > /etc/lumio/owner.env
+   echo "LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:$(set_password lumio_operator)@localhost/lumio?host=/var/run/postgresql" > /etc/lumio/operator.env
+   echo "LUMIO_DATABASE_URL=postgres://lumio_app:$(set_password lumio_app)@127.0.0.1:5432/lumio" > /etc/lumio/api.env
+   sudo -u postgres psql -X -q --dbname=lumio -c "alter role lumio_operator connection limit 2"
+   ```
+   The roles belong to the cluster, so the connection limit holds for every database. It is not in `db/bootstrap.sql`, because the tests run that file in parallel against one shared cluster. `lumio_operator` signs in over the local socket only (`pg_hba.conf`), and the `host=` parameter of its URL names that socket.
+10. **Site values (owner).** Append the other variables of the `api.env` table to `/etc/lumio/api.env`. Then:
+    ```
+    echo 'LUMIO_API_HOST=api.example.com' > /etc/lumio/caddy.env
+    printf 'LUMIO_HEARTBEAT_BACKUP=<URL>\nLUMIO_HEARTBEAT_JOURNAL=<URL>\n' > /etc/lumio/heartbeats.env
+    ```
+    Install the Firebase key as `/etc/lumio/fcm-service-account.json` (root, 0600), then `install -m 644 $D/systemd/lumio-api.service.d/fcm.conf -t /etc/systemd/system/lumio-api.service.d`. Without the key, leave `fcm.conf` out: the API starts with push off and logs a warning, but a unit with a missing credential file does not start at all.
+11. **First deploy and start.**
+    ```
+    /root/lumio-X.Y.Z/deploy/bin/deploy /root/lumio-X.Y.Z.tar.gz
+    systemctl enable lumio-api
+    systemctl daemon-reload && systemctl restart caddy
+    systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer
+    ```
+    `deploy` runs the bootstrap file and the migrations, and ends with "lumio-X.Y.Z is running". Caddy gets its certificate when the DNS name points at the VM and ports 80 and 443 are open.
+12. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/api/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Put their URLs in `heartbeats.env`. Alerts go by email. The free plan has 10 monitors and heartbeats in all.
+13. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
+
+## Deploy
+
+1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the artifact of the release run to the VM, as in first-time step 5.
+2. `sudo /opt/lumio/deploy/bin/deploy lumio-X.Y.Z.tar.gz`.
+
+`deploy` checks the checksum and refuses a file name that is not `lumio-X.Y.Z.tar.gz` or a version already installed. It unpacks to `/opt/lumio/releases`, runs `db/bootstrap.sql` (idempotent, and the migration of the operator function needs its role) and the release's `lumio-migrate` as a transient user with the owner credential, points `previous` at the running release and `current` at the new one, restarts the API and waits 30 seconds for `/api/health/ready`. When the API is not ready it points both links back, deletes the new release folder, restarts the old release and exits 1, so after the cause is fixed (a variable missing from `api.env`, say) the same file can be deployed again. It also refuses a `.sha256` file that does not name exactly this tarball. Both scripts run `systemctl reset-failed lumio-api` before a restart: a release that crashes five times in ten seconds leaves the unit at systemd's start limit, where a plain restart fails. Outside the scripts, after a crash loop is fixed, run `systemctl reset-failed lumio-api` yourself. It keeps the three newest releases and never deletes `current` or `previous`. One deploy or rollback runs at a time.
+
+Compare what a release changes under `deploy/` with the installed copies (the pull request says which files changed) and install those files again, as in first-time step 6, then `systemctl daemon-reload`. The scripts need no copy: `/opt/lumio/deploy` follows `current`.
+
+Artifacts expire (90 days at most). The VM keeps three releases. An older one is rebuilt from its tag.
+
+## Rollback
+
+`sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it works depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 6, then `systemctl daemon-reload`.
+
+## Backup
+
+`lumio-backup.timer` runs `lumio-backup.service` at 02:00 Jakarta time as the `postgres` user, with a delay of up to 10 minutes. `Persistent=true` runs a missed night when the VM comes back. The script makes a full backup on Sunday (Jakarta) and a differential one on the other days, then `pgbackrest check`. A backup waits for the next spread checkpoint to begin, so a run takes a few minutes even on a tiny database. One timer carries both, so a catch-up after downtime cannot start two backups that fight over the lock. Four fulls are kept (4 weeks, assessment). WAL goes to the repository all day with `archive_timeout = 300`.
+
+Data of a deleted tenant (LUM-71) stays in the backups until they expire, so up to 4 weeks after the deletion and longer with WAL. Say so in the privacy answer to a tenant that asks.
+
+- Run one by hand: `sudo systemctl start lumio-backup.service`, then `journalctl -u lumio-backup`.
+- List them: `sudo -u postgres pgbackrest --stanza=lumio info`.
+
+The alerts are under "Alerts".
+
+## Restore drill
+
+Monthly, off the VM (a drill does not fit next to production on 1 GB). Use a throw-away VM of the same size with the same packages, or a laptop with the same PostgreSQL 18 and pgBackRest.
+
+1. Make a read-and-list SAS for the `backups` container. In `/etc/pgbackrest/conf.d/site.conf` of the drill machine put `repo1-azure-account=<account>`, `repo1-azure-key-type=sas`, `repo1-azure-key=<SAS>` and `repo1-cipher-pass=<the cipher pass>`, and `azure.conf` without its `key-type` line.
+2. Restore into an empty data directory and time it: `time pgbackrest --stanza=lumio --archive-mode=off restore`. `--archive-mode=off` is not optional: without it the drill cluster, which has `archive_mode = on` from `lumio.conf`, would archive a new timeline and its history file into the production repository wherever the credential can write, and a later real restore could follow that timeline. That time is the RTO measurement, with the time to bring a VM up added. The target is 4 hours.
+3. Start the cluster and wait until `select pg_is_in_recovery()` says `f`.
+4. Run `deploy/drill/counts.sql` against the restored database and against production, and compare per-tenant row counts: `psql -X -At -F'|' --dbname=lumio -f counts.sql`. A difference is expected for the rows written after the last archived WAL (at most 5 minutes). Explain each one in the drill notes.
+5. Write the date, the pgBackRest version, the restore time and the differences in the owner's drill log. Delete the SAS.
+
+CI runs the same cycle on every pull request, on a throw-away container (`restore-drill`, `deploy/drill/`). It proves the configuration files and the restore logic. It does not prove Azure, the managed identity or the real restore time.
+
+## Real restore
+
+Recovery objective: RPO 5 minutes, RTO 4 hours (stack layer 17). The RPO holds only while WAL archives at least that often, which `check-backup` watches.
+
+On a new VM, do first-time steps 1 to 7 (with `site.conf` carrying the same cipher pass), then install the two PostgreSQL files of step 8 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
+
+```
+systemctl stop postgresql@18-main
+sudo -u postgres pgbackrest --stanza=lumio --delta restore
+systemctl start postgresql@18-main
+sudo -u postgres pgbackrest --stanza=lumio check
+```
+
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 9 (only the `\password` part: the restored cluster already has the roles and databases, so write the new passwords with `alter role`) to 11. The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
+
+After a restore:
+
+- The job `delete_lapsed_tenants` (LUM-71) deletes again any tenant that was due, because its subscription dates came back with the restore. A tenant that was deleted after the restore point is back with its rows, and its photo files in the `photos` container are gone. Tell the tenant.
+- A device that pushed operations in the lost minutes pushes them again (rule 8 of the sync checklist, `research/sync.md`). The window N is 14 days (`contract/questions.md`, row 12).
+- Run the smoke test.
+
+## Rotating secrets
+
+| Secret | Steps |
+|---|---|
+| A value in `api.env`, such as the Resend key | Edit the line, `systemctl restart lumio-api`. |
+| `lumio_app`, `lumio_owner` or `lumio_operator` password | `alter role <role> password '<new>'` as `postgres`, edit the matching env file, restart the API for `lumio_app`. |
+| Photo container SAS | Make a new SAS for `photos` with permissions `racwd` and a long expiry, put it in `LUMIO_PHOTO_CONTAINER_SAS`, restart the API. Renew it before it ends: it is the owner's recurring task. |
+| Firebase key | Replace `/etc/lumio/fcm-service-account.json` (root, 0600) and restart the API. |
+| Heartbeat tokens | Make a new heartbeat in Better Stack, edit `heartbeats.env`, delete the old one. The scripts read the file at each run. |
+| pgBackRest cipher pass | It cannot change on an existing repository. Set a new `repo1-path` (for example `/lumio-2`) and a new cipher pass in `azure.conf` and `site.conf`, run `stanza-create` and a full backup, then delete the old path once the new repository holds all you need to keep. |
+| Storage account access | The VM's managed identity holds no key. Removing its role cuts off backups, so the role stays. |
+
+A secret that leaked is rotated at once, and the journal and the heartbeat monitors are checked for use in between.
+
+## lumio-admin
+
+Lumio staff mark an invoice paid with `sudo /opt/lumio/deploy/bin/lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your own name>" --reference <transfer reference>`. The command runs the binary of the running release as a transient user with `operator.env`, so the credential never reaches a shell. `--staff` is free text that goes into the audit row: use your own name. `sudo` logs who ran it. Match the transfer against the invoice `total`, which includes any pro rata lines (LUM-75). The refusals are in `docs/contract/billing.md`, "Mark invoice paid".
+
+## Alerts
+
+All alerts are emails from Better Stack.
+
+| Alert | Cause and first step |
+|---|---|
+| The monitor of `/api/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
+| The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
+| The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit or a disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
+| No ping at all from the journal heartbeat | The timer or the VM is down. |
+
+An incident resolves by itself at the next good run. The email is the record.
+
+Notes on what can raise the journal alert:
+
+- A restart of the API by itself (`Restart=on-failure`) after a crash, a panic or an OOM kill. The API is back within seconds, so the monitor of `/api/health/ready` rarely sees it, and the lines systemd and Rust write about it are not JSON. `check-journal` keeps the last `NRestarts` of the unit in `/var/lib/lumio-check-journal/restarts` and alerts when it rises. A restart by hand resets the count, so it never alerts. Find the cause with `journalctl -u lumio-api -b` and `journalctl -k | grep -i oom`. An OOM kill means `MemoryMax` or the VM's memory is too low: record it in the memory measurements of the launch checklist.
+- Every `ERROR` event of the API is a fixed message, and client text never becomes an `ERROR` (browser reports log at `info`). The check reads the exact `level` field of each JSON line and ignores a line that is not JSON. No log text leaves the VM.
+- A tenant whose deletion fails (LUM-71, `delete_lapsed_tenants`) logs `job failed` at `ERROR` once a day until someone fixes it, so this alert catches it. Look for the tenant in the log and at the photo container.
+- The first run of the check reads the journal from its start, so a new VM may alert once for a past error.
+- The journal holds at most 1 GiB and 30 days (`deploy/journald/lumio.conf`). 1 GiB covers about 4.7 hours of a browser-error flood at the measured 3.6 MB a minute (assessment).
+
+## Smoke test
+
+After the first deploy and after a change to the unit or to Caddy. The sign-up and the keying steps need the real host, so run them from outside the VM.
+
+1. `systemctl is-active lumio-api caddy postgresql@18-main` prints three times `active`. `curl -fsS https://api.example.com/api/health/ready` answers 200.
+2. **Sign-up mail.** A real sign-up at the web back office with an address you can read delivers its code (LUM-77: the TLS roots are readable by the unit).
+3. **Push.** `journalctl -u lumio-api -b | grep 'push alerts are off'` finds nothing once `fcm.conf` is installed (LUM-67).
+4. **One listener.** The API connects its listener lazily, so the count is 0 until a stream opens. With one owner-app dashboard stream open, and with 50 open, `sudo -u postgres psql -X -At -c "select count(*) from pg_stat_activity where application_name = 'lumio-api-listen'"` prints `1` (LUM-66).
+5. **OOM protection.** The postmaster has `oom_score_adj` -900 and a backend 0: `cat /proc/$(head -1 /var/lib/postgresql/18/main/postmaster.pid)/oom_score_adj` and the same for the pid of one row of `pg_stat_activity`. Debian's `pg_ctlcluster` sets both, so nothing of ours does. -900 and not -1000 is accepted: in an extreme out-of-memory case the postmaster can still be killed.
+6. **Client keying.** Caddy replaces any `X-Forwarded-For` of a client with the address of its peer. From outside the VM:
+   ```
+   for i in $(seq 1 21); do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d "{\"email\":\"smoke$i@example.com\"}" https://api.example.com/api/auth/request-password-reset; done
+   ```
+   The 21st answer is 429: the limit is 20 an hour for each client address (LUM-39), and the 21 addresses differ, so no per-address limit interferes. Then the same request from the VM through Caddy, with `--resolve api.example.com:443:127.0.0.1`, is not 429. Had Caddy keyed everyone as `127.0.0.1`, the first test would have used the budget of the second client too. The API log shows no address, so this is the check. CI tests the same header handling (`deploy-files`).
+7. `sudo systemctl stop lumio-api` returns in under 15 seconds, then `sudo systemctl start lumio-api`.
+8. **Caddy reload.** `sudo systemctl reload caddy` succeeds. Caddy's admin API listens on the socket `/run/caddy/admin.sock` (`admin` in the Caddyfile, `RuntimeDirectory=caddy` in the drop-in), which only `caddy` and root can open, so no other process of the VM can load a new configuration. `ls -l /run/caddy/admin.sock` shows it owned by `caddy`.
+9. **Credentials.** With `fcm.conf` installed, `sudo systemctl show -p Environment lumio-api` lists `LUMIO_FCM_SERVICE_ACCOUNT_FILE=/run/credentials/lumio-api.service/fcm-service-account.json` and the unit is active. A unit stuck in `activating` with `LUMIO_FCM_SERVICE_ACCOUNT_FILE cannot be read` in its journal means systemd did not deliver the credential file: check `/etc/lumio/fcm-service-account.json` exists and is readable by root.
+
+## Launch checklist
+
+Each line is an input only the owner has, or a measurement that only the VM can give. None is done by this pull request.
+
+Inputs:
+
+- Azure subscription, the region check of first-time step 1, the VM size, series and architecture, and the storage account with the containers `backups` and `photos`.
+- The managed-identity role, the DNS name for the API, and the network rules.
+- The Resend key and a sender domain Resend verified. The Firebase key.
+- The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
+- The Better Stack account, the monitor and the two heartbeats. The certificate: Caddy gets it from ACME once the DNS name points at the VM.
+
+Measurements on the VM, each recorded in `docs/stack.md`:
+
+- Memory: resident size of the API, PostgreSQL, Caddy and pgBackRest under load against the rows of "Memory budget on the 1 GB VM", and whether `MemoryHigh=300M` and `MemoryMax=450M` fit. Free memory with the swap in use.
+- Disk: the disk type, and `pg_test_fsync` on the data disk.
+- Argon2id timing under sustained load (team item 9).
+- Load tests (`examples/push_backlog` starts its own PostgreSQL container, so it cannot use the production database): on a test VM of the same size with Docker, never on the production VM. Run it with banked CPU credits and with them drained, and record both. Include the worst-batch probe and pin the example off the API's core. After a stopped run check that no container, volume or `lumio-api` process is left (LUM-61). Check `sum(sales_count) = count(sale)` and that the totals match after two tills of one outlet push together (LUM-65).
+- Reports: `listDayCloseReports` over 93 days and `getDayCloseReport` at about 2,000 sales a day, with the wall time and the time the pool connection is held (one of 6). If it is slow, one query per page (LUM-64).
+- Export: the CSV export stream with Caddy in front (no send timeout is set, LUM-65). Refund branch of the export at tens of thousands of refunds (LUM-73). When production holds data, build new `sale` indexes with `create index concurrently` outside a transaction (LUM-73).
+- Fair ingest places (LUM-89): 15 tills pushing their backlogs together, the share of answers that are 429, and the wait of 5 s when the batch time nears it, which sets the read timeout of at least 30 s that the clients need (`contract/sync.md`, "Fair ingest places").
+- Movement budget (LUM-61): the lone largest sale the contract allows, and a batch of 20,000 stock movements, with the CPU credits used up (`contract/sync.md`, "Movement budget").
+- Push: p95 of a push with the NOTIFY commit lock, and the RefreshAll burst of 50 streams against pushes on the pool of 6 (LUM-66). Check that Caddy does not buffer or cut `/api/owner-dashboard/events`, and that a restart ends the streams at once.
+- Billing: `sync_invoice` for a tenant with years of paid invoices (LUM-75).
+- Tenant deletion (LUM-71): time `identity_delete_tenant` once for a loaded tenant. Photo files are deleted one request at a time, so time that for a tenant with many photos too.
+- The restore drill of "Restore drill", with its measured time as the RTO.
+- Backup: `pgbackrest` resident memory during a backup, and the alert at 256 MiB of WAL waiting in `pg_wal` (the `.ready` files, counted by `check-backup`), against a real outage of the container: it must fire well before the 2 GiB at which pgBackRest drops WAL and still reports success. Also the time one WAL segment takes to archive.
+- A rotation of each secret in "Rotating secrets", once.

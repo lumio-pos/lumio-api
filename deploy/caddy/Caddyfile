@@ -1,0 +1,32 @@
+{
+	# A socket only caddy and root can open, so no other process of the VM can load a new config.
+	admin unix//run/caddy/admin.sock
+	# Without it, a reload keeps the old server alive as long as one event stream stays open.
+	grace_period 10s
+	servers {
+		timeouts {
+			# The API sets no read timeout, so these cut slow clients. 2 minutes carries 6 MiB at
+			# about 400 kbit/s. No write timeout, so event streams and the CSV export are never cut.
+			read_header 10s
+			read_body 2m
+		}
+	}
+}
+
+{$LUMIO_API_HOST} {
+	handle /api/* {
+		# The largest route limit, the photo upload (src/api/item_photos.rs).
+		request_body {
+			max_size 6MiB
+		}
+		# Caddy replaces any X-Forwarded-For of the client with the address of the peer, which the
+		# API trusts only from a loopback peer (src/api/client_key.rs). Setting trusted_proxies or
+		# header_up here would break that.
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}

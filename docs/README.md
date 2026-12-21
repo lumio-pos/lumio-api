@@ -3,7 +3,8 @@
 Background for the Lumio API: the chosen stack, the questions still open, and the research
 behind both. Each file stands alone.
 
-- `stack.md`: the backend stack the owner fixed on 10 December 2026 and the sync approach decided on 11 December 2026, layer by layer, with versions, risks, sources and the memory budget for the 1 vCPU, 1 GB VM. Layers 3, 4, 11, 13, 15, 17 and 18 hold the choices of 19 December 2026.
+- `stack.md`: the backend stack the owner fixed on 10 December 2026 and the sync approach decided on 11 December 2026, layer by layer, with versions, risks, sources and the memory budget for the 1 vCPU, 1 GB VM. Layers 3, 4, 11, 13, 15, 17 and 18 hold the choices of 19 December 2026, and layers 5, 13, 15, 16 and 17 those of 22 December 2026 (LUM-72).
+- `runbook.md`: how to set up, deploy, roll back, back up, restore and watch the API on the one VM, how to rotate each secret, and the launch checklist of the owner's inputs and the measurements that only the VM can give. The files it installs are in `deploy/`.
 - `open-questions.md`: every point still open after 19 December 2026, each with a permanent id (Q, O or a team number), grouped by who decides it (owner or team), with options, a recommendation and what waits on it, and the inputs only the owner has.
 - `research/backend-architecture.md`: tenancy in PostgreSQL, the tenant hierarchy, what POS vendors keep online-only, money and time, reports and live dashboards.
 - `research/sync.md`: the evidence for the sync decision (Q15, a custom op log, decided on 11 December 2026), the op log and its traps, PowerSync, other engines, and the nine-rule safe-build checklist.

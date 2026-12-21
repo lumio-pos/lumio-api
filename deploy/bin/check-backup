@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Hourly, as root. Exits 1 and prints one ALERT line per problem when the WAL waiting to be archived
+# is large, the newest backup is older than 26 hours or WAL archiving fails. The failed unit is what the journal
+# check reports. When all is well it pings the backup heartbeat (LUMIO_HEARTBEAT_BACKUP).
+set -euo pipefail
+
+: "${LUMIO_HEARTBEAT_BACKUP:?LUMIO_HEARTBEAT_BACKUP is not set}"
+
+max_queue=$((256 * 1024 * 1024))
+max_age=$((26 * 3600))
+failed=0
+
+alert() {
+	echo "ALERT: $*" >&2
+	failed=1
+}
+
+# With archive-async the spool holds only acknowledgements. The queue that archive-push-queue-max
+# bounds is the WAL that PostgreSQL keeps in pg_wal until it is archived: one .ready file for each
+# segment still to go. Past the limit pgBackRest drops WAL and reports success, so this has to
+# alert long before.
+queue_bytes=$(runuser -u postgres -- psql -X -At --dbname=postgres -c \
+	"select count(*) * pg_size_bytes(current_setting('wal_segment_size')) from pg_ls_archive_statusdir() where name like '%.ready'")
+if ((queue_bytes > max_queue)); then
+	alert "$queue_bytes bytes of WAL wait to be archived"
+fi
+
+if info=$(runuser -u postgres -- pgbackrest --stanza=lumio info --output=json); then
+	newest=$(jq -r '[.[] | select(.name == "lumio") | .backup[].timestamp.stop] | max // empty' <<<"$info")
+	if [[ -z $newest ]]; then
+		alert "there is no backup"
+	elif (($(date +%s) - newest > max_age)); then
+		alert "the newest backup is from $(date -d "@$newest" --iso-8601=seconds)"
+	fi
+else
+	alert "pgbackrest info failed"
+fi
+
+archive_failing=$(runuser -u postgres -- psql -X -At --dbname=postgres -c \
+	"select coalesce(last_failed_time > last_archived_time, last_failed_time is not null) from pg_stat_archiver")
+if [[ $archive_failing == t ]]; then
+	alert "the last WAL archive attempt failed"
+fi
+
+if ((failed)); then
+	exit 1
+fi
+curl --fail --silent --show-error --max-time 10 --retry 2 --output /dev/null --config - <<<"url = \"$LUMIO_HEARTBEAT_BACKUP\""
