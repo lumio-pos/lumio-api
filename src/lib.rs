@@ -15,7 +15,7 @@ mod server;
 mod window;
 
 pub use api::{ApiJson, app, openapi_json};
-pub use billing::{BankAccount, BillingConfig, PlanPrices};
+pub use billing::{BankAccount, BankDetail, BillingConfig, PlanPriceField, PlanPrices};
 pub use client_version::{ClientVersion, MinVersions};
 pub use config::{Config, ConfigError, MailConfig, WebOrigin, database_url};
 pub use identity::PinIterations;

@@ -24,7 +24,8 @@ pub(super) enum Credential {
 
 /// The signed-in user by the session cookie or by an owner-app access token. The owner app is
 /// read-only at launch (`CLAUDE.md`, "Fixed"), so only reads it makes and `deleteSession` take
-/// this, never another write. Without a live session the route answers 401 `E-110006`, and with a
+/// this, never another write. The billing routes wrap it in `BillingCaller`, which lets only the
+/// cookie through, so `updateSubscriptionInterval` is a write that a bearer token cannot make. Without a live session the route answers 401 `E-110006`, and with a
 /// wrong CSRF token on a cookie 403 `E-110007`. A bearer token needs no CSRF token. The origin
 /// layer has already refused a cross-site request.
 pub(super) struct AnyPrincipal {

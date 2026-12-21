@@ -502,7 +502,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(BILLING_TAG)
-                .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell. The web back office also reads the subscription, the price of the plan and the invoices with the bank details to pay them, and picks monthly or yearly billing. The API issues each invoice 14 days before a period ends, and Lumio staff mark it paid after the transfer."))
+                .description(Some("The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell. The web back office also reads the subscription, the price of the plan and the invoices with the bank details to pay them, and picks monthly or yearly billing. The API issues each invoice 14 days before a period ends."))
                 .build(),
             TagBuilder::new()
                 .name(CATALOGUE_TAG)

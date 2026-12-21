@@ -4570,6 +4570,12 @@ async fn the_owner_role_can_mark_an_open_invoice_paid_once() {
         .await
         .unwrap();
 
+    // While the invoice is open its line can be rewritten, and after it is paid it cannot.
+    let open_line = sqlx::query("update invoice_line set unit_amount = 20000")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(open_line.rows_affected(), 1);
     let paid = sqlx::query(
         "update invoice set status = 'paid', paid_at = now(), payment_reference = 'TRF-1'",
     )
@@ -4582,6 +4588,11 @@ async fn the_owner_role_can_mark_an_open_invoice_paid_once() {
         .await
         .unwrap();
     assert_eq!(again.rows_affected(), 0);
+    let paid_line = sqlx::query("update invoice_line set unit_amount = 1")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(paid_line.rows_affected(), 0);
     let reference: String = sqlx::query_scalar("select payment_reference from invoice")
         .fetch_one(&mut owner)
         .await
@@ -4628,4 +4639,70 @@ async fn the_billing_list_function_answers_the_app_role_with_tenant_ids_of_every
     let mut expected = [a.tenant, b.tenant];
     expected.sort();
     assert_eq!(tenants, expected);
+}
+
+// The tenants the function lists and the ones it leaves out, one condition at a time.
+#[tokio::test]
+async fn the_billing_list_function_leaves_out_what_the_job_has_no_work_for() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let mut app = test_db.connect("lumio_app").await;
+
+    // The offsets are intervals from the real now, bound as text.
+    async fn listed(app: &mut PgConnection, tenant: Uuid, now: &str) -> bool {
+        sqlx::query_scalar::<_, Uuid>(
+            "select tenant_id from identity_billing_due_tenants(now() + $1::interval, 1000)",
+        )
+        .bind(now)
+        .fetch_all(app)
+        .await
+        .unwrap()
+        .contains(&tenant)
+    }
+
+    // An open invoice that has not started: listed. One that started less than a day ago: listed,
+    // so a change between the last run before the start and the start is counted. Two days ago:
+    // left out.
+    assert!(listed(&mut app, a.tenant, "0 seconds").await);
+    for (start, expected) in [("-12 hours", true), ("-2 days", false)] {
+        sqlx::query(
+            "update invoice set period_start = now() + $1::interval,
+                 due_at = now() + $1::interval,
+                 period_end = now() + $1::interval + interval '1 month'",
+        )
+        .bind(start)
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+        assert_eq!(
+            listed(&mut app, a.tenant, "0 seconds").await,
+            expected,
+            "{start}"
+        );
+    }
+
+    // No invoice: listed only when the next start is within 14 days.
+    sqlx::query("delete from invoice_line")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    sqlx::query("delete from invoice")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    sqlx::query("update subscription set trial_ends_at = now() + interval '20 days'")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    assert!(!listed(&mut app, a.tenant, "0 seconds").await);
+    assert!(!listed(&mut app, a.tenant, "5 days").await);
+    assert!(listed(&mut app, a.tenant, "6 days").await);
+
+    // No active outlet: left out, whatever else is due.
+    sqlx::query("update outlet set archived_at = now()")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    assert!(!listed(&mut app, a.tenant, "6 days").await);
 }

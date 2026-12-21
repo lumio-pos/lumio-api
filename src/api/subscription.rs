@@ -205,12 +205,14 @@ pub(super) async fn row_in(tx: &TenantTx) -> Result<subscription::Model, ApiErro
         .one(tx)
         .await
         .map_err(database_error)?;
-    // Sign-up writes the row together with the tenant, so a tenant without one is a bug, and no
-    // state is made up for it.
-    row.ok_or_else(|| {
-        tracing::error!(tenant_id = %tx.tenant_id(), "the tenant has no subscription row");
-        ApiError::Internal
-    })
+    row.ok_or_else(|| missing_row(tx))
+}
+
+// Sign-up writes the row together with the tenant, so a tenant without one is a bug, and no state
+// is made up for it.
+pub(super) fn missing_row(tx: &TenantTx) -> ApiError {
+    tracing::error!(tenant_id = %tx.tenant_id(), "the tenant has no subscription row");
+    ApiError::Internal
 }
 
 // The state is derived, never stored. A boundary instant belongs to the later state, so every

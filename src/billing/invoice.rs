@@ -5,32 +5,39 @@
 use std::time::Duration;
 
 use sea_orm::{
-    ConnectionTrait, DbBackend, DbErr, EntityTrait, FromQueryResult, QuerySelect, Statement,
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Set, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 
 use super::{BillingInterval, PlanPrices};
-use crate::db::{TenantTx, entity::subscription};
+use crate::db::{
+    TenantTx,
+    entity::{invoice, invoice_line, outlet, subscription},
+};
 
-// An invoice is issued this long before the period it covers starts. The identity function that
-// lists the tenants of the job states the same time as 336 hours.
+// An invoice is issued this long before the period it covers starts. The same 14 days is `336
+// hours` in `identity_billing_due_tenants`. Change both together.
 const ISSUE_BEFORE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 // The one kind of line today. The invoice table allows no other.
 const OUTLET_PERIOD: &str = "outlet_period";
 
-#[derive(FromQueryResult)]
-struct OpenInvoice {
-    id: Uuid,
-    billing_interval: String,
-    period_start: TimeDateTimeWithTimeZone,
-}
-
-#[derive(Debug, PartialEq, Eq, FromQueryResult)]
+#[derive(Debug, PartialEq, Eq)]
 struct Line {
     description: String,
     quantity: i32,
     unit_amount: i64,
+}
+
+impl From<invoice_line::Model> for Line {
+    fn from(row: invoice_line::Model) -> Self {
+        Self {
+            description: row.description,
+            quantity: row.quantity,
+            unit_amount: row.unit_amount,
+        }
+    }
 }
 
 impl Line {
@@ -89,7 +96,7 @@ async fn issue(
     if now < start - ISSUE_BEFORE || has_invoice_from(tx, start).await? {
         return Ok(false);
     }
-    let quantity = outlets_at(tx, start).await?;
+    let quantity = outlets_at(tx, start.max(now)).await?;
     if quantity == 0 {
         return Ok(false);
     }
@@ -128,24 +135,31 @@ async fn amend(
     tx: &TenantTx,
     prices: PlanPrices,
     subscription: &subscription::Model,
-    open: &OpenInvoice,
+    open: &invoice::Model,
 ) -> Result<bool, DbErr> {
-    let quantity = outlets_at(tx, open.period_start).await?;
-    if quantity == 0 {
-        return Ok(false);
-    }
+    let stored = lines(tx, open.id).await?;
+    // With no outlet left the invoice keeps its count, because the tenant is billed for the period
+    // it was issued for. An interval change still applies to it.
+    let quantity = match (
+        outlets_at(tx, open.period_start.max(open.issued_at)).await?,
+        stored.first(),
+    ) {
+        (0, Some(line)) => line.quantity,
+        (0, None) => return Ok(false),
+        (counted, _) => counted,
+    };
     let stored_interval = interval_of(&open.billing_interval)?;
     let interval = chosen_interval(subscription)?.unwrap_or(stored_interval);
-    let stored = lines(tx, open.id).await?;
     // A price that changed in the configuration applies from the next invoice, so a line keeps its
     // price until the interval changes.
     let unit_amount = match stored.first() {
         Some(line) if interval == stored_interval => line.unit_amount,
         _ => prices.per_outlet(interval),
     };
-    let wanted = [Line::outlet_period(quantity, interval, unit_amount)];
+    let wanted = Line::outlet_period(quantity, interval, unit_amount);
     let mut written = false;
     if interval != stored_interval {
+        // Raw, like the insert in `issue`: the new end is worked out in UTC.
         tx.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "update invoice
@@ -163,16 +177,13 @@ async fn amend(
         .await?;
         written = true;
     }
-    if stored != wanted {
+    if stored != std::slice::from_ref(&wanted) {
         // There is no update of a line: the lines are written again.
-        tx.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "delete from invoice_line where tenant_id = $1 and invoice_id = $2",
-            [tx.tenant_id().into(), open.id.into()],
-        ))
-        .await?;
-        let [line] = &wanted;
-        insert_line(tx, open.id, line).await?;
+        invoice_line::Entity::delete_many()
+            .filter(invoice_line::Column::InvoiceId.eq(open.id))
+            .exec(tx)
+            .await?;
+        insert_line(tx, open.id, &wanted).await?;
         written = true;
     }
     Ok(written)
@@ -194,74 +205,64 @@ fn interval_of(name: &str) -> Result<BillingInterval, DbErr> {
 }
 
 // The invoice the tenant has to pay, and the lock that keeps another writer from changing it.
-async fn open_invoice(tx: &TenantTx) -> Result<Option<OpenInvoice>, DbErr> {
-    OpenInvoice::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select id, billing_interval, period_start from invoice
-         where tenant_id = $1 and status = 'open' for update",
-        [tx.tenant_id().into()],
-    ))
-    .one(tx)
-    .await
+async fn open_invoice(tx: &TenantTx) -> Result<Option<invoice::Model>, DbErr> {
+    invoice::Entity::find()
+        .filter(invoice::Column::Status.eq("open"))
+        .lock_exclusive()
+        .one(tx)
+        .await
 }
 
 // Paid or not: a second invoice for the same start is never issued.
 async fn has_invoice_from(tx: &TenantTx, start: TimeDateTimeWithTimeZone) -> Result<bool, DbErr> {
-    tx.query_one_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select exists (
-             select from invoice where tenant_id = $1 and period_start = $2::timestamptz
-         ) as found",
-        [tx.tenant_id().into(), start.into()],
-    ))
-    .await?
-    .ok_or(DbErr::RecordNotFound("the invoice check".to_owned()))?
-    .try_get("", "found")
+    Ok(invoice::Entity::find()
+        .filter(invoice::Column::PeriodStart.eq(start))
+        .count(tx)
+        .await?
+        > 0)
 }
 
-// The outlets that were open when the period started: made by then and not archived by then. Before
-// the start that is every outlet that is open now. After it the figure no longer moves, so an
-// outlet archived during the period is still billed for it, and one added during it is billed
-// pro rata on the next invoice and never also here.
-async fn outlets_at(tx: &TenantTx, start: TimeDateTimeWithTimeZone) -> Result<i32, DbErr> {
-    tx.query_one_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select count(*)::integer as quantity from outlet
-         where tenant_id = $1 and created_at <= $2::timestamptz
-             and (archived_at is null or archived_at > $2::timestamptz)",
-        [tx.tenant_id().into(), start.into()],
-    ))
-    .await?
-    .ok_or(DbErr::RecordNotFound("the outlet count".to_owned()))?
-    .try_get("", "quantity")
+// The outlets that were open at `at`: made by then and not archived by then. `at` is the later of
+// the start of the period and the moment the invoice was issued, so an invoice that is issued late
+// bills the outlets it was issued with. Until then the figure follows the outlets, and after it
+// nothing moves it: an outlet archived during the period is still billed for it, and one added
+// during it is billed pro rata on the next invoice and never also here.
+async fn outlets_at(tx: &TenantTx, at: TimeDateTimeWithTimeZone) -> Result<i32, DbErr> {
+    let count = outlet::Entity::find()
+        .filter(outlet::Column::CreatedAt.lte(at))
+        .filter(
+            Condition::any()
+                .add(outlet::Column::ArchivedAt.is_null())
+                .add(outlet::Column::ArchivedAt.gt(at)),
+        )
+        .count(tx)
+        .await?;
+    i32::try_from(count).map_err(|_| DbErr::Type("too many outlets".to_owned()))
 }
 
 async fn lines(tx: &TenantTx, invoice_id: Uuid) -> Result<Vec<Line>, DbErr> {
-    Line::find_by_statement(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select description, quantity, unit_amount from invoice_line
-         where tenant_id = $1 and invoice_id = $2 order by position",
-        [tx.tenant_id().into(), invoice_id.into()],
-    ))
-    .all(tx)
-    .await
+    Ok(invoice_line::Entity::find()
+        .filter(invoice_line::Column::InvoiceId.eq(invoice_id))
+        .order_by_asc(invoice_line::Column::Position)
+        .all(tx)
+        .await?
+        .into_iter()
+        .map(Line::from)
+        .collect())
 }
 
+// An invoice has one line today, so its position is 1.
 async fn insert_line(tx: &TenantTx, invoice_id: Uuid, line: &Line) -> Result<(), DbErr> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "insert into invoice_line
-             (tenant_id, invoice_id, position, kind, description, quantity, unit_amount)
-         values ($1, $2, 1, $3, $4, $5, $6)",
-        [
-            tx.tenant_id().into(),
-            invoice_id.into(),
-            OUTLET_PERIOD.into(),
-            line.description.as_str().into(),
-            line.quantity.into(),
-            line.unit_amount.into(),
-        ],
-    ))
+    invoice_line::Entity::insert(invoice_line::ActiveModel {
+        tenant_id: Set(tx.tenant_id()),
+        invoice_id: Set(invoice_id),
+        position: Set(1),
+        kind: Set(OUTLET_PERIOD.to_owned()),
+        description: Set(line.description.clone()),
+        quantity: Set(line.quantity),
+        unit_amount: Set(line.unit_amount),
+    })
+    .exec_without_returning(tx)
     .await?;
     Ok(())
 }

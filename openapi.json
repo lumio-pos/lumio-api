@@ -24246,7 +24246,7 @@
           "billing"
         ],
         "summary": "Get the subscription of the tenant",
-        "description": "Returns the subscription with its state, the interval, the trial and the paid period, and the outlets the next invoice charges for. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
+        "description": "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
         "operationId": "getSubscription",
         "parameters": [
           {
@@ -44163,7 +44163,7 @@
           "billableOutlets": {
             "type": "integer",
             "format": "int64",
-            "description": "The outlets that are not archived, which the next invoice charges for. An outlet that is archived stays on the invoice of its period, with no refund and no credit.",
+            "description": "How many outlets are not archived now. An invoice counts the outlets of the period it covers, so after a period has started its count can differ from this one: an outlet archived later stays on that invoice, with no refund and no credit.",
             "examples": [
               2
             ],
@@ -46841,7 +46841,7 @@
     },
     {
       "name": "billing",
-      "description": "The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell. The web back office also reads the subscription, the price of the plan and the invoices with the bank details to pay them, and picks monthly or yearly billing. The API issues each invoice 14 days before a period ends, and Lumio staff mark it paid after the transfer."
+      "description": "The subscription of a tenant: the state every signed-in client can read, which says whether the tenant may sell. The web back office also reads the subscription, the price of the plan and the invoices with the bank details to pay them, and picks monthly or yearly billing. The API issues each invoice 14 days before a period ends."
     },
     {
       "name": "catalogue",

@@ -111,8 +111,9 @@ create policy tenant_isolation on invoice_line
     using (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     with check (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
--- The lines of a paid invoice never change. An amendment deletes the lines of the open invoice
--- and writes them again, so there is no update.
+-- The lines of a paid invoice never change, whoever writes them. The app role has no update of a
+-- line: an amendment deletes the lines of the open invoice and writes them again. The update
+-- policy binds lumio_owner, the table owner.
 create policy paid_is_final_insert on invoice_line as restrictive for insert
     with check (exists (
         select from invoice i
@@ -120,6 +121,13 @@ create policy paid_is_final_insert on invoice_line as restrictive for insert
             and i.status = 'open'
     ));
 create policy paid_is_final_delete on invoice_line as restrictive for delete
+    using (exists (
+        select from invoice i
+        where i.tenant_id = invoice_line.tenant_id and i.id = invoice_line.invoice_id
+            and i.status = 'open'
+    ));
+
+create policy paid_is_final_update on invoice_line as restrictive for update
     using (exists (
         select from invoice i
         where i.tenant_id = invoice_line.tenant_id and i.id = invoice_line.invoice_id
@@ -139,12 +147,13 @@ create policy platform_read on subscription for select to lumio_owner using (tru
 create policy platform_read on outlet for select to lumio_owner using (true);
 
 -- The tenants the invoice job has work for, at most p_batch (1 to 1000), by id. It lists a tenant
--- that has an active outlet and either an open invoice that has not started, whose outlets can
--- still change, or no invoice for its next start and a next start within 14 days (336 hours, so the
--- answer does not follow the session time zone). The next start is the later of the end of the
--- trial and the end of the paid period. An open invoice that has started is left out: its quantity
--- is fixed at its start, and only the interval changes it. A tenant with no active outlet is left
--- out, so a sign-up that never added one costs nothing each hour. The caller works under the policy
+-- that has an active outlet and either an open invoice that started less than a day ago or has not
+-- started, whose outlets can still change, or no invoice for its next start and a next start within
+-- 14 days (336 hours, so the answer does not follow the session time zone). The day after the
+-- start is there so that an outlet changed between the last run before the start and the start is
+-- counted: the count is of the outlets at the start, so a later run does not move it again. The
+-- next start is the later of the end of the trial and the end of the paid period. A tenant with no
+-- active outlet is left out, so a sign-up that never added one costs nothing each hour. The caller works under the policy
 -- of each tenant, and the conditions are checked again there. It returns only ids.
 create function identity_billing_due_tenants(p_now timestamptz, p_batch integer)
 returns table (tenant_id uuid)
@@ -160,7 +169,8 @@ as $$
         and (
             exists (
                 select from invoice i
-                where i.tenant_id = s.tenant_id and i.status = 'open' and i.period_start > p_now
+                where i.tenant_id = s.tenant_id and i.status = 'open'
+                    and i.period_start > p_now - interval '24 hours'
             )
             or (
                 p_now >= greatest(s.trial_ends_at, s.current_period_end) - interval '336 hours'

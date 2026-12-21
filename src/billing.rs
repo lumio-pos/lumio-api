@@ -52,11 +52,24 @@ pub struct PlanPrices {
     pub(crate) yearly_per_outlet: i64,
 }
 
+/// The price that is out of range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanPriceField {
+    Monthly,
+    Yearly,
+}
+
 impl PlanPrices {
-    /// None when a price is not from 1 to 1,000,000,000.
-    pub fn new(monthly_per_outlet: i64, yearly_per_outlet: i64) -> Option<Self> {
+    /// Fails with the price that is not from 1 to 1,000,000,000.
+    pub fn new(monthly_per_outlet: i64, yearly_per_outlet: i64) -> Result<Self, PlanPriceField> {
         let in_range = |price: i64| (1..=PRICE_MAX).contains(&price);
-        (in_range(monthly_per_outlet) && in_range(yearly_per_outlet)).then_some(Self {
+        if !in_range(monthly_per_outlet) {
+            return Err(PlanPriceField::Monthly);
+        }
+        if !in_range(yearly_per_outlet) {
+            return Err(PlanPriceField::Yearly);
+        }
+        Ok(Self {
             monthly_per_outlet,
             yearly_per_outlet,
         })
@@ -88,14 +101,28 @@ impl fmt::Debug for BankAccount {
     }
 }
 
+/// The bank detail that is not valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankDetail {
+    Name,
+    AccountNumber,
+    AccountHolder,
+}
+
 impl BankAccount {
-    /// None when a detail is not valid: a bank name and a holder are 1 to 100 printable characters,
-    /// and an account number is up to 40 digits, spaces and dashes with at least one digit.
-    pub fn new(bank_name: &str, account_number: &str, account_holder: &str) -> Option<Self> {
-        Some(Self {
-            bank_name: parse_bank_text(bank_name)?,
-            account_number: parse_account_number(account_number)?,
-            account_holder: parse_bank_text(account_holder)?,
+    /// Fails with the first detail that is not valid: a bank name and a holder are 1 to 100
+    /// printable characters, and an account number is up to 40 digits, spaces and dashes with at
+    /// least one digit.
+    pub fn new(
+        bank_name: &str,
+        account_number: &str,
+        account_holder: &str,
+    ) -> Result<Self, BankDetail> {
+        Ok(Self {
+            bank_name: parse_bank_text(bank_name).ok_or(BankDetail::Name)?,
+            account_number: parse_account_number(account_number)
+                .ok_or(BankDetail::AccountNumber)?,
+            account_holder: parse_bank_text(account_holder).ok_or(BankDetail::AccountHolder)?,
         })
     }
 }
@@ -107,14 +134,13 @@ pub struct BillingConfig {
     pub bank: BankAccount,
 }
 
-// Whole rupiah in digits only, so no sign, no decimal point and no exponent.
-pub(crate) fn parse_price(text: &str) -> Option<i64> {
+// Whole rupiah in digits only, so no sign, no decimal point and no exponent. The range is the
+// business of `PlanPrices::new`.
+pub(crate) fn parse_rupiah(text: &str) -> Option<i64> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    text.parse()
-        .ok()
-        .filter(|price| (1..=PRICE_MAX).contains(price))
+    text.parse().ok()
 }
 
 // The name of a bank or of the holder: printable, no blank at either end.

@@ -44,7 +44,7 @@ use crate::{
     },
     db::{
         Database, TenantTx,
-        entity::{invoice, invoice_line, outlet},
+        entity::{invoice, invoice_line, outlet, subscription::Model as SubscriptionRow},
     },
     identity::{Identity, Session},
     permission::Permission,
@@ -112,7 +112,7 @@ pub(super) struct Subscription {
     /// End of the grace period. Null unless the state is `grace`.
     #[schema(required = true, format = DateTime, examples("2027-01-25T09:00:00.000Z"))]
     grace_ends_at: Option<String>,
-    /// The outlets that are not archived, which the next invoice charges for. An outlet that is archived stays on the invoice of its period, with no refund and no credit.
+    /// How many outlets are not archived now. An invoice counts the outlets of the period it covers, so after a period has started its count can differ from this one: an outlet archived later stays on that invoice, with no refund and no credit.
     #[schema(minimum = 0, examples(2))]
     billable_outlets: u64,
 }
@@ -511,6 +511,10 @@ impl BillingCaller {
     fn tenant_id(&self) -> Uuid {
         self.session.tenant_id
     }
+
+    fn staff_id(&self) -> Uuid {
+        self.session.staff_id
+    }
 }
 
 impl<S> FromRequestParts<S> for BillingCaller
@@ -531,9 +535,9 @@ where
     }
 }
 
-// The subscription as the back office shows it, read inside the transaction.
-async fn read_subscription(tx: &TenantTx) -> Result<Subscription, ApiError> {
-    let row = subscription::row_in(tx).await?;
+// The subscription as the back office shows it, from its row and the outlet count of the
+// transaction.
+async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscription, ApiError> {
     let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     let billable_outlets = outlet::Entity::find()
         .filter(outlet::Column::ArchivedAt.is_null())
@@ -561,7 +565,7 @@ async fn read_subscription(tx: &TenantTx) -> Result<Subscription, ApiError> {
     operation_id = "getSubscription",
     tag = super::BILLING_TAG,
     summary = "Get the subscription of the tenant",
-    description = "Returns the subscription with its state, the interval, the trial and the paid period, and the outlets the next invoice charges for. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
+    description = "Returns the subscription with its state, the interval, the trial and the paid period, and how many outlets it has that are not archived. It needs `billing.view` and the session cookie of the back office: a bearer token or a cashier device answers 403 `E-120001`, before the permission is checked. It works in every state, `read_only` included, so the owner can see what to pay. `status` is the object `getSubscriptionStatus` returns for the same instant.",
     security(("session" = [])),
     responses(
         (status = OK, description = "The subscription.", body = SubscriptionBody),
@@ -579,7 +583,8 @@ pub(super) async fn get_subscription(
     let tx = TenantTx::begin(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
-    let subscription = read_subscription(&tx).await?;
+    let row = subscription::row_in(&tx).await?;
+    let subscription = read_subscription(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(SubscriptionBody::new(subscription, Meta::default())))
 }
@@ -652,11 +657,10 @@ pub(super) async fn update_subscription_interval(
     let row = lock_subscription(&tx)
         .await
         .map_err(database_error)?
-        .ok_or_else(|| {
-            tracing::error!(tenant_id = %tx.tenant_id(), "the tenant has no subscription row");
-            ApiError::Internal
-        })?;
-    if row.billing_interval.as_deref() != Some(body.billing_interval.name()) {
+        .ok_or_else(|| subscription::missing_row(&tx))?;
+    let row = if row.billing_interval.as_deref() == Some(body.billing_interval.name()) {
+        row
+    } else {
         let mut changes = Changes::default();
         changes.record(
             "billingInterval",
@@ -665,11 +669,11 @@ pub(super) async fn update_subscription_interval(
         );
         let mut active = row.into_active_model();
         active.billing_interval = Set(Some(body.billing_interval.name().to_owned()));
-        active.update(&tx).await.map_err(database_error)?;
+        let updated = active.update(&tx).await.map_err(database_error)?;
         changes
             .write(
                 &tx,
-                Actor::Staff(caller.session.staff_id),
+                Actor::Staff(caller.staff_id()),
                 "subscription.update",
                 "subscription",
                 tx.tenant_id(),
@@ -679,8 +683,9 @@ pub(super) async fn update_subscription_interval(
         sync_invoice(&tx, billing.prices, TimeDateTimeWithTimeZone::now_utc())
             .await
             .map_err(database_error)?;
-    }
-    let subscription = read_subscription(&tx).await?;
+        updated
+    };
+    let subscription = read_subscription(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(SubscriptionBody::new(subscription, Meta::default())))
 }
@@ -692,7 +697,6 @@ async fn lines_of(
 ) -> Result<BTreeMap<Uuid, Vec<invoice_line::Model>>, ApiError> {
     let rows = invoice_line::Entity::find()
         .filter(invoice_line::Column::InvoiceId.is_in(invoice_ids))
-        .order_by_asc(invoice_line::Column::InvoiceId)
         .order_by_asc(invoice_line::Column::Position)
         .all(tx)
         .await
@@ -861,10 +865,12 @@ pub(super) async fn get_invoice(
         .await
         .map_err(database_error)?
         .ok_or(ApiError::InvoiceNotFound)?;
-    let lines = lines_of(&tx, vec![row.id])
-        .await?
-        .remove(&row.id)
-        .unwrap_or_default();
+    let lines = invoice_line::Entity::find()
+        .filter(invoice_line::Column::InvoiceId.eq(row.id))
+        .order_by_asc(invoice_line::Column::Position)
+        .all(&tx)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(InvoiceBody::new(
         invoice_of(row, lines, &billing.bank)?,

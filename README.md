@@ -41,8 +41,10 @@ as applied.
 ## Run
 
 ```
-LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=https://app.example.com LUMIO_PLAN_MONTHLY_PER_OUTLET=<rupiah> LUMIO_PLAN_YEARLY_PER_OUTLET=<rupiah> LUMIO_BANK_NAME=<bank> LUMIO_BANK_ACCOUNT_NUMBER=<number> LUMIO_BANK_ACCOUNT_HOLDER=<name> cargo run
+LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=https://app.example.com cargo run
 ```
+
+The command needs the five `LUMIO_PLAN_*` and `LUMIO_BANK_*` variables of the table below as well.
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
 It sets no timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
@@ -73,7 +75,7 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_PLAN_MONTHLY_PER_OUTLET` | none, required | Price of one outlet for one month, in whole rupiah written in digits, from 1 to 1000000000. Invoices copy it when they are issued, so a change applies to the next invoice. |
 | `LUMIO_PLAN_YEARLY_PER_OUTLET` | none, required | The same for one year. |
 | `LUMIO_BANK_NAME` | none, required | Bank of the account tenants pay invoices into, 1 to 100 characters. |
-| `LUMIO_BANK_ACCOUNT_NUMBER` | none, required | The account number, up to 40 digits, spaces and dashes with at least one digit. It is shown on open invoices and hidden from the debug output of the configuration. |
+| `LUMIO_BANK_ACCOUNT_NUMBER` | none, required | The account number, up to 40 digits, spaces and dashes with at least one digit. It is shown on open invoices. |
 | `LUMIO_BANK_ACCOUNT_HOLDER` | none, required | The name on the account, 1 to 100 characters. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |

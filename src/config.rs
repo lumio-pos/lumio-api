@@ -7,9 +7,7 @@ use std::{
 use axum::http::Uri;
 
 use crate::{
-    billing::{
-        BankAccount, BillingConfig, PlanPrices, parse_account_number, parse_bank_text, parse_price,
-    },
+    billing::{BankAccount, BankDetail, BillingConfig, PlanPriceField, PlanPrices, parse_rupiah},
     client_version::{ClientVersion, MinVersions},
     db::DatabaseUrl,
     identity::PinIterations,
@@ -295,33 +293,35 @@ fn plan_price(
     name: &'static str,
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<i64, ConfigError> {
-    parse_price(&required_setting(name, lookup)?).ok_or(ConfigError::InvalidPlanPrice { name })
-}
-
-fn bank_detail(
-    name: &'static str,
-    parse: fn(&str) -> Option<String>,
-    lookup: &impl Fn(&str) -> Option<OsString>,
-) -> Result<String, ConfigError> {
-    parse(&required_setting(name, lookup)?).ok_or(ConfigError::InvalidBankDetail { name })
+    parse_rupiah(&required_setting(name, lookup)?).ok_or(ConfigError::InvalidPlanPrice { name })
 }
 
 fn billing_config(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<BillingConfig, ConfigError> {
-    let monthly_per_outlet = plan_price(PLAN_MONTHLY_PER_OUTLET, lookup)?;
-    let yearly_per_outlet = plan_price(PLAN_YEARLY_PER_OUTLET, lookup)?;
-    Ok(BillingConfig {
-        prices: PlanPrices {
-            monthly_per_outlet,
-            yearly_per_outlet,
-        },
-        bank: BankAccount {
-            bank_name: bank_detail(BANK_NAME, parse_bank_text, lookup)?,
-            account_number: bank_detail(BANK_ACCOUNT_NUMBER, parse_account_number, lookup)?,
-            account_holder: bank_detail(BANK_ACCOUNT_HOLDER, parse_bank_text, lookup)?,
-        },
-    })
+    let monthly = plan_price(PLAN_MONTHLY_PER_OUTLET, lookup)?;
+    let yearly = plan_price(PLAN_YEARLY_PER_OUTLET, lookup)?;
+    let prices =
+        PlanPrices::new(monthly, yearly).map_err(|field| ConfigError::InvalidPlanPrice {
+            name: match field {
+                PlanPriceField::Monthly => PLAN_MONTHLY_PER_OUTLET,
+                PlanPriceField::Yearly => PLAN_YEARLY_PER_OUTLET,
+            },
+        })?;
+    let bank_name = required_setting(BANK_NAME, lookup)?;
+    let account_number = required_setting(BANK_ACCOUNT_NUMBER, lookup)?;
+    let account_holder = required_setting(BANK_ACCOUNT_HOLDER, lookup)?;
+    let bank =
+        BankAccount::new(&bank_name, &account_number, &account_holder).map_err(|detail| {
+            ConfigError::InvalidBankDetail {
+                name: match detail {
+                    BankDetail::Name => BANK_NAME,
+                    BankDetail::AccountNumber => BANK_ACCOUNT_NUMBER,
+                    BankDetail::AccountHolder => BANK_ACCOUNT_HOLDER,
+                },
+            }
+        })?;
+    Ok(BillingConfig { prices, bank })
 }
 
 fn pin_iterations(

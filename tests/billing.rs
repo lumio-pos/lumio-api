@@ -78,6 +78,13 @@ impl Shop {
             .map_or(row.trial_ends_at, |end| row.trial_ends_at.max(end))
     }
 
+    // A time of the one row of `table`, as the API writes it.
+    async fn time_of(&mut self, expression: &str, table: &str) -> String {
+        self.f
+            .scalar(&format!("select {} from {table}", time_sql(expression)))
+            .await
+    }
+
     async fn sync(&self, now: TimeDateTimeWithTimeZone) -> i64 {
         self.sync_with(prices(), now).await
     }
@@ -131,21 +138,15 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
     assert_eq!(invoice["billingInterval"], "monthly");
     assert_eq!(
         invoice["periodStart"],
-        shop.f
-            .scalar::<String>(&format!(
-                "select {} from subscription",
-                time_sql("trial_ends_at")
-            ))
-            .await
+        shop.time_of("trial_ends_at", "subscription").await
     );
     assert_eq!(
         invoice["periodEnd"],
-        shop.f
-            .scalar::<String>(&format!(
-                "select {} from subscription",
-                time_sql("trial_ends_at at time zone 'UTC' + interval '1 month'")
-            ))
-            .await
+        shop.time_of(
+            "trial_ends_at at time zone 'UTC' + interval '1 month'",
+            "subscription",
+        )
+        .await
     );
     assert_eq!(invoice["dueAt"], invoice["periodStart"]);
     assert_eq!(invoice["paidAt"], Value::Null);
@@ -280,12 +281,11 @@ async fn choosing_yearly_amends_the_open_invoice_and_a_repeat_records_nothing() 
     assert_eq!(invoice["lines"][0]["unitAmount"], PLAN_YEARLY_PER_OUTLET);
     assert_eq!(invoice["lines"][0]["description"], "2 outlets, yearly");
     assert_eq!(invoice["total"], 2 * PLAN_YEARLY_PER_OUTLET);
-    let year: String = shop
-        .f
-        .scalar(&format!(
-            "select {} from invoice",
-            time_sql("period_start at time zone 'UTC' + interval '1 year'")
-        ))
+    let year = shop
+        .time_of(
+            "period_start at time zone 'UTC' + interval '1 year'",
+            "invoice",
+        )
         .await;
     assert_eq!(invoice["periodEnd"], year);
 
@@ -693,4 +693,119 @@ async fn the_runner_issues_invoices_with_the_process_clock() {
         .scalar("select sum(quantity * unit_amount)::bigint from invoice_line")
         .await;
     assert_eq!(line_total, PLAN_MONTHLY_PER_OUTLET);
+}
+
+// A run just after the start still counts the outlets, as they were at the start, because the last
+// run before it can be up to an hour old, or the job can have been down.
+#[tokio::test]
+async fn an_outlet_changed_between_the_last_run_and_the_start_is_counted_by_the_next_run() {
+    let mut shop = Shop::start(2).await;
+    let start = shop.start_of_next().await;
+    assert_eq!(shop.sync(start - WINDOW).await, 1);
+
+    shop.f
+        .run(&format!(
+            "update outlet set archived_at = (select trial_ends_at - interval '30 minutes' from subscription)
+             where id = '{}'",
+            id(2)
+        ))
+        .await;
+    assert_eq!(shop.sync(start + Duration::from_secs(3600)).await, 1);
+    assert_eq!(shop.invoices().await[0]["lines"][0]["quantity"], 1);
+
+    shop.f.add_outlet(&shop.owner, 3, "Tiga").await;
+    assert_eq!(shop.sync(start + Duration::from_secs(7200)).await, 1);
+    assert_eq!(shop.invoices().await[0]["lines"][0]["quantity"], 2);
+
+    // A day after the start the invoice is left alone.
+    shop.f.add_outlet(&shop.owner, 4, "Empat").await;
+    assert_eq!(shop.sync(start + DAY * 2).await, 0);
+    assert_eq!(shop.invoices().await[0]["lines"][0]["quantity"], 2);
+}
+
+// Sign-up creates no outlet, so a tenant can add its first one after the trial has ended.
+#[tokio::test]
+async fn a_tenant_that_adds_its_first_outlet_after_the_start_is_still_invoiced() {
+    let mut shop = Shop::start(0).await;
+    let start = shop.start_of_next().await;
+    assert_eq!(shop.sync(start + DAY).await, 0);
+    assert_eq!(shop.f.count("invoice").await, 0);
+
+    shop.f.add_outlet(&shop.owner, 1, "Satu").await;
+    assert_eq!(shop.sync(start + DAY * 2).await, 1);
+    let invoice = shop.invoices().await[0].clone();
+    assert_eq!(invoice["lines"][0]["quantity"], 1);
+    assert_eq!(
+        invoice["periodStart"],
+        shop.time_of("trial_ends_at", "subscription").await
+    );
+
+    // The count is of the outlets at the moment of the issue, so an outlet that comes later is not
+    // on it. The interval change reads the invoice again after its period started.
+    shop.f.add_outlet(&shop.owner, 2, "Dua").await;
+    shop.f
+        .run(&format!(
+            "update outlet set created_at = (select trial_ends_at + interval '10 days' from subscription)
+             where id = '{}'",
+            id(2)
+        ))
+        .await;
+    let reply = shop.patch_interval("yearly").await;
+    assert_eq!(ok(&reply)["billingInterval"], "yearly");
+    let amended = shop.invoices().await[0].clone();
+    assert_eq!(amended["number"], invoice["number"]);
+    assert_eq!(amended["periodStart"], invoice["periodStart"]);
+    assert_eq!(
+        amended["periodEnd"],
+        shop.time_of(
+            "trial_ends_at at time zone 'UTC' + interval '1 year'",
+            "subscription"
+        )
+        .await
+    );
+    assert_eq!(amended["lines"][0]["quantity"], 1);
+    assert_eq!(amended["lines"][0]["description"], "1 outlet, yearly");
+}
+
+#[tokio::test]
+async fn a_late_run_issues_the_invoice_with_a_start_in_the_past() {
+    let mut shop = Shop::start(2).await;
+    let start = shop.start_of_next().await;
+    assert_eq!(shop.sync(start + DAY * 3).await, 1);
+    let invoice = shop.invoices().await[0].clone();
+    assert_eq!(
+        invoice["periodStart"],
+        shop.time_of("trial_ends_at", "subscription").await
+    );
+    assert_eq!(invoice["dueAt"], invoice["periodStart"]);
+    assert_eq!(invoice["lines"][0]["quantity"], 2);
+    assert_eq!(shop.sync(start + DAY * 4).await, 0);
+    assert_eq!(shop.f.count("invoice").await, 1);
+}
+
+#[tokio::test]
+async fn an_interval_change_applies_to_the_open_invoice_of_a_tenant_with_no_outlet_left() {
+    let mut shop = Shop::start(2).await;
+    let start = shop.start_of_next().await;
+    shop.sync(start - WINDOW).await;
+    for number in [1, 2] {
+        shop.f
+            .post(
+                &common::fixture::archive_path(number),
+                &shop.owner,
+                &json!({}),
+            )
+            .await;
+    }
+    // The job leaves the invoice as it is, which is what D11 settles.
+    assert_eq!(shop.sync(start - DAY).await, 0);
+
+    assert_eq!(
+        ok(&shop.patch_interval("yearly").await)["billableOutlets"],
+        0
+    );
+    let invoice = shop.invoices().await[0].clone();
+    assert_eq!(invoice["billingInterval"], "yearly");
+    assert_eq!(invoice["lines"][0]["quantity"], 2);
+    assert_eq!(invoice["lines"][0]["unitAmount"], PLAN_YEARLY_PER_OUTLET);
 }
