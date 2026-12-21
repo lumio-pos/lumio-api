@@ -49,13 +49,15 @@ const INGEST_CONCURRENCY: usize = 2;
 /// goes to the push that has waited longest, so no till is served again before the others. A
 /// refusal sends the till away for `RETRY_AFTER`, and the tills that were just served come back
 /// first, so without this wait the same few tills kept the places while others went 80 seconds
-/// without one. The wait and a batch must fit in the 10 seconds an OkHttp client waits for an
-/// answer and in the 10 seconds of the shutdown drain.
+/// without one. A client sets a read timeout of at least 30 seconds for the push, which covers
+/// this wait, a batch and its lock waits (`docs/contract/sync.md`, "pushOperations", Budget). The
+/// wait is under the 10 seconds of the shutdown drain.
 const INGEST_WAIT: Duration = Duration::from_secs(5);
 /// Bytes of request body that may wait for an ingest place in all. A waiting push holds its body,
 /// and memory is what is at risk, so the room counts bytes: a count of pushes either leaves out
-/// part of a fleet of 15 tills or lets 1 MiB bodies fill more than the memory budget allows. A
-/// push that finds the room full is refused at once, like one that waited in vain.
+/// part of a fleet of 15 tills or lets 1 MiB bodies fill more than the memory budget allows. Small
+/// bodies are bounded by the one push per device. A push whose body does not fit in what is left
+/// of the room is refused at once, like one that waited in vain.
 const WAIT_ROOM_BYTES: usize = 8 * 1024 * 1024;
 /// What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);

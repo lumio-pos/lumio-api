@@ -585,10 +585,12 @@ async fn a_third_device_waits_for_a_place_and_is_refused_with_contact_when_none_
     ];
     let fourth = s.f.till(&s.owner, 1, &KEY_A).await;
     let (mut holds, running) = s.f.running_pushes(&tills, 2, 4).await;
+    // The queued pushes must still be waiting when the holders are cut off, so their wait has to
+    // end well after that: this margin absorbs a slow runner, and it is under the 5 s of the cut.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let (mut queued_holds, queued) =
         s.f.running_pushes(&[&next_two[0], &next_two[1]], 1, 7)
             .await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
 
     // The first is refused after the wait and the refusal is contact. The second has its device
     // row locked by another transaction: its refusal does not wait for it, and the contact it
@@ -628,7 +630,8 @@ async fn a_third_device_waits_for_a_place_and_is_refused_with_contact_when_none_
     assert_eq!(s.f.last_contact(&fourth.device.device).await, silent_locked);
     commit_later(&mut locked).await;
 
-    for held in holds.iter_mut().chain(&mut queued_holds) {
+    // The holders are cut off already. The queued pushes hold the places until about 10 s.
+    for held in queued_holds.iter_mut().chain(&mut holds) {
         commit_later(held).await;
     }
     for task in running {
