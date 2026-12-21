@@ -44,3 +44,100 @@ jobs:
       - run: cargo deny --locked check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  # The files under deploy/ run on the VM, which CI cannot reach, so this checks what a runner can.
+  # The units run for real only on a test VM (docs/runbook.md, "Launch checklist").
+  deploy-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ShellCheck 0.12.0
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+      - name: Install Caddy 2.11.9
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/caddy.tar.gz" \
+            https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
+          echo "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  $RUNNER_TEMP/caddy.tar.gz" | sha512sum --check
+          mkdir "$RUNNER_TEMP/caddy"
+          tar -xzf "$RUNNER_TEMP/caddy.tar.gz" -C "$RUNNER_TEMP/caddy" caddy
+          echo "$RUNNER_TEMP/caddy" >> "$GITHUB_PATH"
+      - name: ShellCheck
+        run: shellcheck deploy/bin/* deploy/package deploy/drill/*.sh
+      # The units name executables that only the VM has, so stubs stand in. Without
+      # --recursive-errors the command exits 0 even with warnings.
+      - name: Verify the systemd units
+        run: |
+          sudo install -D -m 755 /dev/null /opt/lumio/current/bin/lumio-api
+          sudo install -D -m 755 deploy/bin/* -t /opt/lumio/deploy/bin/
+          systemd-analyze verify --man=no --recursive-errors=no deploy/systemd/*.service deploy/systemd/*.timer
+      - name: Validate the Caddyfile
+        run: LUMIO_API_HOST=api.example.test caddy validate --adapter caddyfile --config deploy/caddy/Caddyfile
+      # The API takes the client address from the rightmost X-Forwarded-For value, so Caddy must
+      # replace a value the client sends (src/api/client_key.rs).
+      - name: Check how Caddy proxies
+        run: |
+          # The admin socket of the Caddyfile lives here on the VM, made by the caddy unit.
+          sudo install -d -o "$(id -un)" /run/caddy
+          cat > "$RUNNER_TEMP/upstream.py" <<'PY'
+          import http.server
+
+
+          class Upstream(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                  body = self.headers.get("X-Forwarded-For", "").encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              do_POST = do_GET
+
+              def log_message(self, *args):
+                  pass
+
+
+          http.server.HTTPServer(("127.0.0.1", 8080), Upstream).serve_forever()
+          PY
+          python3 "$RUNNER_TEMP/upstream.py" &
+          LUMIO_API_HOST=http://127.0.0.1:2080 caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
+          trap 'kill $(jobs -p)' EXIT
+
+          expect() {
+            if [[ $2 != "$3" ]]; then
+              echo "$1: got '$2', want '$3'" >&2
+              exit 1
+            fi
+          }
+          site=http://127.0.0.1:2080
+
+          forwarded=$(curl -fsS --retry 20 --retry-delay 1 --retry-connrefused \
+            -H 'X-Forwarded-For: 203.0.113.9' "$site/api/health/ready")
+          expect "X-Forwarded-For at the API" "$forwarded" 127.0.0.1
+
+          expect "a path outside /api" "$(curl -s -o /dev/null -w '%{http_code}' "$site/health")" 404
+
+          head -c $((6 * 1024 * 1024)) /dev/zero > "$RUNNER_TEMP/body-6mib"
+          head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
+          expect "a 6 MiB body" "$(curl -s -o /dev/null -w '%{http_code}' --data-binary @"$RUNNER_TEMP/body-6mib" "$site/api/x")" 200
+          expect "a body of 6 MiB and 1 byte" "$(curl -s -o /dev/null -w '%{http_code}' --data-binary @"$RUNNER_TEMP/body-over" "$site/api/x")" 413
+
+  restore-drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: deploy/drill/run.sh
