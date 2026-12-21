@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, EntityTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set, Statement,
-    prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
+    QueryFilter, QueryOrder, QueryResult, QuerySelect, Set, Statement,
+    prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 
-use super::{BillingInterval, PlanPrices, pro_rata::pro_rata};
+use super::{BillingInterval, PlanPrices, pro_rata::amount};
 use crate::db::{
     TenantTx,
     entity::{invoice, invoice_line, outlet, subscription},
@@ -30,7 +30,7 @@ const OUTLET_PRO_RATA: &str = "outlet_pro_rata";
 // The whole line is compared on an amendment, so a change in any column rewrites the lines.
 #[derive(Debug, PartialEq, Eq)]
 struct Line {
-    kind: String,
+    kind: &'static str,
     description: String,
     quantity: i32,
     unit_amount: i64,
@@ -40,10 +40,17 @@ struct Line {
     covered_to: Option<TimeDateTimeWithTimeZone>,
 }
 
-impl From<invoice_line::Model> for Line {
-    fn from(row: invoice_line::Model) -> Self {
-        Self {
-            kind: row.kind,
+impl TryFrom<invoice_line::Model> for Line {
+    type Error = DbErr;
+
+    fn try_from(row: invoice_line::Model) -> Result<Self, DbErr> {
+        // The table allows no other kind, so an unknown one is a bug.
+        let kind = [OUTLET_PERIOD, OUTLET_PRO_RATA]
+            .into_iter()
+            .find(|kind| *kind == row.kind)
+            .ok_or_else(|| DbErr::Type(format!("unknown invoice line kind {}", row.kind)))?;
+        Ok(Self {
+            kind,
             description: row.description,
             quantity: row.quantity,
             unit_amount: row.unit_amount,
@@ -51,7 +58,7 @@ impl From<invoice_line::Model> for Line {
             covered_invoice_id: row.covered_invoice_id,
             covered_from: row.covered_from,
             covered_to: row.covered_to,
-        }
+        })
     }
 }
 
@@ -59,7 +66,7 @@ impl Line {
     fn outlet_period(quantity: i32, interval: BillingInterval, unit_amount: i64) -> Self {
         let plural = if quantity == 1 { "" } else { "s" };
         Self {
-            kind: OUTLET_PERIOD.to_owned(),
+            kind: OUTLET_PERIOD,
             description: format!("{quantity} outlet{plural}, {}", interval.name()),
             quantity,
             unit_amount,
@@ -68,6 +75,27 @@ impl Line {
             covered_from: None,
             covered_to: None,
         }
+    }
+
+    // From a row of `pro_rata_lines`.
+    fn outlet_pro_rata(row: &QueryResult) -> Result<Self, DbErr> {
+        let name: String = row.try_get("", "outlet_name")?;
+        let days: i32 = row.try_get("", "days")?;
+        let period_days: i32 = row.try_get("", "period_days")?;
+        Ok(Self {
+            kind: OUTLET_PRO_RATA,
+            description: format!("{name}, {days} of {period_days} days"),
+            quantity: 1,
+            unit_amount: amount(
+                row.try_get("", "unit_amount")?,
+                days.into(),
+                period_days.into(),
+            ),
+            outlet_id: Some(row.try_get("", "outlet_id")?),
+            covered_invoice_id: Some(row.try_get("", "invoice_id")?),
+            covered_from: Some(row.try_get("", "covered_from")?),
+            covered_to: Some(row.try_get("", "covered_to")?),
+        })
     }
 }
 
@@ -182,8 +210,6 @@ async fn amend(
         _ => prices.per_outlet(interval),
     };
     let mut wanted = vec![Line::outlet_period(quantity, interval, unit_amount)];
-    // The lines are worked out again on every run, so an outlet archived before the covered period
-    // ends shortens its line, and a line that a paid invoice carries is never counted as owed again.
     wanted.extend(pro_rata_lines(tx, open.id, open.period_start).await?);
     let mut written = false;
     if interval != stored_interval {
@@ -253,9 +279,7 @@ async fn has_invoice_from(tx: &TenantTx, start: TimeDateTimeWithTimeZone) -> Res
 // The outlets that were open at `at`: made by then and not archived by then. `at` is the later of
 // the start of the period and the moment the invoice was issued, so an invoice that is issued late
 // bills the outlets it was issued with. Until then the figure follows the outlets, and after it
-// nothing moves it: an outlet archived during the period is still billed for it, and one added
-// during it is billed pro rata by `pro_rata_lines`, which counts the outlets of the period against
-// this figure and not by the instant, so an outlet is never billed twice and never missed.
+// nothing moves it. An outlet added after it is billed by `pro_rata_lines`.
 async fn outlets_at(tx: &TenantTx, at: TimeDateTimeWithTimeZone) -> Result<i32, DbErr> {
     let count = outlet::Entity::find()
         .filter(outlet::Column::CreatedAt.lte(at))
@@ -270,120 +294,79 @@ async fn outlets_at(tx: &TenantTx, at: TimeDateTimeWithTimeZone) -> Result<i32, 
 }
 
 async fn lines(tx: &TenantTx, invoice_id: Uuid) -> Result<Vec<Line>, DbErr> {
-    Ok(invoice_line::Entity::find()
+    invoice_line::Entity::find()
         .filter(invoice_line::Column::InvoiceId.eq(invoice_id))
         .order_by_asc(invoice_line::Column::Position)
         .all(tx)
         .await?
         .into_iter()
-        .map(Line::from)
-        .collect())
+        .map(Line::try_from)
+        .collect()
 }
 
-// The line of an outlet that a paid invoice did not charge for, for every such outlet of every paid
-// period that ended by `open_start`, which is the start of the invoice that takes the lines.
+// The pro rata lines of the invoice that starts at `open_start`: one for each outlet that a paid
+// invoice ending by then did not charge for.
 //
-// By count and not by instant, because the quantity of a paid invoice follows the outlets until the
-// payment and nothing moves it after: for each paid invoice, the outlets that were open at some
-// moment of its period, less the outlets its outlet_period line charged and less the outlets that a
-// paid invoice already carries a line for. The outlets added last are the ones that are owed. So an
-// outlet archived during the period keeps its place and gets no credit, and an invoice paid early
-// still bills an outlet that came after the count. The lines that the open invoice itself carries
-// are left out of the count, because they are written again here.
+// Counted per paid invoice and not by instant, because its quantity follows the outlets until it
+// is paid and never moves after. The outlets with a day in its period, less the quantity, less the
+// outlets that a paid invoice already has a line for: that many are owed, the newest first. The
+// lines of the invoice `open_id` itself are left out, because they are written again.
 async fn pro_rata_lines(
     tx: &TenantTx,
     open_id: Uuid,
     open_start: TimeDateTimeWithTimeZone,
 ) -> Result<Vec<Line>, DbErr> {
     // The days are local dates in the zone of the outlet, and the covered instants are their
-    // midnights, so the dates and the instants come from one place and cannot disagree.
+    // midnights, so the days and the instants come from one place and cannot disagree.
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select x.*,
-                    greatest(x.created_on, x.starts_on)::timestamp at time zone x.time_zone
-                        as covered_from,
-                    least(coalesce(x.archived_on, x.ends_on), x.ends_on)::timestamp
-                        at time zone x.time_zone as covered_to
+            "select invoice_id, outlet_id, outlet_name, unit_amount,
+                    to_on - from_on as days, ends_on - starts_on as period_days,
+                    from_on::timestamp at time zone time_zone as covered_from,
+                    to_on::timestamp at time zone time_zone as covered_to
              from (
-                 select p.id as invoice_id, pl.quantity, pl.unit_amount, o.id as outlet_id,
-                        o.name::text as outlet_name, o.time_zone,
-                        (o.created_at at time zone o.time_zone)::date as created_on,
-                        (o.archived_at at time zone o.time_zone)::date as archived_on,
-                        (p.period_start at time zone o.time_zone)::date as starts_on,
-                        (p.period_end at time zone o.time_zone)::date as ends_on,
-                        o.created_at, p.period_start,
-                        exists (
-                            select from invoice_line b
-                            where b.tenant_id = p.tenant_id and b.covered_invoice_id = p.id
-                                and b.outlet_id = o.id and b.invoice_id <> $2::uuid
-                        ) as billed
-                 from invoice p
-                 join invoice_line pl on pl.tenant_id = p.tenant_id
-                     and pl.invoice_id = p.id and pl.position = 1
-                 join outlet o on o.tenant_id = p.tenant_id
-                 where p.tenant_id = $1::uuid and p.status = 'paid' and p.period_end <= $3::timestamptz
-                     and o.created_at < p.period_end
-                     and (o.archived_at is null or o.archived_at > p.period_start)
-             ) x
-             order by x.period_start, x.created_at desc, x.outlet_id desc",
+                 select *,
+                        row_number() over (partition by invoice_id, billed
+                                           order by created_at desc, outlet_id desc) as newest,
+                        count(*) over (partition by invoice_id) as counted,
+                        count(*) filter (where billed) over (partition by invoice_id) as already
+                 from (
+                     select *, greatest(created_on, starts_on) as from_on,
+                            least(coalesce(archived_on, ends_on), ends_on) as to_on
+                     from (
+                         select p.id as invoice_id, pl.quantity, pl.unit_amount,
+                                o.id as outlet_id, o.name::text as outlet_name, o.time_zone,
+                                o.created_at, p.period_start,
+                                (o.created_at at time zone o.time_zone)::date as created_on,
+                                (o.archived_at at time zone o.time_zone)::date as archived_on,
+                                (p.period_start at time zone o.time_zone)::date as starts_on,
+                                (p.period_end at time zone o.time_zone)::date as ends_on,
+                                exists (
+                                    select from invoice_line b
+                                    where b.tenant_id = p.tenant_id
+                                        and b.covered_invoice_id = p.id
+                                        and b.outlet_id = o.id and b.invoice_id <> $2::uuid
+                                ) as billed
+                         from invoice p
+                         join invoice_line pl on pl.tenant_id = p.tenant_id
+                             and pl.invoice_id = p.id and pl.position = 1
+                         join outlet o on o.tenant_id = p.tenant_id
+                         where p.tenant_id = $1::uuid and p.status = 'paid'
+                             and p.period_end <= $3::timestamptz
+                             and o.created_at < p.period_end
+                             and (o.archived_at is null or o.archived_at > p.period_start)
+                     ) dates
+                 ) spans
+                 -- An outlet with no whole local day in the period takes no place.
+                 where from_on < to_on
+             ) counts
+             where not billed and newest <= counted - quantity - already
+             order by period_start, created_at, outlet_id",
             [tx.tenant_id().into(), open_id.into(), open_start.into()],
         ))
         .await?;
-    let mut lines = Vec::new();
-    let mut rows = rows.iter().peekable();
-    while let Some(first) = rows.peek() {
-        let covered: Uuid = first.try_get("", "invoice_id")?;
-        let quantity: i32 = first.try_get("", "quantity")?;
-        let unit_amount: i64 = first.try_get("", "unit_amount")?;
-        let mut period = Vec::new();
-        while let Some(row) = rows.next_if(|row| {
-            row.try_get::<Uuid>("", "invoice_id")
-                .is_ok_and(|id| id == covered)
-        }) {
-            period.push(row);
-        }
-        let mut billed = 0;
-        let mut candidates = Vec::new();
-        for row in &period {
-            if row.try_get::<bool>("", "billed")? {
-                billed += 1;
-            } else {
-                candidates.push(row);
-            }
-        }
-        let owed = period
-            .len()
-            .saturating_sub(usize::try_from(quantity).unwrap_or(0))
-            .saturating_sub(billed);
-        // Newest first, so the first `owed` are the outlets added last. The lines go in the order
-        // the outlets were added.
-        let mut period_lines = Vec::new();
-        for row in candidates.into_iter().take(owed) {
-            let Some(days) = pro_rata(
-                row.try_get::<TimeDate>("", "created_on")?,
-                row.try_get::<Option<TimeDate>>("", "archived_on")?,
-                row.try_get::<TimeDate>("", "starts_on")?,
-                row.try_get::<TimeDate>("", "ends_on")?,
-                unit_amount,
-            ) else {
-                continue;
-            };
-            let name: String = row.try_get("", "outlet_name")?;
-            period_lines.push(Line {
-                kind: OUTLET_PRO_RATA.to_owned(),
-                description: format!("{name}, {} of {} days", days.days, days.period_days),
-                quantity: 1,
-                unit_amount: days.amount,
-                outlet_id: Some(row.try_get("", "outlet_id")?),
-                covered_invoice_id: Some(covered),
-                covered_from: Some(row.try_get("", "covered_from")?),
-                covered_to: Some(row.try_get("", "covered_to")?),
-            });
-        }
-        lines.extend(period_lines.into_iter().rev());
-    }
-    Ok(lines)
+    rows.iter().map(Line::outlet_pro_rata).collect()
 }
 
 // The lines of an invoice, in the order they are given, which is their position.
@@ -398,7 +381,7 @@ async fn write_lines(tx: &TenantTx, invoice_id: Uuid, lines: &[Line]) -> Result<
                 tenant_id: Set(tx.tenant_id()),
                 invoice_id: Set(invoice_id),
                 position: Set(position),
-                kind: Set(line.kind.clone()),
+                kind: Set(line.kind.to_owned()),
                 description: Set(line.description.clone()),
                 quantity: Set(line.quantity),
                 unit_amount: Set(line.unit_amount),

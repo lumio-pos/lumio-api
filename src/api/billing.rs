@@ -231,10 +231,10 @@ pub(super) struct InvoiceLine {
     #[schema(minimum = 0, format = Int64, examples(398_000))]
     amount: i64,
     /// Start of the days a line for part of a period covers, which is 00:00 of the first day in the time zone of the outlet. Null on a line for a whole period.
-    #[schema(required = true, format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
+    #[schema(required = true, format = DateTime, examples("2027-02-05T17:00:00.000Z"))]
     covered_from: Option<String>,
     /// End of the days a line for part of a period covers, which is 00:00 of the day after the last day in the time zone of the outlet. Null on a line for a whole period.
-    #[schema(required = true, format = DateTime, examples("2027-01-25T09:00:00.000Z"))]
+    #[schema(required = true, format = DateTime, examples("2027-02-17T17:00:00.000Z"))]
     covered_to: Option<String>,
 }
 
