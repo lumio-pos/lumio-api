@@ -842,6 +842,52 @@ async fn a_repeat_of_createitem_answers_the_stored_item_and_a_clash_of_ids_is_re
 }
 
 #[tokio::test]
+async fn a_repeat_of_createitem_stays_a_repeat_after_the_item_and_its_category_were_archived() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    add_category(&f, &owner, 101, "Drinks").await;
+    let mut tea = item(201, "Tea");
+    tea["categoryId"] = json!(id(101));
+    add_item(&f, &owner, &tea).await;
+    let mut archived_tea = tea.clone();
+    archived_tea["isActive"] = json!(false);
+    ok(&f
+        .put(&item_path(201), &owner, &replace_of(&archived_tea))
+        .await);
+    let archive = json!({"name": "Drinks", "sortOrder": 1, "isActive": false});
+    ok(&f.put(&category_path(101), &owner, &archive).await);
+    let audits = f.audit_entries("item.create").await;
+    let versions = f.count("sync_change").await;
+
+    // The first body was active and its category is archived now, which a new create refuses.
+    let reply = f.post(ITEMS, &owner, &tea).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["result"]["id"], id(201));
+    assert_eq!(reply.body["result"]["isActive"], false);
+    assert_eq!(f.audit_entries("item.create").await, audits);
+    assert_eq!(f.count("sync_change").await, versions);
+
+    // Another body with the same id is still a clash, and a new id still meets the checks.
+    let mut other = tea.clone();
+    other["name"] = json!("Coffee");
+    assert_error(
+        &f.post(ITEMS, &owner, &other).await,
+        StatusCode::CONFLICT,
+        "E-100009",
+        "_root",
+    );
+    let mut fresh = tea.clone();
+    fresh["id"] = json!(id(202));
+    assert_error(
+        &f.post(ITEMS, &owner, &fresh).await,
+        StatusCode::CONFLICT,
+        "E-210005",
+        "categoryId",
+    );
+    assert_eq!(f.count("item").await, 1);
+}
+
+#[tokio::test]
 async fn listitems_filters_searches_sorts_and_pages() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
