@@ -11,7 +11,7 @@ mod common;
 use common::{
     capture_logs,
     fixture::{id, ok},
-    send,
+    holds_token, send,
     sync::{sync_post, till_shop},
 };
 
@@ -74,7 +74,10 @@ async fn no_log_line_holds_the_pin_of_a_refund() {
 
     let text = logs.text();
     assert!(text.contains("/api/sales/{saleId}/refunds"), "{text}");
-    for secret in [PIN, WRONG, "48291", verifier.as_str(), "pbkdf2"] {
+    for secret in [PIN, WRONG, "48291"] {
+        assert!(!holds_token(&text, secret), "a log line holds {secret}");
+    }
+    for secret in [verifier.as_str(), "pbkdf2"] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

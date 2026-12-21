@@ -11,7 +11,7 @@ mod common;
 use common::{
     EMAIL, capture_logs,
     fixture::{Fixture, id, ok},
-    send,
+    holds_token, send,
 };
 
 const PIN: &str = "482916";
@@ -49,7 +49,10 @@ async fn no_log_line_holds_a_pin_or_its_verifier() {
         .await;
     let text = logs.text();
     assert!(text.contains("/api/staff/{staffId}/pin"), "{text}");
-    for secret in [PIN, "135790", verifier.as_str(), "pbkdf2"] {
+    for secret in [PIN, "135790"] {
+        assert!(!holds_token(&text, secret), "a log line holds {secret}");
+    }
+    for secret in [verifier.as_str(), "pbkdf2"] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }

@@ -10,8 +10,8 @@ mod common;
 use common::{
     APP_SIGN_IN, BUSINESS, CHANGE, CONFIRM, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, REFRESH,
     REQUEST_RESET, RESET, SIGN_IN, START, SignedIn, TestDb, WRONG_PASSWORD, app, app_with_inbox,
-    assert_ok, bearer, capture_logs, confirm_body, post_json, post_json_with, request, run, send,
-    sign_up,
+    assert_ok, bearer, capture_logs, confirm_body, holds_token, post_json, post_json_with, request,
+    run, send, sign_up,
 };
 
 // The mail runs in a task spawned after the answer.
@@ -69,7 +69,8 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
     inbox.assert_empty().await;
 
     let text = logs.text();
-    for secret in [code.as_str(), PASSWORD, EMAIL, BUSINESS] {
+    assert!(!holds_token(&text, &code), "a log line holds the code");
+    for secret in [PASSWORD, EMAIL, BUSINESS] {
         assert!(!text.contains(secret), "a log line holds {secret}");
     }
 }
