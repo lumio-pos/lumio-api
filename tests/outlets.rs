@@ -782,6 +782,28 @@ async fn legal_entities_are_created_once_renamed_and_listed_by_page() {
 }
 
 #[tokio::test]
+async fn a_rename_of_a_legal_entity_waits_for_a_write_in_flight_and_records_the_name_it_replaced() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_legal_entity(&owner, 900, "PT Kopi").await;
+    // Another transaction renames the entity and has not committed yet.
+    let mut other = f.hold("update legal_entity set name = 'PT Baru'").await;
+
+    let path = format!("{LEGAL_ENTITIES}/{}", id(900));
+    let patch = async { f.patch(&path, &owner, &json!({"name": "PT Akhir"})).await };
+    let (reply, ()) = tokio::join!(patch, commit_later(&mut other));
+    assert_eq!(ok(&reply)["name"], "PT Akhir");
+    // The rename read the name only after the other write was done.
+    assert_eq!(
+        f.audit_values("legal_entity.update").await,
+        (
+            Some(json!({"name": "PT Baru"})),
+            Some(json!({"name": "PT Akhir"}))
+        )
+    );
+}
+
+#[tokio::test]
 async fn outlets_are_listed_by_page_and_sort_with_ties_broken_by_id() {
     let f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;

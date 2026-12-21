@@ -299,11 +299,9 @@ pub(super) async fn update_legal_entity(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = legal_entity::Entity::find_by_id((tx.tenant_id(), id))
-        .one(&tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::LegalEntityNotFound)?;
+    let row =
+        create::find_locked::<legal_entity::Entity>(&tx, id, true, ApiError::LegalEntityNotFound)
+            .await?;
     let row = if row.name == name {
         row
     } else {
