@@ -1,7 +1,7 @@
 // `pushOperations`: what a cashier device uploads, and the acknowledgement that keeps a retry, a
 // replay and a gap from losing or doubling an operation.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     body::Body,
@@ -25,8 +25,42 @@ use common::{
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const BODY_LIMIT: usize = 1024 * 1024;
+// How long a push waits for an ingest place (`docs/contract/sync.md`, "pushOperations", Budget).
+const INGEST_WAIT: Duration = Duration::from_secs(5);
 
 impl Fixture {
+    // One push for each of `tills`, with `sequence` and operations numbered from `first_number`.
+    // Each is stopped at the lock of its device row once it has an ingest place, so it keeps the
+    // place until the transaction of the lock is committed or the statement times out.
+    async fn running_pushes(
+        &mut self,
+        tills: &[&Till],
+        sequence: i64,
+        first_number: u32,
+    ) -> (Vec<sqlx::PgConnection>, Vec<tokio::task::JoinHandle<Reply>>) {
+        let mut holds = Vec::new();
+        let mut running = Vec::new();
+        for (till, number) in tills.iter().zip(first_number..) {
+            holds.push(
+                self.hold(&format!(
+                    "select 1 from device where id = '{}' for update",
+                    till.device.device
+                ))
+                .await,
+            );
+            let request = sync_post(
+                PUSH,
+                &till.access,
+                Some("cashier-android"),
+                push_body(till, &[op(&till.device.epoch, sequence, number)], 0).to_string(),
+            );
+            let app = self.app.clone();
+            running.push(tokio::spawn(async move { send(&app, request).await }));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        (holds, running)
+    }
+
     async fn contact_at(&mut self, device: &str, interval: &str) {
         self.run(&format!(
             "update device set last_contact_at = now() - interval '{interval}' where id = '{device}'"
@@ -508,64 +542,109 @@ async fn a_second_push_of_one_device_in_flight_gets_429_and_the_first_still_runs
 }
 
 #[tokio::test]
-async fn two_pushes_run_at_once_and_a_third_device_is_refused_and_still_counts_as_contact() {
+async fn a_third_device_waits_for_a_place_and_is_refused_with_contact_when_none_comes_free() {
     let mut s = shop().await;
     let second = s.f.till(&s.owner, 1, &KEY_A).await;
     let third = s.f.till(&s.owner, 1, &KEY_B).await;
-    let mut holds = Vec::new();
-    let mut running = Vec::new();
-    for (till, number) in [(&s.till, 1), (&second, 2)] {
-        holds.push(
-            s.f.hold(&format!(
-                "select 1 from device where id = '{}' for update",
-                till.device.device
-            ))
-            .await,
-        );
-        let request = sync_post(
-            PUSH,
-            &till.access,
-            Some("cashier-android"),
-            push_body(till, &[op(&till.device.epoch, 1, number)], 0).to_string(),
-        );
-        let app = s.f.app.clone();
-        running.push(tokio::spawn(async move { send(&app, request).await }));
-    }
+    let tills = [&s.till, &second];
+
+    // Two pushes hold the two places, each at the lock of its device row.
+    let (mut holds, running) = s.f.running_pushes(&tills, 1, 1).await;
+    let app = s.f.app.clone();
+    let request = sync_post(
+        PUSH,
+        &third.access,
+        Some("cashier-android"),
+        push_body(&third, &[op(&third.device.epoch, 1, 3)], 0).to_string(),
+    );
+    let waiting = tokio::spawn(async move { send(&app, request).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "the third push waits for a place");
 
-    s.f.contact_at(&third.device.device, "2 hours").await;
-    let silent = s.f.last_contact(&third.device.device).await;
-    let reply = s.f.push(&third, &[op(&third.device.epoch, 1, 3)], 0).await;
-    assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
-    assert_ne!(s.f.last_contact(&third.device.device).await, silent);
+    // One place comes free, and the push that waited takes it and is applied.
+    commit_later(&mut holds[0]).await;
+    let mut running = running.into_iter();
+    assert_eq!(
+        statuses(&running.next().unwrap().await.unwrap()),
+        ["applied"]
+    );
+    assert_eq!(statuses(&waiting.await.unwrap()), ["applied"]);
+    commit_later(&mut holds[1]).await;
+    assert_eq!(
+        statuses(&running.next().unwrap().await.unwrap()),
+        ["applied"]
+    );
 
-    // When the device row is locked by another transaction the refusal does not wait for it, and
-    // the contact it would have written is left to that transaction.
-    s.f.contact_at(&third.device.device, "2 hours").await;
+    // Two pushes hold the places again and are stuck on their device rows. A statement of the
+    // server is cut off after 5 s, as long as the wait, so they let go of the places a moment
+    // before a push that comes later gives up. Two more pushes queue ahead of the ones under
+    // test and take the places over then, so the places stay taken for the whole wait.
+    let next_two = [
+        s.f.till(&s.owner, 1, &KEY_A).await,
+        s.f.till(&s.owner, 1, &KEY_A).await,
+    ];
+    let fourth = s.f.till(&s.owner, 1, &KEY_A).await;
+    let (mut holds, running) = s.f.running_pushes(&tills, 2, 4).await;
+    // The queued pushes must still be waiting when the holders are cut off, so their wait has to
+    // end well after that: this margin absorbs a slow runner, and it is under the 5 s of the cut.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (mut queued_holds, queued) =
+        s.f.running_pushes(&[&next_two[0], &next_two[1]], 1, 7)
+            .await;
+
+    // The first is refused after the wait and the refusal is contact. The second has its device
+    // row locked by another transaction: its refusal does not wait for it, and the contact it
+    // would have written is left to that transaction.
+    for device in [&third.device.device, &fourth.device.device] {
+        s.f.contact_at(device, "2 hours").await;
+    }
     let silent = s.f.last_contact(&third.device.device).await;
+    let silent_locked = s.f.last_contact(&fourth.device.device).await;
     let mut locked =
         s.f.hold(&format!(
             "select 1 from device where id = '{}' for update",
-            third.device.device
+            fourth.device.device
         ))
         .await;
-    let reply = tokio::time::timeout(
-        Duration::from_secs(2),
-        s.f.push(&third, &[op(&third.device.epoch, 1, 3)], 0),
-    )
-    .await
-    .expect("the refusal does not wait for the device row");
+    let third_ops = [op(&third.device.epoch, 2, 6)];
+    let fourth_ops = [op(&fourth.device.epoch, 1, 9)];
+    let started = Instant::now();
+    let (reply, locked_reply) = tokio::join!(
+        s.f.push(&third, &third_ops, 0),
+        tokio::time::timeout(
+            INGEST_WAIT + Duration::from_secs(2),
+            s.f.push(&fourth, &fourth_ops, 0)
+        ),
+    );
+    assert!(started.elapsed() >= INGEST_WAIT);
     assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
-    assert_eq!(s.f.last_contact(&third.device.device).await, silent);
+    assert_eq!(reply.headers["retry-after"], "2");
+    assert_ne!(s.f.last_contact(&third.device.device).await, silent);
+    let locked_reply = locked_reply.expect("the refusal does not wait for the device row");
+    assert_error(
+        &locked_reply,
+        StatusCode::TOO_MANY_REQUESTS,
+        "E-100007",
+        "_root",
+    );
+    assert_eq!(s.f.last_contact(&fourth.device.device).await, silent_locked);
     commit_later(&mut locked).await;
 
-    for held in &mut holds {
+    // The holders are cut off already. The queued pushes hold the places until about 10 s.
+    for held in queued_holds.iter_mut().chain(&mut holds) {
         commit_later(held).await;
     }
     for task in running {
+        assert_eq!(
+            task.await.unwrap().status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the pushes that held the places were cut off by the statement timeout"
+        );
+    }
+    for task in queued {
         assert_eq!(statuses(&task.await.unwrap()), ["applied"]);
     }
-    let reply = s.f.push(&third, &[op(&third.device.epoch, 1, 3)], 0).await;
+    let reply = s.f.push(&third, &[op(&third.device.epoch, 2, 6)], 0).await;
     assert_eq!(statuses(&reply), ["applied"]);
 }
 

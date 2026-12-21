@@ -71,6 +71,10 @@ impl<S: Send + Sync> FromRequest<S> for JsonBytes {
 }
 
 impl JsonBytes {
+    pub(in crate::api) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T, Response> {
         axum::Json::<T>::from_bytes(&self.0)
             .map(|axum::Json(body)| body)

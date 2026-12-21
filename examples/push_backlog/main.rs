@@ -52,11 +52,13 @@ const API_PEAK_LIMIT_KIB: u64 = 200 * 1024;
 // A call that waits for the stock lock longer than this is cut off by the database (`src/db.rs`).
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 // The constants of `src/api/sync/budget.rs` that the report prints.
-const BUDGET_CONSTANTS: [&str; 5] = [
+const BUDGET_CONSTANTS: [&str; 7] = [
     "const MAX_OPERATIONS",
     "const MAX_BATCH_MOVEMENTS",
     "const BODY_LIMIT",
     "const INGEST_CONCURRENCY",
+    "const INGEST_WAIT",
+    "const WAIT_ROOM_BYTES",
     "const RETRY_AFTER",
 ];
 // The pushes that parse a body at once (`INGEST_CONCURRENCY`), so the largest sale is sent as
@@ -814,13 +816,18 @@ fn fleet_line(outcome: &Outcome) -> String {
         .map(|stats| stats.largest_body)
         .max()
         .unwrap_or(0);
-    let longest_batch = fleet
+    let mut batch_times: Vec<Duration> = fleet
         .iter()
-        .map(|stats| stats.longest_batch)
-        .max()
-        .unwrap_or_default();
+        .flat_map(|stats| stats.batch_times.iter().copied())
+        .collect();
+    batch_times.sort();
+    let longest_batch = batch_times.last().copied().unwrap_or_default();
+    let batch_mean = u32::try_from(batch_times.len())
+        .ok()
+        .filter(|count| *count > 0)
+        .map(|count| batch_times.iter().sum::<Duration>() / count);
     format!(
-        "fleet drain: {}, tills min {} median {} max {}, {requests} requests, {throttled} throttled ({:.1} %), longest wait of one batch {}, largest body {}",
+        "fleet drain: {}, tills min {} median {} max {}, {requests} requests, {throttled} throttled ({:.1} %), longest wait of one batch {}, batch p50 {} mean {}, largest body {}",
         seconds(outcome.fleet_elapsed),
         per_till.first().map_or("-".to_owned(), |d| seconds(*d)),
         percentile(&per_till, 50).map_or("-".to_owned(), seconds),
@@ -831,6 +838,8 @@ fn fleet_line(outcome: &Outcome) -> String {
             throttled as f64 * 100.0 / requests as f64
         },
         seconds(longest_batch),
+        percentile(&batch_times, 50).map_or("-".to_owned(), millis),
+        batch_mean.map_or("-".to_owned(), millis),
         body_kib(largest)
     )
 }
@@ -846,7 +855,7 @@ fn pass_lines(outcome: &Outcome) -> Vec<(&'static str, bool, String)> {
         .batch
         .receipts
         .longest
-        .max(outcome.batch.bystander.longest_batch);
+        .max(outcome.batch.bystander.longest_batch());
     vec![
         (
             "solo drain under 5 min",
@@ -987,7 +996,7 @@ fn report(args: &Args, outcome: &Outcome) -> bool {
         seconds(batch.bystander.elapsed),
         batch.bystander.server_errors,
         batch.bystander.throttled,
-        seconds(batch.bystander.longest_batch),
+        seconds(batch.bystander.longest_batch()),
         summary(&batch.bystander.latencies)
     );
     println!(
