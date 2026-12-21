@@ -96,15 +96,19 @@ const TABLES: [&str; 56] = [
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
-// Sign-up runs before a tenant exists, so these sit outside row-level security. The app role has
-// no grant on them and reaches them only through the identity_* functions.
-const IDENTITY_TABLES: [&str; 5] = [
+// Sign-up runs before a tenant exists, and the log of Lumio staff belongs to no tenant, so these sit
+// outside row-level security. The app role has no grant on them and reaches them only through the
+// identity_* and operator_* functions.
+const IDENTITY_TABLES: [&str; 6] = [
     "account",
     "credential",
     "pending_registration",
+    "platform_audit",
     "registration_failure",
     "reset_token",
 ];
+// The commands of Lumio staff, which only lumio_operator may execute.
+const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
 const IDENTITY_FUNCTIONS: [&str; 37] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
@@ -745,6 +749,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
 
     // A SECURITY DEFINER or app-callable function owned by lumio_owner could lift FORCE or read
     // across tenants. Only the identity_* functions may be either, and they pin their search_path.
+    // The operator_* functions are definers too, but the app role cannot execute them.
     let functions = sqlx::query(
         "select p.proname::text as name, p.prosecdef as security_definer,
                 has_function_privilege('lumio_app', p.oid, 'execute') as app_can_execute,
@@ -770,13 +775,19 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
         .filter(|function| function.get::<bool, _>("security_definer"))
         .map(|function| function.get("name"))
         .collect();
-    assert_eq!(definers, IDENTITY_FUNCTIONS);
+    // The query sorts by name, and `identity_` sorts before `operator_`.
+    let expected: Vec<&str> = IDENTITY_FUNCTIONS
+        .into_iter()
+        .chain(OPERATOR_FUNCTIONS)
+        .collect();
+    assert_eq!(definers, expected);
     for function in &functions {
         let name: String = function.get("name");
         let is_identity = IDENTITY_FUNCTIONS.contains(&name.as_str());
+        let is_definer = is_identity || OPERATOR_FUNCTIONS.contains(&name.as_str());
         assert_eq!(
             function.get::<bool, _>("security_definer"),
-            is_identity,
+            is_definer,
             "{name}"
         );
         // `business_date` only reads the business day of an outlet, as the caller, so it stays
@@ -786,7 +797,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
             is_identity || name == "business_date",
             "{name}"
         );
-        if is_identity {
+        if is_definer {
             let config: Vec<String> = function.get("config");
             assert_eq!(
                 config,

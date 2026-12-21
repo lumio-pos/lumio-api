@@ -9,6 +9,11 @@ begin
     if not exists (select from pg_roles where rolname = 'lumio_app') then
         create role lumio_app login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
     end if;
+    -- The role of the lumio-admin command. It owns nothing and gets no table: the migrations grant
+    -- it execute on the functions of the operator commands.
+    if not exists (select from pg_roles where rolname = 'lumio_operator') then
+        create role lumio_operator login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+    end if;
 end
 $$;
 
@@ -16,7 +21,7 @@ $$;
 do $$
 begin
     execute format('revoke all on database %I from public', current_database());
-    execute format('grant connect on database %I to lumio_owner, lumio_app', current_database());
+    execute format('grant connect on database %I to lumio_owner, lumio_app, lumio_operator', current_database());
 end
 $$;
 

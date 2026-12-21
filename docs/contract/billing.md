@@ -37,7 +37,7 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 - `grace`: the trial or the paid period ended unpaid. `sellingAllowed` is `true`. Proposal (C36).
 - `read_only`: `sellingAllowed` is `false`. Selling is blocked. Reports and export stay available. A device still uploads the sales it already made (sync area).
 
-Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then. A tenant in `trial` or `active` keeps that state until the new period starts. The state is derived from the stored trial end and paid period and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid, because no route does it.
+Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then. A tenant in `trial` or `active` keeps that state until the new period starts. `changedAt` of `active` is the start of the current paid run, which a payment while `active` keeps. The state is derived from the stored trial end and paid period and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid, because no route does it.
 
 ### Subscription
 
@@ -110,7 +110,7 @@ Invoice period rule (Proposal, C102):
 
 - An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
 - An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived or the interval changes before it is paid. Its lines and amount change. A transfer the tenant already made against the `number` still matches it.
-- Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the payment date and `periodEnd` follows.
+- Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the later of its old value and midnight in WIB of the payment date, and `periodEnd` follows. Settled by the session on 21 December 2026 (LUM-70).
 
 ### InvoiceTransfer
 
@@ -229,12 +229,12 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### Mark invoice paid (Lumio staff, not an HTTP operation)
 
-Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the transfer arrives. Proposal (C66): an operator command run on the server, outside the HTTP contract, by named Lumio staff, with an audit row. An HTTP operation behind a platform credential would need a platform sign-in designed first. Proposal for what the action does:
+Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the transfer arrives. Proposal (C66): an operator command run on the server, outside the HTTP contract, by named Lumio staff, with an audit row. An HTTP operation behind a platform credential would need a platform sign-in designed first. What the action does:
 
-- Input: the invoice number, the date the transfer was received (`paidAt`) and an optional bank reference (`paymentReference`).
-- It checks that the invoice is `open` and writes an audit row naming the staff member, in one transaction.
-- It sets `status` to `paid`, `paidAt` and `paymentReference`, and clears `transfer`.
-- It starts the paid period under the invoice period rule, and in `read_only` it moves `periodStart` to the payment date and `periodEnd` with it. It moves the subscription to `active`: it sets `currentPeriodStart` and `currentPeriodEnd`, clears `graceEndsAt` and `deletionScheduledAt`, and stamps `changedAt`.
+- Input: `lumio-admin mark-invoice-paid --invoice <number> --paid-on <YYYY-MM-DD> --staff <name> [--reference <text>]`. `--paid-on` is the date the transfer was received, a WIB date as on an Indonesian bank statement. It cannot be after today in WIB or before the WIB date the invoice was issued. `--staff` is the person who runs the command, 1 to 100 characters. `--reference` is the optional bank reference (`paymentReference`), 1 to 64 characters.
+- It checks that the invoice is `open` and writes an audit row naming the staff member, in one transaction. The row goes to `platform_audit`, which no tenant and no client reads. A paid invoice, an unknown number, a date after today and a date before the issue each refuse the call and write nothing.
+- It sets `status` to `paid`, `paidAt` (midnight in WIB of `--paid-on`) and `paymentReference`, and clears `transfer`.
+- It starts the paid period under the invoice period rule. In `read_only` it moves `periodStart` of the invoice to the later of its old value and midnight in WIB of the payment date, and `periodEnd` follows by one interval, worked out in UTC. It sets `currentPeriodStart` and `currentPeriodEnd` of the subscription to the period of the invoice, except that a tenant that is `active` keeps its `currentPeriodStart`. The state, `changedAt`, `graceEndsAt` and `deletionScheduledAt` are derived from the stored dates and the time of each request, so nothing else is written.
 - An amount received that differs from the invoice `total` is for Lumio staff to settle with the tenant before they mark the invoice paid. The contract holds no partial payment.
 - Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then.
 
@@ -264,6 +264,19 @@ The points below are the session's choices, so the owner can overturn them.
 - A bearer caller, an owner-app token or a device, gets `E-120001` before the permission is checked. A revoked device gets `E-170005`, as everywhere.
 - `billing.manage` is enough to choose the interval in every state, `read_only` included.
 - The prices and the bank account come from the configuration only. The rules for the values are in `README.md` and in C22 of `questions.md`.
+
+### Settled by the session on 21 December 2026 (LUM-70)
+
+The points below are the session's choices, so the owner can overturn them.
+
+- The command connects as the role `lumio_operator`, which owns nothing and can execute one function, `operator_mark_invoice_paid`. The function is SECURITY DEFINER and works under the tenant of the invoice, like the identity functions. The credential of the role and who runs the command are LUM-72.
+- `platform_audit` has the actor, the action (`invoice.mark_paid`), the tenant, the invoice number and the time. It has no row-level security and no grant to any role, and no foreign key to the tenant, so a row outlives the tenant. It holds no before and after, because the invoice holds the payment.
+- The function answers with an outcome (`paid`, `not_found`, `not_open`, `paid_on_in_future`, `paid_on_before_issue`) and does not raise, as the identity functions do. The subscription is locked before the invoice, as the job does, so two payments of one invoice run one after the other and the second finds it paid.
+- The transfer date is a WIB date, because that is the date a bank statement shows (assessment), and not 00:00 UTC, which would refuse a transfer dated today in WIB from midnight to 07:00.
+- Paying in `trial` or `grace` starts the period at the end of the trial or of the last paid period, and paying while `active` extends the run from its end. The state at the time of the call is worked out as the API does. The 7 days of grace are written twice, in the API and in the function, and tests at the exact boundaries keep them together.
+- A tenant that never chose an interval gets the one of the invoice it paid, so `getSubscription` shows what it now pays. The job already issued `monthly` for it.
+- In `read_only` the moved invoice keeps its line quantity, counted at the old start. The amount the tenant transferred is the amount it showed, so the lines are not counted again.
+- A paid invoice and its lines never change. An outlet added after the payment is billed on the next invoice, which the job issues 14 days before the new period ends.
 
 ### Errors of this area
 
