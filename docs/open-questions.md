@@ -16,10 +16,11 @@ Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a Q
 id with the letter O. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
-The team items still open are 1, 2, 7, 8, 9, 10, 13, 14, 21, 27, 29 and 30. Each one names what
+The team items still open are 1, 2, 7, 8, 9, 21, 27, 29 and 30. Each one names what
 is still open inside it. The answers to the other team items are in `contract/questions.md` under
-their ids, except items 4, 6, 11 and 12, which `stack.md` answers in layers 3, 11, 13 and 17, and
-item 19, which `.claude/rules/openapi.md` answers.
+their ids, except these, which `stack.md` answers: items 4 in layer 3, 6 in layer 11, 10 in layer 5,
+11 in layer 13, 12 and 14 in layer 17, and 13 in layer 16. Item 19 is answered in
+`.claude/rules/openapi.md`.
 
 ## The owner decides
 
@@ -89,30 +90,6 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Reason.** No timing exists on 1 vCPU. Lower memory costs more CPU, and CPU is likely the tighter resource (assessment).
 - **In the code.** 19 MiB, t=2, p=1 with at most 2 hashes at once, in `src/identity/password.rs` (LUM-13), until the benchmark.
 - **What waits on it.** Owner and manager sign-in.
-
-### 10. Secrets storage
-
-- **Options.** systemd credentials on the VM, Azure Key Vault through managed identity, or a root-only environment file.
-- **Working default.** Decide before launch.
-- **Reason.** Assessment: none of these options was checked in the evidence.
-- **In the code.** Not built yet. The API reads its database URL from an environment variable today.
-- **What waits on it.** The deploy procedure.
-
-### 13. Reverse proxy
-
-- **Options.** Caddy v2.11.9, or nginx 1.30.9 with nginx-acme v0.4.2 or Certbot.
-- **Working default.** Caddy.
-- **Reason.** ACME is built in. No memory figure exists for either, so the choice rests on fewer moving parts, not on measured footprint.
-- **In the code.** Not built yet.
-- **What waits on it.** The trusted client-IP header for rate limiting, and the certificate pinning plan on the clients.
-
-### 14. Backup tool
-
-- **Options.** pgBackRest v2.60.1, or WAL-G v3.0.10.
-- **Working default.** pgBackRest.
-- **Reason.** It has documented process-max, an async spool and managed identity. WAL-G defaults to 16 upload streams and its Azure buffer defaults contradict each other.
-- **In the code.** Not built yet.
-- **What waits on it.** The backup and restore runbook.
 
 ### 21. Report dates: business dates or instants
 

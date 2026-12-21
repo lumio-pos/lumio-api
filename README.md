@@ -99,6 +99,10 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 `LUMIO_OPERATOR_DATABASE_URL`, the PostgreSQL URL of the `lumio_operator` role, is read by
 `lumio-admin` only.
 
+## Deploy
+
+The systemd units, the Caddy site, the PostgreSQL and pgBackRest settings and the deploy scripts for the one VM are in `deploy/`. `docs/runbook.md` sets up the VM and covers deploy, rollback, backups, restore and alerts. CI builds the release tarball on every push to `main` and runs a restore drill on every pull request (`deploy/drill/run.sh` runs it on a machine with Docker).
+
 ## Test
 
 ```
