@@ -2,27 +2,28 @@
 // `CHUNK_ROWS` rows by key, each chunk in a transaction of its own, and each chunk goes to the
 // client before the next is read. So the memory of an export is a few chunks, whatever the range,
 // and no database connection is held while a slow client downloads. The API runs on 1 GB and
-// pushes of the tills share it (`docs/stack.md`, layer 3), so one export runs at a time.
+// pushes of the tills share it (`docs/stack.md`, layer 3), so one export runs at a time. A client
+// that stops reading holds that slot, so a wait for the slot and a wait for the client both end
+// after a time, and a body that ends before its end marker is a failed download.
 
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Duration};
 
-use axum::body::Body;
+use axum::{body::Body, response::Response};
 use sea_orm::{
-    ConnectionTrait, DbBackend, Statement, Value,
-    prelude::{TimeDate, Uuid},
+    ConnectionTrait, DbBackend, FromQueryResult, QueryResult, Statement, Value, prelude::Uuid,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, mpsc::error::SendTimeoutError};
+use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 
 use super::{
     ReportKind,
     csv::{self, BYTE_ORDER_MARK, Cell},
-    query::{ITEM_COLUMNS, RANGE_FILTER, SUMMARY_COLUMNS, range_values, totals_of},
+    query::{ITEM_COLUMNS, ItemLine, RANGE_FILTER, SUMMARY_COLUMNS, SummaryLine, range_values},
     range::DateRange,
 };
 use crate::{
     api::{
-        error::{ApiError, database_error},
+        error::{ApiError, database_error, export_busy},
         till_close::report_tx,
     },
     db::Database,
@@ -33,6 +34,11 @@ const CHUNK_ROWS: usize = 5_000;
 /// Chunks that can wait for the client. With the one being read and the one the client is
 /// receiving, no more than four chunks are in memory.
 const CHANNEL_CHUNKS: usize = 2;
+/// How long a second export waits for the slot before it answers 503.
+const SLOT_WAIT: Duration = Duration::from_secs(30);
+/// How long a chunk waits for the client to take the ones before it. A client that is slower
+/// than this on every chunk ends its own download, so it cannot hold the slot for everyone.
+const CHUNK_WAIT: Duration = Duration::from_secs(60);
 
 const SUMMARY_HEADER: [&str; 11] = [
     "businessDate",
@@ -63,24 +69,34 @@ const ITEM_HEADER: [&str; 8] = [
 #[derive(Clone)]
 pub(in crate::api) struct ExportBudget {
     slot: Arc<Semaphore>,
+    slot_wait: Duration,
+    chunk_wait: Duration,
 }
 
 impl ExportBudget {
     pub(in crate::api) fn new() -> Self {
+        Self::with_waits(SLOT_WAIT, CHUNK_WAIT)
+    }
+
+    fn with_waits(slot_wait: Duration, chunk_wait: Duration) -> Self {
         Self {
             slot: Arc::new(Semaphore::new(1)),
+            slot_wait,
+            chunk_wait,
         }
     }
 
-    // A second export waits here, before it holds a connection or a row.
-    async fn take(&self) -> Result<OwnedSemaphorePermit, ApiError> {
-        Arc::clone(&self.slot)
-            .acquire_owned()
-            .await
-            .map_err(|error| {
+    // A second export waits here, before it holds a connection or a row, and answers 503 when
+    // the slot does not come free in time.
+    async fn take(&self) -> Result<OwnedSemaphorePermit, Response> {
+        match tokio::time::timeout(self.slot_wait, Arc::clone(&self.slot).acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(error)) => {
                 tracing::error!(%error, "the export slot is closed");
-                ApiError::Internal
-            })
+                Err(ApiError::Internal.into())
+            }
+            Err(_) => Err(export_busy(self.slot_wait)),
+        }
     }
 }
 
@@ -89,6 +105,8 @@ pub(super) struct Export {
     pub(super) kind: ReportKind,
     pub(super) range: DateRange,
     pub(super) outlet_ids: Vec<Uuid>,
+    pub(super) database: Database,
+    pub(super) tenant_id: Uuid,
 }
 
 // Where the next chunk starts: the values of the key of the last row written, which is the
@@ -101,88 +119,64 @@ struct Chunk {
     last: Option<After>,
 }
 
+// A piece of the body: some bytes, or `None` for the end of the file. A channel that closes
+// before the end was sent means the export stopped early.
+type Piece = Option<Vec<u8>>;
+
 impl Export {
     /// Reads the first chunk, so a failure of the database before the first byte is still an
     /// error response, and returns the body that carries the rest. A failure after that ends the
     /// body with an error, which the client sees as a broken download.
-    pub(super) async fn start(
-        self,
-        database: &Database,
-        tenant_id: Uuid,
-        budget: &ExportBudget,
-    ) -> Result<Body, ApiError> {
+    pub(super) async fn start(self, budget: &ExportBudget) -> Result<Body, Response> {
         let permit = budget.take().await?;
-        let first = self.read(database, tenant_id, None).await?;
+        let first = self.read(None).await?;
         let (sender, receiver) = mpsc::channel(CHANNEL_CHUNKS);
         let mut text = String::from(BYTE_ORDER_MARK);
-        header(&mut text, self.kind);
+        self.kind.header(&mut text);
         text.push_str(&first.text);
         // The channel is new and has room, so this never waits.
-        if sender.send(Ok(text.into_bytes())).await.is_err() {
-            return Err(ApiError::Internal);
+        if sender.send(Some(text.into_bytes())).await.is_err() {
+            return Err(ApiError::Internal.into());
         }
-        if first.rows == CHUNK_ROWS {
-            tokio::spawn(self.continue_after(
-                first.last,
-                database.clone(),
-                tenant_id,
-                sender,
-                permit,
-            ));
-        }
-        Ok(Body::from_stream(ReceiverStream::new(receiver)))
+        tokio::spawn(self.send_rest(first, sender, permit, budget.chunk_wait));
+        Ok(Body::from_stream(whole_file(receiver)))
     }
 
-    // Reads and sends the chunks after the first, until a short one ends the file. The permit is
-    // held until the body ends, whichever way, and a client that leaves ends the loop at its next
-    // send.
-    async fn continue_after(
+    // Reads and sends the chunks after the first, until a short one ends the file, and then the
+    // end marker. The permit is held until the body ends, whichever way. A task that stops before
+    // the marker drops the sender, and the body then fails.
+    async fn send_rest(
         self,
-        mut after: Option<After>,
-        database: Database,
-        tenant_id: Uuid,
-        sender: mpsc::Sender<Result<Vec<u8>, io::Error>>,
+        first: Chunk,
+        sender: mpsc::Sender<Piece>,
         _permit: OwnedSemaphorePermit,
+        wait: Duration,
     ) {
-        loop {
-            let chunk = match self.read(&database, tenant_id, after.take()).await {
-                Ok(chunk) => chunk,
-                Err(_) => {
-                    // The cause is logged where the database error is mapped.
-                    tracing::error!(
-                        report = self.kind.name(),
-                        "the export failed after it began"
-                    );
-                    if sender
-                        .send(Err(io::Error::other("the export failed")))
-                        .await
-                        .is_err()
-                    {
-                        tracing::debug!("the client left before the export failed");
-                    }
-                    return;
-                }
-            };
-            let done = chunk.rows < CHUNK_ROWS;
-            after = chunk.last;
-            // An empty frame in a chunked body would end it, and the last chunk is empty when the
-            // rows came to a whole number of chunks.
-            if !chunk.text.is_empty() && sender.send(Ok(chunk.text.into_bytes())).await.is_err() {
+        let mut last = first.last;
+        let mut more = first.rows == CHUNK_ROWS;
+        while more {
+            let Ok(chunk) = self.read(last.take()).await else {
+                // The cause is logged where the database error is mapped.
+                tracing::error!(
+                    report = self.kind.name(),
+                    "the export failed after it began"
+                );
                 return;
-            }
-            if done {
+            };
+            more = chunk.rows == CHUNK_ROWS;
+            last = chunk.last;
+            // The read after a whole number of chunks is empty. Skip it.
+            if !chunk.text.is_empty()
+                && !hand_over(&sender, Some(chunk.text.into_bytes()), wait).await
+            {
                 return;
             }
         }
+        hand_over(&sender, None, wait).await;
     }
 
-    async fn read(
-        &self,
-        database: &Database,
-        tenant_id: Uuid,
-        after: Option<After>,
-    ) -> Result<Chunk, ApiError> {
-        let tx = report_tx(database, tenant_id).await?;
+    async fn read(&self, after: Option<After>) -> Result<Chunk, ApiError> {
+        let tx = report_tx(&self.database, self.tenant_id).await?;
         let mut values = range_values(&tx, &self.range, &self.outlet_ids);
         values.extend(after.iter().flatten().cloned());
         let rows = tx
@@ -207,16 +201,49 @@ impl Export {
     }
 }
 
-fn header(out: &mut String, kind: ReportKind) {
-    let names = match kind {
-        ReportKind::SalesSummary => SUMMARY_HEADER.as_slice(),
-        ReportKind::ItemSales => ITEM_HEADER.as_slice(),
-    };
-    let cells: Vec<Cell<'_>> = names.iter().map(|name| Cell::Text(name)).collect();
-    csv::record(out, &cells);
+// Gives the body a piece. It is false, and the export ends, when the client left or did not take
+// the pieces before it for `wait`.
+async fn hand_over(sender: &mpsc::Sender<Piece>, piece: Piece, wait: Duration) -> bool {
+    match sender.send_timeout(piece, wait).await {
+        Ok(()) => true,
+        Err(SendTimeoutError::Timeout(_)) => {
+            tracing::warn!("the client stopped reading the export, so it ends");
+            false
+        }
+        Err(SendTimeoutError::Closed(_)) => {
+            tracing::debug!("the client left the export");
+            false
+        }
+    }
+}
+
+// The bytes until the end marker. A channel that closes without it adds an error, so the client
+// sees a broken download and never a short file that looks whole.
+fn whole_file(
+    receiver: mpsc::Receiver<Piece>,
+) -> impl Stream<Item = Result<Vec<u8>, io::Error>> + Send + 'static {
+    ReceiverStream::new(receiver)
+        .map(Ok)
+        .chain(tokio_stream::once(Err(io::Error::other(
+            "the export stopped before its end",
+        ))))
+        .map_while(|piece| match piece {
+            Ok(Some(bytes)) => Some(Ok(bytes)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        })
 }
 
 impl ReportKind {
+    fn header(self, out: &mut String) {
+        let names = match self {
+            Self::SalesSummary => SUMMARY_HEADER.as_slice(),
+            Self::ItemSales => ITEM_HEADER.as_slice(),
+        };
+        let cells: Vec<Cell<'_>> = names.iter().map(|name| Cell::Text(name)).collect();
+        csv::record(out, &cells);
+    }
+
     // The rows after the key `$5` and on, in the order of the key, which is the order of the
     // primary key of the rollup, so every chunk is a range scan of the index. The first chunk has
     // no key. The name of the outlet is the one it has now.
@@ -250,58 +277,111 @@ impl ReportKind {
         )
     }
 
-    // Writes the row as a record and returns its key.
-    fn write_row(self, row: &sea_orm::QueryResult, out: &mut String) -> Result<After, ApiError> {
-        let date: TimeDate = row.try_get("", "business_date").map_err(database_error)?;
-        let outlet_id: Uuid = row.try_get("", "outlet_id").map_err(database_error)?;
+    // Writes the row as a record and returns its key. The line is read as the report reads it.
+    fn write_row(self, row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
         let outlet_name: String = row.try_get("", "outlet_name").map_err(database_error)?;
-        let date_text = date.to_string();
-        let outlet_text = outlet_id.to_string();
-        let mut key: After = vec![date.into(), outlet_id.into()];
         match self {
             Self::SalesSummary => {
-                let totals = totals_of(row)?;
-                // The same difference the report shows, in a type that cannot overflow.
-                let excluding_tax =
-                    i64::try_from(i128::from(totals.total_amount) - i128::from(totals.tax_amount))
-                        .map_err(|_| ApiError::Internal)?;
+                let line = SummaryLine::from_query_result(row, "").map_err(database_error)?;
+                let totals = &line.totals;
+                let date = line.business_date.to_string();
                 csv::record(
                     out,
                     &[
-                        Cell::Text(&date_text),
-                        Cell::Text(&outlet_text),
+                        Cell::Text(&date),
+                        Cell::Text(&line.outlet_id.to_string()),
                         Cell::Text(&outlet_name),
                         Cell::Number(totals.sales_count),
                         Cell::Number(totals.items_amount),
                         Cell::Number(totals.discount_amount),
                         Cell::Number(totals.tax_amount),
                         Cell::Number(totals.total_amount),
-                        Cell::Number(excluding_tax),
+                        Cell::Number(totals.sales_excluding_tax()?),
                         Cell::Number(totals.refund_amount),
                         Cell::Number(totals.refund_tax_amount),
                     ],
                 );
+                Ok(vec![line.business_date.into(), line.outlet_id.into()])
             }
             Self::ItemSales => {
-                let item_id: Uuid = row.try_get("", "item_id").map_err(database_error)?;
-                let item_name: String = row.try_get("", "item_name").map_err(database_error)?;
-                let read = |column: &str| row.try_get::<i64>("", column).map_err(database_error);
+                let line = ItemLine::from_query_result(row, "").map_err(database_error)?;
+                let date = line.business_date.to_string();
                 csv::record(
                     out,
                     &[
-                        Cell::Text(&date_text),
-                        Cell::Text(&outlet_text),
+                        Cell::Text(&date),
+                        Cell::Text(&line.outlet_id.to_string()),
                         Cell::Text(&outlet_name),
-                        Cell::Text(&item_id.to_string()),
-                        Cell::Text(&item_name),
-                        Cell::Number(read("quantity")?),
-                        Cell::Number(read("items_amount")?),
-                        Cell::Number(read("discount_amount")?),
+                        Cell::Text(&line.item_id.to_string()),
+                        Cell::Text(&line.item_name),
+                        Cell::Number(line.quantity),
+                        Cell::Number(line.items_amount),
+                        Cell::Number(line.discount_amount),
                     ],
                 );
-                key.push(item_id.into());
+                Ok(vec![
+                    line.business_date.into(),
+                    line.outlet_id.into(),
+                    line.item_id.into(),
+                ])
             }
         }
-        Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{StatusCode, header::RETRY_AFTER};
+
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(20);
+
+    async fn collect(receiver: mpsc::Receiver<Piece>) -> Vec<Result<Vec<u8>, io::Error>> {
+        whole_file(receiver).collect().await
+    }
+
+    #[tokio::test]
+    async fn a_body_that_got_its_end_marker_is_a_whole_file() {
+        let (sender, receiver) = mpsc::channel(4);
+        sender.send(Some(b"a".to_vec())).await.unwrap();
+        sender.send(Some(b"b".to_vec())).await.unwrap();
+        sender.send(None).await.unwrap();
+        drop(sender);
+        let pieces = collect(receiver).await;
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().all(Result::is_ok));
+    }
+
+    #[tokio::test]
+    async fn a_body_whose_channel_closed_before_the_end_marker_ends_with_an_error() {
+        let (sender, receiver) = mpsc::channel(4);
+        sender.send(Some(b"a".to_vec())).await.unwrap();
+        drop(sender);
+        let pieces = collect(receiver).await;
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces[0].is_ok());
+        assert!(pieces[1].is_err());
+    }
+
+    #[tokio::test]
+    async fn a_chunk_waits_for_the_client_only_up_to_the_time_given() {
+        let (sender, receiver) = mpsc::channel(1);
+        assert!(hand_over(&sender, Some(vec![1]), SHORT).await);
+        // Nothing reads, so the channel stays full.
+        assert!(!hand_over(&sender, Some(vec![2]), SHORT).await);
+        drop(receiver);
+        assert!(!hand_over(&sender, Some(vec![3]), SHORT).await);
+    }
+
+    #[tokio::test]
+    async fn a_second_export_waits_for_the_slot_and_then_gets_the_busy_answer() {
+        let budget = ExportBudget::with_waits(SHORT, SHORT);
+        let held = budget.take().await.unwrap();
+        let refused = budget.take().await.unwrap_err();
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.headers()[RETRY_AFTER], "1");
+        drop(held);
+        assert!(budget.take().await.is_ok());
     }
 }

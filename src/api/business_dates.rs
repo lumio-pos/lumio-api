@@ -9,6 +9,10 @@ use sea_orm::{
 
 use super::error::{database_error, invalid_query, sqlstate};
 
+/// The most days one list or report call covers between `businessDateFrom` and `businessDateTo`,
+/// both included.
+pub(super) const MAX_RANGE_DAYS: i64 = 93;
+
 // A date with no zone, in the one shape the contract writes. PostgreSQL's cast also takes words such
 // as `today` and other forms of a date, and a date that does not exist fails there.
 fn is_date(text: &str) -> bool {

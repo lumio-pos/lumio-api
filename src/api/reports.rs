@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use self::{
-    query::{ItemLine, SummaryLine, Totals},
+    query::{ItemLine, SummaryLine, Totals, grand_total, past_range},
     range::DateRange,
 };
 use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
-        ApiError, DatabaseUnavailable, Internal, NotSignedIn, database_error, invalid_query,
-        response_examples,
+        ApiError, DatabaseUnavailable, ExportUnavailable, Internal, NotSignedIn, database_error,
+        invalid_query, response_examples,
     },
     fields::uuid_param,
     paging::Paging,
@@ -213,7 +213,7 @@ fn item_example() -> Value {
 ///
 /// - `sales_summary`: the sales summary, as `getSalesSummaryReport` returns it.
 /// - `item_sales`: the item sales, as `listItemSalesReport` returns them, all of them.
-#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("sales_summary"))]
 pub(in crate::api) enum ReportKind {
@@ -347,50 +347,19 @@ fn outlets_of(session: &Session, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, A
     }
 }
 
-// A sum that no real range reaches, which is a fault of the data and not of the request.
-fn past_range(what: &str) -> ApiError {
-    tracing::error!(what, "a figure of a sales report does not fit 64 bits");
-    ApiError::Internal
-}
-
 impl SalesTotals {
     fn of(totals: &Totals) -> Result<Self, ApiError> {
         Ok(Self {
-            sales_count: i32::try_from(totals.sales_count).map_err(|_| past_range("salesCount"))?,
+            sales_count: i32::try_from(totals.sales_count).map_err(|_| past_range())?,
             items_amount: totals.items_amount,
             discount_amount: totals.discount_amount,
             tax_amount: totals.tax_amount,
             total_amount: totals.total_amount,
-            sales_excluding_tax_amount: i64::try_from(
-                i128::from(totals.total_amount) - i128::from(totals.tax_amount),
-            )
-            .map_err(|_| past_range("salesExcludingTaxAmount"))?,
+            sales_excluding_tax_amount: totals.sales_excluding_tax()?,
             refund_amount: totals.refund_amount,
             refund_tax_amount: totals.refund_tax_amount,
         })
     }
-}
-
-// The sum of every row, worked out in 128 bits so a sum past 64 bits is told and never wraps.
-fn grand_total(lines: &[SummaryLine]) -> Result<Totals, ApiError> {
-    let sum = |field: fn(&Totals) -> i64, what: &str| {
-        i64::try_from(
-            lines
-                .iter()
-                .map(|line| i128::from(field(&line.totals)))
-                .sum::<i128>(),
-        )
-        .map_err(|_| past_range(what))
-    };
-    Ok(Totals {
-        sales_count: sum(|totals| totals.sales_count, "salesCount")?,
-        items_amount: sum(|totals| totals.items_amount, "itemsAmount")?,
-        discount_amount: sum(|totals| totals.discount_amount, "discountAmount")?,
-        tax_amount: sum(|totals| totals.tax_amount, "taxAmount")?,
-        total_amount: sum(|totals| totals.total_amount, "totalAmount")?,
-        refund_amount: sum(|totals| totals.refund_amount, "refundAmount")?,
-        refund_tax_amount: sum(|totals| totals.refund_tax_amount, "refundTaxAmount")?,
-    })
 }
 
 fn summary_report(
@@ -459,9 +428,10 @@ pub(in crate::api) async fn get_sales_summary_report(
     let session = &principal.session;
     let outlet_ids = outlets_of(session, outlet_id)?;
 
+    // Taken before the snapshot, so every figure is at least as new as the time it states.
+    let data_as_of = TimeDateTimeWithTimeZone::now_utc();
     let tx = report_tx(&database, session.tenant_id).await?;
     let lines = query::summary_lines(&tx, &range, &outlet_ids).await?;
-    let data_as_of = query::read_time(&tx).await?;
     tx.commit().await.map_err(database_error)?;
     let report = summary_report(range, &lines, data_as_of)?;
     Ok(Json(SalesSummaryReportBody::new(report, Meta::default())))
@@ -512,7 +482,7 @@ pub(in crate::api) async fn list_item_sales_report(
     operation_id = "exportReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Export a report of a range of business dates as a CSV file",
-    description = "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, and for `item_sales` every line of `listItemSalesReport` with no paging. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads it right, with commas between cells and a CRLF after every record, the last one included. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. Each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, and the server makes one export at a time, so a second waits for the first to end. A failure after the file has begun ends the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
+    description = "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, and for `item_sales` every line of `listItemSalesReport` with no paging. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads it right, with commas between cells and a CRLF after every record, the last one included. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. Each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows of the current business date can come from slightly different moments and the rows of past dates are exact. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
     params(
         ("report" = ReportKind, Path, description = "Which report to export.", example = "sales_summary"),
         ReportQuery,
@@ -532,7 +502,7 @@ pub(in crate::api) async fn list_item_sales_report(
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = inline(ReportRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
-        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
+        (status = SERVICE_UNAVAILABLE, response = inline(ExportUnavailable)),
     ),
 )]
 pub(in crate::api) async fn export_report(
@@ -563,8 +533,10 @@ pub(in crate::api) async fn export_report(
         kind,
         range,
         outlet_ids,
+        database,
+        tenant_id: session.tenant_id,
     }
-    .start(&database, session.tenant_id, &budget)
+    .start(&budget)
     .await?;
     Ok((
         [

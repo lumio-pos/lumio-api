@@ -3,8 +3,8 @@
 
 use axum::response::Response;
 use sea_orm::{
-    ConnectionTrait, DbBackend, FromQueryResult, QueryResult, Statement, Value,
-    prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
+    DbBackend, FromQueryResult, Statement, Value,
+    prelude::{TimeDate, Uuid},
 };
 
 use super::range::DateRange;
@@ -17,6 +17,7 @@ use crate::{
 };
 
 /// The amounts of a group of sales, as the rollup holds them.
+#[derive(Default, FromQueryResult)]
 pub(super) struct Totals {
     pub(super) sales_count: i64,
     pub(super) items_amount: i64,
@@ -27,11 +28,51 @@ pub(super) struct Totals {
     pub(super) refund_tax_amount: i64,
 }
 
+// A sum that no real range reaches, which is a fault of the data and not of the request.
+pub(super) fn past_range() -> ApiError {
+    tracing::error!("a figure of a sales report does not fit 64 bits");
+    ApiError::Internal
+}
+
+impl Totals {
+    /// `total_amount` minus `tax_amount`: the sales without PBJT, in both price settings.
+    pub(super) fn sales_excluding_tax(&self) -> Result<i64, ApiError> {
+        self.total_amount
+            .checked_sub(self.tax_amount)
+            .ok_or_else(past_range)
+    }
+
+    /// The sum of two groups, or none when a figure passes 64 bits.
+    fn checked_add(&self, other: &Totals) -> Option<Totals> {
+        Some(Totals {
+            sales_count: self.sales_count.checked_add(other.sales_count)?,
+            items_amount: self.items_amount.checked_add(other.items_amount)?,
+            discount_amount: self.discount_amount.checked_add(other.discount_amount)?,
+            tax_amount: self.tax_amount.checked_add(other.tax_amount)?,
+            total_amount: self.total_amount.checked_add(other.total_amount)?,
+            refund_amount: self.refund_amount.checked_add(other.refund_amount)?,
+            refund_tax_amount: self
+                .refund_tax_amount
+                .checked_add(other.refund_tax_amount)?,
+        })
+    }
+}
+
 /// The rollup of one outlet and one business date.
+#[derive(FromQueryResult)]
 pub(super) struct SummaryLine {
     pub(super) business_date: TimeDate,
     pub(super) outlet_id: Uuid,
+    #[sea_orm(nested)]
     pub(super) totals: Totals,
+}
+
+/// The sum of every line, or `Internal` when a figure passes 64 bits.
+pub(super) fn grand_total(lines: &[SummaryLine]) -> Result<Totals, ApiError> {
+    lines
+        .iter()
+        .try_fold(Totals::default(), |sum, line| sum.checked_add(&line.totals))
+        .ok_or_else(past_range)
 }
 
 /// The rollup of one item, outlet and business date.
@@ -70,59 +111,23 @@ pub(super) fn range_values(tx: &TenantTx, range: &DateRange, outlet_ids: &[Uuid]
     ]
 }
 
-pub(super) fn totals_of(row: &QueryResult) -> Result<Totals, ApiError> {
-    let read = |column: &str| row.try_get::<i64>("", column).map_err(database_error);
-    Ok(Totals {
-        sales_count: read("sales_count")?,
-        items_amount: read("items_amount")?,
-        discount_amount: read("discount_amount")?,
-        tax_amount: read("tax_amount")?,
-        total_amount: read("total_amount")?,
-        refund_amount: read("refund_amount")?,
-        refund_tax_amount: read("refund_tax_amount")?,
-    })
-}
-
 /// Every summary line of the range for the outlets, by business date and then outlet.
 pub(super) async fn summary_lines(
     tx: &TenantTx,
     range: &DateRange,
     outlet_ids: &[Uuid],
 ) -> Result<Vec<SummaryLine>, ApiError> {
-    let rows = tx
-        .query_all_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            format!(
-                "select {SUMMARY_COLUMNS} from daily_sales_rollup r
-                 where {RANGE_FILTER}
-                 order by r.business_date, r.outlet_id"
-            ),
-            range_values(tx, range, outlet_ids),
-        ))
-        .await
-        .map_err(database_error)?;
-    rows.iter()
-        .map(|row| {
-            Ok(SummaryLine {
-                business_date: row.try_get("", "business_date").map_err(database_error)?,
-                outlet_id: row.try_get("", "outlet_id").map_err(database_error)?,
-                totals: totals_of(row)?,
-            })
-        })
-        .collect()
-}
-
-/// The time of the read, which is when the snapshot of the transaction began. Every rollup
-/// row is written in the transaction that stores its sale, so the rows are current at that time.
-pub(super) async fn read_time(tx: &TenantTx) -> Result<TimeDateTimeWithTimeZone, ApiError> {
-    tx.query_one_raw(Statement::from_string(
+    SummaryLine::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "select now() as at",
+        format!(
+            "select {SUMMARY_COLUMNS} from daily_sales_rollup r
+             where {RANGE_FILTER}
+             order by r.business_date, r.outlet_id"
+        ),
+        range_values(tx, range, outlet_ids),
     ))
+    .all(tx)
     .await
-    .map_err(database_error)?
-    .ok_or(ApiError::Internal)?
-    .try_get("", "at")
     .map_err(database_error)
 }
 

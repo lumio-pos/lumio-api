@@ -26,6 +26,7 @@ const INTERNAL_COMPONENT: &str = "Internal";
 const CROSS_SITE_COMPONENT: &str = "CrossSiteRequest";
 const PAYLOAD_TOO_LARGE_COMPONENT: &str = "PayloadTooLarge";
 const DATABASE_UNAVAILABLE_COMPONENT: &str = "DatabaseUnavailable";
+const EXPORT_UNAVAILABLE_COMPONENT: &str = "ExportUnavailable";
 const NOT_SIGNED_IN_COMPONENT: &str = "NotSignedIn";
 const RATE_LIMITED_COMPONENT: &str = "RateLimited";
 const RATE_LIMITED_OR_BUSY_COMPONENT: &str = "RateLimitedOrBusy";
@@ -136,6 +137,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-400008`: status 400, field `note`. The reason is `other` and there is no note.
 /// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
 /// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
+/// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -335,6 +337,8 @@ pub enum ApiError {
     ReportRangeReversed,
     #[serde(rename = "E-600002")]
     ReportRangeTooLong,
+    #[serde(rename = "E-600003")]
+    ExportBusy,
 }
 
 /// One reason the request failed.
@@ -703,6 +707,10 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
             ),
+            Self::ExportBusy => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Another export is running. Retry after the time in the Retry-After header.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -806,6 +814,17 @@ pub(super) fn rate_limited(wait: Duration) -> Response {
     (
         status,
         [(RETRY_AFTER, HeaderValue::from(seconds))],
+        Json(body),
+    )
+        .into_response()
+}
+
+// The 503 of an export that found the one export slot taken and waited for it in vain.
+pub(super) fn export_busy(wait: Duration) -> Response {
+    let (status, body) = ApiError::ExportBusy.parts();
+    (
+        status,
+        [(RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)))],
         Json(body),
     )
         .into_response()
@@ -975,6 +994,19 @@ fn retry_after_header() -> HeaderBuilder {
         ))
 }
 
+fn export_retry_after_header() -> HeaderBuilder {
+    HeaderBuilder::new()
+        .description(Some(
+            "Only with `E-600003`. Whole seconds to wait before the same request can pass, at least 1.",
+        ))
+        .schema(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .examples([EXAMPLE_RETRY_AFTER_SECONDS]),
+        ))
+}
+
 fn rate_limited_example() -> serde_json::Value {
     let (_, body) = rate_limited_body(EXAMPLE_RETRY_AFTER_SECONDS);
     serde_json::to_value(body).expect("an error body serialises to JSON")
@@ -1115,6 +1147,31 @@ fn database_unavailable_response() -> ResponseBuilder {
         ApiError::DatabaseUnavailable,
         "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
     )
+}
+
+// The 503 of `exportReport`, which is the database or another export that holds the one slot.
+pub(super) struct ExportUnavailable;
+
+impl<'r> ToResponse<'r> for ExportUnavailable {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        let response = error_examples_response(
+            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
+            [
+                (
+                    "databaseUnavailable",
+                    "The database cannot serve the request.",
+                    ApiError::DatabaseUnavailable,
+                ),
+                (
+                    "exportBusy",
+                    "Another export holds the one export slot.",
+                    ApiError::ExportBusy,
+                ),
+            ],
+        )
+        .header(RETRY_AFTER.as_str(), export_retry_after_header().build());
+        (EXPORT_UNAVAILABLE_COMPONENT, response.build().into())
+    }
 }
 
 // Every operation that touches the database can return the 503.

@@ -494,7 +494,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(REPORTS_TAG)
-                .description(Some("The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and the CSV export of both. The figures are kept up to date as the sales and refunds are stored, so a report is as fast with a million sales as with a hundred, and a range covers at most 93 days."))
+                .description(Some("The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and the CSV export of both. A range covers at most 93 days."))
                 .build(),
             TagBuilder::new()
                 .name(ROLES_TAG)

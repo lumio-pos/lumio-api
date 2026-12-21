@@ -7,7 +7,10 @@
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
+    response::Response,
 };
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -17,7 +20,10 @@ use common::{
     device::{KEY_B, Till},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
     invalid_query, out_of_scope, send, sign_up,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
+    sync::{
+        COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, sync_post,
+        till_shop,
+    },
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -213,14 +219,19 @@ impl Shop {
         self.f.get(path, &self.owner).await
     }
 
-    async fn download(&self, path: &str, who: &SignedIn) -> File {
+    // The answer of a download, whose body nobody has read yet.
+    async fn open(&self, path: &str, who: &SignedIn) -> Response {
         let request = Request::builder()
             .method(Method::GET)
             .uri(path)
             .header(header::COOKIE, &who.cookie)
             .body(Body::empty())
             .unwrap();
-        let response = self.f.app.clone().oneshot(request).await.unwrap();
+        self.f.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn download(&self, path: &str, who: &SignedIn) -> File {
+        let response = self.open(path, who).await;
         File {
             status: response.status(),
             headers: response.headers().clone(),
@@ -603,6 +614,74 @@ async fn a_sale_that_is_sent_again_counts_once() {
     rollups_equal_sales(&mut s.f).await;
 }
 
+#[tokio::test]
+async fn a_refund_of_nothing_changes_no_figure() {
+    let mut s = shop().await;
+    let c = s.ctx.clone();
+    let free = free_sale(&c, 7, vec![free_line(5007, 1, COFFEE, 1, None, &[])]);
+    s.push(&s.till, &[c.open(1, 1, 0), c.sale(2, free)]).await;
+    let before = ok(&s.get(&summary_path(&one_day(DAY1))).await).clone();
+    assert_eq!(before["grandTotals"]["salesCount"], 1);
+
+    created(&s.refund(7, 1).await);
+    let amount: i64 = s.f.scalar("select total_amount from refund").await;
+    assert_eq!(amount, 0);
+    let today = s.today().await;
+    let after = ok(&s.get(&summary_path(&one_day(DAY1))).await).clone();
+    assert_eq!(without_time(&after), without_time(&before));
+    // A refund of 0 adds no row on its own date either.
+    let rows = ok(&s.get(&summary_path(&one_day(&today))).await).clone();
+    assert_eq!(rows["rows"], json!([]));
+}
+
+#[tokio::test]
+async fn a_refund_a_till_makes_counts_like_one_of_the_back_office() {
+    let mut s = Shop::month().await;
+    let staff = s.ctx.staff.clone();
+    ok(&s
+        .f
+        .put(
+            &format!("/api/staff/{staff}/pin"),
+            &s.owner,
+            &json!({"pin": "482916"}),
+        )
+        .await);
+    let body = json!({
+        "id": id(8001),
+        "reason": "customer_returned",
+        "note": null,
+        "lines": [{
+            "saleLineId": id(5001),
+            "quantity": 1,
+            "stockAction": "return_to_stock",
+        }],
+        "tenderId": s.cash,
+        "referenceNumber": null,
+        "shiftId": id(1001),
+        "staffId": staff,
+        "staffPin": "482916",
+    });
+    let reply = send(
+        &s.f.app,
+        sync_post(
+            &format!("/api/sales/{}/refunds", id(4001)),
+            &s.till.access,
+            None,
+            body.to_string(),
+        ),
+    )
+    .await;
+    created(&reply);
+    let (amount, tax) = s.refunded().await;
+    assert_eq!(amount, 22_000);
+    let today = s.today().await;
+    let report = ok(&s.get(&summary_path(&one_day(&today))).await).clone();
+    assert_eq!(
+        report["rows"][0]["totals"],
+        totals(0, 0, 0, 0, 0, (amount, tax))
+    );
+}
+
 // ---- What leaves no figure -----------------------------------------------------------------
 
 // An item whose recipe has 100 ingredients, so each line of it writes 100 stock movements.
@@ -953,6 +1032,46 @@ async fn the_csv_file_is_sent_in_chunks_that_hold_every_row_once() {
         .await;
     assert_eq!(reply.body["meta"]["total"], 12_000);
     assert_eq!(ok(&reply).as_array().unwrap().len(), 200);
+}
+
+#[tokio::test]
+async fn a_client_that_reads_nothing_cannot_hold_the_export_slot_for_ever() {
+    let mut s = shop().await;
+    // 12,000 lines are three chunks. With nothing read, two wait in the channel and the third
+    // waits to be handed over.
+    s.f.run(&format!(
+        "insert into daily_item_sales_rollup
+             (tenant_id, business_date, outlet_id, item_id, item_name, quantity, items_amount,
+              discount_amount)
+         select (select id from tenant), '{DAY1}', '{}',
+                ('00000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0'))::uuid,
+                'Item ' || g, 1, 1000, 0
+         from generate_series(1, 12000) g",
+        id(1)
+    ))
+    .await;
+    let path = export_path("item_sales", &one_day(DAY1));
+    let started = Instant::now();
+    let held = s.open(&path, &s.owner).await;
+    assert_eq!(held.status(), StatusCode::OK);
+
+    // A second export waits 30 seconds for the slot and is then told to retry.
+    let busy = s.get(&path).await;
+    assert_error(&busy, StatusCode::SERVICE_UNAVAILABLE, "E-600003", "_root");
+    assert_eq!(busy.headers[header::RETRY_AFTER], "30");
+    assert!(started.elapsed() >= Duration::from_secs(29));
+
+    // The reader that reads nothing is dropped 60 seconds after the third chunk was ready, so a
+    // later export gets the slot and the whole file.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let file = s.export(&path).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.records().len(), 12_001);
+
+    // What the first client reads is the two chunks that were queued and then an error, never a
+    // short file that ends as if it were whole.
+    let stopped = to_bytes(held.into_body(), usize::MAX).await;
+    assert!(stopped.is_err());
 }
 
 // ---- The paging and the order of the item list ----------------------------------------------

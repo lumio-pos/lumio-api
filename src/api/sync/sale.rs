@@ -11,8 +11,8 @@
 // order, the device row of the push, then the shift (its advisory lock, then its row), then the
 // stock of the outlet, and last the rollup rows of the sales reports (`reports::rollup`, which
 // takes the stock lock of the outlet first), so a batch that carries sales of one shift waits for
-// another and never deadlocks. The sale takes its goods out of stock in the same transaction (`stock::sales`), and
-// the stock never refuses it.
+// another and never deadlocks. The sale takes its goods out of stock in the same transaction
+// (`stock::sales`), and the stock never refuses it.
 
 use std::collections::{BTreeSet, HashSet};
 

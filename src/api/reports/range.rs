@@ -3,12 +3,9 @@
 use axum::response::Response;
 
 use crate::api::{
-    business_dates::check_date,
+    business_dates::{MAX_RANGE_DAYS, check_date},
     error::{ApiError, invalid_query},
 };
-
-/// The most days one report or export call covers, both ends included.
-pub(super) const MAX_DAYS: i64 = 93;
 
 /// A range the server accepts. The two dates are the texts of the request, which the database
 /// reads as dates because `parse` checked that each day exists.
@@ -19,7 +16,8 @@ pub(super) struct DateRange {
 
 impl DateRange {
     /// Both dates must be written `YYYY-MM-DD` and exist, which is `E-100008` otherwise. Then a
-    /// first date after the last is `E-600001`, and a range of more than `MAX_DAYS` is `E-600002`.
+    /// first date after the last is `E-600001`, and a range of more than `MAX_RANGE_DAYS` is
+    /// `E-600002`.
     pub(super) fn parse(from: String, to: String) -> Result<Self, Response> {
         check_date(&from, "businessDateFrom")?;
         check_date(&to, "businessDateTo")?;
@@ -28,7 +26,7 @@ impl DateRange {
         if first > last {
             return Err(ApiError::ReportRangeReversed.into());
         }
-        if last - first + 1 > MAX_DAYS {
+        if last - first + 1 > MAX_RANGE_DAYS {
             return Err(ApiError::ReportRangeTooLong.into());
         }
         Ok(Self { from, to })
@@ -43,7 +41,8 @@ fn not_a_day(field: &str) -> Response {
 
 // The number of days from 0000-03-01 to a date written `YYYY-MM-DD`, or none when no such day
 // exists. Dates are compared and counted in the code, so a range that is refused costs no round
-// trip. PostgreSQL has no year 0, so year 0 is no day either.
+// trip. PostgreSQL has no year 0, so year 0 is no day either. It is written out because `time`,
+// which has this, is not a direct dependency of the crate.
 fn day_number(text: &str) -> Option<i64> {
     let year: i64 = text.get(0..4)?.parse().ok()?;
     let month: i64 = text.get(5..7)?.parse().ok()?;

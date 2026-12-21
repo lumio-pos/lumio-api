@@ -1,8 +1,6 @@
 // The CSV file of `exportReport` (RFC 4180): comma between cells, CRLF after every record, and a
-// cell quoted when it holds a comma, a double quote or a line break. Written by hand, because the
-// file has two fixed shapes and no crate is needed to write them.
-
-use std::fmt::Write as _;
+// cell quoted when it holds a comma, a double quote or a line break, or has the guard against a
+// formula. Written by hand, because the file has two fixed shapes and no crate is needed.
 
 /// The byte order mark of UTF-8. Excel on Windows reads a file with no mark in the ANSI code page
 /// of the machine, which garbles a name with a character outside it, so the file starts with it.
@@ -24,25 +22,22 @@ pub(super) fn record(out: &mut String, cells: &[Cell<'_>]) {
         }
         match cell {
             Cell::Text(text) => text_cell(out, text),
-            // Writing to a `String` cannot fail.
-            Cell::Number(number) => {
-                let _ = write!(out, "{number}");
-            }
+            Cell::Number(number) => out.push_str(&number.to_string()),
         }
     }
     out.push_str("\r\n");
 }
 
 // A spreadsheet runs a cell that starts with one of these as a formula, and the item names come
-// from the tills (OWASP, "CSV injection"). A single quote in front makes the cell text, and the
-// spreadsheet does not show it.
+// from the tills (OWASP, "CSV injection"). A single quote in front, with the whole cell quoted,
+// is the guard that OWASP gives. A name that starts with one of these is changed by the quote.
 fn is_formula_start(character: char) -> bool {
     matches!(character, '=' | '+' | '-' | '@' | '\t' | '\r')
 }
 
 fn text_cell(out: &mut String, text: &str) {
     let guard = text.starts_with(is_formula_start);
-    let needs_quotes = text.contains([',', '"', '\r', '\n']);
+    let needs_quotes = guard || text.contains([',', '"', '\r', '\n']);
     if needs_quotes {
         out.push('"');
     }
@@ -88,13 +83,13 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_starts_like_a_formula_gets_a_quote_in_front() {
+    fn a_text_that_starts_like_a_formula_gets_a_quote_in_front_and_is_quoted() {
         for (text, cell) in [
-            ("=SUM(A1)", "'=SUM(A1)"),
-            ("+1", "'+1"),
-            ("-1", "'-1"),
-            ("@home", "'@home"),
-            ("\tx", "'\tx"),
+            ("=SUM(A1)", "\"'=SUM(A1)\""),
+            ("+1", "\"'+1\""),
+            ("-1", "\"'-1\""),
+            ("@home", "\"'@home\""),
+            ("\tx", "\"'\tx\""),
         ] {
             assert_eq!(written(&[Cell::Text(text)]), format!("{cell}\r\n"));
         }
