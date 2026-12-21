@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Packs the three release binaries with deploy/ and db/bootstrap.sql into lumio-<version>.tar.gz and
+# writes lumio-<version>.tar.gz.sha256 beside it. The sha256 proves the file arrived whole, not
+# who made it.
+# Usage: deploy/package <directory with the binaries> <output directory>
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+	echo "usage: package <bin-dir> <out-dir>" >&2
+	exit 2
+fi
+bin_dir=$1
+out_dir=$2
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+version=$(cargo metadata --no-deps --format-version 1 --locked --manifest-path "$repo/Cargo.toml" |
+	jq -r '.packages[] | select(.name == "lumio-api") | .version')
+if [[ -z $version ]]; then
+	echo "package: Cargo.toml has no package lumio-api" >&2
+	exit 1
+fi
+name=lumio-$version
+
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+install -d "$stage/$name/bin" "$stage/$name/db"
+for binary in lumio-api lumio-migrate lumio-admin; do
+	install -m 755 "$bin_dir/$binary" "$stage/$name/bin/$binary"
+done
+install -m 644 "$repo/db/bootstrap.sql" "$stage/$name/db/bootstrap.sql"
+# Tracked files only, so a local run does not pack an editor backup.
+git -C "$repo" ls-files -z -- deploy | tar -C "$repo" --null --files-from=- -cf - | tar -C "$stage/$name" -xf -
+# The restore drill is a CI job, not a part of the VM.
+rm -rf -- "$stage/$name/deploy/drill"
+# The unpacked release must not be writable by anyone but root.
+chmod -R u=rwX,go=rX "$stage/$name"
+
+mkdir -p "$out_dir"
+out_dir=$(cd -- "$out_dir" && pwd)
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$out_dir/$name.tar.gz" -C "$stage" "$name"
+(cd -- "$out_dir" && sha256sum -- "$name.tar.gz" >"$name.tar.gz.sha256")
+echo "$out_dir/$name.tar.gz"

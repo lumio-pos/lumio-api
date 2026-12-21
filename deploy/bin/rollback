@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Swaps /opt/lumio/current and /opt/lumio/previous, restarts the API and waits for
+# /api/health/ready. It runs no migration: a migration must work with the previous binary, or ship
+# over two releases (docs/runbook.md, "Rollback").
+# Usage, as root: rollback
+set -euo pipefail
+
+root=/opt/lumio
+ready_url=http://127.0.0.1:8080/api/health/ready
+
+die() {
+	echo "rollback: $*" >&2
+	exit 1
+}
+
+# Waits up to 30 s for the API to answer ready.
+wait_ready() {
+	local start=$SECONDS
+	while ((SECONDS - start < 30)); do
+		if curl -fs --max-time 2 -o /dev/null "$ready_url"; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+# A crash loop of a release can leave the unit at its start limit, where a plain restart fails, so
+# reset that first. Whether the API came up is for wait_ready to say.
+restart_api() {
+	systemctl reset-failed lumio-api || true
+	systemctl restart lumio-api || true
+}
+
+# Points the symlink $1 at $2 in one atomic rename.
+point() {
+	ln -sfn "$2" "$1.new"
+	mv -T "$1.new" "$1"
+}
+
+[[ $# -eq 0 ]] || die "usage: rollback"
+[[ $EUID -eq 0 ]] || die "run as root"
+
+exec 9>/run/lumio-deploy.lock
+flock -n 9 || die "another deploy or rollback is running"
+
+current=$(readlink -e -- "$root/current") || die "there is no current release"
+previous=$(readlink -e -- "$root/previous") || die "there is no previous release"
+[[ -d $current && -d $previous ]] || die "the current or the previous release is missing"
+
+point "$root/current" "$previous"
+point "$root/previous" "$current"
+restart_api
+wait_ready || die "$(basename -- "$previous") is not ready after the rollback"
+
+echo "rollback: $(basename -- "$previous") is running"
