@@ -148,17 +148,18 @@ Each till counts for itself while it is offline, so a person who can reach sever
 On the server, for the PIN check of `createRefund` only (Proposal, C99, C121):
 
 1. The check runs after the body shape, the device state and the read-only check, and before every other rule of the refund. A `staffPin` that is not 6 ASCII digits is `invalid_body` on `staffPin` and is not counted. A check that runs counts toward the lock whatever the result of the refund is.
-2. A `staffId` that does not exist in the tenant, or a profile with no PIN, answers `E-160005` after a check against a dummy verifier, so it takes the same time and gives the same answer as a wrong PIN. An id of another tenant does not exist in this tenant.
+2. A `staffId` that does not exist in the tenant, a profile with no PIN, or (Settled by the session on 21 December 2026 (LUM-74)) a profile that is deactivated or does not work in the outlet of the device, answers `E-160005` after a check against a dummy verifier, so it takes the same time and gives the same answer as a wrong PIN. An id of another tenant does not exist in this tenant.
 3. A profile in a timed or a hard lock answers `E-160006`, even for the right PIN, and the count does not move.
 4. A wrong PIN adds 1 to the server count and answers `E-160005`, stored even though the request fails. The timed lock at 5 and the hard lock at 10 are as on a till, except that the hard lock also stamps the profile for the next pull.
-5. A right PIN sets the count to 0. Then the profile must be active and work in the sale's outlet, else `E-160007`. A role without `sales.refund` answers 403 `E-110011`.
+5. A right PIN sets the count to 0. Then the profile is read again for the refund, and a role without `sales.refund` answers 403 `E-110011`. `E-160007` (the profile is no longer active in the outlet) is left to a deactivation or a move that commits between the PIN check and the refund. Settled by the session on 21 December 2026 (LUM-74): the outlet is part of step 2, so a device never counts a PIN against, locks, or learns the PIN of, a profile that it cannot pull. A till cannot hard-lock such a profile either (`staff_lock.report`, C127).
 
 The server count and the till counts are separate.
 
 Settled by the session on 21 December 2026 (LUM-74), as the following points:
 
 - The check is three short transactions with the hash between them, so no row and no connection of the small pool is held while PBKDF2 runs. First a read of the device, the tenant and the profile, in which a locked profile is refused with `E-160006` at once, with no hash and no count. Then the hash, outside any transaction, against the verifier that was read. Then one conditional update that counts the result and commits before the answer goes out, so the count of a wrong PIN and the reset of a right one stay whatever a later rule of the refund says. The refund runs in a transaction of its own, which reads the profile again (active, works in the outlet, role) and never locks it.
-- The update matches only the verifier that was hashed and only a profile that is not locked. A new PIN or a lock that landed since the read leaves the row alone and counts nothing: the answer is `E-160006` if the profile is locked now and `E-160005` if not.
+- The update matches only the verifier that was hashed, only a profile that is not locked and that still works in the outlet. A new PIN, a lock or a move out of the outlet that landed since the read leaves the row alone and counts nothing: the answer is `E-160006` if the profile is locked now and `E-160005` if not. The transaction of the update reads the state of the device and of the tenant again, so a revoked device or a tenant that went read-only since the read counts nothing either.
+- The right PIN of a profile whose count is 0 and that has no timed lock writes nothing, so it does not move `updatedAt` of `StaffProfile`. A wrong PIN and the reset of a count do move it, because they change the row. Assessment: `staff.view` can therefore see that a PIN was typed wrongly, which the audit log does not show.
 - A typed `staffPin` is checked for its shape only (6 ASCII digits). The easy-PIN rule is for setting a PIN, so an easy guess such as `123456` is a wrong PIN that counts, not `E-160003`, and a PIN that was set before the rules changed still verifies.
 - The timed lock is set by the fifth wrong PIN in a row, for 15 minutes. After it the count stays at 5, so the tenth wrong PIN in a row is the hard lock. The timed lock is not pulled and not shown in `StaffProfile`, because no reader needs it. The hard lock writes `staff.lock` with the device as the actor and `after` `{"event": "hard_lock", "applied": true}` and stamps the profile, in the transaction of the tenth wrong PIN. A wrong PIN or a timed lock writes no audit entry. A report of a till that hard-locks the profile does not touch the server count.
 - A request whose body alone cannot refund (a duplicate sale line, `other` without a note, a malformed field) is refused before any transaction and counts nothing. A tenant in `read_only` and a revoked device are refused before the PIN and count nothing. A check that is refused for want of a hash (`E-110009`) or of budget (`E-100007`) counts nothing.
@@ -280,9 +281,9 @@ A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C
 - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 - `E-160003`: status 400, field `pin`. The PIN is too easy.
 - `E-160004`: status 409. The profile cannot be deleted, because a record names it.
-- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile and a profile with no PIN are not told apart from a wrong PIN.
+- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet are not told apart from a wrong PIN.
 - `E-160006`: status 403. The profile is locked, timed or hard. The right PIN does not help.
-- `E-160007`: status 403. The PIN is right, but the profile is not active in the outlet of the call.
+- `E-160007`: status 403. The PIN was right, but the profile stopped being active in the outlet of the call before the refund was written. A profile that was not active there when the PIN was checked answers `E-160005`.
 
 `E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74).
 

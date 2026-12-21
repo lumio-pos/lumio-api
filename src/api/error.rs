@@ -89,9 +89,9 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.
 /// - `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
-/// - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile and a profile with no PIN are not told apart from a wrong PIN.
+/// - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.
 /// - `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.
-/// - `E-160007`: status 403. The PIN is right, but the staff profile is not active in the outlet of the device.
+/// - `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.
 /// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 /// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
 /// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.
@@ -547,7 +547,7 @@ impl ApiError {
             ),
             Self::StaffNotInOutlet => (
                 StatusCode::FORBIDDEN,
-                "The staff profile is not active in the outlet of this device.",
+                "The staff profile is no longer active in the outlet of this device.",
             ),
             Self::DeviceNotFound => (StatusCode::NOT_FOUND, "The device is not found."),
             Self::InvalidEnrolmentCode => (

@@ -698,8 +698,7 @@ async fn changes_page(
     };
     // A record the device may not see now is a delete, whatever the writer saw. A cash refund is
     // the exception: it is stamped for every device of the outlet and only one of them owns its
-    // shift, so for the others it is not a record they held and nothing is sent. `next` is worked
-    // out from the rows before this, so the cursor moves past it.
+    // shift, so for the others it is not a record they held and nothing is sent.
     let changes = rows
         .iter()
         .filter_map(|row| {

@@ -92,9 +92,13 @@ impl PinIterations {
     }
 }
 
+fn derive(pin: &Pin, salt: &[u8], iterations: PinIterations) -> [u8; KEY_LEN] {
+    pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, salt, iterations.get())
+}
+
 /// `pbkdf2-sha256$<iterations>$<salt>$<key>` of `docs/contract/staff.md`, "The PIN verifier".
 pub(super) fn verifier(pin: &Pin, salt: &[u8; SALT_LEN], iterations: PinIterations) -> String {
-    let key = pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, salt, iterations.get());
+    let key = derive(pin, salt, iterations);
     format!(
         "pbkdf2-sha256${}${}${}",
         iterations.get(),
@@ -125,10 +129,10 @@ pub(super) fn matches(pin: &Pin, stored: &str) -> Result<bool, VerifierError> {
     };
     // Digits only: `u32::from_str` also takes a sign.
     let iterations = count
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| count.parse().ok().and_then(PinIterations::new))
-        .flatten()
+        .parse::<u32>()
+        .ok()
+        .filter(|_| count.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(PinIterations::new)
         .ok_or(VerifierError)?;
     let salt = STANDARD.decode(salt).map_err(|_| VerifierError)?;
     let key: [u8; KEY_LEN] = STANDARD
@@ -139,8 +143,7 @@ pub(super) fn matches(pin: &Pin, stored: &str) -> Result<bool, VerifierError> {
     if salt.len() != SALT_LEN {
         return Err(VerifierError);
     }
-    let computed = pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, &salt, iterations.get());
-    Ok(computed
+    Ok(derive(pin, &salt, iterations)
         .iter()
         .zip(&key)
         .fold(0, |difference, (a, b)| difference | (a ^ b))
@@ -150,8 +153,7 @@ pub(super) fn matches(pin: &Pin, stored: &str) -> Result<bool, VerifierError> {
 /// The work of `matches` for a profile that has no verifier, at the configured count, so an unknown
 /// profile costs what a wrong PIN costs. It always answers false.
 pub(super) fn dummy(pin: &Pin, iterations: PinIterations) -> bool {
-    let key = pbkdf2_hmac_array::<Sha256, KEY_LEN>(&pin.0, &[0; SALT_LEN], iterations.get());
-    std::hint::black_box(key);
+    std::hint::black_box(derive(pin, &[0; SALT_LEN], iterations));
     false
 }
 

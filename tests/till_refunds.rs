@@ -235,10 +235,6 @@ fn pin_locked(reply: &Reply) {
     assert_error(reply, StatusCode::FORBIDDEN, "E-160006", "_root");
 }
 
-fn not_in_outlet(reply: &Reply) {
-    assert_error(reply, StatusCode::FORBIDDEN, "E-160007", "_root");
-}
-
 fn cash_refunds(changes: &[Value]) -> Vec<&Value> {
     changes
         .iter()
@@ -545,20 +541,14 @@ async fn the_staff_member_must_hold_the_permission_and_work_in_the_outlet() {
     denied(&s.till_refund(FIRST, 1, &body).await);
     assert_eq!(s.count_of(&cashier).await, 0);
 
-    // A profile of another outlet, and one that is deactivated, are not active in this outlet.
+    // A profile of another outlet, and one that is deactivated, are not there for this device: the
+    // answer is the one of an unknown profile and nothing is counted, whatever the PIN.
     for staff in [&far_manager, &gone_manager] {
-        wrong_pin(
-            &s.till_refund(
-                FIRST,
-                1,
-                &by(refund(1, &line, &s.cash, Some(1)), staff, WRONG),
-            )
-            .await,
-        );
-        assert_eq!(s.count_of(staff).await, 1);
-        let body = by(refund(1, &line, &s.cash, Some(1)), staff, OTHER_PIN);
-        not_in_outlet(&s.till_refund(FIRST, 1, &body).await);
-        assert_eq!(s.count_of(staff).await, 0);
+        for pin in [WRONG, OTHER_PIN] {
+            let body = by(refund(1, &line, &s.cash, Some(1)), staff, pin);
+            wrong_pin(&s.till_refund(FIRST, 1, &body).await);
+            assert_eq!(s.count_of(staff).await, 0);
+        }
     }
     assert_eq!(s.f.count("refund").await, 0);
 
@@ -866,4 +856,93 @@ async fn a_cookie_with_the_fields_of_a_device_and_a_token_that_is_no_device_are_
         assert_error(&reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
     }
     assert_eq!(s.count_of(&staff).await, 0);
+}
+
+#[tokio::test]
+async fn wrong_pins_from_one_outlet_never_count_against_a_profile_of_another() {
+    let mut s = shop().await;
+    s.bill(OTHER_OUTLET, 3, 3).await;
+    let far_manager = s.profile(42, "Manager", &[2]).await;
+    let cash = s.cash.clone();
+    // A hard lock that is already there is not told to a device of another outlet either.
+    s.f.run(&format!(
+        "update staff set lock_state = 'hard', locked_at = now() where id = '{far_manager}'"
+    ))
+    .await;
+    let body = by(
+        refund(1, &[(5001, 1)], &cash, Some(1)),
+        &far_manager,
+        OTHER_PIN,
+    );
+    wrong_pin(&s.till_refund(FIRST, 1, &body).await);
+    s.f.run(&format!(
+        "update staff set lock_state = 'none', locked_at = null where id = '{far_manager}'"
+    ))
+    .await;
+
+    // Ten wrong PINs would hard-lock it, and the cashiers of its own outlet with it.
+    let body = by(refund(1, &[(5001, 1)], &cash, Some(1)), &far_manager, WRONG);
+    for _ in 0..10 {
+        wrong_pin(&s.till_refund(FIRST, 1, &body).await);
+    }
+    assert_eq!(s.count_of(&far_manager).await, 0);
+    assert_eq!(s.lock_state_of(&far_manager).await, "none");
+    assert!(!s.is_timed_locked(&far_manager).await);
+    assert_eq!(s.f.audit_entries("staff.lock").await, 0);
+
+    let body = by(
+        refund(3, &[(5003, 1)], &cash, Some(3)),
+        &far_manager,
+        OTHER_PIN,
+    );
+    created(&s.till_refund(OTHER_OUTLET, 3, &body).await);
+}
+
+#[tokio::test]
+async fn a_right_pin_with_nothing_to_reset_writes_nothing() {
+    let mut s = shop().await;
+    s.bill(FIRST, 1, 1).await;
+    s.bill(FIRST, 2, 1).await;
+    let staff = s.staff.clone();
+    let updated = |staff: &str| format!("select updated_at::text from staff where id = '{staff}'");
+    let before: String = s.f.scalar(&updated(&staff)).await;
+    created(&s.cash_refund(FIRST, 1, 1, PIN).await);
+    created(&s.cash_refund(FIRST, 2, 1, PIN).await);
+    assert_eq!(s.f.scalar::<String>(&updated(&staff)).await, before);
+
+    // A reset is a write, and so is a wrong PIN: both move it.
+    wrong_pin(&s.cash_refund(FIRST, 1, 1, WRONG).await);
+    let counted: String = s.f.scalar(&updated(&staff)).await;
+    assert_ne!(counted, before);
+    // The repeat of a refund that was made already, with the right PIN, resets the count.
+    ok(&s.cash_refund(FIRST, 1, 1, PIN).await);
+    assert_eq!(s.count_of(&staff).await, 0);
+    assert_ne!(s.f.scalar::<String>(&updated(&staff)).await, counted);
+}
+
+#[tokio::test]
+async fn two_wrong_pins_at_once_never_pass_the_bound() {
+    let mut s = shop().await;
+    s.bill(FIRST, 1, 1).await;
+    let staff = s.staff.clone();
+    // At 4 the first wrong PIN is the fifth and the second finds the profile locked. At 9 the first
+    // is the tenth and the second finds it hard locked.
+    for (start, end, hard) in [(4, 5, "none"), (9, 10, "hard")] {
+        s.f.run(&format!(
+            "update staff set failed_pin_count = {start}, pin_locked_until = null where id = '{staff}'"
+        ))
+        .await;
+        let (one, two) = tokio::join!(
+            s.cash_refund(FIRST, 1, 1, WRONG),
+            s.cash_refund(SECOND, 1, 2, WRONG)
+        );
+        let mut codes: Vec<String> = [&one, &two]
+            .iter()
+            .map(|reply| reply.body["errors"][0]["code"].as_str().unwrap().to_owned())
+            .collect();
+        codes.sort();
+        assert_eq!(codes, ["E-160005", "E-160006"], "{} {}", one.body, two.body);
+        assert_eq!(s.count_of(&staff).await, end);
+        assert_eq!(s.lock_state_of(&staff).await, hard);
+    }
 }

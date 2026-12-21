@@ -158,9 +158,8 @@ pub(in crate::api) async fn stamp_outlets(tx: &TenantTx, outlet_ids: &[Uuid]) ->
     stamp(tx, &changes).await
 }
 
-/// Stamps a cash refund in the scope of the outlet of its sale. Only the device that owns the shift
-/// of the movement is given a body for it, and the loader of the pull drops it for any other device
-/// of the outlet. Call it after the last write of the transaction.
+/// Stamps a cash refund in the scope of the outlet of its sale. Call it after the last write of the
+/// transaction.
 pub(in crate::api) async fn stamp_cash_refund(
     tx: &TenantTx,
     movement_id: Uuid,
