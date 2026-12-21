@@ -4568,6 +4568,323 @@ async fn the_app_role_cannot_pay_renumber_or_delete_an_invoice_and_a_paid_one_ne
     );
 }
 
+// A pro rata line bills one outlet for a paid period that ended before its own invoice starts, once.
+// The restrictive policy decides what it may cover and the check decides its shape, and the foreign
+// keys keep it to the outlets and invoices of its own tenant.
+#[tokio::test]
+async fn a_pro_rata_line_covers_a_paid_period_that_ended_and_names_one_outlet_once() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let b = test_db.seed("B").await;
+    let database = test_db.database();
+    let mut superuser = test_db.connect("postgres").await;
+    // The seeded invoice is open and starts in 30 days. `ended` is paid and ends where it starts.
+    // `running` is paid and ends 10 days after the open invoice starts.
+    sqlx::query(
+        "insert into invoice (tenant_id, billing_interval, period_start, period_end, issued_at,
+                              due_at, buyer_name, status, paid_at)
+         select tenant_id, 'monthly', period_start - interval '30 days', period_start, issued_at,
+                period_start - interval '30 days', buyer_name, 'paid', now()
+         from invoice where tenant_id = $1 and status = 'open'",
+    )
+    .bind(a.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into invoice (tenant_id, billing_interval, period_start, period_end, issued_at,
+                              due_at, buyer_name, status, paid_at)
+         select tenant_id, 'monthly', period_start - interval '20 days',
+                period_start + interval '10 days', issued_at, period_start - interval '20 days',
+                buyer_name, 'paid', now()
+         from invoice where tenant_id = $1 and status = 'open'",
+    )
+    .bind(a.tenant)
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    let tenant = a.tenant;
+    let open_start = format!(
+        "(select period_start from invoice where tenant_id = '{tenant}' and status = 'open')"
+    );
+    let ended = format!(
+        "(select id from invoice where tenant_id = '{tenant}' and status = 'paid'
+              and period_end = {open_start})"
+    );
+    let running = format!(
+        "(select id from invoice where tenant_id = '{tenant}' and status = 'paid'
+              and period_end > {open_start})"
+    );
+    let open = format!("(select id from invoice where tenant_id = '{tenant}' and status = 'open')");
+    let (ended, running, open) = (ended.as_str(), running.as_str(), open.as_str());
+    // One line for the outlet of tenant A. Each argument is an SQL expression.
+    let insert = |invoice: &str,
+                  position: &str,
+                  kind: &str,
+                  quantity: &str,
+                  covered: &str,
+                  from: &str,
+                  to: &str,
+                  outlet: &str| {
+        format!(
+            "insert into invoice_line
+                 (tenant_id, invoice_id, position, kind, description, quantity, unit_amount,
+                  outlet_id, covered_invoice_id, covered_from, covered_to)
+             select tenant_id, {invoice}, {position}, '{kind}', 'Outlet, 1 of 30 days', {quantity},
+                    100, {outlet}, {covered}, {from}, {to}
+             from invoice where tenant_id = '{tenant}' and status = 'open'"
+        )
+    };
+    let day_from = "now()";
+    let day_to = "now() + interval '1 day'";
+    let outlet = format!("'{}'::uuid", a.outlet);
+    let valid = insert(
+        open,
+        "2",
+        "outlet_pro_rata",
+        "1",
+        ended,
+        day_from,
+        day_to,
+        &outlet,
+    );
+
+    // The policy refuses a line that covers an open invoice, one that has not ended before the line's
+    // invoice starts, and one that sits on a paid invoice.
+    for sql in [
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            open,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            running,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+        insert(
+            ended,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        assert_denied(tx.execute_raw(raw(&sql, [])).await.unwrap_err());
+    }
+    // The check keeps the outlet_period line first and a pro rata line to one outlet and whole days.
+    for sql in [
+        insert(
+            open,
+            "2",
+            "outlet_period",
+            "1",
+            ended,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_period",
+            "1",
+            "null",
+            "null",
+            "null",
+            &outlet,
+        ),
+        insert(
+            open,
+            "1",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "2",
+            ended,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_to,
+            day_from,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_from,
+            day_from,
+            &outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_from,
+            day_to,
+            "null",
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            "null",
+            day_from,
+            day_to,
+            &outlet,
+        ),
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx.execute_raw(raw(&sql, [])).await.unwrap_err();
+        let driver = driver_error(&error);
+        assert_sqlstate(driver, "23514");
+        assert_eq!(
+            database_error(driver).constraint(),
+            Some("invoice_line_pro_rata_check"),
+            "{sql}"
+        );
+    }
+
+    // A valid line goes in once. A second one for the same outlet and paid period is refused, on
+    // any invoice.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    tx.execute_raw(raw(&valid, [])).await.unwrap();
+    let error = tx
+        .execute_raw(raw(
+            &insert(
+                open,
+                "3",
+                "outlet_pro_rata",
+                "1",
+                ended,
+                day_from,
+                day_to,
+                &outlet,
+            ),
+            [],
+        ))
+        .await
+        .unwrap_err();
+    let driver = driver_error(&error);
+    assert_sqlstate(driver, "23505");
+    assert_eq!(
+        database_error(driver).constraint(),
+        Some("invoice_line_tenant_id_covered_invoice_id_outlet_id_key")
+    );
+    drop(tx);
+
+    // The app role writes the new columns and updates none of the columns of a line.
+    for column in [
+        "tenant_id",
+        "invoice_id",
+        "position",
+        "kind",
+        "description",
+        "quantity",
+        "unit_amount",
+        "outlet_id",
+        "covered_invoice_id",
+        "covered_from",
+        "covered_to",
+    ] {
+        let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+        let error = tx
+            .execute_raw(raw(
+                &format!("update invoice_line set {column} = {column}"),
+                [],
+            ))
+            .await
+            .unwrap_err();
+        assert_denied(error);
+    }
+
+    // A line of tenant A cannot name an outlet or a paid invoice of tenant B. The policy refuses
+    // the invoice for the app role, and the foreign keys refuse both for any role.
+    let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
+    let foreign_invoice = format!("'{}'::uuid", b.invoice);
+    let error = tx
+        .execute_raw(raw(
+            &insert(
+                open,
+                "2",
+                "outlet_pro_rata",
+                "1",
+                &foreign_invoice,
+                day_from,
+                day_to,
+                &outlet,
+            ),
+            [],
+        ))
+        .await
+        .unwrap_err();
+    assert_denied(error);
+    let foreign_outlet = format!("'{}'::uuid", b.outlet);
+    for sql in [
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            ended,
+            day_from,
+            day_to,
+            &foreign_outlet,
+        ),
+        insert(
+            open,
+            "2",
+            "outlet_pro_rata",
+            "1",
+            &foreign_invoice,
+            day_from,
+            day_to,
+            &outlet,
+        ),
+    ] {
+        let error = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut superuser)
+            .await
+            .unwrap_err();
+        assert_sqlstate(&error, "23503");
+    }
+}
+
 // Platform staff mark invoices paid as lumio_owner, with the tenant set. The restrictive policy
 // lets the open to paid update through, and stops any later one.
 #[tokio::test]

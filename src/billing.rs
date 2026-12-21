@@ -3,6 +3,7 @@
 // issues and amends (`invoice.rs`).
 
 mod invoice;
+mod pro_rata;
 
 use std::fmt;
 
