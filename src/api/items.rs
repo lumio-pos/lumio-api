@@ -876,7 +876,7 @@ pub(super) async fn list_items(
     let mut select = item::Entity::find();
     if let Some(category_id) = &query.category_id {
         let category_id = uuid(category_id)
-            .ok_or_else(|| invalid_query("`categoryId` is not a UUID.".to_owned()))?;
+            .ok_or_else(|| invalid_query("categoryId", "`categoryId` is not a UUID.".to_owned()))?;
         select = select.filter(item::Column::CategoryId.eq(category_id));
     }
     if let Some(is_active) = query.is_active {
@@ -890,9 +890,10 @@ pub(super) async fn list_items(
     }
     if let Some(search) = &query.search {
         if !(1..=SEARCH_MAX).contains(&search.chars().count()) {
-            return Err(invalid_query(format!(
-                "`search` is 1 to {SEARCH_MAX} characters."
-            )));
+            return Err(invalid_query(
+                "search",
+                format!("`search` is 1 to {SEARCH_MAX} characters."),
+            ));
         }
         select = select.filter(
             Condition::any()

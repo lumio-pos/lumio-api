@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     api::{
-        business_dates::{date_error, filter_range},
+        business_dates::filter_range,
         cursor::{Cursor, CursorPaging, order_of},
         envelope::{Meta, array_result, object_result, success_body},
         error::{
@@ -295,7 +295,7 @@ pub(in crate::api) async fn list_refunds(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let mut rows = select.all(&tx).await.map_err(date_error)?;
+    let mut rows = select.all(&tx).await.map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.created_at, row.id));
     let refunds = rows.iter().map(summary_of).collect::<Result<_, _>>()?;

@@ -9,7 +9,7 @@ use common::{
     Reply, SignedIn, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
     fixture::{Fixture, column, id, ok},
-    invalid_query, out_of_scope,
+    invalid_query, out_of_scope, query_refused,
     sync::{Ctx, error, flags, flags_of, results, statuses, till_shop},
 };
 
@@ -708,27 +708,52 @@ async fn shifts_page_by_keyset_in_both_directions_and_filter() {
     assert!(pages(&s, &format!("deviceId={}", id(77))).await.is_empty());
     assert_eq!(pages(&s, &format!("outletId={}", id(1))).await.len(), 5);
 
-    for query in [
-        "businessDateFrom=2026-12-05&businessDateTo=2026-12-01",
-        "businessDateFrom=2026-02-30",
-        "businessDateTo=20261203",
-        "businessDateFrom=2026-12-3",
-        "sort=closedAt",
-        "status=paused",
+    // Each answer names the parameter that is wrong. A `status` that is no status cannot be read
+    // as a whole, so it is on `_root`.
+    for (query, field) in [
+        (
+            "businessDateFrom=2026-12-05&businessDateTo=2026-12-01",
+            "businessDateFrom",
+        ),
+        ("businessDateFrom=2026-02-30", "businessDateFrom"),
+        ("businessDateTo=2026-02-30", "businessDateTo"),
+        ("businessDateFrom=2026-13-01", "businessDateFrom"),
+        ("businessDateFrom=0000-01-01", "businessDateFrom"),
+        ("businessDateTo=20261203", "businessDateTo"),
+        ("businessDateFrom=2026-12-3", "businessDateFrom"),
+        ("outletId=x", "outletId"),
+        ("sort=name", "sort"),
+        ("sort=closedAt", "sort"),
+        ("limit=0", "limit"),
+        ("status=paused", "_root"),
+        ("status=bogus", "_root"),
     ] {
-        invalid_query(&s.f.get(&format!("{SHIFTS}?{query}"), &s.owner).await);
+        query_refused(
+            &s.f.get(&format!("{SHIFTS}?{query}"), &s.owner).await,
+            field,
+        );
     }
     for cursor in [
         "nope",
         "1~nope",
         "x~0196a3f0-7b3c-7d2e-9c1a-000000000001",
         "",
+        // One microsecond before the first instant PostgreSQL holds.
+        "-210866803200000001~0196a3f0-7b3c-7d2e-9c1a-000000000001",
     ] {
         invalid_cursor(
             &s.f.get(&format!("{SHIFTS}?cursor={cursor}"), &s.owner)
                 .await,
         );
     }
+    // The first instant itself is a time the database can compare with.
+    let first =
+        s.f.get(
+            &format!("{SHIFTS}?cursor=-210866803200000000~0196a3f0-7b3c-7d2e-9c1a-000000000001"),
+            &s.owner,
+        )
+        .await;
+    ok(&first);
 }
 
 #[tokio::test]

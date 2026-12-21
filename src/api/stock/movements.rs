@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     api::{
-        business_dates::{date_error, filter_range},
+        business_dates::filter_range,
         cursor::{Cursor, CursorPaging, order_of},
         error::{
             DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn, database_error,
@@ -127,7 +127,7 @@ pub(in crate::api) async fn list_stock_movements(
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, session, outlet_id, false).await?;
-    let mut rows = select.all(&tx).await.map_err(date_error)?;
+    let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.occurred_at, row.id));
     let item_ids: Vec<Uuid> = rows.iter().map(|row| row.item_id).collect();
     let items = ledger::items(&tx, &item_ids).await?;

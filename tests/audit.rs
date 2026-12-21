@@ -5,7 +5,7 @@ mod common;
 use common::{
     BUSINESS, DEVICE_KEY_A, EMAIL, Reply, assert_error, assert_not_signed_in,
     fixture::{Fixture, column, created, id, ok},
-    request, send, sign_up,
+    query_refused, request, send, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -90,6 +90,15 @@ async fn a_forged_cursor_gets_invalid_cursor_and_names_no_row_of_another_tenant(
         invalid_cursor(&f.get(&format!("{AUDIT}?cursor={cursor}"), &owner).await);
     }
     invalid_cursor(&f.get(&format!("{AUDIT}?cursor="), &owner).await);
+    // PostgreSQL holds no instant before 4714 BC, so such a time is malformed, not a database error.
+    invalid_cursor(
+        &f.get(&format!("{AUDIT}?cursor=-210866803200000001~{id}"), &owner)
+            .await,
+    );
+    let first = f
+        .get(&format!("{AUDIT}?cursor=-210866803200000000~{id}"), &owner)
+        .await;
+    ok(&first);
 
     // A cursor is a place in the order and nothing else: with the place of another tenant's row
     // the list is still this tenant's rows only.
@@ -131,28 +140,30 @@ async fn limit_and_filters_are_checked_before_the_log_is_read() {
     let owner = f.sign_in(EMAIL).await;
     f.add_five_entries_with_one_time().await;
 
-    for query in [
-        "limit=0",
-        "limit=201",
-        "limit=-1",
-        "limit=many",
-        "entityId=1",
-        "actorStaffId=not-a-uuid",
-        "actorDeviceId=1",
-        "from=2026-12-19",
-        "from=2026-12-19T09:00:00",
-        "from=now",
-        "to=2026-12-19%2009:00:00Z",
-        "to=2026-13-45T00:00:00Z",
-        "from=2026-02-30T00:00:00Z",
+    // A limit that is not a number cannot be read as a whole, so it is on `_root`.
+    for (query, field) in [
+        ("limit=0", "limit"),
+        ("limit=201", "limit"),
+        ("limit=-1", "_root"),
+        ("limit=many", "_root"),
+        ("entityId=1", "entityId"),
+        ("actorStaffId=not-a-uuid", "actorStaffId"),
+        ("actorDeviceId=1", "actorDeviceId"),
+        ("from=2026-12-19", "from"),
+        ("from=2026-12-19T09:00:00", "from"),
+        ("from=now", "from"),
+        ("to=2026-12-19%2009:00:00Z", "to"),
+        ("to=2026-13-45T00:00:00Z", "to"),
+        ("from=2026-02-30T00:00:00Z", "from"),
+        ("from=2026-02-30T00:00:00Z&to=2026-13-45T00:00:00Z", "from"),
     ] {
-        assert_error(
-            &f.get(&format!("{AUDIT}?{query}"), &owner).await,
-            StatusCode::BAD_REQUEST,
-            "E-100008",
-            "_root",
-        );
+        query_refused(&f.get(&format!("{AUDIT}?{query}"), &owner).await, field);
     }
+    // PostgreSQL reads the end of a day as an instant, so the database decides what exists.
+    let page = f
+        .get(&format!("{AUDIT}?to=2026-12-19T24:00:00Z"), &owner)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let page = f.get(&format!("{AUDIT}?limit=200"), &owner).await;
     assert_eq!(column(ok(&page), "id").len(), 6);
 }

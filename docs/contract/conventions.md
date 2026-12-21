@@ -22,8 +22,8 @@ The codes in the first column exist in `src/api/error.rs`. The others have no co
 | `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
 | `E-100004` | 503 | The database cannot serve the request now, or a statement ran past its time limit. Retry later. Settled by the session on 21 December 2026 (LUM-64). |
 | `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
-| `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. |
-| `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. |
+| `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. `field` names the parameter, a path parameter included. A query that cannot be read as a whole, such as a number that is not a number, an unknown enum value or a missing required parameter, is on `_root`, as a body is. Settled by the session on 22 December 2026 (LUM-90). |
+| `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. A cursor time before 4714 BC, which no row has, is malformed too. |
 | `E-100009` (`id_conflict`) | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `E-100010` (`tenant_read_only`) | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
 | `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |

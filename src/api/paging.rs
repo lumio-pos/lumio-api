@@ -25,17 +25,18 @@ impl Paging {
         let page = page.unwrap_or(1);
         let page_size = page_size.unwrap_or(DEFAULT_PAGE_SIZE);
         if page < 1 {
-            return Err(invalid_query("`page` counts from 1.".to_owned()));
+            return Err(invalid_query("page", "`page` counts from 1.".to_owned()));
         }
         if !(1..=MAX_PAGE_SIZE).contains(&page_size) {
-            return Err(invalid_query(format!(
-                "`pageSize` is from 1 to {MAX_PAGE_SIZE}."
-            )));
+            return Err(invalid_query(
+                "pageSize",
+                format!("`pageSize` is from 1 to {MAX_PAGE_SIZE}."),
+            ));
         }
         // PostgreSQL takes the offset as a signed 64-bit number.
         let offset = page_size.saturating_mul(page - 1);
         if i64::try_from(offset).is_err() {
-            return Err(invalid_query("`page` is too large.".to_owned()));
+            return Err(invalid_query("page", "`page` is too large.".to_owned()));
         }
         Ok(Self { page, page_size })
     }
@@ -151,6 +152,7 @@ impl Sort {
             "createdAt" => SortField::CreatedAt,
             _ => {
                 return Err(invalid_query(
+                    "sort",
                     "`sort` is `name` or `createdAt`, with `-` in front for descending order."
                         .to_owned(),
                 ));
@@ -211,10 +213,13 @@ impl<C: ColumnTrait> SortBy<C> {
                     .chain(others)
                     .map(|(field, _)| format!("`{field}`"))
                     .collect();
-                invalid_query(format!(
-                    "`sort` is one of {}, with `-` in front for descending order.",
-                    fields.join(", ")
-                ))
+                invalid_query(
+                    "sort",
+                    format!(
+                        "`sort` is one of {}, with `-` in front for descending order.",
+                        fields.join(", ")
+                    ),
+                )
             })
     }
 

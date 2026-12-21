@@ -87,7 +87,7 @@ async fn a_category_is_made_read_replaced_and_listed_and_each_tenant_sees_its_ow
         &f.get(&format!("{CATEGORIES}?sort=price"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "sort",
     );
 
     // A replace changes the fields it differs in, and the audit entry holds those only.
@@ -150,7 +150,7 @@ async fn a_category_is_made_read_replaced_and_listed_and_each_tenant_sees_its_ow
         &f.get(&format!("{CATEGORIES}/not-an-id"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "categoryId",
     );
     assert_error(
         &f.get(&category_path(999), &owner).await,
@@ -558,7 +558,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
         &f.get(&format!("{ITEMS}/not-an-id"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "itemId",
     );
 }
 
@@ -777,7 +777,7 @@ async fn updateitem_replaces_the_item_and_records_what_changed() {
             .await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "itemId",
     );
     assert_eq!(f.audit_entries("item.update").await, audits + 1);
 }
@@ -934,7 +934,7 @@ async fn listitems_filters_searches_sorts_and_pages() {
             &list(&format!("?search={search}")).await,
             StatusCode::BAD_REQUEST,
             "E-100008",
-            "_root",
+            "search",
         );
     }
     assert_eq!(
@@ -954,7 +954,7 @@ async fn listitems_filters_searches_sorts_and_pages() {
         &list("?categoryId=not-an-id").await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "categoryId",
     );
     assert_eq!(listed(&list("?isActive=false").await), ["Tea cake"]);
     assert_eq!(listed(&list("?isIngredient=true").await), ["Tea leaf"]);
@@ -1013,13 +1013,13 @@ async fn listitems_filters_searches_sorts_and_pages() {
         &list("?sort=sortOrder").await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "sort",
     );
     assert_error(
         &list("?pageSize=201").await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "pageSize",
     );
 
     // Another tenant lists none of it.

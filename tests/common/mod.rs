@@ -540,6 +540,11 @@ pub fn bad_body(reply: &Reply, field: &str) {
     assert_error(reply, StatusCode::BAD_REQUEST, "E-100005", field);
 }
 
+// 400 `E-100008` on the parameter: a query or path parameter is refused.
+pub fn query_refused(reply: &Reply, field: &str) {
+    assert_error(reply, StatusCode::BAD_REQUEST, "E-100008", field);
+}
+
 // 400 `E-100008`: a query parameter is refused.
 pub fn invalid_query(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);

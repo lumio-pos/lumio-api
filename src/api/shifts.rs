@@ -23,7 +23,7 @@ use utoipa::{
 };
 
 use super::{
-    business_dates::{date_error, filter_range},
+    business_dates::filter_range,
     cursor::{Cursor, CursorPaging, order_of},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
@@ -821,7 +821,7 @@ pub(super) async fn list_shifts(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let mut rows = select.all(&tx).await.map_err(date_error)?;
+    let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.opened_at, row.id));
     let shifts = shifts_of(&tx, rows).await?;
     tx.commit().await.map_err(database_error)?;

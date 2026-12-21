@@ -368,6 +368,7 @@ pub(in crate::api) async fn list_stock_levels(
         Some("-onHand") => "l.on_hand_milli desc",
         Some(_) => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `itemName` or `onHand`, with `-` in front for descending order."
                     .to_owned(),
             ));

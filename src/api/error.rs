@@ -34,7 +34,7 @@ const RATE_LIMITED_OR_BUSY_COMPONENT: &str = "RateLimitedOrBusy";
 // The wait the documented examples show.
 const EXAMPLE_RETRY_AFTER_SECONDS: u64 = 30;
 // core's ROOT_FIELD: the reason is not about one request field.
-const ROOT_FIELD: &str = "_root";
+pub(super) const ROOT_FIELD: &str = "_root";
 
 // The format follows the core API. The numbers are Lumio's own and are not shared with core. A code
 // is never renumbered or reused.
@@ -47,7 +47,7 @@ const ROOT_FIELD: &str = "_root";
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
-/// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range.
+/// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.
 /// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
 /// - `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.
@@ -869,13 +869,14 @@ pub(super) fn invalid_body(message: String) -> Response {
     invalid_field(ROOT_FIELD, message)
 }
 
-// The caller's own text says what is wrong with this query or path parameter.
-pub(super) fn invalid_query(message: String) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ApiError::InvalidQuery.body(Cow::Owned(message))),
-    )
-        .into_response()
+// The caller's own text says what is wrong with this query or path parameter, and `field` names it.
+pub(super) fn invalid_query(field: impl Into<Cow<'static, str>>, message: String) -> Response {
+    let field = field.into();
+    let mut body = ApiError::InvalidQuery.body(Cow::Owned(message));
+    for detail in &mut body.errors {
+        detail.field = field.clone();
+    }
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
 
 // A rule of the body that one field breaks, which the schema alone cannot say.

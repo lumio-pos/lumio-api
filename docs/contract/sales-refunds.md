@@ -176,7 +176,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - `sort` enum `soldAt` or `-soldAt`, default `-soldAt`. Ties break by `id`.
   - `limit` and `cursor` as in `conventions.md`, "Paging and sorting" (cursor list, no total).
 - Response: 200, `result` is an array of `SaleSummary`.
-- Errors: `invalid_cursor`, and `invalid_query` for an invalid filter value, for example `businessDateFrom` after `businessDateTo`. The message names the parameter. `field` is `_root`, as in every list.
+- Errors: `invalid_cursor`, and `invalid_query` for an invalid filter value, for example `businessDateFrom` after `businessDateTo`. The message names the parameter. `field` is the parameter, as in every list (`conventions.md`, "Shared failures").
 - Rules:
   - A filter on `orderNumber` or `receiptNumber` needs `outletId` or a business date range with it.
   - Business dates are the stored `businessDate`, never converted by the client.

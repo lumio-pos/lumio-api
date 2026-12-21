@@ -12,7 +12,7 @@ use common::{
     Reply, SignedIn, assert_error, bearer, denied,
     device::{KEY_A, Till},
     fixture::{Fixture, ITEMS, column, created, id, item, ok},
-    invalid_query, out_of_scope, send,
+    out_of_scope, query_refused, send,
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
 };
 
@@ -671,17 +671,17 @@ async fn payments_that_tie_never_repeat_or_skip_across_pages() {
 #[tokio::test]
 async fn the_payment_list_refuses_what_it_cannot_read() {
     let s = shop().await;
-    for query in [
-        "sort=receiptNumber",
-        "tenderId=nope",
-        "deviceId=nope",
-        "shiftId=nope",
-        "page=0",
-        "pageSize=201",
-        "hasReference=maybe",
-        "referenceNumber=a%00b",
+    for (query, field) in [
+        ("sort=receiptNumber", "sort"),
+        ("tenderId=nope", "tenderId"),
+        ("deviceId=nope", "deviceId"),
+        ("shiftId=nope", "shiftId"),
+        ("page=0", "page"),
+        ("pageSize=201", "pageSize"),
+        ("hasReference=maybe", "_root"),
+        ("referenceNumber=a%00b", "referenceNumber"),
     ] {
-        invalid_query(&s.payments(query).await);
+        query_refused(&s.payments(query).await, field);
     }
     // The bearer token of a till is no session of the back office.
     let reply = send(
@@ -738,20 +738,46 @@ async fn the_list_pages_through_the_days_newest_first() {
 async fn a_range_that_makes_no_sense_is_refused() {
     let mut s = shop().await;
     let today = s.today().await;
+    // A missing bound cannot be read as a whole, so it is on `_root`.
     let refused = [
         // 94 days, one more than the cap.
-        "businessDateFrom=2025-01-01&businessDateTo=2025-04-04".to_owned(),
-        "businessDateFrom=2025-06-02&businessDateTo=2025-06-01".to_owned(),
-        "businessDateFrom=2025-06-01".to_owned(),
-        "businessDateTo=2025-06-01".to_owned(),
-        "businessDateFrom=2025-06-01&businessDateTo=2999-01-01".to_owned(),
-        "businessDateFrom=2025-02-30&businessDateTo=2025-03-01".to_owned(),
-        "businessDateFrom=2025-6-1&businessDateTo=2025-06-02".to_owned(),
-        "businessDateFrom=2025-06-01&businessDateTo=2025-06-02&sort=paidAt".to_owned(),
-        "businessDateFrom=2025-06-01&businessDateTo=2025-06-02&pageSize=0".to_owned(),
+        (
+            "businessDateFrom=2025-01-01&businessDateTo=2025-04-04",
+            "businessDateTo",
+        ),
+        (
+            "businessDateFrom=2025-06-02&businessDateTo=2025-06-01",
+            "businessDateFrom",
+        ),
+        ("businessDateFrom=2025-06-01", "_root"),
+        ("businessDateTo=2025-06-01", "_root"),
+        (
+            "businessDateFrom=2025-06-01&businessDateTo=2999-01-01",
+            "businessDateTo",
+        ),
+        (
+            "businessDateFrom=2025-02-30&businessDateTo=2025-03-01",
+            "businessDateFrom",
+        ),
+        (
+            "businessDateFrom=2025-06-01&businessDateTo=2025-02-30",
+            "businessDateTo",
+        ),
+        (
+            "businessDateFrom=2025-6-1&businessDateTo=2025-06-02",
+            "businessDateFrom",
+        ),
+        (
+            "businessDateFrom=2025-06-01&businessDateTo=2025-06-02&sort=paidAt",
+            "sort",
+        ),
+        (
+            "businessDateFrom=2025-06-01&businessDateTo=2025-06-02&pageSize=0",
+            "pageSize",
+        ),
     ];
-    for query in refused {
-        invalid_query(&s.get(&list_path(&query)).await);
+    for (query, field) in refused {
+        query_refused(&s.get(&list_path(query)).await, field);
     }
     // 93 days and the current day are the last that are read.
     let reply = s
@@ -766,9 +792,9 @@ async fn a_range_that_makes_no_sense_is_refused() {
         )))
         .await;
     assert_eq!(ok(&reply)[0]["businessDate"], today);
-    invalid_query(&s.get(&report_path("2025-02-30")).await);
-    invalid_query(&s.get(&report_path("2999-01-01")).await);
-    invalid_query(&s.get(&report_path("yesterday")).await);
+    for date in ["2025-02-30", "2999-01-01", "yesterday"] {
+        query_refused(&s.get(&report_path(date)).await, "businessDate");
+    }
 }
 
 // ---- Who may read --------------------------------------------------------------------------

@@ -631,18 +631,18 @@ async fn bad_requests_are_refused_on_their_field_and_write_nothing() {
         "E-160001",
         "_root",
     );
-    for filter in [
-        "status=done",
-        "sort=name",
-        "page=0",
-        "staffId=x",
-        "pageSize=201",
+    for (filter, field) in [
+        ("status=done", "_root"),
+        ("sort=name", "sort"),
+        ("page=0", "page"),
+        ("staffId=x", "staffId"),
+        ("pageSize=201", "pageSize"),
     ] {
         assert_error(
             &f.get(&format!("{INVITATIONS}?{filter}"), &owner).await,
             StatusCode::BAD_REQUEST,
             "E-100008",
-            "_root",
+            field,
         );
     }
     assert_error(
@@ -650,7 +650,7 @@ async fn bad_requests_are_refused_on_their_field_and_write_nothing() {
             .await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "invitationId",
     );
     assert_eq!(f.count("invitation").await, 0);
     assert_eq!(f.audit_entries("invitation.create").await, 0);

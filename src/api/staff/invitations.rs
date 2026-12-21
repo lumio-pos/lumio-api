@@ -558,6 +558,7 @@ fn sort_order(raw: Option<&str>) -> Result<Order, Response> {
         None | Some("-createdAt") => Ok(Order::Desc),
         Some("createdAt") => Ok(Order::Asc),
         Some(_) => Err(invalid_query(
+            "sort",
             "`sort` is `createdAt`, with `-` in front for descending order.".to_owned(),
         )),
     }

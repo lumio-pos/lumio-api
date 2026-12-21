@@ -215,6 +215,7 @@ pub(super) async fn count(tx: &TenantTx, day: &BusinessDay) -> Result<i64, ApiEr
 fn reference_filter(raw: Option<&str>) -> Result<Option<&str>, Response> {
     match raw {
         Some(text) if text.contains('\0') => Err(invalid_query(
+            "referenceNumber",
             "`referenceNumber` has no NUL character.".to_owned(),
         )),
         other => Ok(other),
@@ -234,6 +235,7 @@ fn order_of(sort: Option<&str>) -> Result<String, Response> {
         "referenceNumber" => ("p.reference_number", " nulls last"),
         _ => {
             return Err(invalid_query(
+                "sort",
                 "`sort` is `paidAt`, `amount` or `referenceNumber`, with `-` in front for descending order."
                     .to_owned(),
             ));

@@ -266,13 +266,13 @@ async fn the_receipt_settings_refuse_what_the_rules_forbid() {
         &f.put(&path, &owner, &good).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "outletId",
     );
     assert_error(
         &f.get(&path, &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "outletId",
     );
     assert_error(
         &f.put(&receipt_path(9), &owner, &good).await,
@@ -472,7 +472,7 @@ async fn the_first_printer_is_the_default_and_a_later_one_takes_it_only_when_ask
         &f.get(&format!("{list}?pageSize=0"), &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "pageSize",
     );
 }
 
@@ -667,7 +667,7 @@ async fn createdeviceprinter_refuses_what_the_schema_does_not_allow() {
             .await,
         StatusCode::BAD_REQUEST,
         "E-100008",
-        "_root",
+        "deviceId",
     );
     assert_error(
         &f.post(&printers_path(&id(900)), &owner, &printer(110, "Lost"))

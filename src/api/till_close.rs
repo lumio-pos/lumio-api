@@ -16,12 +16,12 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
-    business_dates::{MAX_RANGE_DAYS, check_date, check_order, date_error},
+    business_dates::{MAX_RANGE_DAYS, check_date, check_order},
     business_day::{self, OutletTimeZone},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, database_error,
-        invalid_query, response_examples, sqlstate,
+        invalid_query, response_examples,
     },
     fields::path_uuid,
     paging::Paging,
@@ -341,7 +341,8 @@ fn in_scope(session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
     }
 }
 
-/// A date that must exist, and may not be after the current business date of the outlet.
+/// A date that `check_date` found to exist, and that may not be after the current business date of
+/// the outlet.
 async fn read_day(tx: &TenantTx, outlet_id: Uuid, text: &str) -> Result<TimeDate, Response> {
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
@@ -350,25 +351,15 @@ async fn read_day(tx: &TenantTx, outlet_id: Uuid, text: &str) -> Result<TimeDate
             [text.into()],
         ))
         .await
-        .map_err(|error| {
-            // A date of the right shape that no day has, such as the 30th of February, is an error
-            // of the class 22, data exception.
-            if sqlstate(&error).is_some_and(|code| code.starts_with("22")) {
-                invalid_query(
-                    "`businessDate` is a day that exists, such as `2026-12-20`.".to_owned(),
-                )
-            } else {
-                database_error(error).into()
-            }
-        })?
+        .map_err(database_error)?
         .ok_or(ApiError::Internal)?;
     let day: TimeDate = row.try_get("", "day").map_err(database_error)?;
     not_after_today(tx, outlet_id, day, "businessDate").await?;
     Ok(day)
 }
 
-/// The two dates of a range, which must exist, and the second of which may not be after the
-/// current business date of the outlet.
+/// The two dates of a range, which `check_date` found to exist, and the second of which may not be
+/// after the current business date of the outlet.
 async fn read_days(
     tx: &TenantTx,
     outlet_id: Uuid,
@@ -382,7 +373,7 @@ async fn read_days(
             [first.into(), last.into()],
         ))
         .await
-        .map_err(date_error)?
+        .map_err(database_error)?
         .ok_or(ApiError::Internal)?;
     let first: TimeDate = row.try_get("", "first").map_err(database_error)?;
     let last: TimeDate = row.try_get("", "last").map_err(database_error)?;
@@ -394,12 +385,13 @@ async fn not_after_today(
     tx: &TenantTx,
     outlet_id: Uuid,
     day: TimeDate,
-    field: &str,
+    field: &'static str,
 ) -> Result<(), Response> {
     if day > business_day::today(tx, outlet_id).await? {
-        return Err(invalid_query(format!(
-            "`{field}` is after the current business date of the outlet."
-        )));
+        return Err(invalid_query(
+            field,
+            format!("`{field}` is after the current business date of the outlet."),
+        ));
     }
     Ok(())
 }
@@ -410,6 +402,7 @@ fn newest_first(sort: Option<&str>) -> Result<bool, Response> {
         None | Some("-businessDate") => Ok(true),
         Some("businessDate") => Ok(false),
         Some(_) => Err(invalid_query(
+            "sort",
             "`sort` is `businessDate`, with `-` in front for the newest first.".to_owned(),
         )),
     }
@@ -419,14 +412,18 @@ fn newest_first(sort: Option<&str>) -> Result<bool, Response> {
 fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<TimeDate>, Response> {
     if first > last {
         return Err(invalid_query(
+            "businessDateFrom",
             "`businessDateFrom` is after `businessDateTo`.".to_owned(),
         ));
     }
     if (last - first).whole_days() + 1 > MAX_RANGE_DAYS {
-        return Err(invalid_query(format!(
-            "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_RANGE_DAYS} days.",
-            MAX_RANGE_DAYS - 1
-        )));
+        return Err(invalid_query(
+            "businessDateTo",
+            format!(
+                "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_RANGE_DAYS} days.",
+                MAX_RANGE_DAYS - 1
+            ),
+        ));
     }
     let mut days: Vec<TimeDate> = std::iter::successors(Some(first), |day| {
         day.next_day().filter(|next| *next <= last)

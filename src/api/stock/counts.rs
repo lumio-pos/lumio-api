@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
     api::{
-        business_dates::{date_error, filter_range},
+        business_dates::filter_range,
         create::{self, CreateHash, Created},
         cursor::{Cursor, CursorPaging},
         devices::principal::push_closed,
@@ -782,7 +782,7 @@ pub(in crate::api) async fn list_stock_counts(
         .await
         .map_err(database_error)?;
     find_in_scope(&tx, session, outlet_id, false).await?;
-    let mut rows = select.all(&tx).await.map_err(date_error)?;
+    let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.counted_at, row.id));
     tx.commit().await.map_err(database_error)?;
     let counts = rows

@@ -48,12 +48,12 @@ pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Resul
 }
 
 /// An id in the path.
-pub(super) fn path_uuid(raw: &str, name: &str) -> Result<Uuid, Response> {
-    uuid(raw).ok_or_else(|| invalid_query(format!("`{name}` is not a UUID.")))
+pub(super) fn path_uuid(raw: &str, name: &'static str) -> Result<Uuid, Response> {
+    uuid(raw).ok_or_else(|| invalid_query(name, format!("`{name}` is not a UUID.")))
 }
 
 /// An optional id in the query.
-pub(super) fn uuid_param(raw: Option<&str>, name: &str) -> Result<Option<Uuid>, Response> {
+pub(super) fn uuid_param(raw: Option<&str>, name: &'static str) -> Result<Option<Uuid>, Response> {
     raw.map(|raw| path_uuid(raw, name)).transpose()
 }
 
