@@ -6,7 +6,7 @@ Draft for the owner to review. No code. Error block `60`, so codes read `E-60nnn
 
 - Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row (team item 21, working default). Which reports exist and which fields they carry is a proposal. Proposal (O1.REP): two reports, sales summary and item sales, plus the day-close report of the shifts area. No tender, hour or staff report yet.
 - Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant).
-- Rollups: no endpoint. Daily rollup jobs per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included.
+- Rollups: no endpoint. Daily rollup rows per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included. Settled by the session on 21 December 2026 (LUM-65): there is no rollup job. Each new sale adds itself to the rows of its outlet and business date, and each new refund to the row of its own business date, in the transaction that stores it (`daily_sales_rollup` and `daily_item_sales_rollup`), so a sale that is stored is in the rows at once and a sale or refund that is seen twice counts once. A sale the server defers or refuses leaves no figure.
 - Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
 - Push alerts: token registration endpoints for the owner app (team item 24, working default A). The sender is a background job, not an endpoint. Three alerts: shift closed, low stock, device silent too long.
 - Browser error endpoint. Proposal (`lumio-web` O5): the web app sends browser errors to this API, browser errors only, no CSP reports.
@@ -23,10 +23,10 @@ Sales totals of a group of orders. Proposal (Q21): no cash rounding in release 1
 
 | Field | Type, format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| salesCount | integer, int32 | required | minimum 0 | Paid orders counted. |
+| salesCount | integer, int32 | required | minimum 0 | Orders counted. Settled by the session on 21 December 2026 (LUM-65): every stored sale counts, a flagged one and one of 0 rupiah included. |
 | itemsAmount | integer, int64 | required | | Rupiah, before discounts, at the item prices as entered. For taxed lines it contains PBJT in a sale whose `isTaxInclusive` is true and excludes it when false. Lines of untaxed items hold no PBJT in either mode. For sales without PBJT use `salesExcludingTaxAmount`. |
-| discountAmount | integer, int64 | required | minimum 0 | Rupiah, all discounts on these orders, on the same price basis as `itemsAmount`. |
-| taxAmount | integer, int64 | required | minimum 0 | Rupiah of PBJT charged, on taxed lines only. A line of an item with `isTaxed` false (null `taxRatePercent`, sync area) adds 0. The same meaning in both price modes. |
+| discountAmount | integer, int64 | required | | Rupiah, all discounts on these orders, on the same price basis as `itemsAmount`. Settled by the session on 21 December 2026 (LUM-65): no minimum, because ingest keeps a flagged sale as the till sent it and such a sale can carry a negative discount. |
+| taxAmount | integer, int64 | required | | Rupiah of PBJT charged, on taxed lines only. A line of an item with `isTaxed` false (null `taxRatePercent`, sync area) adds 0. The same meaning in both price modes. Settled by the session on 21 December 2026 (LUM-65): no minimum, as `discountAmount`. |
 | totalAmount | integer, int64 | required | | Rupiah the customers paid for these orders, with PBJT, in both price modes. Gross: refunds are not taken off. |
 | salesExcludingTaxAmount | integer, int64 | required | | `totalAmount` minus `taxAmount`: sales without PBJT, the same meaning in both price modes. |
 | refundAmount | integer, int64 | required | minimum 0 | Rupiah paid back in refunds whose own business date falls in the group. |
@@ -34,13 +34,15 @@ Sales totals of a group of orders. Proposal (Q21): no cash rounding in release 1
 
 Proposal (C2): a refund counts on its own business date, and `totalAmount` stays gross. A report shows gross (`totalAmount`), refunds (`refundAmount`) and net, which is `totalAmount` minus `refundAmount`.
 
+Settled by the session on 21 December 2026 (LUM-65) (C2): a sale counts on its own business date, the one `listSales` filters by, and a refund on the business date on which it was made, which is the date of the server clock and can be later than the date of its sale. A refund adds to the row of its outlet and date, and a date with a refund and no sale has a row with a `salesCount` of 0. Nothing is netted in a row. `refundAmount` and `refundTaxAmount` are never negative.
+
 One tenant switch decides whether item prices include PBJT (owner decision of 18 December 2026, selling settings). A report reads the mode stored on each sale (`isTaxInclusive`, sync area), never the current switch, so a range that spans a change of the switch is still right in `taxAmount`, `totalAmount` and `salesExcludingTaxAmount`. Only `itemsAmount` and `discountAmount` then mix two price bases.
 
 ### SalesSummaryRow
 
 | Field | Type, format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| businessDate | string, date | required | | Business date of the outlet, from its cut-off. |
+| businessDate | string, date | required | | Business date of the outlet, from the cut-off and the time zone the outlet had when the sale was made. For a refund, the date it was made on. |
 | outletId | string, uuid | required | | Outlet of the row. |
 | totals | SalesTotals | required | | Totals for that outlet and date. |
 
@@ -50,9 +52,9 @@ One tenant switch decides whether item prices include PBJT (owner decision of 18
 |---|---|---|---|---|
 | businessDateFrom | string, date | required | | First business date asked. |
 | businessDateTo | string, date | required | | Last business date asked, inclusive. |
-| rows | SalesSummaryRow[] | required | sorted by businessDate, then outletId | One row per outlet and business date that has orders. A date without orders has no row. |
+| rows | SalesSummaryRow[] | required | sorted by businessDate, then outletId | One row per outlet and business date that has a sale or a refund. A date with a refund and no sale has a row with a `salesCount` of 0. A date with neither has no row. (Settled by the session on 21 December 2026 (LUM-65)) |
 | grandTotals | SalesTotals | required | | Sum of all rows. |
-| dataAsOf | string, date-time | required | | When the rollups behind the rows last ran. Sales still on an offline device are not in the rows. Proposal (C15): other reports show only this field. The day-close report lists each device's last sync and flags stale ones. |
+| dataAsOf | string, date-time | required | | When the rows were read: the time taken just before the snapshot of the read. The rollups are written in the transaction that stores a sale or a refund, so the rows are current at that instant. Sales still on an offline device are not in the rows. Proposal (C15): other reports show only this field. The day-close report lists each device's last sync and flags stale ones. Settled by the session on 21 December 2026 (LUM-65). |
 
 ### ItemSalesRow
 
@@ -61,10 +63,10 @@ One tenant switch decides whether item prices include PBJT (owner decision of 18
 | businessDate | string, date | required | | Business date of the outlet. |
 | outletId | string, uuid | required | | Outlet of the row. |
 | itemId | string, uuid | required | | Catalogue item. |
-| itemName | string | required | min_length 1 | Name as printed on the sale lines (snapshot), so a renamed item keeps its old name on old days. |
-| quantity | integer, int64 | required | minimum 0 | Units sold, a whole number. Weighed items are not in release 1 (C19). |
+| itemName | string | required | max_length 1000 | Name as the till sent it on the latest sale of the item stored that day (snapshot), so a renamed item keeps its old name on old days. Within one sale it is the name of the line with the highest position. It may be empty, because the sync area keeps a till's text as sent. Settled by the session on 21 December 2026 (LUM-65). |
+| quantity | integer, int64 | required | | Units sold, a whole number. Weighed items are not in release 1 (C19). No minimum: a flagged sale can make it 0 or negative. A line of a recipe or an option is counted under the item sold. Settled by the session on 21 December 2026 (LUM-65). |
 | itemsAmount | integer, int64 | required | | Rupiah, before discounts, at the item prices as entered (as `SalesTotals.itemsAmount`). |
-| discountAmount | integer, int64 | required | minimum 0 | Rupiah, on the same price basis. |
+| discountAmount | integer, int64 | required | | Rupiah, on the same price basis: the line amount minus the net amount of its lines, order discounts included. No minimum, as `SalesTotals.discountAmount`. Settled by the session on 21 December 2026 (LUM-65). |
 
 ### ReportKind
 
@@ -129,7 +131,7 @@ No page contents, no form values, no session identifiers (`research/client-needs
 
 ## Operations
 
-Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which today names `GET /openapi.json` as the only one.
+Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which named `GET /openapi.json` as the only one. Settled by the session on 21 December 2026 (LUM-65): the 200 of `exportReport` is built and is the second exception, named in `.claude/rules/openapi.md`, `README.md` and the description of the API. Its 4xx and 5xx are still `ErrorBody`.
 
 The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`.
 
@@ -138,16 +140,23 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 ### getSalesSummaryReport
 
 - Method and path: `GET /api/reports/sales-summary`
-- Caller: web back office, cookie session.
-- Permission: `reports.view`. Proposal (C50, O1.REP): the exact string and which templates hold it follow the roles PRD (LUM-A-32).
-- Request: query `businessDateFrom` (date, required), `businessDateTo` (date, required), `outletId` (uuid, optional). No `outletId` means every outlet in the caller's outlet scope.
+- Caller: web back office, cookie session. Settled by the session on 21 December 2026 (LUM-65): the cookie only, so a bearer token answers 401.
+- Permission: `reports.view`. Proposal (C50, O1.REP): the exact string and which templates hold it follow the roles PRD (LUM-A-32). Settled by the session on 21 December 2026 (LUM-65): the Owner and Manager templates hold it and the Cashier does not.
+- Request: query `businessDateFrom` (date, required), `businessDateTo` (date, required), `outletId` (uuid, optional). No `outletId` means every outlet in the caller's outlet scope, an archived one included.
 - Response: 200, `result` is `SalesSummaryReport`. No paging: the range is bounded.
 - Errors:
+  - 400 `E-100008` (`invalid_query`): a date is missing, not written `YYYY-MM-DD` or a day that does not exist, or `outletId` is not a UUID.
   - 400 `E-600001`: `businessDateFrom` is later than `businessDateTo`. Field `businessDateFrom`.
-  - 400 `E-600002`: range longer than 93 days. Proposal (C56). Field `businessDateTo`.
+  - 400 `E-600002`: range longer than 93 days, both ends counted. Proposal (C56). Field `businessDateTo`.
+  - 403 `E-110011`: the caller lacks `reports.view`.
+  - 403 `E-180002`: `outletId` is not an outlet the caller works in, an unknown one included.
 - Rules:
   - Dates are business dates of each outlet. The server applies each outlet's cut-off and no client converts instants (item 21).
-  - Reads rollup tables, never raw sales (`research/backend-architecture.md`). The current open business date is included (C57).
+  - Reads rollup tables, never raw sales (`research/backend-architecture.md`). The current open business date is included (C57). Settled by the session on 21 December 2026 (LUM-65).
+  - The checks run in this order: permission, the shape of the query, the range codes, the outlet.
+  - Settled by the session on 21 December 2026 (LUM-65) (C2): a sale counts on its own business date and a refund on the date it was made (see "SalesTotals"). The summary and `getDayCloseReport` count by different dates, so their figures differ in four cases: a sale made on a shift that opened on another business date (the day close counts it on the date of the shift), a refund that names a shift that opened on an earlier business date than the refund, a sale of a shift the server does not hold (the day close leaves it out), and a sale flagged `totals_mismatch` (the day close adds the payments and the summary adds the amount of the sale). The description of the operation says so.
+  - A date in the future is allowed and finds no rows.
+  - It works when the tenant is `read_only`, and it runs under the statement limit of `report_tx` (C56): a statement that takes longer than 10 seconds answers 503 `E-100004`.
 - Status: Proposal. Date rules are the working default of item 21.
 
 ### listItemSalesReport
@@ -158,7 +167,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `businessDate`, `-businessDate`, `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`; default `-itemsAmount`); `page` and `pageSize`.
 - Response: 200, `result` is `ItemSalesRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`. Offset paging with total, because the range bounds the list (conventions.md, "Paging and sorting").
 - Errors: as `getSalesSummaryReport`, plus `invalid_query` for an unknown `sort` value or a bad `page` or `pageSize`.
-- Rules: reads the per-product-per-day rollup. Ties sort by `businessDate`, `outletId`, `itemId` so paging is stable.
+- Rules: reads the per-product-per-day rollup. Ties sort by `businessDate`, `outletId`, `itemId` so paging is stable. Settled by the session on 21 December 2026 (LUM-65): the sort key comes first and the three tie keys follow in ascending order, whatever the direction of the sort. Refunds are not taken off the lines, because `ItemSalesRow` has no refund field. A sale line that names an item the catalogue does not hold is counted under its id.
 - Status: Proposal.
 
 ### exportReport
@@ -168,8 +177,12 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Permission: `reports.export`. Proposal (C50, O1.REP): it may be held by the same templates as `reports.view`.
 - Request: path `report` (`ReportKind`); query `businessDateFrom`, `businessDateTo`, `outletId` as above.
 - Response: 200, a CSV file in UTF-8. Proposal (C35: CSV, UTF-8; C73: a direct download within the 93-day range cap, with no job, link or file storage). The response is not an envelope (see the exception above). The numbers equal the matching report for the same query, and money in the file is whole rupiah.
-- Errors: `E-600001` and `E-600002` as above.
+- Errors: `E-600001` and `E-600002` as above, `invalid_query` for a `report` that is not listed or a bad query, 403 `E-110011` without `reports.export`, 403 `E-180002` for an outlet outside the caller's outlets, and 503 `E-600003` when the one export slot is taken and does not come free in 30 seconds (`Retry-After` tells when to try again). They and any failure before the file begins are an `ErrorBody`.
 - Rules: `Content-Disposition` names a file with the report, the dates and the outlet. The size limit is the range cap.
+  - Settled by the session on 21 December 2026 (LUM-65), the file: UTF-8 with a byte order mark, so Excel on Windows reads non-ASCII names right. Commas between cells, and a CRLF after every record, the last one included (RFC 4180). The first record holds the camelCase names of the columns. A cell that holds a comma, a double quote, a carriage return or a line feed is quoted and its quotes are doubled. A text cell (`itemName`, `outletName`) that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and the whole cell is quoted (OWASP, "CSV injection"), so a spreadsheet never runs it as a formula. A name that starts with one of them is changed by the quote. A number cell is written from the integer and never changed, so `-5000` stays a number.
+  - Columns of `sales_summary`: `businessDate`, `outletId`, `outletName`, `salesCount`, `itemsAmount`, `discountAmount`, `taxAmount`, `totalAmount`, `salesExcludingTaxAmount`, `refundAmount`, `refundTaxAmount`. Columns of `item_sales`: `businessDate`, `outletId`, `outletName`, `itemId`, `itemName`, `quantity`, `itemsAmount`, `discountAmount`. `outletName` is the one column beyond the JSON row, added because an owner cannot read a UUID, and it holds the name the outlet has now. There is no row for the sum. The rows are in the order `businessDate`, `outletId`, `itemId`.
+  - Settled by the session on 21 December 2026 (LUM-65), the headers: `Content-Type: text/csv; charset=utf-8` and `Content-Disposition: attachment; filename="<report>_<from>_<to>.csv"`, with `_<outletId>` before `.csv` when `outletId` is given. The name is ASCII, so no `filename*`.
+  - Settled by the session on 21 December 2026 (LUM-65), the memory: the file is read from the rollup in chunks of 5,000 rows by key, each chunk in a transaction of its own, and each chunk is sent before the next is read, as a streaming body. The API stays near its measured memory whatever the range, and no database connection is held while a slow client downloads. The server makes one export at a time, so a second waits up to 30 seconds for the first and then answers 503 `E-600003` with `Retry-After` (block 60 holds the next serial after `E-600002`, and `E-600004` stays with the dashboard stream cap). A chunk waits at most 60 seconds for the client to take the ones before it, so a client that stops reading ends its own download and frees the slot. The body ends with an end marker. A chunk that fails after the 200 has begun, a client that stops reading and a task that stops for any other reason all close the body without the marker, which makes the body fail, so the client sees a broken download and never a short file that looks whole. The failure is logged. The rows are read chunk by chunk while sales keep arriving, so the rows of the current business date can come from slightly different moments, and a file of past dates is exact. A row that is created behind the key of the download is missing from it, as in two report calls.
 - Not drafted: Proposal (C95) says the export also offers a sales and refunds list, one row per sale line and refund line, in the same range limit. That needs a new `ReportKind` value and a row schema from the sales-refunds area, and the draft has neither.
 - Status: Proposal.
 

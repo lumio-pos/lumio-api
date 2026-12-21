@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
-    business_dates::{check_date, check_order, date_error},
+    business_dates::{MAX_RANGE_DAYS, check_date, check_order, date_error},
     business_day::{self, OutletTimeZone},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
@@ -41,8 +41,6 @@ use crate::{
 mod day;
 pub(super) mod payments;
 
-/// How many business dates one `listDayCloseReports` call covers at most.
-const MAX_DAYS: i64 = 93;
 /// How many days a page of `listDayCloseReports` holds when `pageSize` is absent.
 const DEFAULT_DAY_PAGE_SIZE: u64 = 31;
 const OUTLET_EXAMPLE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0";
@@ -417,17 +415,17 @@ fn newest_first(sort: Option<&str>) -> Result<bool, Response> {
     }
 }
 
-/// Every day from `first` to `last`, at most `MAX_DAYS`.
+/// Every day from `first` to `last`, at most `MAX_RANGE_DAYS`.
 fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<TimeDate>, Response> {
     if first > last {
         return Err(invalid_query(
             "`businessDateFrom` is after `businessDateTo`.".to_owned(),
         ));
     }
-    if (last - first).whole_days() + 1 > MAX_DAYS {
+    if (last - first).whole_days() + 1 > MAX_RANGE_DAYS {
         return Err(invalid_query(format!(
-            "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_DAYS} days.",
-            MAX_DAYS - 1
+            "`businessDateTo` is more than {} days after `businessDateFrom`: a range is at most {MAX_RANGE_DAYS} days.",
+            MAX_RANGE_DAYS - 1
         )));
     }
     let mut days: Vec<TimeDate> = std::iter::successors(Some(first), |day| {

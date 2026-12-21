@@ -120,7 +120,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** A) They take plain business dates and the outlet, apply the outlet's business day cut-off on the server, and return business dates per row. B) They take and return instants, and the client applies the cut-off.
 - **Working default.** A, adopted on 13 December 2026. Report endpoints take plain business dates and the outlet, apply the outlet's business day cut-off on the server and return a business date per row. The outlet resource carries its IANA time zone, so clients can show instants in the outlet's zone.
 - **Reason.** Assessment. The server holds the cut-off and the outlet's time zone, and an owner may sit in another zone than the outlet. The day-close report per outlet and business date, decided by the owner on 11 December 2026, has this shape.
-- **In the code.** Not built yet.
+- **In the code.** Built for the day-close reports (LUM-64) and for the sales summary, the item sales and the export (LUM-65), which take plain business dates. The owner dashboard is not built yet.
 - **What waits on it.** The report and day-close endpoints, the keys of the rollup tables, and the report screens of the web back office.
 
 ### 27. Does the web back office use the live stream?

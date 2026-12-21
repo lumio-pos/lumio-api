@@ -35,7 +35,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 50] = [
+const TABLES: [&str; 52] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -86,6 +86,8 @@ const TABLES: [&str; 50] = [
     "sale_tender",
     "refund",
     "refund_line",
+    "daily_sales_rollup",
+    "daily_item_sales_rollup",
 ];
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
@@ -334,6 +336,16 @@ impl TestDb {
                           select rf.tenant_id, rf.id, rf.sale_id, sal.id, 1, 5000, 500,
                                  'return_to_stock'
                           from rf, sal returning tenant_id),
+                  dsr as (insert into daily_sales_rollup
+                              (tenant_id, business_date, outlet_id, sales_count, items_amount,
+                               total_amount)
+                          select tenant_id, date '2026-12-20', id, 1, 5000, 5000
+                          from o returning tenant_id),
+                  disr as (insert into daily_item_sales_rollup
+                               (tenant_id, business_date, outlet_id, item_id, item_name, quantity,
+                                items_amount)
+                           select it.tenant_id, date '2026-12-20', o.id, it.id, 'Es teh', 1, 5000
+                           from it, o returning tenant_id),
                   sl as (insert into stock_level
                              (tenant_id, outlet_id, item_id, on_hand_milli, average_cost_e4)
                          select it.tenant_id, o.id, it.id, 5000, 12000 from it, o
@@ -375,7 +387,7 @@ impl TestDb {
                     sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, rf, rfl, sl, sr, sm, cnt, cntl, sq",
+                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, sq",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -1163,6 +1175,8 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("sale_line_discount", "sale_line_id", a.sale_line),
         ("sale_tax", "sale_id", a.sale),
         ("refund_line", "refund_id", a.refund),
+        ("daily_sales_rollup", "outlet_id", a.outlet),
+        ("daily_item_sales_rollup", "item_id", a.item),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select {column} as id from {table}"), []))

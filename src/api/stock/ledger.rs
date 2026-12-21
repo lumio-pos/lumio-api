@@ -45,6 +45,21 @@ pub(super) struct Level {
     pub(super) low_stock_threshold_milli: Option<i64>,
 }
 
+/// Takes the lock of the stock of an outlet until the transaction ends. It is held by the writers
+/// of stock, and by the writers of the sales rollups (`reports::rollup`), which join the line so
+/// that two pushes of one outlet never take the rollup rows in a cycle. A session that holds it
+/// takes it again without waiting.
+pub(in crate::api) async fn lock_outlet(tx: &TenantTx, outlet_id: Uuid) -> Result<(), DbErr> {
+    // The prefix keeps the key apart from the keys of the shift locks, which are ids alone.
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "select pg_advisory_xact_lock(hashtextextended('stock:' || $1::text, 0))",
+        [outlet_id.to_string().into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// Makes the level of each item at zero where it is missing and locks them all until the
 /// transaction ends, in ascending order of item. Every writer of stock calls it, with every item
 /// it touches, before it reads a quantity. Every item must exist, because a level names its item.
@@ -63,13 +78,7 @@ pub(super) async fn lock_levels(
     let mut ids = item_ids.to_vec();
     ids.sort();
     ids.dedup();
-    // The prefix keeps the key apart from the keys of the shift locks, which are ids alone.
-    tx.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
-        "select pg_advisory_xact_lock(hashtextextended('stock:' || $1::text, 0))",
-        [outlet_id.to_string().into()],
-    ))
-    .await?;
+    lock_outlet(tx, outlet_id).await?;
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "insert into stock_level (tenant_id, outlet_id, item_id)
