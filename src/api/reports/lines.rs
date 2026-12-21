@@ -10,7 +10,7 @@ use sea_orm::{
 
 use super::{
     csv::{self, Cell},
-    export::{After, CHUNK_ROWS, after_clause},
+    export::{After, CHUNK_ROWS},
 };
 use crate::api::{
     bill_settings::rate_text,
@@ -46,26 +46,25 @@ const SALE: i32 = 0;
 const REFUND: i32 = 1;
 
 // The key of both branches, in the order of the file. The business date, the outlet and the time
-// are the order of the indexes of `sale` and `refund` that end in the id, so each branch reads its
-// rows in order and stops at its limit. The id of the sale or the refund and the id of the line
-// make the key unique: a refund of two lines or two refunds at one instant still differ.
+// are the order of the indexes of `sale` and `refund` that end in the id. The id of the sale or
+// the refund and the id of the line make the key unique: a refund of two lines or two refunds at
+// one instant still differ.
 const KEY_TYPES: &str = "$5::date, $6::uuid, $7::timestamptz, $8::int, $9::uuid, $10::uuid";
 const INDEX_KEY_TYPES: &str = "$5::date, $6::uuid, $7::timestamptz";
 
-// What one branch adds to its filter to start after the key `$5` to `$10`. The comparison of the
-// whole key holds `line`, a column of the sale line, which no index of the sale or the refund has,
-// so alone it is only a filter and every chunk would read the rows of the range before the key
-// again. The first three values are columns of the table of the branch, in its index, so they
-// are asked for first, with a comparison that every row after the key passes and a few before it
-// pass too. The whole key then cuts those few.
+// What one branch adds to its filter to start after the key `$5` to `$10`. The whole key holds
+// `line`, a column of the sale line that no index of the sale or the refund has, so alone it is
+// only a filter and every chunk would read the rows before the key again. The first three values
+// are columns of the table of the branch, so they are compared too, and the index uses that.
 fn after_rows(table: &str, time: &str, kind: i32, line: &str, after_key: bool) -> String {
     if !after_key {
         return String::new();
     }
     let index_key = format!("{table}.business_date, {table}.outlet_id, {table}.{time}");
-    let whole_key = format!("{index_key}, {kind}, {table}.id, {line}");
-    let whole = after_clause(&whole_key, KEY_TYPES, after_key);
-    format!(" and ({index_key}) >= ({INDEX_KEY_TYPES}){whole}")
+    format!(
+        " and ({index_key}) >= ({INDEX_KEY_TYPES})
+          and ({index_key}, {kind}, {table}.id, {line}) > ({KEY_TYPES})"
+    )
 }
 
 // The rows after the key `$5` to `$10` and on. Each branch has its own order and limit, so it
@@ -134,16 +133,18 @@ struct Line {
     tax_rate_bp: Option<i16>,
     reason: Option<String>,
     stock_action: Option<String>,
-    outlet_name: String,
 }
 
-// A cell that is empty where the row has no such figure.
 fn number(value: Option<i64>) -> Cell<'static> {
     value.map_or(Cell::Text(""), Cell::Number)
 }
 
 // Writes the row as a record and returns its key. Every figure is written as stored.
-pub(super) fn write_row(row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
+pub(super) fn write_row(
+    row: &QueryResult,
+    outlet_name: &str,
+    out: &mut String,
+) -> Result<After, ApiError> {
     let line = Line::from_query_result(row, "").map_err(database_error)?;
     let is_refund = line.kind == REFUND;
     let date = line.business_date.to_string();
@@ -163,7 +164,7 @@ pub(super) fn write_row(row: &QueryResult, out: &mut String) -> Result<After, Ap
         &[
             Cell::Text(&date),
             Cell::Text(&outlet_id),
-            Cell::Text(&line.outlet_name),
+            Cell::Text(outlet_name),
             Cell::Text(&occurred_at),
             Cell::Text(if is_refund {
                 "refund_line"

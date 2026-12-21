@@ -112,8 +112,8 @@ pub(super) struct Export {
 }
 
 // Where the next chunk starts: the values of the key of the last row written, which is the
-// date and the outlet of a summary line, also the item of an item line, and the six values of
-// `lines` for a line of a sale or a refund.
+// date and the outlet of a summary line, also the item of an item line, and six values for a
+// line of `lines`.
 pub(super) type After = Vec<Value>;
 
 struct Chunk {
@@ -135,7 +135,7 @@ impl Export {
         let first = self.read(None).await?;
         let (sender, receiver) = mpsc::channel(CHANNEL_CHUNKS);
         let mut text = String::from(BYTE_ORDER_MARK);
-        self.kind.rows().write_header(&mut text);
+        self.kind.header(&mut text);
         text.push_str(&first.text);
         // The channel is new and has room, so this never waits.
         if sender.send(Some(text.into_bytes())).await.is_err() {
@@ -179,14 +179,13 @@ impl Export {
     }
 
     async fn read(&self, after: Option<After>) -> Result<Chunk, ApiError> {
-        let rows = self.kind.rows();
         let tx = report_tx(&self.database, self.tenant_id).await?;
         let mut values = range_values(&tx, &self.range, &self.outlet_ids);
         values.extend(after.iter().flatten().cloned());
-        let found = tx
+        let rows = tx
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                (rows.sql)(after.is_some()),
+                self.kind.chunk_sql(after.is_some()),
                 values,
             ))
             .await
@@ -194,12 +193,12 @@ impl Export {
         tx.commit().await.map_err(database_error)?;
         let mut text = String::new();
         let mut last = None;
-        for row in &found {
-            last = Some((rows.write)(row, &mut text)?);
+        for row in &rows {
+            last = Some(self.kind.write_row(row, &mut text)?);
         }
         Ok(Chunk {
             text,
-            rows: found.len(),
+            rows: rows.len(),
             last,
         })
     }
@@ -238,138 +237,102 @@ fn whole_file(
         })
 }
 
-// What differs between the kinds of report: the names of the columns, the statement of a chunk
-// and the writer of a row. `Export` never looks at the kind beyond `rows`.
-struct Rows {
-    header: &'static [&'static str],
-    // The rows after the key `$5` and on, in the order of the key, or the first rows when
-    // `after_key` is false. The statement ends in a limit of `CHUNK_ROWS` and takes `$1` to `$4`
-    // as `RANGE_FILTER` does.
-    sql: fn(after_key: bool) -> String,
-    // Writes the row as a record and returns its key, the values `$5` and on of the next chunk.
-    write: fn(&QueryResult, &mut String) -> Result<After, ApiError>,
-}
-
-impl Rows {
-    fn write_header(&self, out: &mut String) {
-        let cells: Vec<Cell<'_>> = self.header.iter().map(|name| Cell::Text(name)).collect();
+impl ReportKind {
+    fn header(self, out: &mut String) {
+        let names = match self {
+            Self::SalesSummary => SUMMARY_HEADER.as_slice(),
+            Self::ItemSales => ITEM_HEADER.as_slice(),
+            Self::SalesRefunds => lines::HEADER.as_slice(),
+        };
+        let cells: Vec<Cell<'_>> = names.iter().map(|name| Cell::Text(name)).collect();
         csv::record(out, &cells);
     }
-}
 
-impl ReportKind {
-    fn rows(self) -> Rows {
+    // The rows after the key `$5` and on, in the order of the key, which is the order of the
+    // primary key of the rollup, so every chunk is a range scan of the index. The first chunk has
+    // no key. The name of the outlet is the one it has now.
+    fn chunk_sql(self, after_key: bool) -> String {
+        let (table, columns, key, key_types) = match self {
+            Self::SalesRefunds => return lines::sql(after_key),
+            Self::SalesSummary => (
+                "daily_sales_rollup",
+                SUMMARY_COLUMNS,
+                "r.business_date, r.outlet_id",
+                "$5::date, $6::uuid",
+            ),
+            Self::ItemSales => (
+                "daily_item_sales_rollup",
+                ITEM_COLUMNS,
+                "r.business_date, r.outlet_id, r.item_id",
+                "$5::date, $6::uuid, $7::uuid",
+            ),
+        };
+        let after = if after_key {
+            format!(" and ({key}) > ({key_types})")
+        } else {
+            String::new()
+        };
+        format!(
+            "select {columns}, o.name::text as outlet_name
+             from {table} r
+             join outlet o on o.tenant_id = r.tenant_id and o.id = r.outlet_id
+             where {RANGE_FILTER}{after}
+             order by {key}
+             limit {CHUNK_ROWS}"
+        )
+    }
+
+    // Writes the row as a record and returns its key. The line is read as the report reads it.
+    fn write_row(self, row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
+        let outlet_name: String = row.try_get("", "outlet_name").map_err(database_error)?;
         match self {
-            Self::SalesSummary => Rows {
-                header: &SUMMARY_HEADER,
-                sql: summary_sql,
-                write: write_summary,
-            },
-            Self::ItemSales => Rows {
-                header: &ITEM_HEADER,
-                sql: item_sql,
-                write: write_item,
-            },
-            Self::SalesRefunds => Rows {
-                header: &lines::HEADER,
-                sql: lines::sql,
-                write: lines::write_row,
-            },
+            Self::SalesSummary => {
+                let line = SummaryLine::from_query_result(row, "").map_err(database_error)?;
+                let totals = &line.totals;
+                let date = line.business_date.to_string();
+                csv::record(
+                    out,
+                    &[
+                        Cell::Text(&date),
+                        Cell::Text(&line.outlet_id.to_string()),
+                        Cell::Text(&outlet_name),
+                        Cell::Number(totals.sales_count),
+                        Cell::Number(totals.items_amount),
+                        Cell::Number(totals.discount_amount),
+                        Cell::Number(totals.tax_amount),
+                        Cell::Number(totals.total_amount),
+                        Cell::Number(totals.sales_excluding_tax()?),
+                        Cell::Number(totals.refund_amount),
+                        Cell::Number(totals.refund_tax_amount),
+                    ],
+                );
+                Ok(vec![line.business_date.into(), line.outlet_id.into()])
+            }
+            Self::ItemSales => {
+                let line = ItemLine::from_query_result(row, "").map_err(database_error)?;
+                let date = line.business_date.to_string();
+                csv::record(
+                    out,
+                    &[
+                        Cell::Text(&date),
+                        Cell::Text(&line.outlet_id.to_string()),
+                        Cell::Text(&outlet_name),
+                        Cell::Text(&line.item_id.to_string()),
+                        Cell::Text(&line.item_name),
+                        Cell::Number(line.quantity),
+                        Cell::Number(line.items_amount),
+                        Cell::Number(line.discount_amount),
+                    ],
+                );
+                Ok(vec![
+                    line.business_date.into(),
+                    line.outlet_id.into(),
+                    line.item_id.into(),
+                ])
+            }
+            Self::SalesRefunds => lines::write_row(row, &outlet_name, out),
         }
     }
-}
-
-/// The condition that starts a chunk after the last row of the one before: the key is greater than
-/// the values of that row, which are `key_types` as parameters. Empty for the first chunk.
-pub(super) fn after_clause(key: &str, key_types: &str, after_key: bool) -> String {
-    if after_key {
-        format!(" and ({key}) > ({key_types})")
-    } else {
-        String::new()
-    }
-}
-
-// The order of the key is the order of the primary key of the rollup, so every chunk is a range
-// scan of the index. The name of the outlet is the one it has now.
-fn rollup_sql(table: &str, columns: &str, key: &str, key_types: &str, after_key: bool) -> String {
-    let after = after_clause(key, key_types, after_key);
-    format!(
-        "select {columns}, o.name::text as outlet_name
-         from {table} r
-         join outlet o on o.tenant_id = r.tenant_id and o.id = r.outlet_id
-         where {RANGE_FILTER}{after}
-         order by {key}
-         limit {CHUNK_ROWS}"
-    )
-}
-
-fn summary_sql(after_key: bool) -> String {
-    rollup_sql(
-        "daily_sales_rollup",
-        SUMMARY_COLUMNS,
-        "r.business_date, r.outlet_id",
-        "$5::date, $6::uuid",
-        after_key,
-    )
-}
-
-fn item_sql(after_key: bool) -> String {
-    rollup_sql(
-        "daily_item_sales_rollup",
-        ITEM_COLUMNS,
-        "r.business_date, r.outlet_id, r.item_id",
-        "$5::date, $6::uuid, $7::uuid",
-        after_key,
-    )
-}
-
-// The line is read as the report reads it.
-fn write_summary(row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
-    let outlet_name: String = row.try_get("", "outlet_name").map_err(database_error)?;
-    let line = SummaryLine::from_query_result(row, "").map_err(database_error)?;
-    let totals = &line.totals;
-    let date = line.business_date.to_string();
-    csv::record(
-        out,
-        &[
-            Cell::Text(&date),
-            Cell::Text(&line.outlet_id.to_string()),
-            Cell::Text(&outlet_name),
-            Cell::Number(totals.sales_count),
-            Cell::Number(totals.items_amount),
-            Cell::Number(totals.discount_amount),
-            Cell::Number(totals.tax_amount),
-            Cell::Number(totals.total_amount),
-            Cell::Number(totals.sales_excluding_tax()?),
-            Cell::Number(totals.refund_amount),
-            Cell::Number(totals.refund_tax_amount),
-        ],
-    );
-    Ok(vec![line.business_date.into(), line.outlet_id.into()])
-}
-
-fn write_item(row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
-    let outlet_name: String = row.try_get("", "outlet_name").map_err(database_error)?;
-    let line = ItemLine::from_query_result(row, "").map_err(database_error)?;
-    let date = line.business_date.to_string();
-    csv::record(
-        out,
-        &[
-            Cell::Text(&date),
-            Cell::Text(&line.outlet_id.to_string()),
-            Cell::Text(&outlet_name),
-            Cell::Text(&line.item_id.to_string()),
-            Cell::Text(&line.item_name),
-            Cell::Number(line.quantity),
-            Cell::Number(line.items_amount),
-            Cell::Number(line.discount_amount),
-        ],
-    );
-    Ok(vec![
-        line.business_date.into(),
-        line.outlet_id.into(),
-        line.item_id.into(),
-    ])
 }
 
 #[cfg(test)]

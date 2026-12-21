@@ -1,8 +1,6 @@
--- The sales and refunds list of exportReport (docs/contract/reports-owner-app.md). It reads the
--- lines of sales and refunds, not a rollup, in chunks by key: business date, outlet, time, and
--- then the ids. These indexes are in that order, so each chunk is a range scan that stops at its
--- limit. The sale index that has the outlet before the date cannot give that order across the
--- outlets of a range, so every chunk would sort every row left in the range.
+-- The sales and refunds list of exportReport reads its rows by business date, outlet and time. The
+-- existing sale index has the outlet before the date, so it cannot give that order across the
+-- outlets of a range, and every chunk would sort every row left in it.
 create index sale_tenant_id_business_date_outlet_id_sold_at_id_idx
     on sale (tenant_id, business_date, outlet_id, sold_at, id);
 -- The refunds are dated by their own business date, which no index had. They are few, so the

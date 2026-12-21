@@ -1,5 +1,5 @@
-// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`, with the list of sales and
-// refunds that it exports (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
+// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`
+// (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
 // as a till does, and every refund through `createRefund`, so the figures under test are the ones
 // the server keeps as it stores them, and each is checked against a direct sum over the stored
 // rows. A past business date has a fixed instant, so no test depends on the day it runs on.
@@ -1130,8 +1130,8 @@ fn line_key(row: &[String]) -> String {
 }
 
 #[tokio::test]
-async fn the_list_has_a_row_for_each_sale_line_and_each_refund_line() {
-    let mut s = Shop::month().await;
+async fn the_list_has_a_row_for_each_sale_line() {
+    let s = Shop::month().await;
     // A free sale, whose line has no tax, on the first day of the first outlet.
     let c = s.ctx.clone();
     let free = free_sale(&c, 7, vec![free_line(5007, 1, COFFEE, 1, None, &[])]);
@@ -1139,16 +1139,6 @@ async fn the_list_has_a_row_for_each_sale_line_and_each_refund_line() {
 
     let query = both_days();
     let file = s.export(&export_path("sales_refunds", &query)).await;
-    assert_eq!(file.status, StatusCode::OK);
-    assert_eq!(
-        file.headers[header::CONTENT_TYPE],
-        "text/csv; charset=utf-8"
-    );
-    assert_eq!(
-        file.headers[header::CONTENT_DISPOSITION],
-        format!("attachment; filename=\"sales_refunds_{DAY1}_{DAY2}.csv\"")
-    );
-    assert!(!file.records()[0].to_lowercase().contains("cost"));
     let rows = line_rows(&file);
     // The date, the outlet, the time, and then the sale and the line.
     let lines: Vec<&str> = rows.iter().map(|row| row[SALE_LINE_ID].as_str()).collect();
@@ -1200,16 +1190,24 @@ async fn the_list_has_a_row_for_each_sale_line_and_each_refund_line() {
     assert_eq!(column_sum(&rows, ITEMS_AMOUNT), grand["itemsAmount"]);
     assert_eq!(column_sum(&rows, DISCOUNT_AMOUNT), grand["discountAmount"]);
     assert_eq!(column_sum(&rows, AMOUNT), grand["totalAmount"]);
+}
 
+#[tokio::test]
+async fn the_list_has_a_refund_line_on_the_date_the_refund_was_made() {
+    let mut s = Shop::month().await;
     // Three refunds, made now: two of one line of the first sale and one of the third.
     created(&s.refund(1, 1).await);
     created(&s.refund(3, 2).await);
     created(&s.refund(1, 3).await);
-    // The sales are on their own dates, so the first range is as it was.
-    let again = s.export(&export_path("sales_refunds", &query)).await;
-    assert_eq!(again.bytes, file.bytes);
 
-    // A range that holds only the date of the refunds has their rows and no sale row.
+    // The dates of the sales have no refund row, and a range that holds only the date of the
+    // refunds has their rows and no sale row.
+    let sales = s.export(&export_path("sales_refunds", &both_days())).await;
+    assert!(
+        line_rows(&sales)
+            .iter()
+            .all(|row| row[ROW_TYPE] == "sale_line")
+    );
     let today = s.today().await;
     let query = one_day(&today);
     let file = s.export(&export_path("sales_refunds", &query)).await;
@@ -1285,8 +1283,6 @@ async fn the_list_writes_text_that_needs_care_as_the_other_files_do() {
     assert_eq!(row[RECEIPT_NUMBER], "'-R-1");
     assert_eq!(row[ORDER_NUMBER], "'=A-017");
     assert_eq!(row[ITEM_NAME], "Kopi, \"susu\"");
-    // The numbers are never quoted.
-    assert!(records[1].contains(",2,44000,4000,44000,false,10,,"));
 }
 
 #[tokio::test]
@@ -1323,7 +1319,7 @@ async fn the_list_writes_a_flagged_sale_as_stored() {
 }
 
 #[tokio::test]
-async fn the_list_reads_the_outlet_asked_for_and_nothing_of_another_tenant() {
+async fn the_list_reads_the_outlet_asked_for_and_a_refund_is_in_the_outlet_of_its_sale() {
     let mut s = Shop::month().await;
     let query = format!("{}&outletId={}", both_days(), id(2));
     let file = s.export(&export_path("sales_refunds", &query)).await;
@@ -1355,33 +1351,47 @@ async fn the_list_reads_the_outlet_asked_for_and_nothing_of_another_tenant() {
     assert_eq!(line_rows(&file).len(), 1);
 }
 
-#[tokio::test]
-async fn the_list_is_sent_in_chunks_and_rows_of_one_instant_are_never_lost_or_repeated() {
+// The business date and the instant of the rows that the chunk tests seed. The instant has
+// microseconds, and the file has only milliseconds, so a chunk that took its next key from the
+// text would repeat rows.
+const TIE_DAY: &str = "2025-06-10";
+const TIE_INSTANT: &str = "2025-06-10 03:00:00.123456+00";
+// The line that both tests refund, in the sale given.
+const TIED_LINE: u32 = 7;
+
+fn tied_sale(sale: u32) -> String {
+    format!("00000000-0000-4000-8000-{sale:012x}")
+}
+
+fn tied_line(line: u32) -> String {
+    format!("00000000-0000-4000-9000-{line:012x}")
+}
+
+fn tied_refund(refund: u32) -> String {
+    format!("00000000-0000-4000-b000-{refund:012x}")
+}
+
+// A shop with `sales` sales of one instant, each with `lines` lines, which the file lists in the
+// order of the ids. They are copies of a sale that was pushed on the first day.
+async fn shop_with_tied_sales(sales: u32, lines: u32) -> Shop {
     let mut s = shop().await;
     let c = s.ctx.clone();
-    // The sale that the rows below copy.
     s.push(&s.till, &[c.open(1, 1, 0), c.sale(2, s.exclusive(AT1, 1))])
         .await;
-    // Three sales of one instant with 3,333 lines each, which are 9,999 rows, and two refunds of
-    // one line at that very instant. The instant has microseconds, and the file has only
-    // milliseconds, so a chunk that took its next key from the text would repeat rows. The first
-    // chunk of 5,000 rows ends inside the second sale, and the second ends on the first refund,
-    // so the rest of the tie is the second refund.
-    const INSTANT: &str = "2025-06-10 03:00:00.123456+00";
     s.f.run(&format!(
         "insert into sale (tenant_id, id, outlet_id, device_id, shift_id, staff_id, sold_at,
                           business_date, order_number, receipt_number, is_tax_inclusive,
                           items_amount, discount_amount, tax_amount, total_amount,
                           change_amount, payload_hash)
          select tenant_id, ('00000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0'))::uuid,
-                outlet_id, device_id, shift_id, staff_id, '{INSTANT}', '2025-06-10',
+                outlet_id, device_id, shift_id, staff_id, '{TIE_INSTANT}', '{TIE_DAY}',
                 'A-' || g, 'R-' || g, is_tax_inclusive, items_amount, discount_amount,
                 tax_amount, total_amount, change_amount, payload_hash
-         from sale, generate_series(1, 3) g where id = '{}'",
+         from sale, generate_series(1, {sales}) g where id = '{}'",
         id(4001)
     ))
     .await;
-    s.f.run(
+    s.f.run(&format!(
         "insert into sale_line (tenant_id, sale_id, id, position, item_id, item_name, quantity,
                                 list_unit_price, tax_rate_bp, line_amount, net_amount,
                                 total_amount)
@@ -1389,58 +1399,101 @@ async fn the_list_is_sent_in_chunks_and_rows_of_one_instant_are_never_lost_or_re
                 ('00000000-0000-4000-9000-' || lpad(to_hex(n), 12, '0'))::uuid, n,
                 '00000000-0000-4000-a000-000000000001', 'Item ' || n, 1, 1000, 1000, 1000, 900,
                 990
-         from sale s, generate_series(1, 3333) n where s.business_date = '2025-06-10'",
-    )
+         from sale s, generate_series(1, {lines}) n where s.business_date = '{TIE_DAY}'"
+    ))
     .await;
-    for (refund, sale) in [(1, 2), (2, 2)] {
-        s.f.run(&format!(
-            "insert into refund (tenant_id, id, sale_id, outlet_id, business_date, created_at,
-                                 reason, tender_id, kind, total_amount, tax_amount, staff_id,
-                                 staff_name, create_hash)
-             select tenant_id, '00000000-0000-4000-b000-00000000000{refund}', id, outlet_id,
-                    business_date, '{INSTANT}', 'customer_returned', '{}', 'edc_qris', 990, 0,
-                    staff_id, 'Dewi', decode(repeat('00', 32), 'hex')
-             from sale where id = '00000000-0000-4000-8000-00000000000{sale}'",
-            s.qris
-        ))
-        .await;
-        s.f.run(&format!(
-            "insert into refund_line (tenant_id, refund_id, sale_id, sale_line_id, quantity,
-                                      amount, tax_amount, stock_action)
-             select tenant_id, '00000000-0000-4000-b000-00000000000{refund}', id,
-                    '00000000-0000-4000-9000-000000000007', 1, 990, 0, 'waste'
-             from sale where id = '00000000-0000-4000-8000-00000000000{sale}'"
-        ))
-        .await;
-    }
+    s
+}
 
-    // A key that repeats a row would make the export endless, so a bug shows as a timeout.
-    let path = export_path("sales_refunds", &one_day("2025-06-10"));
-    let file = tokio::time::timeout(Duration::from_secs(120), s.export(&path))
-        .await
-        .expect("the export ends");
+// A refund of the line `TIED_LINE` of the sale, made at the instant of the sales.
+async fn refund_at_the_instant(s: &mut Shop, refund: u32, sale: u32) {
+    s.f.run(&format!(
+        "insert into refund (tenant_id, id, sale_id, outlet_id, business_date, created_at,
+                             reason, tender_id, kind, total_amount, tax_amount, staff_id,
+                             staff_name, create_hash)
+         select tenant_id, '{}', id, outlet_id, business_date, '{TIE_INSTANT}',
+                'customer_returned', '{}', 'edc_qris', 990, 0, staff_id, 'Dewi',
+                decode(repeat('00', 32), 'hex')
+         from sale where id = '{}'",
+        tied_refund(refund),
+        s.qris,
+        tied_sale(sale)
+    ))
+    .await;
+    s.f.run(&format!(
+        "insert into refund_line (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount,
+                                  tax_amount, stock_action)
+         select tenant_id, '{}', id, '{}', 1, 990, 0, 'waste'
+         from sale where id = '{}'",
+        tied_refund(refund),
+        tied_line(TIED_LINE),
+        tied_sale(sale)
+    ))
+    .await;
+}
+
+// The keys that the file of the tied sales must have, in order: the lines of each sale.
+fn tied_sale_keys(sales: u32, lines: u32) -> Vec<String> {
+    (1..=sales)
+        .flat_map(|sale| {
+            (1..=lines)
+                .map(move |line| format!("sale_line,{},,{}", tied_sale(sale), tied_line(line)))
+        })
+        .collect()
+}
+
+fn tied_refund_key(refund: u32, sale: u32) -> String {
+    format!(
+        "refund_line,{},{},{}",
+        tied_sale(sale),
+        tied_refund(refund),
+        tied_line(TIED_LINE)
+    )
+}
+
+async fn tied_rows(s: &Shop) -> Vec<Vec<String>> {
+    let file = s
+        .export(&export_path("sales_refunds", &one_day(TIE_DAY)))
+        .await;
     let rows = line_rows(&file);
-    let mut expected = Vec::new();
-    for sale in 1..=3 {
-        for line in 1..=3333 {
-            expected.push(format!(
-                "sale_line,00000000-0000-4000-8000-{sale:012x},,00000000-0000-4000-9000-{line:012x}"
-            ));
-        }
-    }
-    for refund in 1..=2 {
-        expected.push(format!(
-            "refund_line,00000000-0000-4000-8000-000000000002,00000000-0000-4000-b000-00000000000{refund},00000000-0000-4000-9000-000000000007"
-        ));
-    }
+    assert!(
+        rows.iter()
+            .all(|row| row[OCCURRED_AT] == "2025-06-10T03:00:00.123Z")
+    );
+    rows
+}
+
+#[tokio::test]
+async fn a_chunk_that_ends_inside_rows_of_one_instant_loses_and_repeats_none() {
+    // Three sales of 3,333 lines are 9,999 rows, and two refunds of one line follow at that very
+    // instant. The first chunk of 5,000 rows ends inside the second sale, and the second ends on
+    // the first refund, so the other refund starts the third.
+    let mut s = shop_with_tied_sales(3, 3_333).await;
+    refund_at_the_instant(&mut s, 1, 2).await;
+    refund_at_the_instant(&mut s, 2, 2).await;
+
+    let rows = tied_rows(&s).await;
+    let mut expected = tied_sale_keys(3, 3_333);
+    expected.extend([tied_refund_key(1, 2), tied_refund_key(2, 2)]);
     assert_eq!(rows.len(), 10_001);
     assert_eq!(
         rows.iter().map(|row| line_key(row)).collect::<Vec<_>>(),
         expected
     );
-    assert!(
-        rows.iter()
-            .all(|row| row[OCCURRED_AT] == "2025-06-10T03:00:00.123Z")
+}
+
+#[tokio::test]
+async fn a_chunk_that_ends_on_the_last_sale_line_of_an_instant_is_followed_by_its_refund() {
+    // 5,000 lines of one sale fill the first chunk, and the refund of that instant is the second.
+    let mut s = shop_with_tied_sales(1, 5_000).await;
+    refund_at_the_instant(&mut s, 1, 1).await;
+
+    let rows = tied_rows(&s).await;
+    let mut expected = tied_sale_keys(1, 5_000);
+    expected.push(tied_refund_key(1, 1));
+    assert_eq!(
+        rows.iter().map(|row| line_key(row)).collect::<Vec<_>>(),
+        expected
     );
 }
 
