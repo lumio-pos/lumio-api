@@ -67,13 +67,13 @@ Do these as root on a new VM. A step marked "owner" needs an input the session d
    apt-mark hold caddy
    ```
    Ubuntu's own pgBackRest is too old for managed-identity sign-in, which needs 2.58 (assessment on the Ubuntu version). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated (turn on unattended-upgrades): the API refuses to start with no root certificates (LUM-77).
-5. **Get the first release.** In GitHub, Actions, the run on `main` has the artifact `lumio-X.Y.Z` with `lumio-X.Y.Z.tar.gz` and its `.sha256`. Copy both to `/root` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
+5. **Get the first release.** On your own machine, signed in to GitHub, `gh release download vX.Y.Z --repo lumio-pos/lumio-api --pattern 'lumio-*'` saves `lumio-X.Y.Z.tar.gz` and its `.sha256`. The VM itself needs no GitHub token. Copy both files to `/root` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
    ```
    cd /root
    sha256sum --check lumio-X.Y.Z.tar.gz.sha256
    tar -xzf lumio-X.Y.Z.tar.gz -C /root
    ```
-   The sha256 proves the copy is whole, not who built it, so download the artifact over TLS from your own GitHub session.
+   The sha256 proves the copy is whole, not who built it, so take both files only from the GitHub Release.
 6. **Directories and files.**
    ```
    install -d -m 755 /opt/lumio /opt/lumio/releases
@@ -143,14 +143,14 @@ Do these as root on a new VM. A step marked "owner" needs an input the session d
 
 ## Deploy
 
-1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the artifact of the release run to the VM, as in first-time step 5.
+1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the GitHub Release to the VM, as in first-time step 5.
 2. `sudo /opt/lumio/deploy/bin/deploy lumio-X.Y.Z.tar.gz`.
 
 `deploy` checks the checksum and refuses a file name that is not `lumio-X.Y.Z.tar.gz` or a version already installed. It unpacks to `/opt/lumio/releases`, runs `db/bootstrap.sql` (idempotent, and the migration of the operator function needs its role) and the release's `lumio-migrate` as a transient user with the owner credential, points `previous` at the running release and `current` at the new one, restarts the API and waits 30 seconds for `/api/health/ready`. When the API is not ready it points both links back, deletes the new release folder, restarts the old release and exits 1, so after the cause is fixed (a variable missing from `api.env`, say) the same file can be deployed again. It also refuses a `.sha256` file that does not name exactly this tarball. Both scripts run `systemctl reset-failed lumio-api` before a restart: a release that crashes five times in ten seconds leaves the unit at systemd's start limit, where a plain restart fails. Outside the scripts, after a crash loop is fixed, run `systemctl reset-failed lumio-api` yourself. It keeps the three newest releases and never deletes `current` or `previous`. One deploy or rollback runs at a time.
 
 Compare what a release changes under `deploy/` with the installed copies (the pull request says which files changed) and install those files again, as in first-time step 6, then `systemctl daemon-reload`. The scripts need no copy: `/opt/lumio/deploy` follows `current`.
 
-Artifacts expire (90 days at most). The VM keeps three releases. An older one is rebuilt from its tag.
+The VM keeps three releases. An older one is still on its GitHub Release.
 
 ## Rollback
 
