@@ -110,15 +110,11 @@ async fn shop() -> Shop {
     f.create_profile(&owner, 12, &cashier, &[]).await;
     f.create_profile(&owner, 13, &cashier, &[1]).await;
     ok(&f
-        .post(
-            &format!("/api/staff/{}/deactivate", id(13)),
-            &owner,
-            &json!({}),
-        )
+        .post(&format!("/staff/{}/deactivate", id(13)), &owner, &json!({}))
         .await);
     ok(&f
         .put(
-            &format!("/api/staff/{}/pin", id(10)),
+            &format!("/staff/{}/pin", id(10)),
             &owner,
             &json!({"pin": "482916"}),
         )
@@ -209,15 +205,15 @@ async fn a_download_in_pages_has_every_record_once_and_resets_on_the_first_page_
             "id": id(number), "name": format!("Discount {number}"), "kind": "percent",
             "percent": "10", "scope": "order", "isActive": active,
         });
-        created(&s.f.post("/api/discounts", &s.owner, &body).await);
+        created(&s.f.post("/discounts", &s.owner, &body).await);
     }
     let category = json!({"id": id(111), "name": "Drinks", "sortOrder": 1, "isActive": true});
-    created(&s.f.post("/api/categories", &s.owner, &category).await);
+    created(&s.f.post("/categories", &s.owner, &category).await);
     let item = json!({
         "id": id(211), "name": "Tea", "categoryId": id(111), "price": 8000, "unit": "glass",
         "isStocked": false, "isActive": true, "unavailableOutletIds": [],
     });
-    created(&s.f.post("/api/items", &s.owner, &item).await);
+    created(&s.f.post("/items", &s.owner, &item).await);
     let whole = ok(&s.f.pull(&s.till, None, 500).await).clone();
     let total = whole["changes"].as_array().unwrap().len();
     assert!(total >= 7, "{total}");
@@ -304,22 +300,19 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
         ok(&s
             .f
             .patch(
-                &format!("/api/roles/{}", s.cashier),
+                &format!("/roles/{}", s.cashier),
                 &s.owner,
                 &json!({"name": name}),
             )
             .await);
     }
     s.f.create_profile(&s.owner, 20, &s.cashier, &[1]).await;
-    ok(&s
-        .f
-        .delete(&format!("/api/staff/{}", id(20)), &s.owner)
-        .await);
+    ok(&s.f.delete(&format!("/staff/{}", id(20)), &s.owner).await);
     // The profile and the outlet of the other outlet are no business of this till.
     ok(&s
         .f
         .patch(
-            &format!("/api/staff/{}", id(11)),
+            &format!("/staff/{}", id(11)),
             &s.owner,
             &json!({"name": "Agus"}),
         )
@@ -327,7 +320,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .patch(
-            &format!("/api/outlets/{}", id(2)),
+            &format!("/outlets/{}", id(2)),
             &s.owner,
             &json!({"name": "Kedai Dua"}),
         )
@@ -381,7 +374,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .patch(
-            &format!("/api/staff/{}", id(10)),
+            &format!("/staff/{}", id(10)),
             &s.owner,
             &json!({"outletIds": [id(2)]}),
         )
@@ -389,7 +382,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .patch(
-            &format!("/api/staff/{}", id(11)),
+            &format!("/staff/{}", id(11)),
             &s.owner,
             &json!({"outletIds": [id(1), id(2)]}),
         )
@@ -403,7 +396,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .patch(
-            &format!("/api/staff/{}", id(12)),
+            &format!("/staff/{}", id(12)),
             &s.owner,
             &json!({"hasAllOutlets": false, "outletIds": [id(2)]}),
         )
@@ -411,7 +404,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .patch(
-            &format!("/api/staff/{}", id(10)),
+            &format!("/staff/{}", id(10)),
             &s.owner,
             &json!({"hasAllOutlets": true, "outletIds": []}),
         )
@@ -432,7 +425,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .put(
-            &format!("/api/staff/{}/pin", id(11)),
+            &format!("/staff/{}/pin", id(11)),
             &s.owner,
             &json!({"pin": "739162"}),
         )
@@ -442,7 +435,7 @@ async fn a_pull_after_a_cursor_sends_the_latest_state_of_each_changed_record() {
     ok(&s
         .f
         .post(
-            &format!("/api/staff/{}/deactivate", id(11)),
+            &format!("/staff/{}/deactivate", id(11)),
             &s.owner,
             &json!({}),
         )
@@ -459,7 +452,7 @@ async fn a_schedule_change_reaches_the_till_with_its_start() {
     ok(&s
         .f
         .patch(
-            &format!("/api/outlets/{}", id(1)),
+            &format!("/outlets/{}", id(1)),
             &s.owner,
             &json!({"name": "Kedai Satu", "businessDayCutoff": "05:00"}),
         )
@@ -488,10 +481,7 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
         .to_owned();
     assert!(mid_download.contains(".s."), "{mid_download:?}");
 
-    ok(&s
-        .f
-        .delete(&format!("/api/staff/{}", id(20)), &s.owner)
-        .await);
+    ok(&s.f.delete(&format!("/staff/{}", id(20)), &s.owner).await);
     // The device that pulls now is ahead of the deletion.
     let mut ahead = Local::default();
     ahead.sync(&s.f, &s.till, 500).await;
@@ -499,7 +489,7 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
     ok(&s
         .f
         .patch(
-            &format!("/api/roles/{}", s.cashier),
+            &format!("/roles/{}", s.cashier),
             &s.owner,
             &json!({"name": "Kasir"}),
         )
@@ -588,7 +578,7 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
         for round in 0..6 {
             ok(&f
                 .patch(
-                    &format!("/api/roles/{cashier}"),
+                    &format!("/roles/{cashier}"),
                     owner,
                     &json!({"name": format!("Kasir {round}")}),
                 )
@@ -599,7 +589,7 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
         for round in 0..6 {
             ok(&f
                 .patch(
-                    &format!("/api/staff/{}", id(10)),
+                    &format!("/staff/{}", id(10)),
                     owner,
                     &json!({"name": format!("Agus {round}")}),
                 )
@@ -615,7 +605,7 @@ async fn a_till_that_pulls_while_writers_run_misses_no_change() {
             };
             ok(&f
                 .patch(
-                    &format!("/api/staff/{}", id(11)),
+                    &format!("/staff/{}", id(11)),
                     owner,
                     &json!({"outletIds": outlets}),
                 )
@@ -678,7 +668,7 @@ async fn a_pull_is_contact_and_unlocks_a_locked_device() {
     ))
     .await;
     let silent = s.f.last_contact(&device).await;
-    let locked = ok(&s.f.get(&format!("/api/devices/{device}"), &s.owner).await)["state"].clone();
+    let locked = ok(&s.f.get(&format!("/devices/{device}"), &s.owner).await)["state"].clone();
     assert_eq!(locked, "locked");
 
     let reply = s.f.pull(&s.till, None, 500).await;
@@ -699,7 +689,7 @@ async fn a_pull_is_contact_and_unlocks_a_locked_device() {
         ))
         .await;
     assert!((lock_gap - 7.0 * 86_400.0).abs() < 1.0, "{lock_gap}");
-    let now = ok(&s.f.get(&format!("/api/devices/{device}"), &s.owner).await)["state"].clone();
+    let now = ok(&s.f.get(&format!("/devices/{device}"), &s.owner).await)["state"].clone();
     assert_eq!(now, "active");
 
     // A second pull inside the minute writes nothing.
@@ -1010,7 +1000,7 @@ async fn a_device_pulls_its_own_outlet_and_tenant_only() {
     ok(&s
         .f
         .patch(
-            &format!("/api/roles/{}", s.cashier),
+            &format!("/roles/{}", s.cashier),
             &s.owner,
             &json!({"name": "Kasir"}),
         )

@@ -16,7 +16,6 @@ use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
 
 use super::{
-    API_PREFIX,
     client_key::client_key,
     error::{ApiError, rate_limited},
 };
@@ -185,7 +184,6 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
 
 impl Group {
     fn of(method: &Method, path: &str) -> Option<Self> {
-        let path = path.strip_prefix(API_PREFIX)?;
         CLIENT_GROUPS
             .iter()
             .find(|(_, _, row_method, paths)| row_method == method && paths.contains(&path))
@@ -396,18 +394,17 @@ mod tests {
         for (group, budget, method, paths) in CLIENT_GROUPS {
             assert_eq!(group.budget().limit, budget.limit);
             for path in paths {
-                let path = format!("{API_PREFIX}{path}");
-                assert_eq!(Group::of(&method, &path), Some(group));
+                assert_eq!(Group::of(&method, path), Some(group));
                 // Only the method of the row is counted.
                 for other in [Method::GET, Method::POST, Method::PUT, Method::PATCH] {
                     if other != method {
-                        assert_eq!(Group::of(&other, &path), None, "{other} {path}");
+                        assert_eq!(Group::of(&other, path), None, "{other} {path}");
                     }
                 }
             }
         }
-        assert_eq!(Group::of(&Method::POST, "/auth/sign-in/email"), None);
-        assert_eq!(Group::of(&Method::PUT, "/api/staff/{staffId}"), None);
+        assert_eq!(Group::of(&Method::POST, "/api/auth/sign-in/email"), None);
+        assert_eq!(Group::of(&Method::PUT, "/staff/{staffId}"), None);
     }
 
     #[test]

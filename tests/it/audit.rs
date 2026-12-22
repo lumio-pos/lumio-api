@@ -10,9 +10,9 @@ use crate::common::{
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const AUDIT: &str = "/api/audit-events";
-const OUTLETS: &str = "/api/outlets";
-const ROLES: &str = "/api/roles";
+const AUDIT: &str = "/audit-events";
+const OUTLETS: &str = "/outlets";
+const ROLES: &str = "/roles";
 
 fn invalid_cursor(reply: &Reply) {
     assert_error(reply, StatusCode::BAD_REQUEST, "E-100011", "cursor");

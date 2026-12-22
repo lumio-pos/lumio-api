@@ -175,7 +175,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### getSalesSummaryReport
 
-- Method and path: `GET /api/reports/sales-summary`
+- Method and path: `GET /reports/sales-summary`
 - Caller: web back office, cookie session. Settled by the session on 21 December 2026 (LUM-65): the cookie only, so a bearer token answers 401.
 - Permission: `reports.view`. Proposal (C50, O1.REP): the exact string and which templates hold it follow the roles PRD (LUM-A-32). Settled by the session on 21 December 2026 (LUM-65): the Owner and Manager templates hold it and the Cashier does not.
 - Request: query `businessDateFrom` (date, required), `businessDateTo` (date, required), `outletId` (uuid, optional). No `outletId` means every outlet in the caller's outlet scope, an archived one included.
@@ -197,7 +197,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### listItemSalesReport
 
-- Method and path: `GET /api/reports/item-sales`
+- Method and path: `GET /reports/item-sales`
 - Caller: web back office.
 - Permission: as `getSalesSummaryReport`.
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `businessDate`, `-businessDate`, `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`; default `-itemsAmount`); `page` and `pageSize`.
@@ -208,7 +208,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### exportReport
 
-- Method and path: `GET /api/reports/{report}/export`. The path ends in an action segment. Proposal (C85): allowed.
+- Method and path: `GET /reports/{report}/export`. The path ends in an action segment. Proposal (C85): allowed.
 - Caller: web back office.
 - Permission: `reports.export`. Proposal (C50, O1.REP): it may be held by the same templates as `reports.view`.
 - Request: path `report` (`ReportKind`); query `businessDateFrom`, `businessDateTo`, `outletId` as above.
@@ -233,7 +233,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### getOwnerDashboard
 
-- Method and path: `GET /api/owner-dashboard`
+- Method and path: `GET /owner-dashboard`
 - Caller: owner app, bearer access token (sign-in is the auth area).
 - Permission: `reports.view`. Proposal (C9): any back-office account may sign in to the owner app, and each screen needs its own permission.
 - Request: no parameters. It shows each outlet's current business date.
@@ -250,7 +250,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### streamOwnerDashboard
 
-- Method and path: `GET /api/owner-dashboard/events`
+- Method and path: `GET /owner-dashboard/events`
 - Caller: owner app only. Not the web back office (team item 27, working default A: bearer token only, no cookie session).
 - Permission: bearer access token. Same permission as `getOwnerDashboard`.
 - Request: header `Last-Event-ID` (optional, string). No query parameters. Proposal (C74): the server ignores it, because there is no replay.
@@ -273,7 +273,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### registerPushToken
 
-- Method and path: `PUT /api/push-tokens/current`
+- Method and path: `PUT /push-tokens/current`
 - Caller: owner app, after sign-in and whenever FCM gives a new token. Bearer access token.
 - Request: body `PushTokenRequest`.
 - Response: 200, `result` is `PushTokenRegistration`.
@@ -293,7 +293,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### deletePushToken
 
-- Method and path: `DELETE /api/push-tokens/current`
+- Method and path: `DELETE /push-tokens/current`
 - Caller: owner app, at sign-out. Bearer access token.
 - Request: no parameters.
 - Response: 200, `EmptySuccessBody`. Idempotent: deleting when none is stored also returns 200.
@@ -303,7 +303,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 ### createBrowserError
 
-- Method and path: `POST /api/browser-errors`
+- Method and path: `POST /browser-errors`
 - Caller: web back office, including pages before sign-in.
 - Permission: none, because errors happen on the sign-in page too. There is no session, so no CSRF token. Proposal (C75): the `Origin` check and Fetch Metadata of team item 23 apply as on every unsafe method, with a rate limit per IP (team item 4) and a small body limit of its own. Settled by the session on 21 December 2026 (LUM-68): the origin check is the layer that runs around every route, so a cross-site post gets 403 `E-110007` before the limits and the handler. The body limit is 64 KiB, and a body over it answers 413 `E-100006` with and without a `Content-Length`. The per-IP budget is 30 reports a minute in a fixed window, counted before the body is read, and the service as a whole takes 60 valid reports a minute, counted after the fields pass and before any database call. Over either, 429 `E-100007` with `Retry-After`. The service budget exists because this is the only anonymous route that turns each request into a log write, and per-IP budgets multiply with the addresses a sender has. Reports are best effort, so losing some in a flood is accepted.
 - Request: body `BrowserErrorReport`. The client sends `Content-Type: application/json`. A `sendBeacon` call with a string sends `text/plain` and gets 400.

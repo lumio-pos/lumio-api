@@ -25,19 +25,19 @@ const CUP: u32 = 103;
 const BEANS: u32 = 104;
 
 fn receipts(outlet: u32) -> String {
-    format!("/api/outlets/{}/stock-receipts", id(outlet))
+    format!("/outlets/{}/stock-receipts", id(outlet))
 }
 
 fn adjustments(outlet: u32) -> String {
-    format!("/api/outlets/{}/stock-adjustments", id(outlet))
+    format!("/outlets/{}/stock-adjustments", id(outlet))
 }
 
 fn waste(outlet: u32) -> String {
-    format!("/api/outlets/{}/waste-entries", id(outlet))
+    format!("/outlets/{}/waste-entries", id(outlet))
 }
 
 fn levels(outlet: u32) -> String {
-    format!("/api/outlets/{}/stock-levels", id(outlet))
+    format!("/outlets/{}/stock-levels", id(outlet))
 }
 
 fn level(outlet: u32, item: u32) -> String {
@@ -49,13 +49,13 @@ fn threshold(outlet: u32, item: u32) -> String {
 }
 
 fn movements(outlet: u32) -> String {
-    format!("/api/outlets/{}/stock-movements", id(outlet))
+    format!("/outlets/{}/stock-movements", id(outlet))
 }
 
-const ALERTS: &str = "/api/stock-alerts";
+const ALERTS: &str = "/stock-alerts";
 
 fn counts(outlet: u32) -> String {
-    format!("/api/outlets/{}/stock-counts", id(outlet))
+    format!("/outlets/{}/stock-counts", id(outlet))
 }
 
 fn count_path(outlet: u32, number: u32) -> String {
@@ -2093,7 +2093,7 @@ async fn the_rules_of_a_count_name_the_field_and_the_code() {
     assert_eq!(post(body).await.status, StatusCode::BAD_REQUEST);
     let bad_path = f
         .post(
-            "/api/outlets/nope/stock-counts",
+            "/outlets/nope/stock-counts",
             &owner,
             &count(COUNT_1, &[(SUGAR, "1")]),
         )

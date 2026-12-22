@@ -307,7 +307,7 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
 
 ### pushOperations
 
-- Method and path: `POST /api/sync/push`
+- Method and path: `POST /sync/push`
 - Request: body `SyncPushRequest`. Headers `x-request-id` and `x-lumio-app`, as in the pull, with the same check. Settled by the session on 20 December 2026 (LUM-49).
 - Response: 200, `result` is `SyncPushResult`. The device sends batches of at most 50 ops until its outbox is empty.
 - Errors:
@@ -345,7 +345,7 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
 
 ### pullChanges
 
-- Method and path: `POST /api/sync/pull`. POST, not GET, so it can stamp contact and carry the epoch and version, and because no GET changes state (item 23). Action-style paths are allowed. Proposal (C85).
+- Method and path: `POST /sync/pull`. POST, not GET, so it can stamp contact and carry the epoch and version, and because no GET changes state (item 23). Action-style paths are allowed. Proposal (C85).
 - Request: body `SyncPullRequest`. Headers `x-request-id` and `x-lumio-app`, which says which app calls: `cashier-android` or `cashier-desktop`. A missing or other value, `owner-android` included, is `invalid_query` on `x-lumio-app`. Settled by the session on 20 December 2026 (LUM-48).
 - Response: 200, `result` is `SyncPullResult`. `hasMore` and `nextCursor` sit in `result`.
 - Errors:

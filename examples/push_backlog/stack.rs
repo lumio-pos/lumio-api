@@ -215,7 +215,7 @@ impl Api {
     }
 
     pub async fn wait_ready(&mut self, http: &Client) -> Result<(), LoadError> {
-        let url = format!("{}/api/health/ready", self.base());
+        let url = format!("{}/health/ready", self.base());
         let started = Instant::now();
         while started.elapsed() < READY_WAIT {
             if let Some(status) = self.child.try_wait()? {

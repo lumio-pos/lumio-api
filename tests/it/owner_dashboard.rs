@@ -19,8 +19,8 @@ use crate::common::{
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
-const SNAPSHOT: &str = "/api/owner-dashboard";
-const EVENTS: &str = "/api/owner-dashboard/events";
+const SNAPSHOT: &str = "/owner-dashboard";
+const EVENTS: &str = "/owner-dashboard/events";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
@@ -379,7 +379,7 @@ async fn a_refund_made_today_is_sent_on_the_business_date_of_the_refund() {
         "referenceNumber": null,
         "shiftId": id(1001),
     });
-    let path = format!("/api/sales/{}/refunds", id(4001));
+    let path = format!("/sales/{}/refunds", id(4001));
     created(&s.f.post(&path, &s.owner, &refund).await);
     let after = events.dashboard().await;
     assert_eq!(after["allOutlets"], bills(1, 1));

@@ -18,7 +18,7 @@ use crate::common::{
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const OUTLETS: &str = "/api/outlets";
+const OUTLETS: &str = "/outlets";
 
 fn receipt_path(outlet: u32) -> String {
     format!("{OUTLETS}/{}/receipt-settings", id(outlet))
@@ -662,8 +662,7 @@ async fn createdeviceprinter_refuses_what_the_schema_does_not_allow() {
 
     // A path that is not a UUID, and a device that does not exist.
     assert_error(
-        &f.post("/api/devices/not-a-uuid/printers", &owner, &good)
-            .await,
+        &f.post("/devices/not-a-uuid/printers", &owner, &good).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
         "deviceId",
@@ -981,7 +980,7 @@ async fn the_printer_operations_check_permission_scope_and_the_subscription() {
     denied(&f.post(&list, &cashier, &printer(102, "Bar")).await);
     denied(&f.post(&list, &cashier, &json!({})).await);
     denied(
-        &f.post("/api/devices/not-a-uuid/printers", &cashier, &json!({}))
+        &f.post("/devices/not-a-uuid/printers", &cashier, &json!({}))
             .await,
     );
     denied(&f.patch(&one, &cashier, &json!({"name": "X"})).await);

@@ -25,9 +25,9 @@ use crate::common::{
     invalid_query, request, send, sign_up,
 };
 
-const SUBSCRIPTION: &str = "/api/subscription";
-const PLAN: &str = "/api/billing/plan";
-const INVOICES: &str = "/api/invoices";
+const SUBSCRIPTION: &str = "/subscription";
+const PLAN: &str = "/billing/plan";
+const INVOICES: &str = "/invoices";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const DAY: Duration = Duration::from_secs(86_400);
@@ -457,7 +457,7 @@ async fn a_tenant_in_read_only_reads_and_chooses_its_interval() {
     shop.f
         .run("update subscription set trial_ends_at = now() - interval '40 days'")
         .await;
-    let status = ok(&shop.f.get("/api/subscription/status", &shop.owner).await).clone();
+    let status = ok(&shop.f.get("/subscription/status", &shop.owner).await).clone();
     assert_eq!(status["state"], "read_only");
 
     let subscription = shop.get(SUBSCRIPTION).await;
@@ -471,7 +471,7 @@ async fn a_tenant_in_read_only_reads_and_chooses_its_interval() {
     let refused = shop
         .f
         .post(
-            "/api/outlets",
+            "/outlets",
             &shop.owner,
             &json!({"id": id(9), "name": "Sembilan", "timeZone": "Asia/Jakarta"}),
         )
@@ -509,7 +509,7 @@ async fn getsubscription_agrees_with_the_status_at_every_state() {
             .run("update subscription set current_period_start = null, current_period_end = null")
             .await;
         shop.f.run(&format!("update subscription set {set}")).await;
-        let status = ok(&shop.f.get("/api/subscription/status", &shop.owner).await).clone();
+        let status = ok(&shop.f.get("/subscription/status", &shop.owner).await).clone();
         let subscription = shop.get(SUBSCRIPTION).await;
         assert_eq!(status["state"], state);
         assert_eq!(subscription["status"], status);

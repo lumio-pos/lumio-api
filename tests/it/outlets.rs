@@ -15,9 +15,9 @@ use crate::common::{
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const TENANT: &str = "/api/tenant";
-const OUTLETS: &str = "/api/outlets";
-const LEGAL_ENTITIES: &str = "/api/legal-entities";
+const TENANT: &str = "/tenant";
+const OUTLETS: &str = "/outlets";
+const LEGAL_ENTITIES: &str = "/legal-entities";
 
 fn outlet_path(number: u32) -> String {
     format!("{OUTLETS}/{}", id(number))
@@ -139,7 +139,7 @@ async fn a_manager_sees_only_the_outlets_they_hold() {
         .add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str(), id(2).as_str()])
         .await;
     assert_eq!(
-        f.get("/api/auth/get-session", &manager).await.body["result"]["outletIds"],
+        f.get("/auth/get-session", &manager).await.body["result"]["outletIds"],
         json!([id(1), id(2)])
     );
 

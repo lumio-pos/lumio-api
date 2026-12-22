@@ -22,7 +22,7 @@ const DAY: &str = "2025-06-01";
 const SOLD: &str = "2025-06-01T03:00:00.000Z";
 
 fn report_path(date: &str) -> String {
-    format!("/api/outlets/{}/day-close-reports/{date}", id(1))
+    format!("/outlets/{}/day-close-reports/{date}", id(1))
 }
 
 fn payments_path(date: &str) -> String {
@@ -30,11 +30,11 @@ fn payments_path(date: &str) -> String {
 }
 
 fn list_path(query: &str) -> String {
-    format!("/api/outlets/{}/day-close-reports?{query}", id(1))
+    format!("/outlets/{}/day-close-reports?{query}", id(1))
 }
 
 fn shift_report_path(number: u32) -> String {
-    format!("/api/shifts/{}/report", id(1000 + number))
+    format!("/shifts/{}/report", id(1000 + number))
 }
 
 struct Shop {
@@ -135,7 +135,7 @@ impl Shop {
         });
         self.f
             .post(
-                &format!("/api/sales/{}/refunds", id(4000 + n)),
+                &format!("/sales/{}/refunds", id(4000 + n)),
                 &self.owner,
                 &body,
             )
@@ -300,7 +300,7 @@ async fn a_refund_of_nothing_changes_no_cash() {
         "shiftId": id(1001),
     });
     let reply =
-        s.f.post(&format!("/api/sales/{}/refunds", id(4003)), &s.owner, &body)
+        s.f.post(&format!("/sales/{}/refunds", id(4003)), &s.owner, &body)
             .await;
     assert_eq!(created(&reply)["totalAmount"], 0);
     let report = s.report(DAY).await;
@@ -393,7 +393,7 @@ async fn an_open_shift_or_a_close_with_no_count_leaves_the_counted_cash_null() {
     // The manager closes it with no count.
     let forced =
         s.f.post(
-            &format!("/api/shifts/{}/close", id(1001)),
+            &format!("/shifts/{}/close", id(1001)),
             &s.owner,
             &json!({"countedCash": null, "note": "The till was lost"}),
         )
@@ -820,7 +820,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     denied(&s.f.get(&report_path("nope"), &cashier).await);
 
     // The manager works in the first outlet only, and an unknown outlet is the same refusal.
-    let other = |tail: &str| format!("/api/outlets/{}/{tail}", id(2));
+    let other = |tail: &str| format!("/outlets/{}/{tail}", id(2));
     out_of_scope(
         &s.f.get(&other(&format!("day-close-reports/{DAY}")), &manager)
             .await,
@@ -841,7 +841,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     );
     out_of_scope(
         &s.f.get(
-            &format!("/api/outlets/{}/day-close-reports/{DAY}", id(900)),
+            &format!("/outlets/{}/day-close-reports/{DAY}", id(900)),
             &manager,
         )
         .await,
@@ -905,7 +905,7 @@ async fn a_shift_report_has_the_totals_the_movements_and_the_refund() {
     assert_eq!(row(&report["tenderTotals"], "Tunai")["paidAmount"], 44_000);
 
     // `getShift` carries the same totals.
-    let detail = s.get(&format!("/api/shifts/{}", id(1001))).await;
+    let detail = s.get(&format!("/shifts/{}", id(1001))).await;
     assert_eq!(ok(&detail)["tenderTotals"], report["tenderTotals"]);
 
     assert_error(

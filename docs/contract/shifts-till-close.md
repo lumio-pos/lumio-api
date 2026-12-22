@@ -312,7 +312,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### listShifts
 
-- Method and path: `GET /api/shifts`
+- Method and path: `GET /shifts`
 - Caller: web back office, owner app.
 - Permission: `shifts.view`.
 - Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
@@ -323,7 +323,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### getShift
 
-- Method and path: `GET /api/shifts/{shiftId}`
+- Method and path: `GET /shifts/{shiftId}`
 - Caller: web back office, owner app (after a shift-closed push).
 - Permission: `shifts.view`.
 - Request: path `shiftId` (uuid).
@@ -334,7 +334,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### listShiftCashMovements
 
-- Method and path: `GET /api/shifts/{shiftId}/cash-movements`
+- Method and path: `GET /shifts/{shiftId}/cash-movements`
 - Caller: web back office, owner app.
 - Permission: `shifts.view`.
 - Request: path `shiftId`. Query `kind` (`CashMovementKind`, optional), `page` (default 1), `pageSize` (default 50), `sort` (`createdAt` or `-createdAt`, default `createdAt`).
@@ -345,7 +345,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### getShiftReport
 
-- Method and path: `GET /api/shifts/{shiftId}/report`
+- Method and path: `GET /shifts/{shiftId}/report`
 - Caller: web back office, owner app. The cashier prints its own copy offline from local data.
 - Permission: `shifts.view`.
 - Request: path `shiftId`.
@@ -356,7 +356,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### forceCloseShift
 
-- Method and path: `POST /api/shifts/{shiftId}/close`. The last segment is an action, not a noun. Proposal (C85).
+- Method and path: `POST /shifts/{shiftId}/close`. The last segment is an action, not a noun. Proposal (C85).
 - Caller: web back office. Session cookie with CSRF token, and the `Origin` and Fetch Metadata checks (`conventions.md`, "Credentials and permissions").
 - Permission: `shifts.force-close`.
 - Request: path `shiftId`. Body `ShiftForceCloseRequest`.
@@ -367,7 +367,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### getDayCloseReport
 
-- Method and path: `GET /api/outlets/{outletId}/day-close-reports/{businessDate}`
+- Method and path: `GET /outlets/{outletId}/day-close-reports/{businessDate}`
 - Tag: `till-close`
 - Caller: web back office, owner app.
 - Permission: `day-close-reports.view`.
@@ -379,7 +379,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### listDayCloseTenderPayments
 
-- Method and path: `GET /api/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments`
+- Method and path: `GET /outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments`
 - Tag: `till-close`
 - Caller: web back office, with the session cookie only. A bearer token answers 401. Settled by the session on 21 December 2026 (LUM-64).
 - Permission: `day-close-reports.view`.
@@ -391,7 +391,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 ### listDayCloseReports
 
-- Method and path: `GET /api/outlets/{outletId}/day-close-reports`
+- Method and path: `GET /outlets/{outletId}/day-close-reports`
 - Tag: `till-close`
 - Caller: web back office, owner app.
 - Permission: `day-close-reports.view`.

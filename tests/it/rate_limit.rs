@@ -144,7 +144,7 @@ async fn another_address_and_another_group_are_not_limited() {
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_ne!(
-        hit(&app, "/api/auth/get-session", SHOP).await.status,
+        hit(&app, "/auth/get-session", SHOP).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
 }
@@ -387,7 +387,7 @@ async fn the_fourth_reset_request_for_one_address_in_15_minutes_leaves_the_third
     assert_ok(&reset);
 }
 
-const PIN_PATH: &str = "/api/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001/pin";
+const PIN_PATH: &str = "/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001/pin";
 const PIN_BUDGET: usize = 60;
 
 // A PUT with no session: the route answers 401 before it reads the body or reaches the database.
@@ -403,7 +403,7 @@ fn put(path: &str, peer: &str) -> Request<Body> {
 async fn the_pin_route_has_its_own_budget_of_put_requests_per_address() {
     let app = app(unreachable_database());
     // Neither a GET of the path nor a PUT of another path is counted or limited.
-    let other_put = || put("/api/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001", SHOP);
+    let other_put = || put("/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001", SHOP);
     let get = || from_peer(Request::get(PIN_PATH).body(Body::empty()).unwrap(), SHOP);
     for _ in 0..PIN_BUDGET + 10 {
         assert_eq!(

@@ -100,8 +100,6 @@ pub use json::ApiJson;
 use rate_limit::RateLimiter;
 pub(crate) use subscription::deletion_due;
 
-// Caddy sends `/api/*` to this service and everything else to the web app, on one origin.
-const API_PREFIX: &str = "/api";
 const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
 const BILL_SETTINGS_TAG: &str = "bill-settings";
@@ -304,7 +302,7 @@ pub fn openapi_json() -> String {
 }
 
 fn api_router() -> OpenApiRouter<AppState> {
-    let routes = OpenApiRouter::new()
+    let mut router = OpenApiRouter::with_openapi(base_document())
         .routes(routes!(auth::start_registration))
         .routes(routes!(auth::confirm_registration))
         .routes(routes!(auth::create_session))
@@ -473,7 +471,6 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
         .routes(routes!(openapi_document));
-    let mut router = OpenApiRouter::with_openapi(base_document()).nest(API_PREFIX, routes);
     document_common_headers(router.get_openapi_mut());
     router
 }
@@ -485,7 +482,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([

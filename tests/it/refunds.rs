@@ -20,14 +20,14 @@ const LATTE: u32 = 3003;
 const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
 const LATTE_RECIPE: u32 = 3301;
-const REFUNDS: &str = "/api/refunds";
+const REFUNDS: &str = "/refunds";
 
 fn sale_id(n: u32) -> String {
     id(4000 + n)
 }
 
 fn sale_path(n: u32) -> String {
-    format!("/api/sales/{}", sale_id(n))
+    format!("/sales/{}", sale_id(n))
 }
 
 fn refunds_path(n: u32) -> String {
@@ -39,7 +39,7 @@ fn refund_path(n: u32) -> String {
 }
 
 fn shift_path(n: u32) -> String {
-    format!("/api/shifts/{}", id(1000 + n))
+    format!("/shifts/{}", id(1000 + n))
 }
 
 fn not_found_sale(reply: &Reply) {
@@ -95,7 +95,7 @@ async fn shop() -> Shop {
             {"itemId": id(MILK), "quantity": "1000", "unitCostAmount": "20"},
         ],
     });
-    let path = format!("/api/outlets/{}/stock-receipts", id(1));
+    let path = format!("/outlets/{}/stock-receipts", id(1));
     created(&f.post(&path, &owner, &receipt).await);
     let (cash, qris) = cash_and_qris(&mut f).await;
     let second_till = f.till(&owner, 2, &KEY_B).await;
@@ -342,7 +342,7 @@ async fn a_return_puts_the_goods_back_at_the_cost_of_the_sale_and_moves_the_aver
         "note": null,
         "lines": [{"itemId": id(COFFEE), "quantity": "100", "unitCostAmount": "1000"}],
     });
-    let path = format!("/api/outlets/{}/stock-receipts", id(1));
+    let path = format!("/outlets/{}/stock-receipts", id(1));
     created(&s.f.post(&path, &s.owner, &receipt).await);
     assert_eq!(s.average(COFFEE).await, "8145177");
 
@@ -816,10 +816,7 @@ async fn a_refund_that_breaks_a_rule_writes_nothing() {
     // A sale that is not there, and an id that is not an id.
     let body = refund(1, &[line], &cash, Some(1));
     not_found_sale(&s.refund(9, &body).await);
-    invalid_query(
-        &s.f.post("/api/sales/not-a-uuid/refunds", &s.owner, &body)
-            .await,
-    );
+    invalid_query(&s.f.post("/sales/not-a-uuid/refunds", &s.owner, &body).await);
     assert_eq!(s.totals().await, before);
     assert_eq!(s.sale(1).await["status"], "paid");
 }

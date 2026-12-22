@@ -230,6 +230,7 @@ mod tests {
         }
     }
 
+    // The browser reports the URLs it called, which have the `/api` prefix of the web host.
     #[test]
     fn a_path_token_loses_its_query() {
         assert_eq!(

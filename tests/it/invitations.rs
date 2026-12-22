@@ -14,8 +14,8 @@ const INVITED_EMAIL: &str = "dewi@warungsiti.example";
 const MANAGER_EMAIL: &str = "rina@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const INVITATIONS: &str = "/api/invitations";
-const STAFF: &str = "/api/staff";
+const INVITATIONS: &str = "/invitations";
+const STAFF: &str = "/staff";
 const UNKNOWN_TOKEN: &str = "3f9a1c5e7b2d40869e1a7c3b5d8f02a46c9e1b7d3a5f80c2e4b6d9a1c3e5f708";
 
 // The test ids of staff are 1 to 99, those of invitations 101 to 199 and those of outlets 901 up.
@@ -636,8 +636,7 @@ async fn bad_requests_are_refused_on_their_field_and_write_nothing() {
         );
     }
     assert_error(
-        &f.post("/api/invitations/x/cancel", &owner, &json!({}))
-            .await,
+        &f.post("/invitations/x/cancel", &owner, &json!({})).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
         "invitationId",

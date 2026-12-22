@@ -138,7 +138,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listPermissions
 
-- Method and path: `GET /api/permissions`
+- Method and path: `GET /permissions`
 - Permission: `roles.view`.
 - Request: query `page`, `pageSize`.
 - Response: 200, `result` is an array of `PermissionInfo`, offset paging.
@@ -147,7 +147,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listRoles
 
-- Method and path: `GET /api/roles`
+- Method and path: `GET /roles`
 - Permission: `roles.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`).
 - Response: 200, `result` is an array of `Role`, offset paging.
@@ -155,7 +155,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getRole
 
-- Method and path: `GET /api/roles/{roleId}`
+- Method and path: `GET /roles/{roleId}`
 - Permission: `roles.view`.
 - Request: path `roleId` (uuid).
 - Response: 200, `result` is `Role`.
@@ -164,7 +164,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createRole
 
-- Method and path: `POST /api/roles`
+- Method and path: `POST /roles`
 - Permission: `roles.manage`.
 - Request: body `RoleCreate`.
 - Response: 201, `result` is `Role`. 200 on a repeat of the same `id` and body.
@@ -174,7 +174,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateRole
 
-- Method and path: `PATCH /api/roles/{roleId}`
+- Method and path: `PATCH /roles/{roleId}`
 - Permission: `roles.manage`.
 - Request: path `roleId`. Body `RoleUpdate`.
 - Response: 200, `result` is `Role`.
@@ -184,7 +184,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### deleteRole
 
-- Method and path: `DELETE /api/roles/{roleId}`
+- Method and path: `DELETE /roles/{roleId}`
 - Permission: `roles.manage`.
 - Request: path `roleId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
@@ -194,7 +194,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listAuditEvents
 
-- Method and path: `GET /api/audit-events`
+- Method and path: `GET /audit-events`
 - Permission: `audit.view`.
 - Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`.
 - Response: 200, `result` is an array of `AuditEvent`, cursor paging.

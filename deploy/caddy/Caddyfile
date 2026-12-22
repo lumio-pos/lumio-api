@@ -34,20 +34,15 @@
 			trust_pool file /etc/caddy/origin-pull-ca.pem
 		}
 	}
-	handle /api/* {
-		# The largest route limit, the photo upload (src/api/item_photos.rs).
-		request_body {
-			max_size 6MiB
-		}
-		# The API reads the rightmost X-Forwarded-For value from a loopback peer
-		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
-		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
-		reverse_proxy 127.0.0.1:8080 {
-			header_up X-Forwarded-For {client_ip}
-			flush_interval -1
-		}
+	# The largest route limit, the photo upload (src/api/item_photos.rs).
+	request_body {
+		max_size 6MiB
 	}
-	handle {
-		respond 404
+	# The API reads the rightmost X-Forwarded-For value from a loopback peer
+	# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+	# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {client_ip}
+		flush_interval -1
 	}
 }

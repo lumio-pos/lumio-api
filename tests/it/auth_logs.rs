@@ -84,10 +84,7 @@ async fn a_session_token_and_a_csrf_token_are_never_logged() {
 
     let reply = post_json(&app, SIGN_IN, json!({"email": EMAIL, "password": PASSWORD})).await;
     let signed_in = SignedIn::of(&reply);
-    for (method, path) in [
-        (Method::GET, GET_SESSION),
-        (Method::POST, "/api/auth/sign-out"),
-    ] {
+    for (method, path) in [(Method::GET, GET_SESSION), (Method::POST, "/auth/sign-out")] {
         let request = request(method, path, Some(&signed_in.cookie), Some(&signed_in.csrf));
         assert_eq!(send(&app, request).await.status, 200);
     }
@@ -220,10 +217,7 @@ async fn an_app_access_token_and_a_refresh_token_are_never_logged() {
         )
         .await,
     );
-    for (method, path) in [
-        (Method::GET, GET_SESSION),
-        (Method::POST, "/api/auth/sign-out"),
-    ] {
+    for (method, path) in [(Method::GET, GET_SESSION), (Method::POST, "/auth/sign-out")] {
         assert_eq!(
             send(&app, bearer(method, path, &signed_in.0)).await.status,
             200

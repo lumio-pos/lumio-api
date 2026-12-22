@@ -163,10 +163,10 @@ jobs:
           # What the API sees as X-Forwarded-For when the peer names a client, and the client
           # forges an X-Forwarded-For of its own as well.
           forwarded() {
-            request "$1" pull --fail -H "Cf-Connecting-Ip: $2" -H 'X-Forwarded-For: 198.51.100.7' "$site/api/health/ready"
+            request "$1" pull --fail -H "Cf-Connecting-Ip: $2" -H 'X-Forwarded-For: 198.51.100.7' "$site/health/ready"
           }
 
-          request "$cloudflare" pull --fail -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "$site/api/health/ready"
+          request "$cloudflare" pull --fail -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "$site/health/ready"
           expect "Cloudflare peer, IPv4 client" "$(forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
           expect "Cloudflare peer, IPv6 client" "$(forwarded "$cloudflare" 2001:db8::9)" 2001:db8::9
           # Cloudflare can name one of its own addresses as the client, which Caddy takes as it is.
@@ -174,23 +174,27 @@ jobs:
           expect "peer outside the Cloudflare ranges" "$(forwarded 192.0.2.10 203.0.113.9)" 192.0.2.10
 
           reached=$(wc -l < "$UPSTREAM_LOG")
-          if request "$cloudflare" none --fail -o /dev/null "$site/api/health/ready"; then
+          if request "$cloudflare" none --fail -o /dev/null "$site/health/ready"; then
             echo "no client certificate: the request was served" >&2
             exit 1
           fi
-          if request "$cloudflare" other --fail -o /dev/null "$site/api/health/ready"; then
+          if request "$cloudflare" other --fail -o /dev/null "$site/health/ready"; then
             echo "client certificate of another CA: the request was served" >&2
             exit 1
           fi
           expect "requests that reached the API after two refused handshakes" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
 
           code() { request "$cloudflare" pull -o /dev/null -w '%{http_code}' "$@"; }
-          expect "a path outside /api" "$(code "$site/health")" 404
+          # Caddy proxies every path as it is, with no prefix cut and no 404 of its own.
+          expect "an unknown path" "$(code "$site/no/such/path")" 200
+          expect "the path the API got" "$(tail -n 1 "$UPSTREAM_LOG")" /no/such/path
+          expect "a path that starts with /api" "$(code "$site/api/health/ready")" 200
+          expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /api/health/ready
 
           head -c $((6 * 1024 * 1024)) /dev/zero > "$RUNNER_TEMP/body-6mib"
           head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
-          expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/api/x")" 200
-          expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/api/x")" 413
+          expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/x")" 200
+          expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/x")" 413
 
   restore-drill:
     runs-on: ubuntu-24.04

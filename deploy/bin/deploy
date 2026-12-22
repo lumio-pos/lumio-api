@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Installs a release tarball made by deploy/package: checks it, migrates, switches
-# /opt/lumio/current to it, restarts the API and waits for /api/health/ready. When the API does not
+# /opt/lumio/current to it, restarts the API and waits for /health/ready. When the API does not
 # come up, it switches back to the release that ran before.
 # Usage, as root: deploy <lumio-X.Y.Z.tar.gz>   (lumio-X.Y.Z.tar.gz.sha256 sits beside it)
 set -euo pipefail
 
 root=/opt/lumio
-ready_url=http://127.0.0.1:8080/api/health/ready
+ready_url=http://127.0.0.1:8080/health/ready
 
 die() {
 	echo "deploy: $*" >&2

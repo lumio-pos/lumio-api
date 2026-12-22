@@ -1171,11 +1171,7 @@ async fn lock_shop() -> LockShop {
         set_pin(&f, &owner, number).await;
     }
     ok(&f
-        .post(
-            &format!("/api/staff/{}/deactivate", id(13)),
-            &owner,
-            &json!({}),
-        )
+        .post(&format!("/staff/{}/deactivate", id(13)), &owner, &json!({}))
         .await);
     let till = f.till(&owner, 1, &KEY_A).await;
     let other = f.till(&owner, 1, &KEY_B).await;
@@ -1190,7 +1186,7 @@ async fn lock_shop() -> LockShop {
 async fn set_pin(f: &Fixture, owner: &SignedIn, staff: u32) {
     ok(&f
         .put(
-            &format!("/api/staff/{}/pin", id(staff)),
+            &format!("/staff/{}/pin", id(staff)),
             owner,
             &json!({"pin": "482916"}),
         )

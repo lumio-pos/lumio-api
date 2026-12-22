@@ -14,9 +14,9 @@ use crate::common::{
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const OUTLETS: &str = "/api/outlets";
-const ROLES: &str = "/api/roles";
-const STAFF: &str = "/api/staff";
+const OUTLETS: &str = "/outlets";
+const ROLES: &str = "/roles";
+const STAFF: &str = "/staff";
 const NIL: &str = "00000000-0000-0000-0000-000000000000";
 
 // What `stamp` in `src/api/sync/change.rs` runs, for one change of a role. Copied here because an
@@ -608,7 +608,7 @@ async fn bill_settings_stamp_the_outlets_they_reach_and_only_when_a_value_change
         .post(&format!("{}/archive", outlet_path(4)), &owner, &json!({}))
         .await);
     let mut log = Log::of(&mut f, &tenant).await;
-    let bill = "/api/bill-settings";
+    let bill = "/bill-settings";
     let override_of = |number: u32| format!("{}/bill-settings", outlet_path(number));
     let all = lines(&[
         "outlet 1 1 upsert",
@@ -669,7 +669,7 @@ async fn a_tenant_rate_change_with_no_outlet_takes_no_version() {
     let mut log = Log::of(&mut f, &tenant).await;
 
     ok(&f
-        .patch("/api/bill-settings", &owner, &json!({"pbjtRate": "5"}))
+        .patch("/bill-settings", &owner, &json!({"pbjtRate": "5"}))
         .await);
     assert!(log.next(&mut f).await.is_empty());
     assert_eq!(log.seen, 0);
@@ -686,7 +686,7 @@ async fn a_tender_stamps_the_outlets_that_hold_it_and_only_when_it_matters() {
         f.add_outlet(&owner, number, &format!("Kedai {number}"))
             .await;
     }
-    let tenders = "/api/tenders";
+    let tenders = "/tenders";
     let tender = format!("{tenders}/{}", id(101));
     let selection = |number: u32| format!("{}/tenders", outlet_path(number));
     created(
@@ -806,7 +806,7 @@ async fn a_discount_is_stamped_for_every_device_and_only_when_a_copy_can_change(
     let owner = f.sign_in(EMAIL).await;
     let tenant = tenant_of(&mut f, EMAIL).await;
     f.add_outlet(&owner, 1, "Kedai 1").await;
-    let discounts = "/api/discounts";
+    let discounts = "/discounts";
     let path = |number: u32| format!("{discounts}/{}", id(number));
     let mut log = Log::of(&mut f, &tenant).await;
 

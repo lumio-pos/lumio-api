@@ -5,7 +5,9 @@ A rule marked proposal is confirmed by the team or the owner through `questions.
 
 ## Path prefix
 
-Every path in this folder is written with the prefix `/api`. It is the working default of `../open-questions.md` item 22. The owner still decides the prefix and the origin with `lumio-web` O3 (row 22 of `questions.md`).
+There is no path prefix. The API has its own host, `api.lumiopos.com`, so a path in this folder is the whole path: `GET /health/ready` is `https://api.lumiopos.com/health/ready`. A path that starts with `/api` matches no route and answers the JSON 404. Decided by the owner on 22 December 2026 (LUM-105, row 22 of `questions.md`).
+
+The web back office shares one origin with the API in the browser, under `/api` on the host of the web app (decided by the owner for `lumio-web` on 22 December 2026). The proxy of that host removes the prefix before it calls the API (`handle_path /api/*` in Caddy), and the web client sets `/api` as its base URL, so the browser sees one origin and `Sec-Fetch-Site: same-origin`, the `__Host-` cookie and the origin check hold. Row 23 of `questions.md` relies on this.
 
 ## Envelope, errors and request id
 

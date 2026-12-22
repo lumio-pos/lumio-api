@@ -68,7 +68,7 @@ pub fn refresh_proof(key: &TestKey, device: &str, refresh_token_id: &str) -> Str
     )
 }
 
-pub const DEVICES: &str = "/api/devices";
+pub const DEVICES: &str = "/devices";
 
 pub fn device_path(device: &str) -> String {
     format!("{DEVICES}/{device}")
@@ -79,7 +79,7 @@ pub fn revoke_path(device: &str) -> String {
 }
 
 pub fn codes_path(outlet: u32) -> String {
-    format!("/api/outlets/{}/enrolment-codes", id(outlet))
+    format!("/outlets/{}/enrolment-codes", id(outlet))
 }
 
 // A secret that differs from the right one in its last character, still in the alphabet.

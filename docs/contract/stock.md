@@ -241,7 +241,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### listStockLevels
 
-- Method and path: `GET /api/outlets/{outletId}/stock-levels`
+- Method and path: `GET /outlets/{outletId}/stock-levels`
 - Caller: web back office, owner app
 - Permission: `stock.view`
 - Request: path `outletId`. Query `search` (text in the item name), `status` (`all` default, `low`, `negative`), `page` (default 1), `pageSize` (default 50, max 200), `sort` (`itemName` default, `-itemName`, `onHand`, `-onHand`).
@@ -252,7 +252,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### getStockLevel
 
-- Method and path: `GET /api/outlets/{outletId}/stock-levels/{itemId}`
+- Method and path: `GET /outlets/{outletId}/stock-levels/{itemId}`
 - Caller: web back office, owner app
 - Permission: `stock.view`
 - Request: path `outletId`, `itemId`.
@@ -262,7 +262,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### setLowStockThreshold
 
-- Method and path: `PUT /api/outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold`
+- Method and path: `PUT /outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold`
 - Caller: web back office
 - Permission: `stock.manage`
 - Request: path `outletId`, `itemId`. Body `LowStockThresholdUpdate`.
@@ -273,7 +273,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### listStockAlerts
 
-- Method and path: `GET /api/stock-alerts`
+- Method and path: `GET /stock-alerts`
 - Caller: owner app, web back office
 - Permission: `stock.view`. Returns only outlets in the caller's scope.
 - Request: query `outletId` (optional filter), `page`, `pageSize` (default 50, max 200).
@@ -284,7 +284,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### listStockMovements
 
-- Method and path: `GET /api/outlets/{outletId}/stock-movements`
+- Method and path: `GET /outlets/{outletId}/stock-movements`
 - Caller: web back office
 - Permission: `stock.view`
 - Request: path `outletId`. Query `itemId`, `type` (a StockMovementType), `reason` (a StockReason), `businessDateFrom`, `businessDateTo` (`YYYY-MM-DD`, both inclusive), `cursor`, `limit` (default 50, max 200), `sort` (`-occurredAt` default, `occurredAt`).
@@ -295,7 +295,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### createStockReceipt
 
-- Method and path: `POST /api/outlets/{outletId}/stock-receipts`
+- Method and path: `POST /outlets/{outletId}/stock-receipts`
 - Caller: web back office
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockReceiptCreate`.
@@ -306,7 +306,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### createStockAdjustment
 
-- Method and path: `POST /api/outlets/{outletId}/stock-adjustments`
+- Method and path: `POST /outlets/{outletId}/stock-adjustments`
 - Caller: web back office
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockAdjustmentCreate`.
@@ -317,7 +317,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### createWasteEntry
 
-- Method and path: `POST /api/outlets/{outletId}/waste-entries`
+- Method and path: `POST /outlets/{outletId}/waste-entries`
 - Caller: web back office
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `WasteEntryCreate`.
@@ -328,7 +328,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### createStockCount
 
-- Method and path: `POST /api/outlets/{outletId}/stock-counts`
+- Method and path: `POST /outlets/{outletId}/stock-counts`
 - Caller: web back office
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockCountCreate`.
@@ -339,7 +339,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### listStockCounts
 
-- Method and path: `GET /api/outlets/{outletId}/stock-counts`
+- Method and path: `GET /outlets/{outletId}/stock-counts`
 - Caller: web back office
 - Permission: `stock.view`
 - Request: path `outletId`. Query `businessDateFrom`, `businessDateTo`, `cursor`, `limit` (default 50, max 200). Sorted newest first.
@@ -349,7 +349,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 
 ### getStockCount
 
-- Method and path: `GET /api/outlets/{outletId}/stock-counts/{stockCountId}`
+- Method and path: `GET /outlets/{outletId}/stock-counts/{stockCountId}`
 - Caller: web back office
 - Permission: `stock.view`
 - Request: path `outletId`, `stockCountId` (uuid).

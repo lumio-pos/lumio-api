@@ -11,7 +11,7 @@ use crate::common::{
 };
 
 const PIN: &str = "482916";
-const PATH: &str = "/api/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001/pin";
+const PATH: &str = "/staff/0196a3f0-7b3c-7d2e-9c1a-000000000001/pin";
 
 // The PIN reaches the service in a body, so no request log, error log or body rejection may print
 // it, whether the request works, is refused for the PIN, or is not even JSON.
@@ -44,7 +44,7 @@ async fn no_log_line_holds_a_pin_or_its_verifier() {
         ))
         .await;
     let text = logs.text();
-    assert!(text.contains("/api/staff/{staffId}/pin"), "{text}");
+    assert!(text.contains("/staff/{staffId}/pin"), "{text}");
     for secret in [PIN, "135790"] {
         assert!(!holds_token(&text, secret), "a log line holds {secret}");
     }

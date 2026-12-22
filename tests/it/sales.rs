@@ -20,7 +20,7 @@ use crate::common::{
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const SALES: &str = "/api/sales";
+const SALES: &str = "/sales";
 const BREAD: u32 = 3002;
 
 fn sale_id(n: u32) -> String {
@@ -77,7 +77,7 @@ async fn shop() -> Shop {
         "note": null,
         "lines": [{"itemId": id(COFFEE), "quantity": "100", "unitCostAmount": "625.25"}],
     });
-    let path = format!("/api/outlets/{}/stock-receipts", id(1));
+    let path = format!("/outlets/{}/stock-receipts", id(1));
     created(&f.post(&path, &owner, &receipt).await);
     let (cash, qris) = cash_and_qris(&mut f).await;
     let second_till = f.till(&owner, 2, &KEY_B).await;
@@ -296,7 +296,7 @@ async fn a_user_reads_the_outlets_the_user_works_in() {
     let cashier = s.f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     let f = &s.f;
     denied(&f.get(SALES, &cashier).await);
-    denied(&f.get("/api/sales?limit=0", &cashier).await);
+    denied(&f.get("/sales?limit=0", &cashier).await);
     denied(&f.get(&sale_path(1), &cashier).await);
 
     // A user who works in all outlets also reads the sales of an archived outlet.

@@ -288,7 +288,7 @@ impl Shop {
         });
         self.f
             .post(
-                &format!("/api/sales/{}/refunds", id(4000 + n)),
+                &format!("/sales/{}/refunds", id(4000 + n)),
                 &self.owner,
                 &body,
             )
@@ -315,15 +315,15 @@ impl Shop {
 }
 
 fn summary_path(query: &str) -> String {
-    format!("/api/reports/sales-summary?{query}")
+    format!("/reports/sales-summary?{query}")
 }
 
 fn items_path(query: &str) -> String {
-    format!("/api/reports/item-sales?{query}")
+    format!("/reports/item-sales?{query}")
 }
 
 fn export_path(report: &str, query: &str) -> String {
-    format!("/api/reports/{report}/export?{query}")
+    format!("/reports/{report}/export?{query}")
 }
 
 fn both_days() -> String {
@@ -640,7 +640,7 @@ async fn a_refund_a_till_makes_counts_like_one_of_the_back_office() {
     ok(&s
         .f
         .put(
-            &format!("/api/staff/{staff}/pin"),
+            &format!("/staff/{staff}/pin"),
             &s.owner,
             &json!({"pin": "482916"}),
         )
@@ -663,7 +663,7 @@ async fn a_refund_a_till_makes_counts_like_one_of_the_back_office() {
     let reply = send(
         &s.f.app,
         sync_post(
-            &format!("/api/sales/{}/refunds", id(4001)),
+            &format!("/sales/{}/refunds", id(4001)),
             &s.till.access,
             None,
             body.to_string(),

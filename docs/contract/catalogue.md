@@ -218,7 +218,7 @@ Every operation below:
 
 ### listCategories
 
-- Method and path: `GET /api/categories`
+- Method and path: `GET /categories`
 - Permission: `catalogue.view`
 - Request: query `page`, `pageSize`, `sort` (`sortOrder` default, `name`, `-sortOrder`, `-name`), `isActive` (boolean, omit for both).
 - Response: `200`, `result` is an array of `Category`.
@@ -227,7 +227,7 @@ Every operation below:
 
 ### createCategory
 
-- Method and path: `POST /api/categories`
+- Method and path: `POST /categories`
 - Permission: `catalogue.manage`
 - Request: body `CategoryCreate`.
 - Response: `201`, `result` is `Category`.
@@ -237,7 +237,7 @@ Every operation below:
 
 ### getCategory
 
-- Method and path: `GET /api/categories/{categoryId}`
+- Method and path: `GET /categories/{categoryId}`
 - Permission: `catalogue.view`
 - Request: path `categoryId` (`uuid`).
 - Response: `200`, `result` is `Category`.
@@ -247,7 +247,7 @@ Every operation below:
 
 ### updateCategory
 
-- Method and path: `PUT /api/categories/{categoryId}`
+- Method and path: `PUT /categories/{categoryId}`
 - Permission: `catalogue.manage`
 - Request: path `categoryId`, body `CategoryInput`. The whole resource is replaced.
 - Response: `200`, `result` is `Category`.
@@ -257,7 +257,7 @@ Every operation below:
 
 ### listItems
 
-- Method and path: `GET /api/items`
+- Method and path: `GET /items`
 - Permission: `catalogue.view`
 - Request: query `page`, `pageSize`, `sort` (`name` default, `price`, `createdAt`, each with an optional `-`), `categoryId` (`uuid`), `isActive` (boolean), `isIngredient` (boolean), `search` (string, 1 to 120 chars, matches the name anywhere in it, in any letter case, and the barcode by exact value; `%`, `_` and `\` in it are only themselves), `barcode` (string, exact match).
 - Response: `200`, `result` is an array of `Item`.
@@ -266,7 +266,7 @@ Every operation below:
 
 ### createItem
 
-- Method and path: `POST /api/items`
+- Method and path: `POST /items`
 - Permission: `catalogue.manage`
 - Request: body `ItemCreate`.
 - Response: `201`, `result` is `Item`. `photo` and `currentRecipeVersionId` are `null`.
@@ -276,7 +276,7 @@ Every operation below:
 
 ### getItem
 
-- Method and path: `GET /api/items/{itemId}`
+- Method and path: `GET /items/{itemId}`
 - Permission: `catalogue.view`
 - Request: path `itemId`.
 - Response: `200`, `result` is `Item`.
@@ -285,7 +285,7 @@ Every operation below:
 
 ### updateItem
 
-- Method and path: `PUT /api/items/{itemId}`
+- Method and path: `PUT /items/{itemId}`
 - Permission: `catalogue.manage`
 - Request: path `itemId`, body `ItemInput`. The whole resource is replaced. `photo` and `currentRecipeVersionId` are not touched.
 - Response: `200`, `result` is `Item`.
@@ -295,7 +295,7 @@ Every operation below:
 
 ### uploadItemPhoto
 
-- Method and path: `PUT /api/items/{itemId}/photo`
+- Method and path: `PUT /items/{itemId}/photo`
 - Permission: `catalogue.manage`
 - Request: path `itemId`. The body is the raw image file with `Content-Type` `image/jpeg`, `image/png` or `image/webp`, up to 5 MiB. No multipart. The route has its own body limit of 6 MiB, separate from the JSON routes. Working default, team item 25.
 - Response: `200`, `result` is `ItemPhoto` with `status` `processing`.
@@ -305,7 +305,7 @@ Every operation below:
 
 ### deleteItemPhoto
 
-- Method and path: `DELETE /api/items/{itemId}/photo`
+- Method and path: `DELETE /items/{itemId}/photo`
 - Permission: `catalogue.manage`
 - Request: path `itemId`.
 - Response: `200`, `EmptySuccessBody`.
@@ -315,7 +315,7 @@ Every operation below:
 
 ### listModifierGroups
 
-- Method and path: `GET /api/modifier-groups`
+- Method and path: `GET /modifier-groups`
 - Permission: `catalogue.view`
 - Request: query `page`, `pageSize`, `sort` (`name` default, `-name`), `isActive`.
 - Response: `200`, `result` is an array of `ModifierGroup`, each with its options.
@@ -324,7 +324,7 @@ Every operation below:
 
 ### createModifierGroup
 
-- Method and path: `POST /api/modifier-groups`
+- Method and path: `POST /modifier-groups`
 - Permission: `catalogue.manage`
 - Request: body `ModifierGroupCreate`. Every option `id` is `null` or left out. At most 50 options and 20 `ingredientDeltas` for each option.
 - Response: `201`, `result` is `ModifierGroup`.
@@ -334,7 +334,7 @@ Every operation below:
 
 ### getModifierGroup
 
-- Method and path: `GET /api/modifier-groups/{modifierGroupId}`
+- Method and path: `GET /modifier-groups/{modifierGroupId}`
 - Permission: `catalogue.view`
 - Request: path `modifierGroupId`.
 - Response: `200`, `result` is `ModifierGroup`.
@@ -343,7 +343,7 @@ Every operation below:
 
 ### updateModifierGroup
 
-- Method and path: `PUT /api/modifier-groups/{modifierGroupId}`
+- Method and path: `PUT /modifier-groups/{modifierGroupId}`
 - Permission: `catalogue.manage`
 - Request: path `modifierGroupId`, body `ModifierGroupInput`.
 - Response: `200`, `result` is `ModifierGroup`.
@@ -353,7 +353,7 @@ Every operation below:
 
 ### listRecipeVersions
 
-- Method and path: `GET /api/items/{itemId}/recipe-versions`
+- Method and path: `GET /items/{itemId}/recipe-versions`
 - Permission: `catalogue.view`
 - Request: path `itemId`. Query `page`, `pageSize`, `sort` (`-versionNumber` default, `versionNumber`).
 - Response: `200`, `result` is an array of `RecipeVersion`, newest first by default, so the first row of page 1 is the current recipe.
@@ -363,7 +363,7 @@ Every operation below:
 
 ### createRecipeVersion
 
-- Method and path: `POST /api/items/{itemId}/recipe-versions`
+- Method and path: `POST /items/{itemId}/recipe-versions`
 - Permission: `recipes.manage`
 - Request: path `itemId`, body `RecipeVersionCreate`. Its `id` is the new version id. At most 100 lines.
 - Response: `201`, `result` is `RecipeVersion`. A repeat of the same `id` and body makes no new version.

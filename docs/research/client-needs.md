@@ -193,8 +193,8 @@ The web back office builds its TypeScript client from `openapi.json` and holds a
 ### API paths and origin
 
 - **Need.** A way to tell API paths from app paths when one site serves both: a path prefix such as `/api`, or a fixed list of API paths. If the app and the API are on two origins instead, CORS with credentials, one exact allowed origin, `Vary: Origin`, preflight handling and an explicit `max_age`.
-- **Why.** Caddy sends API calls to axum and every other path to the web app, so it must know which paths are the API's.
-- **Basis.** Raised by `lumio-web` O3, which is still open there. It is team choice 22 here. Assessment: one origin with a prefix is the simplest.
+- **Why.** When one site serves both, Caddy must know which paths are the API's. The API host serves nothing else, so only the web host needs the rule.
+- **Basis.** Raised by `lumio-web` O3. It is team choice 22 here. Assessment: one origin with a prefix is the simplest. Decided by the owner on 22 December 2026 (LUM-105): the API has its own host and no prefix, and the web host proxies `/api/*` to it with the prefix removed, so the browser still sees one origin.
 
 ### Money, field errors and paging
 
