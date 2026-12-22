@@ -607,13 +607,19 @@ async fn the_payments_are_found_by_reference_and_ordered() {
         c.sale(3, s.card_bill(2, 1, None)),
         c.sale(4, s.cash_bill(3, 1)),
         c.sale(5, s.card_bill(4, 1, Some("QR-2"))),
+        c.sale(6, s.card_bill(5, 1, Some(""))),
     ])
     .await;
 
     let reply = s.payments("referenceNumber=QR-2").await;
     assert_eq!(column(ok(&reply), "receiptNumber"), ["A01-000004"]);
     let reply = s.payments("hasReference=false").await;
-    assert_eq!(column(ok(&reply), "receiptNumber"), ["A01-000002"]);
+    assert_eq!(
+        column(ok(&reply), "receiptNumber"),
+        ["A01-000002", "A01-000005"]
+    );
+    assert_eq!(ok(&reply)[0]["referenceNumber"], Value::Null);
+    assert_eq!(ok(&reply)[1]["referenceNumber"], Value::Null);
     let reply = s.payments("hasReference=true&sort=-referenceNumber").await;
     assert_eq!(column(ok(&reply), "referenceNumber"), ["QR-2", "QR-1"]);
     // A row with no reference comes last in either direction.
@@ -625,7 +631,7 @@ async fn the_payments_are_found_by_reference_and_ordered() {
             .iter()
             .map(|row| row["referenceNumber"].clone())
             .collect::<Vec<_>>(),
-        [json!("QR-1"), json!("QR-2"), Value::Null]
+        [json!("QR-1"), json!("QR-2"), Value::Null, Value::Null]
     );
     let reply = s.payments("sort=-referenceNumber").await;
     assert_eq!(ok(&reply)[2]["referenceNumber"], Value::Null);
@@ -638,8 +644,8 @@ async fn the_payments_are_found_by_reference_and_ordered() {
             id(1001)
         ))
         .await;
-    assert_eq!(reply.body["meta"]["total"], 3);
-    assert_eq!(ok(&reply).as_array().unwrap().len(), 1);
+    assert_eq!(reply.body["meta"]["total"], 4);
+    assert_eq!(ok(&reply).as_array().unwrap().len(), 2);
     let reply = s.payments(&format!("tenderId={}", s.cash)).await;
     assert_eq!(reply.body["meta"]["total"], 0);
 }
