@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Runs on the VM as root, sent by .github/workflows/deploy.yml through Azure Run Command with
+# name (lumio-X.Y.Z), url (a signed link to lumio-X.Y.Z.tar.gz) and sum (its sha256) set above it.
+# Installs the release with deploy, then lists the installed files that differ from the release's
+# copies. The URL is a secret for a few minutes, so nothing here prints it.
+set -euo pipefail
+
+root=/opt/lumio
+work=
+
+# Run Command answers "Enable succeeded" whatever the script does, so the last line says how it ended.
+finish() {
+	local status=$?
+	trap - EXIT
+	if [[ -n $work ]]; then
+		rm -rf -- "$work"
+	fi
+	echo "exit status: $status"
+}
+trap finish EXIT
+
+# Stops at once when the workflow did not set them, with a message that holds no value.
+: "${name:?}" "${url:?}" "${sum:?}"
+
+if [[ ! -x $root/deploy/bin/deploy ]]; then
+	echo "remote-install: $root/deploy/bin/deploy is not there. Install the first release by hand (docs/runbook.md, \"First-time setup\")" >&2
+	exit 1
+fi
+
+current=$(readlink -e -- "$root/current" || true)
+running=${current##*/}
+if [[ -n $running && $running != "$name" && $(printf '%s\n%s\n' "$running" "$name" | sort -V | head -n 1) == "$name" ]]; then
+	echo "remote-install: $name is older than the running $running. To go back, run $root/deploy/bin/rollback on the VM." >&2
+	exit 1
+fi
+
+# A run again after the outside check failed must not deploy twice.
+if [[ $current != "$root/releases/$name" ]]; then
+	# Under /root, which only root can write, because root runs the scripts of what it unpacks.
+	work=$(mktemp -d /root/lumio-install.XXXXXX)
+	curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 300 \
+		--output "$work/$name.tar.gz" -- "$url"
+	printf '%s  %s\n' "$sum" "$name.tar.gz" >"$work/$name.tar.gz.sha256"
+	"$root/deploy/bin/deploy" "$work/$name.tar.gz"
+fi
+
+# The scripts follow current, so this is the new release's.
+"$root/deploy/bin/check-installed"

@@ -62,13 +62,24 @@ sums=$tarball.sha256
 
 install -d -m 755 "$root/releases"
 incoming=$(mktemp -d "$root/releases/.incoming.XXXXXX")
-trap 'rm -rf -- "$incoming"' EXIT
+moved=
+# A release this run moved into place, and that is not current when the run ends, is deleted. That
+# covers a failed bootstrap or migration too, so a retry of the same file, once the cause is
+# fixed, is not refused as already installed. The links point back before the folder goes.
+cleanup() {
+	rm -rf -- "$incoming"
+	if [[ -n $moved && $(readlink -e -- "$root/current" || true) != "$release" ]]; then
+		rm -rf -- "$release"
+	fi
+}
+trap cleanup EXIT
 tar --no-same-owner -xzf "$tarball" -C "$incoming"
 [[ -d $incoming/$name && ! -L $incoming/$name ]] || die "the tarball has no folder $name"
 for path in bin/lumio-api bin/lumio-migrate bin/lumio-admin db/bootstrap.sql; do
 	[[ -f $incoming/$name/$path ]] || die "the tarball has no $name/$path"
 done
 mv -- "$incoming/$name" "$release"
+moved=1
 
 # The roles belong to the cluster, and the migration that grants lumio_operator its function
 # fails without them. The file is idempotent.
@@ -87,13 +98,11 @@ fi
 point "$root/current" "$release"
 restart_api
 
-# The failed release is deleted, so a retry of the same file, once the cause is fixed, is not
-# refused as already installed.
+# The trap deletes a release that did not become ready, once the links no longer point at it.
 if ! wait_ready; then
 	if [[ -z $old_current ]]; then
 		systemctl stop lumio-api || true
 		rm -f -- "$root/current"
-		rm -rf -- "$release"
 		die "the API is not ready and there is no earlier release to return to; fix the cause and run deploy again"
 	fi
 	point "$root/current" "$old_current"
@@ -102,7 +111,6 @@ if ! wait_ready; then
 	else
 		rm -f -- "$root/previous"
 	fi
-	rm -rf -- "$release"
 	restart_api
 	wait_ready || die "$name is not ready, and the earlier release is not ready either"
 	die "$name is not ready, so $(basename -- "$old_current") runs again; fix the cause and run deploy again"
