@@ -38,11 +38,40 @@
 	request_body {
 		max_size 6MiB
 	}
-	# The API reads the rightmost X-Forwarded-For value from a loopback peer
-	# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
-	# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
-	reverse_proxy 127.0.0.1:8080 {
-		header_up X-Forwarded-For {client_ip}
-		flush_interval -1
+	# The API reference page of /docs is a file of Caddy and no route of the API, so the contract
+	# and the generated clients do not carry it. It reads /openapi.json of this host. The policy
+	# lets the browser of the reader load scripts of Scalar from jsDelivr only (the page pins the
+	# version and its integrity value) and run the inline script of the page by its hash. The hash
+	# must match the page: CI (deploy-files) fails when it does not.
+	@docs {
+		method GET HEAD
+		path /docs
+	}
+	@docs-slash {
+		method GET HEAD
+		path /docs/
+	}
+	redir @docs-slash /docs
+	handle @docs {
+		# /opt/lumio/deploy follows the running release, so a deploy needs no copy of the page.
+		root * /opt/lumio/deploy/docs
+		rewrite * /
+		header {
+			Content-Security-Policy "default-src 'none'; script-src https://cdn.jsdelivr.net/npm/@scalar/ 'sha256-I/0lSbQ9K+KW2dvTITm4KSSJzXq2oSI3s9XmViYVtG0='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			# The browser asks again before it reuses the page, so a new release shows at once.
+			Cache-Control no-cache
+		}
+		file_server
+	}
+	handle {
+		# The API reads the rightmost X-Forwarded-For value from a loopback peer
+		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {client_ip}
+			flush_interval -1
+		}
 	}
 }

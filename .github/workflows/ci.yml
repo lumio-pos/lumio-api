@@ -101,6 +101,30 @@ jobs:
           cp pull-ca.pem /etc/caddy/origin-pull-ca.pem
       - name: Validate the Caddyfile
         run: LUMIO_API_HOST=api.example.test caddy validate --adapter caddyfile --config deploy/caddy/Caddyfile
+      # The policy of /docs names the sha256 of the one inline script of the page, and the page names
+      # the sha384 of the Scalar script. A script that differs from its hash does not run in a
+      # browser, and nothing else would show that.
+      - name: Check the scripts of the docs page against their hashes
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import re
+          import urllib.request
+
+          page = open("deploy/docs/index.html", encoding="utf-8").read()
+          scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+          if len(scripts) != 1:
+              raise SystemExit(f"deploy/docs/index.html must have one inline script, it has {len(scripts)}")
+          digest = base64.b64encode(hashlib.sha256(scripts[0].encode()).digest()).decode()
+          if f"'sha256-{digest}'" not in open("deploy/caddy/Caddyfile", encoding="utf-8").read():
+              raise SystemExit(f"the inline script of deploy/docs/index.html is sha256-{digest}, which the Caddyfile does not name")
+          url, integrity = re.search(r'<script src="([^"]+)" integrity="([^"]+)"', page).groups()
+          script = urllib.request.urlopen(url, timeout=60).read()
+          digest = "sha384-" + base64.b64encode(hashlib.sha384(script).digest()).decode()
+          if digest != integrity:
+              raise SystemExit(f"{url} is {digest}, the page says {integrity}")
+          PY
       # The API takes the client address from the rightmost X-Forwarded-For value (src/api/client_key.rs),
       # so with Cloudflare in front Caddy must hand it exactly one value, the address that Cloudflare
       # names in Cf-Connecting-Ip, and trust that header from Cloudflare only.
@@ -108,6 +132,8 @@ jobs:
         run: |
           # The admin socket of the Caddyfile lives here on the VM, made by the caddy unit.
           sudo install -d -o "$(id -un)" /run/caddy
+          # The page of /docs, where /opt/lumio/deploy has it on the VM.
+          sudo install -D -m 644 deploy/docs/index.html -t /opt/lumio/deploy/docs
           # Two peers: the first address of the Cloudflare list, and one that is not Cloudflare's.
           sudo ip addr add 173.245.48.1/32 dev lo
           sudo ip addr add 192.0.2.10/32 dev lo
@@ -195,6 +221,25 @@ jobs:
           head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
           expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/x")" 200
           expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/x")" 413
+
+          # /docs is a file of Caddy: the page, with the policy of the Caddyfile, and no request to the API.
+          reached=$(wc -l < "$UPSTREAM_LOG")
+          request "$cloudflare" pull --fail -D "$RUNNER_TEMP/docs.headers" -o "$RUNNER_TEMP/docs.html" "$site/docs"
+          cmp "$RUNNER_TEMP/docs.html" deploy/docs/index.html
+          for header in "Content-Security-Policy: default-src 'none'; .*'sha256-" "X-Content-Type-Options: nosniff" \
+            "Referrer-Policy: no-referrer" "Cache-Control: no-cache"; do
+            grep -iq "^$header" "$RUNNER_TEMP/docs.headers" || { echo "/docs: no header $header" >&2; exit 1; }
+          done
+          expect "HEAD /docs" "$(code -I "$site/docs")" 200
+          expect "/docs/" "$(request "$cloudflare" pull -o /dev/null -w '%{http_code} %{redirect_url}' "$site/docs/")" "302 $site/docs"
+          expect "requests that reached the API for /docs and /docs/" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          # Everything else goes to the API, the other methods of /docs and the spec that the page reads included.
+          expect "POST /docs" "$(code --data x "$site/docs")" 200
+          expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /docs
+          expect "a path below /docs" "$(code "$site/docs/x")" 200
+          expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /docs/x
+          expect "/openapi.json" "$(code "$site/openapi.json")" 200
+          expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
 
   restore-drill:
     runs-on: ubuntu-24.04
