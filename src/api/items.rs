@@ -467,6 +467,10 @@ impl CreateHash for item::Model {
     fn insert_error(error: DbErr) -> ApiError {
         write_error(error)
     }
+
+    fn taken() -> ApiError {
+        ApiError::BarcodeTaken
+    }
 }
 
 impl Item {
@@ -897,8 +901,8 @@ pub(super) async fn list_items(
     if let Some(is_ingredient) = query.is_ingredient {
         select = select.filter(item::Column::IsIngredient.eq(is_ingredient));
     }
-    if let Some(barcode) = &query.barcode {
-        select = select.filter(item::Column::Barcode.eq(barcode.as_str()));
+    if let Some(barcode) = text_param(query.barcode.as_deref(), "barcode")? {
+        select = select.filter(item::Column::Barcode.eq(barcode));
     }
     if let Some(search) = text_param(query.search.as_deref(), "search")? {
         if !(1..=SEARCH_MAX).contains(&search.chars().count()) {

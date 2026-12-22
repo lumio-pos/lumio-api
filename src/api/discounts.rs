@@ -4,9 +4,7 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
@@ -330,8 +328,8 @@ impl CreateHash for discount::Model {
         Some(&self.create_hash)
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        create::name_taken(error, ApiError::DiscountNameTaken)
+    fn taken() -> ApiError {
+        ApiError::DiscountNameTaken
     }
 }
 

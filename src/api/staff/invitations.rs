@@ -14,7 +14,7 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, DbErr, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Set,
+    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
     sea_query::LockType,
 };
@@ -30,8 +30,8 @@ use crate::{
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, InvalidQueryRequest,
             NotSignedIn, PayloadTooLarge, PermissionRefused, RateLimited, RateLimitedOrBusy,
-            constraint, database_error, identity_error, invalid_query, rate_limited,
-            response_examples, response_type,
+            database_error, identity_error, invalid_query, rate_limited, response_examples,
+            response_type,
         },
         fields::{body_uuid, path_uuid},
         json::ApiJson,
@@ -54,9 +54,6 @@ use crate::{
 const VALID_FOR: Duration = Duration::from_secs(INVITATION_DAYS as u64 * 24 * 60 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const INVITATIONS_PER_TENANT_PER_HOUR: u64 = 20;
-
-// The partial unique index of the migration: one live invitation per profile.
-const LIVE_KEY: &str = "invitation_staff_live_key";
 
 /// Where an invitation is.
 ///
@@ -292,12 +289,8 @@ impl CreateHash for invitation::Model {
         Some(&self.create_hash)
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        if constraint(&error).as_deref() == Some(LIVE_KEY) {
-            ApiError::StaffNotInvitable
-        } else {
-            database_error(error)
-        }
+    fn taken() -> ApiError {
+        ApiError::StaffNotInvitable
     }
 }
 

@@ -5,8 +5,7 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, Set,
-    prelude::Uuid,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set, prelude::Uuid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -198,8 +197,8 @@ impl CreateHash for category::Model {
         Some(&self.create_hash)
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        create::name_taken(error, ApiError::CategoryNameTaken)
+    fn taken() -> ApiError {
+        ApiError::CategoryNameTaken
     }
 }
 

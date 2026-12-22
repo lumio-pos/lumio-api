@@ -5,9 +5,8 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, IntoActiveModel,
-    Order, QueryFilter, QueryOrder, QuerySelect, Set, Statement, prelude::Uuid,
-    sea_query::LockType,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, IntoActiveModel, Order,
+    QueryFilter, QueryOrder, QuerySelect, Set, Statement, prelude::Uuid, sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -368,18 +367,13 @@ response_examples!(
     ]
 );
 
-fn write_error(error: DbErr) -> ApiError {
-    // The one-cash-tender index is not reachable, because `createTender` refuses `cash`.
-    create::name_taken(error, ApiError::TenderNameTaken)
-}
-
 impl CreateHash for tender::Model {
     fn create_hash(&self) -> Option<&[u8]> {
         self.create_hash.as_deref()
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        write_error(error)
+    fn taken() -> ApiError {
+        ApiError::TenderNameTaken
     }
 }
 
@@ -733,7 +727,10 @@ pub(super) async fn update_tender(
     let row = if changes.is_empty() {
         row
     } else {
-        let updated = active.update(&tx).await.map_err(write_error)?;
+        let updated = active
+            .update(&tx)
+            .await
+            .map_err(|error| create::name_taken(error, ApiError::TenderNameTaken))?;
         // A new name reaches the outlets that accept the tender, and a tender that is turned off
         // leaves them. Turning it on again does not bring it back.
         let turned_off = switched == Some(false);
