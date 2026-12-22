@@ -96,6 +96,33 @@ async fn a_failed_send_leaves_the_answer_alone_and_logs_no_secret() {
 }
 
 #[tokio::test]
+async fn a_refused_key_or_sender_is_logged_as_an_error() {
+    let (logs, _default) = capture_logs();
+    let db = TestDb::start().await;
+    // The stand-in answers only while its receiver lives.
+    let mut inboxes = Vec::new();
+    for (status, email) in [
+        (StatusCode::UNAUTHORIZED, EMAIL),
+        (StatusCode::FORBIDDEN, OTHER_EMAIL),
+    ] {
+        let (endpoint, requests) = stand_in(status, Duration::ZERO).await;
+        inboxes.push(requests);
+        let app = app_with_transport(db.database(), resend_to(&endpoint));
+        assert_ok(&post_json(&app, START, json!({"email": email})).await);
+    }
+
+    let text = logs_until(&logs, |text| text.matches("email not sent").count() == 2).await;
+    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 2, "{text}");
+    for error in errors {
+        assert!(error.contains("check the API key"), "{error}");
+    }
+    for secret in [EMAIL, OTHER_EMAIL, API_KEY] {
+        assert!(!text.contains(secret), "a log line holds {secret}");
+    }
+}
+
+#[tokio::test]
 async fn a_slow_resend_does_not_slow_the_answer_and_the_send_times_out() {
     let (logs, _default) = capture_logs();
     let (endpoint, mut requests) = stand_in(StatusCode::OK, Duration::from_secs(300)).await;

@@ -235,6 +235,13 @@ impl Resend {
         if status.is_success() {
             Ok(())
         } else {
+            // A revoked key or a sender domain that is not verified: no code goes out until an
+            // operator acts, and the journal check counts ERROR lines only.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                tracing::error!(
+                    "Resend refused the request, check the API key and the sender domain"
+                );
+            }
             Err(MailError::Status(status))
         }
     }
@@ -268,6 +275,8 @@ impl MailTransport {
 pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
     install_crypto_provider();
     Client::builder()
+        // Resend answers 403 to a request without one, and reqwest sends none by itself.
+        .user_agent("lumio-api")
         .timeout(timeout)
         .redirect(Policy::none())
         .no_proxy()

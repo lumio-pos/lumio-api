@@ -221,6 +221,10 @@ async fn resend_endpoint(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> StatusCode {
+    // As Resend does (https://resend.com/docs/api-reference/introduction).
+    if !headers.contains_key(header::USER_AGENT) {
+        return StatusCode::FORBIDDEN;
+    }
     let authorization = headers[header::AUTHORIZATION].to_str().unwrap().to_owned();
     stand_in
         .received
