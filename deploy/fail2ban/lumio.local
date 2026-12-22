@@ -1,0 +1,16 @@
+# Installed as /etc/fail2ban/jail.d/lumio.local. The admin address that is never banned goes in a
+# second file on the VM, /etc/fail2ban/jail.d/site.local (docs/runbook.md, first-time step 7).
+# SSH takes keys only, so a failed sign-in is a scanner. Three failures in a day ban the address for
+# a day, and each new ban of the same address doubles it, up to 5 weeks.
+[DEFAULT]
+bantime = 1d
+findtime = 1d
+maxretry = 3
+bantime.increment = true
+bantime.maxtime = 5w
+
+[sshd]
+enabled = true
+mode = aggressive
+# The default action bans port 22 only. Many phones and shops share one carrier address, so a ban on
+# every port could cut tills off from the API.

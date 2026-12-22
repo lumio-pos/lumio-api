@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Every 5 minutes, as root. Looks for a new ERROR line of the API in the journal, a restart of the
-# API by itself (a crash, a panic or an OOM kill), a failed unit and a disk over 85 % full. A hit
-# pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at once. No hit pings it plain,
-# which resolves the incident. Only the ping leaves the VM, never a log line.
+# API by itself (a crash, a panic or an OOM kill), a failed unit and a system or data disk over 85 %
+# full. A hit pings LUMIO_HEARTBEAT_JOURNAL with /fail, which raises an incident at once. No hit
+# pings it plain, which resolves the incident. Only the ping leaves the VM, never a log line.
 set -euo pipefail
 
 : "${LUMIO_HEARTBEAT_JOURNAL:?LUMIO_HEARTBEAT_JOURNAL is not set}"
@@ -44,10 +44,12 @@ if [[ -n $failed_units ]]; then
 	problems+=("failed units: $failed_units")
 fi
 
-disk_percent=$(df --output=pcent / | tail -n 1 | tr -dc '0-9')
-if ((disk_percent > max_disk_percent)); then
-	problems+=("the root disk is $disk_percent % full")
-fi
+for mount in / /var/lib/postgresql; do
+	disk_percent=$(df --output=pcent "$mount" | tail -n 1 | tr -dc '0-9')
+	if ((disk_percent > max_disk_percent)); then
+		problems+=("the disk of $mount is $disk_percent % full")
+	fi
+done
 
 url=$LUMIO_HEARTBEAT_JOURNAL
 if ((${#problems[@]} > 0)); then
