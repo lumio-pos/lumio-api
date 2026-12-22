@@ -64,10 +64,11 @@ fn post_request(path: &str) -> Request<Body> {
 }
 
 async fn post_with(headers: &[(&str, &str)]) -> Reply {
-    let request = headers.iter().fold(
-        Request::post("/api/health/live"),
-        |request, (name, value)| request.header(*name, *value),
-    );
+    let request = headers
+        .iter()
+        .fold(Request::post("/health/live"), |request, (name, value)| {
+            request.header(*name, *value)
+        });
     send(request.body(Body::empty()).unwrap()).await
 }
 
@@ -96,7 +97,7 @@ fn assert_json_error(reply: &Reply, status: StatusCode, code: &str) {
 
 #[tokio::test]
 async fn liveness_answers_the_documented_200() {
-    let reply = get("/api/health/live").await;
+    let reply = get("/health/live").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
@@ -104,9 +105,9 @@ async fn liveness_answers_the_documented_200() {
         reply.body,
         br#"{"success":true,"message":"OK.","meta":{},"errors":[],"result":null}"#
     );
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     assert_eq!(
-        document["paths"]["/api/health/live"]["get"]["responses"]["200"]["content"]["application/json"]
+        document["paths"]["/health/live"]["get"]["responses"]["200"]["content"]["application/json"]
             ["example"],
         reply.json()
     );
@@ -114,13 +115,13 @@ async fn liveness_answers_the_documented_200() {
 
 #[tokio::test]
 async fn readiness_answers_the_documented_503_without_detail_when_the_database_is_down() {
-    let reply = get("/api/health/ready").await;
+    let reply = get("/health/ready").await;
     assert_json_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004");
     let body = String::from_utf8(reply.body.clone()).unwrap();
     for detail in ["127.0.0.1", "refused", "lumio_app"] {
         assert!(!body.contains(detail), "{body}");
     }
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     assert_eq!(
         document["components"]["responses"]["DatabaseUnavailable"]["content"]["application/json"]["example"],
         reply.json()
@@ -142,8 +143,8 @@ async fn connect_once_reports_why_the_database_cannot_be_reached() {
 
 #[tokio::test]
 async fn request_id_is_generated_when_the_client_sends_none() {
-    let first = get("/api/health/live").await;
-    let second = get("/api/health/live").await;
+    let first = get("/health/live").await;
+    let second = get("/health/live").await;
     let first_id = first.headers["x-request-id"].to_str().unwrap();
     let second_id = second.headers["x-request-id"].to_str().unwrap();
     assert!(!first_id.is_empty());
@@ -152,7 +153,7 @@ async fn request_id_is_generated_when_the_client_sends_none() {
 
 #[tokio::test]
 async fn request_id_from_the_client_is_echoed() {
-    let request = Request::get("/api/health/live")
+    let request = Request::get("/health/live")
         .header("x-request-id", "till-7-0042")
         .body(Body::empty())
         .unwrap();
@@ -163,7 +164,7 @@ async fn request_id_from_the_client_is_echoed() {
 #[tokio::test]
 async fn request_id_from_the_client_is_replaced_when_unusable() {
     for unusable in ["", "a b", &"x".repeat(65)] {
-        let request = Request::get("/api/health/live")
+        let request = Request::get("/health/live")
             .header("x-request-id", unusable)
             .body(Body::empty())
             .unwrap();
@@ -178,7 +179,7 @@ async fn request_id_from_the_client_is_replaced_when_unusable() {
 async fn only_the_first_request_id_header_is_checked() {
     let send_ids = |first: &str, second: &str| {
         send(
-            Request::get("/api/health/live")
+            Request::get("/health/live")
                 .header("x-request-id", first)
                 .header("x-request-id", second)
                 .body(Body::empty())
@@ -203,23 +204,31 @@ async fn unknown_path_gets_json_404_with_request_id() {
 }
 
 #[tokio::test]
-async fn unprefixed_paths_get_the_json_404() {
-    for path in ["/health/live", "/openapi.json", "/api"] {
+async fn a_path_that_starts_with_api_gets_the_json_404() {
+    for path in [
+        "/api",
+        "/api/health/live",
+        "/api/openapi.json",
+        "/api/outlets",
+    ] {
         assert_json_error(&get(path).await, StatusCode::NOT_FOUND, "E-100002");
     }
 }
 
 #[tokio::test]
-async fn every_documented_path_starts_with_api() {
-    let document = get("/api/openapi.json").await.json();
+async fn no_documented_path_starts_with_api() {
+    let document = get("/openapi.json").await.json();
     for path in document["paths"].as_object().unwrap().keys() {
-        assert!(path.starts_with("/api/"), "{path} is not under /api");
+        assert!(
+            path != "/api" && !path.starts_with("/api/"),
+            "{path} starts with /api"
+        );
     }
 }
 
 #[tokio::test]
 async fn wrong_method_gets_json_405_with_allow_header() {
-    let reply = send(post_request("/api/health/live")).await;
+    let reply = send(post_request("/health/live")).await;
     assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
     assert!(
         reply.headers[header::ALLOW]
@@ -231,7 +240,7 @@ async fn wrong_method_gets_json_405_with_allow_header() {
 
 #[tokio::test]
 async fn served_openapi_document_matches_committed_file() {
-    let reply = get("/api/openapi.json").await;
+    let reply = get("/openapi.json").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
     assert!(
@@ -290,7 +299,7 @@ fn assert_named_bodies(at: &str, body: &Value) {
 
 #[tokio::test]
 async fn every_operation_is_fully_documented() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     let declared_tags: Vec<&str> = document["tags"]
         .as_array()
         .unwrap()
@@ -366,7 +375,7 @@ async fn every_operation_is_fully_documented() {
 
 #[tokio::test]
 async fn every_error_response_uses_the_error_body() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     let assert_error_body = |at: &str, response: &Value| {
         let content = response["content"].as_object().unwrap();
         assert!(!content.is_empty(), "{at}: no body");
@@ -392,14 +401,14 @@ async fn every_error_response_uses_the_error_body() {
 
 #[tokio::test]
 async fn reusable_error_responses_show_what_the_service_sends() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     let components = &document["components"];
     let example =
         |name: &str| &components["responses"][name]["content"]["application/json"]["example"];
 
     assert_eq!(*example("NotFound"), get("/no/such/route").await.json());
 
-    let wrong_method = send(post_request("/api/health/live")).await;
+    let wrong_method = send(post_request("/health/live")).await;
     assert_eq!(*example("MethodNotAllowed"), wrong_method.json());
     assert_eq!(
         components["headers"]["Allow"]["schema"]["examples"][0],
@@ -415,7 +424,7 @@ async fn reusable_error_responses_show_what_the_service_sends() {
 
 #[tokio::test]
 async fn reusable_parameters_and_headers_are_described() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     for section in ["parameters", "headers"] {
         for (name, item) in document["components"][section].as_object().unwrap() {
             assert!(
@@ -455,7 +464,7 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
         Method::PATCH,
         Method::OPTIONS,
     ];
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     // One app for all of the about 600 requests, because building it takes about 0.1 s.
     let app = app(unreachable_database());
     let probe = async |path: &str, method: Method| {
@@ -553,7 +562,7 @@ fn assert_property_documented(at: &str, definition: &Value) {
 
 #[tokio::test]
 async fn every_schema_property_has_description_and_example() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     for (name, schema) in document["components"]["schemas"].as_object().unwrap() {
         assert!(
             non_empty_str(&schema["description"]),
@@ -600,13 +609,13 @@ async fn every_reference_resolves() {
             _ => {}
         }
     }
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     check(&document, &document);
 }
 
 #[tokio::test]
 async fn every_success_response_is_an_envelope() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     for (path, method, operation) in operations(&document) {
         let responses = operation["responses"].as_object().unwrap();
         for (status, response) in responses
@@ -636,7 +645,7 @@ async fn every_success_response_is_an_envelope() {
 
 #[tokio::test]
 async fn error_codes_follow_the_registry_format() {
-    let document = get("/api/openapi.json").await.json();
+    let document = get("/openapi.json").await.json();
     let code = &document["components"]["schemas"]["ErrorDetail"]["properties"]["code"];
     let description = code["description"].as_str().unwrap();
     let codes = code["enum"].as_array().unwrap();
@@ -686,7 +695,7 @@ async fn requests_from_the_web_origin_or_without_browser_headers_pass_the_origin
     }
 
     let safe = send(
-        Request::get("/api/health/live")
+        Request::get("/health/live")
             .header("origin", "https://evil.example")
             .body(Body::empty())
             .unwrap(),

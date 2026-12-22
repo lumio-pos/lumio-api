@@ -182,7 +182,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listStaff
 
-- Method and path: `GET /api/staff`
+- Method and path: `GET /staff`
 - Permission: `staff.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `outletId`, `isActive`.
 - Response: 200, `result` is an array of `Staff`, offset paging.
@@ -192,7 +192,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getStaff
 
-- Method and path: `GET /api/staff/{staffId}`
+- Method and path: `GET /staff/{staffId}`
 - Permission: `staff.view`.
 - Request: path `staffId` (uuid).
 - Response: 200, `result` is `Staff`.
@@ -201,7 +201,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createStaff
 
-- Method and path: `POST /api/staff`
+- Method and path: `POST /staff`
 - Permission: `staff.manage`.
 - Request: body `StaffCreate`.
 - Response: 201, `result` is `Staff`. 200 on a repeat of the same `id` and body.
@@ -211,7 +211,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateStaff
 
-- Method and path: `PATCH /api/staff/{staffId}`
+- Method and path: `PATCH /staff/{staffId}`
 - Permission: `staff.manage`.
 - Request: path `staffId`. Body `StaffUpdate`.
 - Response: 200, `result` is `Staff`.
@@ -221,7 +221,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### deactivateStaff
 
-- Method and path: `POST /api/staff/{staffId}/deactivate`
+- Method and path: `POST /staff/{staffId}/deactivate`
 - Permission: `staff.manage`.
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` false.
@@ -231,7 +231,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### reactivateStaff
 
-- Method and path: `POST /api/staff/{staffId}/reactivate`
+- Method and path: `POST /staff/{staffId}/reactivate`
 - Permission: `staff.manage`.
 - Request: path `staffId`. No body.
 - Response: 200, `result` is `Staff` with `isActive` true.
@@ -241,7 +241,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### deleteStaff
 
-- Method and path: `DELETE /api/staff/{staffId}`
+- Method and path: `DELETE /staff/{staffId}`
 - Permission: `staff.manage`.
 - Request: path `staffId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
@@ -251,7 +251,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### setStaffPin
 
-- Method and path: `PUT /api/staff/{staffId}/pin`
+- Method and path: `PUT /staff/{staffId}/pin`
 - Permission: `staff.manage`.
 - Request: path `staffId`. Body `StaffPinSet`.
 - Response: 200, `result` is `null`.

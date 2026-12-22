@@ -191,12 +191,12 @@ impl Fixture {
     // Creates an outlet and checks that it answered 201.
     pub async fn add_outlet(&self, who: &SignedIn, number: u32, name: &str) {
         let body = json!({"id": id(number), "name": name, "timeZone": "Asia/Jakarta"});
-        created(&self.post("/api/outlets", who, &body).await);
+        created(&self.post("/outlets", who, &body).await);
     }
 
     // Deactivates a staff profile of the tenant.
     pub async fn deactivate(&self, who: &SignedIn, number: u32) -> Reply {
-        let path = format!("/api/staff/{}/deactivate", id(number));
+        let path = format!("/staff/{}/deactivate", id(number));
         self.post(&path, who, &json!({})).await
     }
 
@@ -237,7 +237,7 @@ impl Fixture {
             "hasAllOutlets": outlets.is_empty(),
             "outletIds": outlet_ids,
         });
-        created(&self.post("/api/staff", who, &body).await);
+        created(&self.post("/staff", who, &body).await);
     }
 
     // The number of rows in a table, over all tenants.
@@ -297,11 +297,11 @@ pub fn created(reply: &Reply) -> &Value {
 
 // The path of the operation that archives the outlet with the `id` number.
 pub fn archive_path(number: u32) -> String {
-    format!("/api/outlets/{}/archive", id(number))
+    format!("/outlets/{}/archive", id(number))
 }
 
-pub const CATEGORIES: &str = "/api/categories";
-pub const ITEMS: &str = "/api/items";
+pub const CATEGORIES: &str = "/categories";
+pub const ITEMS: &str = "/items";
 
 pub fn category_path(number: u32) -> String {
     format!("{CATEGORIES}/{}", id(number))
@@ -328,7 +328,7 @@ pub fn ingredient(number: u32, name: &str) -> Value {
     body
 }
 
-pub const GROUPS: &str = "/api/modifier-groups";
+pub const GROUPS: &str = "/modifier-groups";
 
 pub fn group_path(number: u32) -> String {
     format!("{GROUPS}/{}", id(number))

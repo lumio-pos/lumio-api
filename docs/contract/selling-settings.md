@@ -181,7 +181,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listTenders
 
-- Method and path: `GET /api/tenders`
+- Method and path: `GET /tenders`
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`sortOrder`, `name`, `createdAt`, default `sortOrder`), `isActive` (boolean filter), `kind` (`TenderKind` filter).
 - Response: 200, `result` is an array of `Tender`, offset paging.
@@ -190,7 +190,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createTender
 
-- Method and path: `POST /api/tenders`
+- Method and path: `POST /tenders`
 - Permission: `tenders.manage`.
 - Request: body `TenderCreate`: `id` (uuid, client-made), `kind` (not `cash`), `name`, `isActive` (default true), `sortOrder` (default last).
 - Response: 201, `result` is `Tender`. 200 on a repeat of the same `id` and body.
@@ -200,7 +200,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateTender
 
-- Method and path: `PATCH /api/tenders/{tenderId}`
+- Method and path: `PATCH /tenders/{tenderId}`
 - Permission: `tenders.manage`.
 - Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
 - Response: 200, `result` is `Tender`.
@@ -210,7 +210,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listOutletTenders
 
-- Method and path: `GET /api/outlets/{outletId}/tenders`
+- Method and path: `GET /outlets/{outletId}/tenders`
 - Permission: `selling-settings.view`.
 - Request: path `outletId` (uuid). Query `page`, `pageSize`.
 - Response: 200, `result` is an array of `Tender`, in cashier order. It never returns an inactive tender (`updateTender`). Offset paging.
@@ -219,7 +219,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### replaceOutletTenders
 
-- Method and path: `PUT /api/outlets/{outletId}/tenders`
+- Method and path: `PUT /outlets/{outletId}/tenders`
 - Permission: `tenders.manage`.
 - Request: path `outletId`. Body `OutletTenderSelection`.
 - Response: 200, `result` is an array of `Tender` with the new selection.
@@ -229,7 +229,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getBillSettings
 
-- Method and path: `GET /api/bill-settings`
+- Method and path: `GET /bill-settings`
 - Permission: `selling-settings.view`.
 - Request: none.
 - Response: 200, `result` is `BillSettings`.
@@ -238,7 +238,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateBillSettings
 
-- Method and path: `PATCH /api/bill-settings`
+- Method and path: `PATCH /bill-settings`
 - Permission: `bill-settings.manage`.
 - Request: body `BillSettingsUpdate` with any of the `BillSettings` fields except `updatedAt`.
 - Response: 200, `result` is `BillSettings`.
@@ -248,7 +248,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getOutletBillSettings
 
-- Method and path: `GET /api/outlets/{outletId}/bill-settings`
+- Method and path: `GET /outlets/{outletId}/bill-settings`
 - Permission: `selling-settings.view`.
 - Request: path `outletId`.
 - Response: 200, `result` is `OutletBillSettings`.
@@ -257,7 +257,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateOutletBillSettings
 
-- Method and path: `PATCH /api/outlets/{outletId}/bill-settings`
+- Method and path: `PATCH /outlets/{outletId}/bill-settings`
 - Permission: `bill-settings.manage`.
 - Request: path `outletId`. Body `OutletBillSettingsUpdate` with `pbjtRate`. Sending null clears the override.
 - Response: 200, `result` is `OutletBillSettings`.
@@ -269,7 +269,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 Settled by the session on 20 December 2026 (LUM-51): the choices in the four operations below, the sync rule they link to and the error codes `E-140007` to `E-140009` are the session's, and the owner can overturn them.
 
-- Method and path: `GET /api/discounts`
+- Method and path: `GET /discounts`
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
 - Response: 200, `result` is an array of `Discount`, offset paging.
@@ -278,7 +278,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### createDiscount
 
-- Method and path: `POST /api/discounts`
+- Method and path: `POST /discounts`
 - Permission: `discounts.manage` (a manager creates discounts, owner decision 17 December 2026).
 - Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
 - Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
@@ -299,7 +299,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### getDiscount
 
-- Method and path: `GET /api/discounts/{discountId}`
+- Method and path: `GET /discounts/{discountId}`
 - Permission: `selling-settings.view`.
 - Request: path `discountId` (uuid).
 - Response: 200, `result` is `Discount`.
@@ -309,7 +309,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### updateDiscount
 
-- Method and path: `PATCH /api/discounts/{discountId}`
+- Method and path: `PATCH /discounts/{discountId}`
 - Permission: `discounts.manage`.
 - Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
 - Response: 200, `result` is `Discount`.
@@ -319,7 +319,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### getOutletReceiptSettings
 
-- Method and path: `GET /api/outlets/{outletId}/receipt-settings`
+- Method and path: `GET /outlets/{outletId}/receipt-settings`
 - Permission: `selling-settings.view`.
 - Request: path `outletId`.
 - Response: 200, `result` is `ReceiptSettings`.
@@ -328,7 +328,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### updateOutletReceiptSettings
 
-- Method and path: `PUT /api/outlets/{outletId}/receipt-settings`
+- Method and path: `PUT /outlets/{outletId}/receipt-settings`
 - Permission: `receipt-settings.manage`.
 - Request: path `outletId`. Body `ReceiptSettingsUpdate`: `headerText`, `footerText`, `paperWidth`, `orderTicketEnabled`, all required. The body replaces the whole record.
 - Response: 200, `result` is `ReceiptSettings`.
@@ -337,7 +337,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### listDevicePrinters
 
-- Method and path: `GET /api/devices/{deviceId}/printers`
+- Method and path: `GET /devices/{deviceId}/printers`
 - Caller: web back office, or the cashier device itself.
 - Permission: `selling-settings.view`, or the device token of that device. A device may only read its own records. An unknown device answers 404 `E-170001`.
 - Request: path `deviceId` (uuid). Query `page`, `pageSize`.
@@ -347,7 +347,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### createDevicePrinter
 
-- Method and path: `POST /api/devices/{deviceId}/printers`
+- Method and path: `POST /devices/{deviceId}/printers`
 - Caller: web back office, or the cashier device itself.
 - Permission: `printers.manage`, or the device token of that device.
 - Request: path `deviceId`. Body `DevicePrinterCreate`: `id` (uuid, client-made), `name`, `connection`, `address`, `paperWidth`, `isDefault`.
@@ -358,7 +358,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### updateDevicePrinter
 
-- Method and path: `PATCH /api/devices/{deviceId}/printers/{printerId}`
+- Method and path: `PATCH /devices/{deviceId}/printers/{printerId}`
 - Caller: web back office, or the cashier device itself.
 - Permission: as `createDevicePrinter`.
 - Request: path `deviceId`, `printerId` (uuid). Body `DevicePrinterUpdate`: any of `name`, `connection`, `address`, `paperWidth`, `isDefault`.
@@ -369,7 +369,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 ### deleteDevicePrinter
 
-- Method and path: `DELETE /api/devices/{deviceId}/printers/{printerId}`
+- Method and path: `DELETE /devices/{deviceId}/printers/{printerId}`
 - Caller: web back office, or the cashier device itself.
 - Permission: as `createDevicePrinter`.
 - Request: path `deviceId`, `printerId`.

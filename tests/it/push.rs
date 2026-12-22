@@ -32,7 +32,7 @@ use crate::common::{
     sync::{Ctx, free_line, free_sale, statuses, till_shop},
 };
 
-const TOKENS: &str = "/api/push-tokens/current";
+const TOKENS: &str = "/push-tokens/current";
 const MANAGER: &str = "dewi@warungsiti.example";
 const OTHER_OWNER: &str = "budi@warungbudi.example";
 const CASHIER: &str = "agus@warungsiti.example";
@@ -323,13 +323,13 @@ impl World {
                 }))
                 .collect::<Vec<_>>(),
         });
-        let path = format!("/api/outlets/{}/stock-receipts", id(1));
+        let path = format!("/outlets/{}/stock-receipts", id(1));
         created(&self.f.post(&path, &self.owner, &body).await);
     }
 
     async fn set_threshold(&self, item: u32, threshold: Option<&str>) {
         let path = format!(
-            "/api/outlets/{}/stock-levels/{}/low-stock-threshold",
+            "/outlets/{}/stock-levels/{}/low-stock-threshold",
             id(1),
             id(item)
         );
@@ -344,7 +344,7 @@ impl World {
             "id": id(number), "itemId": id(item), "quantityDelta": delta,
             "reason": "correction", "note": null,
         });
-        let path = format!("/api/outlets/{}/stock-adjustments", id(1));
+        let path = format!("/outlets/{}/stock-adjustments", id(1));
         created(&self.f.post(&path, &self.owner, &body).await);
     }
 
@@ -353,7 +353,7 @@ impl World {
             "id": id(number), "name": null,
             "lines": [{"itemId": id(item), "countedQuantity": counted}],
         });
-        let path = format!("/api/outlets/{}/stock-counts", id(1));
+        let path = format!("/outlets/{}/stock-counts", id(1));
         created(&self.f.post(&path, &self.owner, &body).await);
     }
 
@@ -661,7 +661,7 @@ async fn a_force_close_sends_nothing_and_neither_does_the_till_close_after_it() 
     let mut w = World::start().await;
     w.owner_phone().await;
     w.open_shift(1).await;
-    let path = format!("/api/shifts/{}/close", id(1001));
+    let path = format!("/shifts/{}/close", id(1001));
     let forced =
         w.f.post(
             &path,
@@ -1073,12 +1073,8 @@ async fn a_password_change_and_a_deactivation_end_the_alerts() {
         ))
         .await;
     let deactivated =
-        w.f.post(
-            &format!("/api/staff/{staff}/deactivate"),
-            &w.owner,
-            &json!({}),
-        )
-        .await;
+        w.f.post(&format!("/staff/{staff}/deactivate"), &w.owner, &json!({}))
+            .await;
     ok(&deactivated);
     w.open_shift(1).await;
     w.close_shift(1, 0).await;

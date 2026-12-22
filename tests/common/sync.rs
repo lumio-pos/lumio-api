@@ -14,8 +14,8 @@ use super::{
     send,
 };
 
-pub const PUSH: &str = "/api/sync/push";
-pub const PULL: &str = "/api/sync/pull";
+pub const PUSH: &str = "/sync/push";
+pub const PULL: &str = "/sync/pull";
 pub const APP_HEADER: &str = "x-lumio-app";
 // The device clock of every operation the tests make.
 pub const NOW: &str = "2026-12-20T09:00:00.000Z";

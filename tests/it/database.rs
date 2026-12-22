@@ -4343,11 +4343,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
         billing(),
     );
     let response = app
-        .oneshot(
-            Request::get("/api/health/ready")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -4356,7 +4352,7 @@ async fn readiness_answers_the_documented_200_when_the_database_answers() {
     let document: serde_json::Value = serde_json::from_str(&lumio_api::openapi_json()).unwrap();
     assert_eq!(
         body,
-        document["paths"]["/api/health/ready"]["get"]["responses"]["200"]["content"]["application/json"]
+        document["paths"]["/health/ready"]["get"]["responses"]["200"]["content"]["application/json"]
             ["example"]
     );
 }

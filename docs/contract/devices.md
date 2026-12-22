@@ -152,7 +152,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createEnrolmentCode
 
-- Method and path: `POST /api/outlets/{outletId}/enrolment-codes`
+- Method and path: `POST /outlets/{outletId}/enrolment-codes`
 - Security: `session` with `csrf`.
 - Permission: `devices.manage`.
 - Request: path `outletId` (uuid). Body `EnrolmentCodeCreate`.
@@ -163,7 +163,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### enrolDevice
 
-- Method and path: `POST /api/devices/enrol`
+- Method and path: `POST /devices/enrol`
 - Security: none. The enrolment code in the body is the credential.
 - Request: body `DeviceEnrol`.
 - Response: 201, `result` is `DeviceEnrolment`.
@@ -177,7 +177,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### refreshDeviceToken
 
-- Method and path: `POST /api/devices/refresh`
+- Method and path: `POST /devices/refresh`
 - Security: none. The refresh token and the proof in the body are the credential.
 - Request: body `DeviceRefresh`.
 - Response: 200, `result` is `DeviceTokens`.
@@ -188,7 +188,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listDevices
 
-- Method and path: `GET /api/devices`
+- Method and path: `GET /devices`
 - Security: `session`.
 - Permission: `devices.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `enrolledAt`, `lastContactAt`, default `name`), `outletId`, `state` (`DeviceState`).
@@ -199,7 +199,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getDevice
 
-- Method and path: `GET /api/devices/{deviceId}`
+- Method and path: `GET /devices/{deviceId}`
 - Security: `session`.
 - Permission: `devices.view`.
 - Request: path `deviceId` (uuid).
@@ -209,7 +209,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateDevice
 
-- Method and path: `PATCH /api/devices/{deviceId}`
+- Method and path: `PATCH /devices/{deviceId}`
 - Security: `session` with `csrf`.
 - Permission: `devices.manage`.
 - Request: path `deviceId`. Body `DeviceUpdate`.
@@ -220,7 +220,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### revokeDevice
 
-- Method and path: `POST /api/devices/{deviceId}/revoke`
+- Method and path: `POST /devices/{deviceId}/revoke`
 - Security: `session` with `csrf`.
 - Permission: `devices.manage`.
 - Request: path `deviceId`. No body.

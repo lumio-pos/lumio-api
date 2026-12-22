@@ -2,11 +2,11 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every path starts with `/api`. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
-    "/api/audit-events": {
+    "/audit-events": {
       "get": {
         "tags": [
           "audit"
@@ -236,7 +236,7 @@
         ]
       }
     },
-    "/api/auth/app/sign-in": {
+    "/auth/app/sign-in": {
       "post": {
         "tags": [
           "auth"
@@ -360,7 +360,7 @@
         }
       }
     },
-    "/api/auth/change-password": {
+    "/auth/change-password": {
       "post": {
         "tags": [
           "auth"
@@ -469,7 +469,7 @@
         ]
       }
     },
-    "/api/auth/get-session": {
+    "/auth/get-session": {
       "get": {
         "tags": [
           "auth"
@@ -521,7 +521,7 @@
         ]
       }
     },
-    "/api/auth/refresh-token": {
+    "/auth/refresh-token": {
       "post": {
         "tags": [
           "auth"
@@ -644,7 +644,7 @@
         }
       }
     },
-    "/api/auth/request-password-reset": {
+    "/auth/request-password-reset": {
       "post": {
         "tags": [
           "auth"
@@ -743,7 +743,7 @@
         }
       }
     },
-    "/api/auth/reset-password": {
+    "/auth/reset-password": {
       "post": {
         "tags": [
           "auth"
@@ -843,7 +843,7 @@
         }
       }
     },
-    "/api/auth/sign-in/email": {
+    "/auth/sign-in/email": {
       "post": {
         "tags": [
           "auth"
@@ -976,7 +976,7 @@
         }
       }
     },
-    "/api/auth/sign-out": {
+    "/auth/sign-out": {
       "post": {
         "tags": [
           "auth"
@@ -1042,7 +1042,7 @@
         ]
       }
     },
-    "/api/auth/sign-up/email": {
+    "/auth/sign-up/email": {
       "post": {
         "tags": [
           "auth"
@@ -1141,7 +1141,7 @@
         }
       }
     },
-    "/api/auth/verify-email": {
+    "/auth/verify-email": {
       "post": {
         "tags": [
           "auth"
@@ -1243,7 +1243,7 @@
         }
       }
     },
-    "/api/bill-settings": {
+    "/bill-settings": {
       "get": {
         "tags": [
           "bill-settings"
@@ -1525,7 +1525,7 @@
         ]
       }
     },
-    "/api/billing/plan": {
+    "/billing/plan": {
       "get": {
         "tags": [
           "billing"
@@ -1642,7 +1642,7 @@
         ]
       }
     },
-    "/api/browser-errors": {
+    "/browser-errors": {
       "post": {
         "tags": [
           "client-reports"
@@ -1742,7 +1742,7 @@
         }
       }
     },
-    "/api/categories": {
+    "/categories": {
       "get": {
         "tags": [
           "catalogue"
@@ -2151,7 +2151,7 @@
         ]
       }
     },
-    "/api/categories/{categoryId}": {
+    "/categories/{categoryId}": {
       "get": {
         "tags": [
           "catalogue"
@@ -2601,7 +2601,7 @@
         ]
       }
     },
-    "/api/devices": {
+    "/devices": {
       "get": {
         "tags": [
           "devices"
@@ -2798,7 +2798,7 @@
         ]
       }
     },
-    "/api/devices/enrol": {
+    "/devices/enrol": {
       "post": {
         "tags": [
           "devices"
@@ -2981,7 +2981,7 @@
         }
       }
     },
-    "/api/devices/refresh": {
+    "/devices/refresh": {
       "post": {
         "tags": [
           "devices"
@@ -3141,7 +3141,7 @@
         }
       }
     },
-    "/api/devices/{deviceId}": {
+    "/devices/{deviceId}": {
       "get": {
         "tags": [
           "devices"
@@ -3521,7 +3521,7 @@
         ]
       }
     },
-    "/api/devices/{deviceId}/printers": {
+    "/devices/{deviceId}/printers": {
       "get": {
         "tags": [
           "printers"
@@ -4044,7 +4044,7 @@
         ]
       }
     },
-    "/api/devices/{deviceId}/printers/{printerId}": {
+    "/devices/{deviceId}/printers/{printerId}": {
       "delete": {
         "tags": [
           "printers"
@@ -4572,7 +4572,7 @@
         ]
       }
     },
-    "/api/devices/{deviceId}/revoke": {
+    "/devices/{deviceId}/revoke": {
       "post": {
         "tags": [
           "devices"
@@ -4747,7 +4747,7 @@
         ]
       }
     },
-    "/api/discounts": {
+    "/discounts": {
       "get": {
         "tags": [
           "discounts"
@@ -5214,7 +5214,7 @@
         ]
       }
     },
-    "/api/discounts/{discountId}": {
+    "/discounts/{discountId}": {
       "get": {
         "tags": [
           "discounts"
@@ -5658,7 +5658,7 @@
         ]
       }
     },
-    "/api/health/live": {
+    "/health/live": {
       "get": {
         "tags": [
           "health"
@@ -5700,7 +5700,7 @@
         }
       }
     },
-    "/api/health/ready": {
+    "/health/ready": {
       "get": {
         "tags": [
           "health"
@@ -5745,7 +5745,7 @@
         }
       }
     },
-    "/api/invitations": {
+    "/invitations": {
       "get": {
         "tags": [
           "invitations"
@@ -6229,7 +6229,7 @@
         ]
       }
     },
-    "/api/invitations/accept": {
+    "/invitations/accept": {
       "post": {
         "tags": [
           "invitations"
@@ -6400,7 +6400,7 @@
         }
       }
     },
-    "/api/invitations/{invitationId}/cancel": {
+    "/invitations/{invitationId}/cancel": {
       "post": {
         "tags": [
           "invitations"
@@ -6591,7 +6591,7 @@
         ]
       }
     },
-    "/api/invoices": {
+    "/invoices": {
       "get": {
         "tags": [
           "billing"
@@ -6784,7 +6784,7 @@
         ]
       }
     },
-    "/api/invoices/{invoiceId}": {
+    "/invoices/{invoiceId}": {
       "get": {
         "tags": [
           "billing"
@@ -6974,7 +6974,7 @@
         ]
       }
     },
-    "/api/items": {
+    "/items": {
       "get": {
         "tags": [
           "catalogue"
@@ -7471,7 +7471,7 @@
         ]
       }
     },
-    "/api/items/{itemId}": {
+    "/items/{itemId}": {
       "get": {
         "tags": [
           "catalogue"
@@ -7947,7 +7947,7 @@
         ]
       }
     },
-    "/api/items/{itemId}/photo": {
+    "/items/{itemId}/photo": {
       "put": {
         "tags": [
           "catalogue"
@@ -8526,7 +8526,7 @@
         ]
       }
     },
-    "/api/items/{itemId}/recipe-versions": {
+    "/items/{itemId}/recipe-versions": {
       "get": {
         "tags": [
           "catalogue"
@@ -9060,7 +9060,7 @@
         ]
       }
     },
-    "/api/legal-entities": {
+    "/legal-entities": {
       "get": {
         "tags": [
           "outlets"
@@ -9423,7 +9423,7 @@
         ]
       }
     },
-    "/api/legal-entities/{legalEntityId}": {
+    "/legal-entities/{legalEntityId}": {
       "patch": {
         "tags": [
           "outlets"
@@ -9652,7 +9652,7 @@
         ]
       }
     },
-    "/api/modifier-groups": {
+    "/modifier-groups": {
       "get": {
         "tags": [
           "catalogue"
@@ -10140,7 +10140,7 @@
         ]
       }
     },
-    "/api/modifier-groups/{modifierGroupId}": {
+    "/modifier-groups/{modifierGroupId}": {
       "get": {
         "tags": [
           "catalogue"
@@ -10633,7 +10633,7 @@
         ]
       }
     },
-    "/api/openapi.json": {
+    "/openapi.json": {
       "get": {
         "tags": [
           "meta"
@@ -10668,7 +10668,7 @@
         }
       }
     },
-    "/api/outlets": {
+    "/outlets": {
       "get": {
         "tags": [
           "outlets"
@@ -11073,7 +11073,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}": {
+    "/outlets/{outletId}": {
       "get": {
         "tags": [
           "outlets"
@@ -11525,7 +11525,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/archive": {
+    "/outlets/{outletId}/archive": {
       "post": {
         "tags": [
           "outlets"
@@ -11763,7 +11763,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/bill-settings": {
+    "/outlets/{outletId}/bill-settings": {
       "get": {
         "tags": [
           "bill-settings"
@@ -12227,7 +12227,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/day-close-reports": {
+    "/outlets/{outletId}/day-close-reports": {
       "get": {
         "tags": [
           "till-close"
@@ -12430,7 +12430,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/day-close-reports/{businessDate}": {
+    "/outlets/{outletId}/day-close-reports/{businessDate}": {
       "get": {
         "tags": [
           "till-close"
@@ -12587,7 +12587,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments": {
+    "/outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments": {
       "get": {
         "tags": [
           "till-close"
@@ -12829,7 +12829,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/enrolment-codes": {
+    "/outlets/{outletId}/enrolment-codes": {
       "post": {
         "tags": [
           "devices"
@@ -13161,7 +13161,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/receipt-settings": {
+    "/outlets/{outletId}/receipt-settings": {
       "get": {
         "tags": [
           "receipt-settings"
@@ -13612,7 +13612,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-adjustments": {
+    "/outlets/{outletId}/stock-adjustments": {
       "post": {
         "tags": [
           "stock"
@@ -14000,7 +14000,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-counts": {
+    "/outlets/{outletId}/stock-counts": {
       "get": {
         "tags": [
           "stock"
@@ -14629,7 +14629,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-counts/{stockCountId}": {
+    "/outlets/{outletId}/stock-counts/{stockCountId}": {
       "get": {
         "tags": [
           "stock"
@@ -14835,7 +14835,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-levels": {
+    "/outlets/{outletId}/stock-levels": {
       "get": {
         "tags": [
           "stock"
@@ -15077,7 +15077,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-levels/{itemId}": {
+    "/outlets/{outletId}/stock-levels/{itemId}": {
       "get": {
         "tags": [
           "stock"
@@ -15286,7 +15286,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold": {
+    "/outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold": {
       "put": {
         "tags": [
           "stock"
@@ -15631,7 +15631,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-movements": {
+    "/outlets/{outletId}/stock-movements": {
       "get": {
         "tags": [
           "stock"
@@ -15939,7 +15939,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/stock-receipts": {
+    "/outlets/{outletId}/stock-receipts": {
       "post": {
         "tags": [
           "stock"
@@ -16348,7 +16348,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/tenders": {
+    "/outlets/{outletId}/tenders": {
       "get": {
         "tags": [
           "tenders"
@@ -16840,7 +16840,7 @@
         ]
       }
     },
-    "/api/outlets/{outletId}/waste-entries": {
+    "/outlets/{outletId}/waste-entries": {
       "post": {
         "tags": [
           "stock"
@@ -17228,7 +17228,7 @@
         ]
       }
     },
-    "/api/owner-dashboard": {
+    "/owner-dashboard": {
       "get": {
         "tags": [
           "owner-dashboard"
@@ -17308,7 +17308,7 @@
         ]
       }
     },
-    "/api/owner-dashboard/events": {
+    "/owner-dashboard/events": {
       "get": {
         "tags": [
           "owner-dashboard"
@@ -17460,7 +17460,7 @@
         ]
       }
     },
-    "/api/permissions": {
+    "/permissions": {
       "get": {
         "tags": [
           "roles"
@@ -17596,7 +17596,7 @@
         ]
       }
     },
-    "/api/push-tokens/current": {
+    "/push-tokens/current": {
       "put": {
         "tags": [
           "push-tokens"
@@ -17753,7 +17753,7 @@
         ]
       }
     },
-    "/api/refunds": {
+    "/refunds": {
       "get": {
         "tags": [
           "refunds"
@@ -18050,7 +18050,7 @@
         ]
       }
     },
-    "/api/refunds/{refundId}": {
+    "/refunds/{refundId}": {
       "get": {
         "tags": [
           "refunds"
@@ -18206,7 +18206,7 @@
         ]
       }
     },
-    "/api/reports/item-sales": {
+    "/reports/item-sales": {
       "get": {
         "tags": [
           "reports"
@@ -18443,7 +18443,7 @@
         ]
       }
     },
-    "/api/reports/sales-summary": {
+    "/reports/sales-summary": {
       "get": {
         "tags": [
           "reports"
@@ -18645,7 +18645,7 @@
         ]
       }
     },
-    "/api/reports/{report}/export": {
+    "/reports/{report}/export": {
       "get": {
         "tags": [
           "reports"
@@ -18922,7 +18922,7 @@
         ]
       }
     },
-    "/api/roles": {
+    "/roles": {
       "get": {
         "tags": [
           "roles"
@@ -19351,7 +19351,7 @@
         ]
       }
     },
-    "/api/roles/{roleId}": {
+    "/roles/{roleId}": {
       "get": {
         "tags": [
           "roles"
@@ -20057,7 +20057,7 @@
         ]
       }
     },
-    "/api/sales": {
+    "/sales": {
       "get": {
         "tags": [
           "sales"
@@ -20402,7 +20402,7 @@
         ]
       }
     },
-    "/api/sales/{saleId}": {
+    "/sales/{saleId}": {
       "get": {
         "tags": [
           "sales"
@@ -20582,7 +20582,7 @@
         ]
       }
     },
-    "/api/sales/{saleId}/refunds": {
+    "/sales/{saleId}/refunds": {
       "post": {
         "tags": [
           "refunds"
@@ -21045,7 +21045,7 @@
         ]
       }
     },
-    "/api/shifts": {
+    "/shifts": {
       "get": {
         "tags": [
           "shifts"
@@ -21296,7 +21296,7 @@
         ]
       }
     },
-    "/api/shifts/{shiftId}": {
+    "/shifts/{shiftId}": {
       "get": {
         "tags": [
           "shifts"
@@ -21452,7 +21452,7 @@
         ]
       }
     },
-    "/api/shifts/{shiftId}/cash-movements": {
+    "/shifts/{shiftId}/cash-movements": {
       "get": {
         "tags": [
           "shifts"
@@ -21662,7 +21662,7 @@
         ]
       }
     },
-    "/api/shifts/{shiftId}/close": {
+    "/shifts/{shiftId}/close": {
       "post": {
         "tags": [
           "shifts"
@@ -21923,7 +21923,7 @@
         ]
       }
     },
-    "/api/shifts/{shiftId}/report": {
+    "/shifts/{shiftId}/report": {
       "get": {
         "tags": [
           "shifts"
@@ -22079,7 +22079,7 @@
         ]
       }
     },
-    "/api/staff": {
+    "/staff": {
       "get": {
         "tags": [
           "staff"
@@ -22570,7 +22570,7 @@
         ]
       }
     },
-    "/api/staff/{staffId}": {
+    "/staff/{staffId}": {
       "get": {
         "tags": [
           "staff"
@@ -23322,7 +23322,7 @@
         ]
       }
     },
-    "/api/staff/{staffId}/deactivate": {
+    "/staff/{staffId}/deactivate": {
       "post": {
         "tags": [
           "staff"
@@ -23544,7 +23544,7 @@
         ]
       }
     },
-    "/api/staff/{staffId}/pin": {
+    "/staff/{staffId}/pin": {
       "put": {
         "tags": [
           "staff"
@@ -23831,7 +23831,7 @@
         ]
       }
     },
-    "/api/staff/{staffId}/reactivate": {
+    "/staff/{staffId}/reactivate": {
       "post": {
         "tags": [
           "staff"
@@ -24038,7 +24038,7 @@
         ]
       }
     },
-    "/api/stock-alerts": {
+    "/stock-alerts": {
       "get": {
         "tags": [
           "stock"
@@ -24240,7 +24240,7 @@
         ]
       }
     },
-    "/api/subscription": {
+    "/subscription": {
       "get": {
         "tags": [
           "billing"
@@ -24537,7 +24537,7 @@
         ]
       }
     },
-    "/api/subscription/status": {
+    "/subscription/status": {
       "get": {
         "tags": [
           "billing"
@@ -24623,7 +24623,7 @@
         ]
       }
     },
-    "/api/sync/pull": {
+    "/sync/pull": {
       "post": {
         "tags": [
           "sync"
@@ -24816,7 +24816,7 @@
         ]
       }
     },
-    "/api/sync/push": {
+    "/sync/push": {
       "post": {
         "tags": [
           "sync"
@@ -25028,7 +25028,7 @@
         ]
       }
     },
-    "/api/tenant": {
+    "/tenant": {
       "get": {
         "tags": [
           "tenant"
@@ -25244,7 +25244,7 @@
         ]
       }
     },
-    "/api/tenders": {
+    "/tenders": {
       "get": {
         "tags": [
           "tenders"
@@ -25694,7 +25694,7 @@
         ]
       }
     },
-    "/api/tenders/{tenderId}": {
+    "/tenders/{tenderId}": {
       "patch": {
         "tags": [
           "tenders"

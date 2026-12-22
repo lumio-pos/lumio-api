@@ -110,7 +110,7 @@ impl Web {
         password: &str,
     ) -> Result<Self, LoadError> {
         let response = http
-            .post(format!("{base}/api/auth/sign-in/email"))
+            .post(format!("{base}/auth/sign-in/email"))
             .json(&json!({"email": email, "password": password}))
             .send()
             .await?;
@@ -157,7 +157,7 @@ pub async fn create_outlet(web: &Web) -> Result<(), LoadError> {
     let body = json!({
         "id": catalogue_id(sales::OUTLET), "name": "Kedai load test", "timeZone": "Asia/Jakarta",
     });
-    web.post("create outlet", "/api/outlets", &body).await?;
+    web.post("create outlet", "/outlets", &body).await?;
     Ok(())
 }
 
@@ -169,12 +169,12 @@ pub async fn build_catalogue(
     cash_tender: String,
 ) -> Result<Menu, LoadError> {
     for body in &setup.ingredients {
-        web.post("create ingredient", "/api/items", body).await?;
+        web.post("create ingredient", "/items", body).await?;
     }
     let mut options = BTreeMap::new();
     for body in &setup.groups {
         let group = web
-            .post("create modifier group", "/api/modifier-groups", body)
+            .post("create modifier group", "/modifier-groups", body)
             .await?;
         for option in group["options"].as_array().into_iter().flatten() {
             options.insert(
@@ -184,17 +184,16 @@ pub async fn build_catalogue(
         }
     }
     for body in &setup.items {
-        web.post("create item", "/api/items", body).await?;
+        web.post("create item", "/items", body).await?;
     }
     for (item, body) in &setup.recipes {
-        let path = format!("/api/items/{item}/recipe-versions");
+        let path = format!("/items/{item}/recipe-versions");
         web.post("create recipe", &path, body).await?;
     }
     for body in &setup.discounts {
-        web.post("create discount", "/api/discounts", body).await?;
+        web.post("create discount", "/discounts", body).await?;
     }
-    web.post("create tender", "/api/tenders", &setup.tender)
-        .await?;
+    web.post("create tender", "/tenders", &setup.tender).await?;
     Menu::new(cash_tender, &options)
         .ok_or_else(|| LoadError::Setup("an option the tills sell is missing".to_owned()))
 }
@@ -221,10 +220,7 @@ pub async fn receive_stock(
             "unitCostAmount": cost,
         }));
     }
-    let path = format!(
-        "/api/outlets/{}/stock-receipts",
-        catalogue_id(sales::OUTLET)
-    );
+    let path = format!("/outlets/{}/stock-receipts", catalogue_id(sales::OUTLET));
     for (number, chunk) in lines.chunks(RECEIPT_LINES).enumerate() {
         let body = json!({
             "id": sales::setup_receipt_id(number as u64), "reference": null, "note": null,
@@ -278,10 +274,7 @@ impl Device {
 
     // Makes an enrolment code in the outlet and enrols with it.
     pub async fn enrol(web: &Web, number: u64, key: &'static Key) -> Result<Self, LoadError> {
-        let path = format!(
-            "/api/outlets/{}/enrolment-codes",
-            catalogue_id(sales::OUTLET)
-        );
+        let path = format!("/outlets/{}/enrolment-codes", catalogue_id(sales::OUTLET));
         let code = text(
             &web.post("enrolment code", &path, &json!({})).await?["code"],
             "code",
@@ -290,7 +283,7 @@ impl Device {
             "code": code, "publicKey": key.public.trim(),
             "proof": sign(key, &json!({"code": code, "iat": now_seconds()}))?,
         });
-        let reply = open_post(&web.http, &web.base, "enrol", "/api/devices/enrol", &body).await?;
+        let reply = open_post(&web.http, &web.base, "enrol", "/devices/enrol", &body).await?;
         let letter = text(&reply["device"]["deviceLetter"], "deviceLetter")?
             .chars()
             .next()
@@ -316,7 +309,7 @@ impl Device {
             }),
         )?;
         let body = json!({"refreshToken": self.refresh, "proof": proof});
-        let pair = open_post(http, base, "refresh", "/api/devices/refresh", &body).await?;
+        let pair = open_post(http, base, "refresh", "/devices/refresh", &body).await?;
         self.access = text(&pair["accessToken"], "accessToken")?;
         self.refresh = text(&pair["refreshToken"], "refreshToken")?;
         self.refresh_id = text(&pair["refreshTokenId"], "refreshTokenId")?;
@@ -438,7 +431,7 @@ async fn push_batch(
     for _ in 0..MAX_ATTEMPTS {
         let sent = Instant::now();
         let response = http
-            .post(format!("{base}/api/sync/push"))
+            .post(format!("{base}/sync/push"))
             .bearer_auth(&device.access)
             .header("x-lumio-app", "cashier-android")
             .header(header::CONTENT_TYPE, "application/json")
@@ -539,10 +532,7 @@ impl Samples {
 
 // The owner lists the shifts of the outlet every 500 ms until told to stop.
 pub async fn read_shifts(web: Web, mut stop: watch::Receiver<bool>) -> Samples {
-    let path = format!(
-        "/api/shifts?outletId={}&limit=50",
-        catalogue_id(sales::OUTLET)
-    );
+    let path = format!("/shifts?outletId={}&limit=50", catalogue_id(sales::OUTLET));
     let mut samples = Samples::default();
     let mut tick = tokio::time::interval(READ_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -562,10 +552,7 @@ pub async fn read_shifts(web: Web, mut stop: watch::Receiver<bool>) -> Samples {
 // outlet that a push holds. The count that was accepted goes into the check of the levels. The
 // receipts of one phase number from `first`, so no two phases send the same id.
 pub async fn receive_sugar(web: Web, mut stop: watch::Receiver<bool>, first: u64) -> Samples {
-    let path = format!(
-        "/api/outlets/{}/stock-receipts",
-        catalogue_id(sales::OUTLET)
-    );
+    let path = format!("/outlets/{}/stock-receipts", catalogue_id(sales::OUTLET));
     let mut samples = Samples::default();
     let mut tick = tokio::time::interval(RECEIPT_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);

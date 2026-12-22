@@ -15,9 +15,9 @@ const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const OWNER2_EMAIL: &str = "rina@warungsiti.example";
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const STAFF: &str = "/api/staff";
-const OUTLETS: &str = "/api/outlets";
-const ROLES: &str = "/api/roles";
+const STAFF: &str = "/staff";
+const OUTLETS: &str = "/outlets";
+const ROLES: &str = "/roles";
 
 fn staff_path(number: u32) -> String {
     format!("{STAFF}/{}", id(number))
@@ -972,7 +972,7 @@ async fn only_a_profile_that_no_record_names_is_deleted() {
         "_root",
     );
     assert_error(
-        &f.delete("/api/staff/x", &owner).await,
+        &f.delete("/staff/x", &owner).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
         "staffId",

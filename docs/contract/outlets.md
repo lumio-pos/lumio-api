@@ -117,7 +117,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getTenant
 
-- Method and path: `GET /api/tenant`
+- Method and path: `GET /tenant`
 - Security: `session`, or `bearer`.
 - Permission: none, a sign-in only (`roles.md`).
 - Request: no parameters.
@@ -127,7 +127,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateTenant
 
-- Method and path: `PATCH /api/tenant`
+- Method and path: `PATCH /tenant`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: body `TenantUpdate`.
@@ -138,7 +138,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listOutlets
 
-- Method and path: `GET /api/outlets`
+- Method and path: `GET /outlets`
 - Security: `session`, or `bearer`.
 - Permission: `outlets.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive`, `legalEntityId`.
@@ -148,7 +148,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getOutlet
 
-- Method and path: `GET /api/outlets/{outletId}`
+- Method and path: `GET /outlets/{outletId}`
 - Security: `session`, or `bearer`.
 - Permission: `outlets.view`.
 - Request: path `outletId` (uuid).
@@ -158,7 +158,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createOutlet
 
-- Method and path: `POST /api/outlets`
+- Method and path: `POST /outlets`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: body `OutletCreate`.
@@ -169,7 +169,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateOutlet
 
-- Method and path: `PATCH /api/outlets/{outletId}`
+- Method and path: `PATCH /outlets/{outletId}`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: path `outletId`. Body `OutletUpdate`.
@@ -180,7 +180,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### archiveOutlet
 
-- Method and path: `POST /api/outlets/{outletId}/archive`
+- Method and path: `POST /outlets/{outletId}/archive`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: path `outletId`. No body.
@@ -191,7 +191,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listLegalEntities
 
-- Method and path: `GET /api/legal-entities`
+- Method and path: `GET /legal-entities`
 - Security: `session`, or `bearer`.
 - Permission: `outlets.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`).
@@ -201,7 +201,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createLegalEntity
 
-- Method and path: `POST /api/legal-entities`
+- Method and path: `POST /legal-entities`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: body `LegalEntityCreate`.
@@ -211,7 +211,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### updateLegalEntity
 
-- Method and path: `PATCH /api/legal-entities/{legalEntityId}`
+- Method and path: `PATCH /legal-entities/{legalEntityId}`
 - Security: `session` with `csrf`.
 - Permission: `outlets.manage`.
 - Request: path `legalEntityId` (uuid). Body `LegalEntityUpdate`.

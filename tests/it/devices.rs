@@ -146,9 +146,9 @@ async fn a_manager_makes_a_code_and_a_till_enrols_with_it() {
     assert_eq!(second.letter, "B");
 
     // A device token is no back-office credential.
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/outlets", access)).await);
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/auth/get-session", access)).await);
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/outlets", refresh)).await);
+    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/outlets", access)).await);
+    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/auth/get-session", access)).await);
+    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/outlets", refresh)).await);
 
     // An owner-app access token is no refresh token of a device.
     let app_tokens = post_json(
@@ -433,11 +433,7 @@ async fn a_code_is_made_only_by_who_may_and_for_what_may_have_one() {
     // An archived outlet takes no code, and a code made before the archive enrols nothing.
     let code = f.code(&owner, 3, None).await;
     ok(&f
-        .post(
-            &format!("/api/outlets/{}/archive", id(3)),
-            &owner,
-            &json!({}),
-        )
+        .post(&format!("/outlets/{}/archive", id(3)), &owner, &json!({}))
         .await);
     let reply = f.post(&codes_path(3), &owner, &json!({})).await;
     assert_error(&reply, StatusCode::CONFLICT, "E-180004", "_root");
@@ -1175,7 +1171,7 @@ async fn a_revoke_keeps_the_credential_and_ends_the_codes_of_the_device() {
 
     // The credential stays, so the till can still push: it refreshes with a valid proof, and its
     // access token is still no back-office credential.
-    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/api/outlets", &access)).await);
+    assert_not_signed_in(&send(&f.app, bearer(Method::GET, "/outlets", &access)).await);
     ok(&f.refresh_with(&KEY_A, &device).await);
 
     // The code that was made for the device is ended and answers like any dead code, while the

@@ -14,7 +14,7 @@ use crate::common::{
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const SHIFTS: &str = "/api/shifts";
+const SHIFTS: &str = "/shifts";
 
 fn shift_path(number: u32) -> String {
     format!("{SHIFTS}/{}", id(number))

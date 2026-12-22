@@ -10,7 +10,7 @@ use crate::common::{
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const STAFF: &str = "/api/staff";
+const STAFF: &str = "/staff";
 const PIN: &str = "482916";
 
 fn staff_path(number: u32) -> String {
@@ -330,8 +330,7 @@ async fn the_route_checks_the_permission_before_the_body_and_the_path() {
         "_root",
     );
     assert_error(
-        &f.put("/api/staff/x/pin", &owner, &json!({"pin": PIN}))
-            .await,
+        &f.put("/staff/x/pin", &owner, &json!({"pin": PIN})).await,
         StatusCode::BAD_REQUEST,
         "E-100008",
         "staffId",

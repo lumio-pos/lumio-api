@@ -116,7 +116,7 @@ impl Shop {
                 }))
                 .collect::<Vec<_>>(),
         });
-        let path = format!("/api/outlets/{}/stock-receipts", id(1));
+        let path = format!("/outlets/{}/stock-receipts", id(1));
         created(&self.f.post(&path, &self.owner, &body).await);
     }
 

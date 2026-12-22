@@ -24,7 +24,7 @@ use crate::common::{
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
-const SUBSCRIPTION: &str = "/api/subscription";
+const SUBSCRIPTION: &str = "/subscription";
 
 // Creates the item the first time, then uploads a photo of it and runs the thumbnail job.
 async fn add_photo(f: &mut Fixture, blob: &BlobStandIn, who: &SignedIn, number: u32) {

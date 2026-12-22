@@ -70,7 +70,8 @@ Decided on 22 December 2026:
 - The VM is the Azure size `Standard_B2als_v2` (2 vCPU, 4 GB RAM), in place of the 1 vCPU and 1 GB decided on 10 December.
 - The VM runs Ubuntu Server 26.04 LTS, chosen by the owner, and has two disks: a 32 GiB Premium SSD for the system and a 32 GiB Premium SSD v2 for the database at `/var/lib/postgresql`. They replace the Ubuntu 24.04 and the single 64 GiB disk that the repository assumed. The owner made the VM in the Azure portal.
 - SSH is open to every address, with keys only and fail2ban. The owner chose that over one admin address.
-- HTTP and HTTPS reach the VM only from Cloudflare. SSH stays open as above. The domain of the API is `lumiopos.com` on Cloudflare, chosen by the owner and not bought yet. Settled by the session (LUM-104): SSL mode Full (strict) with a Cloudflare Origin CA certificate, required origin pull client certificates from a CA made for this zone only, and the client address from `Cf-Connecting-Ip`, trusted from Cloudflare's ranges only (`docs/runbook.md`, `docs/stack.md` layer 16).
+- HTTP and HTTPS reach the VM only from Cloudflare. SSH stays open as above. The domain `lumiopos.com` is active on Cloudflare, and `api.lumiopos.com` points at the VM through Cloudflare's proxy. Settled by the session (LUM-104): SSL mode Full (strict) with a Cloudflare Origin CA certificate, required origin pull client certificates from a CA made for this zone only, and the client address from `Cf-Connecting-Ip`, trusted from Cloudflare's ranges only (`docs/runbook.md`, `docs/stack.md` layer 16).
+- The API has its own host, `api.lumiopos.com`, so no path starts with `/api`: `https://api.lumiopos.com/health/ready`, and the same for every route, `/openapi.json` included. The web back office keeps one origin with the API in the browser, under `/api` (decided for `lumio-web` on 22 December 2026). The proxy of the web host removes the prefix before it calls this API, and the web client sets `/api` as its base URL, so `Sec-Fetch-Site: same-origin`, the `__Host-` cookie and the origin check stay as they are. The web host is not set up yet.
 
 ## Not decided
 
@@ -78,7 +79,7 @@ Open points are in `docs/open-questions.md`. Until that file exists, treat every
 
 ## API contract
 
-The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /api/openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
+The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
 
 ## Checks
 

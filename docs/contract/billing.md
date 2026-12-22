@@ -156,7 +156,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### getSubscriptionStatus
 
-- Method and path: `GET /api/subscription/status`
+- Method and path: `GET /subscription/status`
 - Caller: web back office, owner app, cashier device.
 - Permission: any valid web session or bearer token of the tenant, no permission beyond being signed in. A device past its 7-day lock may call it, because it still pulls and pushes with its credential. A revoked device credential gets 403.
 - Request: no parameters.
@@ -166,7 +166,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### getSubscription
 
-- Method and path: `GET /api/subscription`
+- Method and path: `GET /subscription`
 - Caller: web back office.
 - Permission: web session, `billing.view`.
 - Request: no parameters.
@@ -177,7 +177,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### getBillingPlan
 
-- Method and path: `GET /api/billing/plan`
+- Method and path: `GET /billing/plan`
 - Caller: web back office.
 - Permission: web session, `billing.view`.
 - Request: no parameters.
@@ -188,7 +188,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### updateSubscriptionInterval
 
-- Method and path: `PATCH /api/subscription`
+- Method and path: `PATCH /subscription`
 - Caller: web back office.
 - Permission: web session, `billing.manage`.
 - Request: body `SubscriptionIntervalUpdate`.
@@ -199,7 +199,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### listInvoices
 
-- Method and path: `GET /api/invoices`
+- Method and path: `GET /invoices`
 - Caller: web back office.
 - Permission: web session, `billing.view`.
 - Request: query `status` (optional, `InvoiceStatus`), `page`, `pageSize`, `sort` (`issuedAt` or `-issuedAt`, default `-issuedAt`).
@@ -210,7 +210,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### getInvoice
 
-- Method and path: `GET /api/invoices/{invoiceId}`
+- Method and path: `GET /invoices/{invoiceId}`
 - Caller: web back office.
 - Permission: web session, `billing.view`.
 - Request: path `invoiceId` (uuid).

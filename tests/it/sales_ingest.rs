@@ -11,8 +11,8 @@ use crate::common::{
 };
 
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const ITEMS: &str = "/api/items";
-const SHIFTS: &str = "/api/shifts";
+const ITEMS: &str = "/items";
+const SHIFTS: &str = "/shifts";
 const BREAD: u32 = 3002;
 const TEXT_MAX: usize = 1000;
 

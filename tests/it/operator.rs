@@ -153,7 +153,7 @@ impl Shop {
     }
 
     async fn status(&self) -> Value {
-        ok(&self.f.get("/api/subscription/status", &self.owner).await).clone()
+        ok(&self.f.get("/subscription/status", &self.owner).await).clone()
     }
 
     // The next start, as the job reads it.

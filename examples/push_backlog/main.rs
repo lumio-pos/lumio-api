@@ -253,7 +253,7 @@ async fn setup_owner(
         http,
         base,
         "sign up",
-        "/api/auth/sign-up/email",
+        "/auth/sign-up/email",
         &json!({"email": EMAIL}),
     )
     .await?;
@@ -272,7 +272,7 @@ async fn setup_owner(
         http,
         base,
         "confirm sign up",
-        "/api/auth/verify-email",
+        "/auth/verify-email",
         &confirm,
     )
     .await?;

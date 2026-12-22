@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Swaps /opt/lumio/current and /opt/lumio/previous, restarts the API and waits for
-# /api/health/ready. It runs no migration: a migration must work with the previous binary, or ship
+# /health/ready. It runs no migration: a migration must work with the previous binary, or ship
 # over two releases (docs/runbook.md, "Rollback").
 # Usage, as root: rollback
 set -euo pipefail
 
 root=/opt/lumio
-ready_url=http://127.0.0.1:8080/api/health/ready
+ready_url=http://127.0.0.1:8080/health/ready
 
 die() {
 	echo "rollback: $*" >&2

@@ -615,7 +615,7 @@ async fn the_signature_goes_only_in_the_requests_to_the_storage() {
     shop.blob.fail(Method::PUT, None);
     shop.clean_up().await;
 
-    assert!(logs.text().contains("/api/items/{itemId}/photo"));
+    assert!(logs.text().contains("/items/{itemId}/photo"));
     for text in [
         upload.to_string(),
         refused.body.to_string(),

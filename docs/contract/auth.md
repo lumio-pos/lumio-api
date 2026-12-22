@@ -115,7 +115,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### startRegistration
 
-- Method and path: `POST /api/auth/sign-up/email`
+- Method and path: `POST /auth/sign-up/email`
 - Security: none.
 - Request: body `RegistrationStart`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
@@ -125,7 +125,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### confirmRegistration
 
-- Method and path: `POST /api/auth/verify-email`
+- Method and path: `POST /auth/verify-email`
 - Security: none.
 - Request: body `RegistrationConfirm`.
 - Response: 200, `result` is `null`.
@@ -135,7 +135,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createSession
 
-- Method and path: `POST /api/auth/sign-in/email`
+- Method and path: `POST /auth/sign-in/email`
 - Security: none.
 - Request: body `SessionCreate`.
 - Response: 200, `result` is `Session`, with the `session` cookie in `Set-Cookie`.
@@ -145,7 +145,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### getSession
 
-- Method and path: `GET /api/auth/get-session`
+- Method and path: `GET /auth/get-session`
 - Security: `session`, or `bearer`.
 - Request: no parameters.
 - Response: 200, `result` is `Session`.
@@ -155,7 +155,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### deleteSession
 
-- Method and path: `POST /api/auth/sign-out`
+- Method and path: `POST /auth/sign-out`
 - Security: `session` with `csrf`, or `bearer`.
 - Request: no body.
 - Response: 200, `result` is `null`, with the cookie cleared (`Max-Age=0`) for a cookie.
@@ -165,7 +165,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### requestPasswordReset
 
-- Method and path: `POST /api/auth/request-password-reset`
+- Method and path: `POST /auth/request-password-reset`
 - Security: none.
 - Request: body `PasswordResetRequest`.
 - Response: 200, `result` is `null`.
@@ -175,7 +175,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### confirmPasswordReset
 
-- Method and path: `POST /api/auth/reset-password`
+- Method and path: `POST /auth/reset-password`
 - Security: none.
 - Request: body `PasswordResetConfirm`.
 - Response: 200, `result` is `null`.
@@ -185,7 +185,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### changePassword
 
-- Method and path: `POST /api/auth/change-password`
+- Method and path: `POST /auth/change-password`
 - Security: `session` with `csrf`. A bearer token is refused with 401 `E-110006`.
 - Request: body `PasswordChange`.
 - Response: 200, `result` is `null`.
@@ -195,7 +195,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createAppSession
 
-- Method and path: `POST /api/auth/app/sign-in`
+- Method and path: `POST /auth/app/sign-in`
 - Security: none.
 - Request: body `AppSessionCreate`.
 - Response: 200, `result` is `AppTokens`.
@@ -205,7 +205,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### refreshAppSession
 
-- Method and path: `POST /api/auth/refresh-token`
+- Method and path: `POST /auth/refresh-token`
 - Security: none. The refresh token in the body is the credential.
 - Request: body `AppSessionRefresh`.
 - Response: 200, `result` is `AppTokens`.
@@ -215,7 +215,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### createInvitation
 
-- Method and path: `POST /api/invitations`
+- Method and path: `POST /invitations`
 - Security: `session` with `csrf`.
 - Permission: `staff.manage`.
 - Request: body `InvitationCreate`.
@@ -226,7 +226,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### listInvitations
 
-- Method and path: `GET /api/invitations`
+- Method and path: `GET /invitations`
 - Security: `session`.
 - Permission: `staff.manage`.
 - Request: query `page`, `pageSize`, `sort` (`createdAt`, default `-createdAt`), `status` (`InvitationStatus` filter), `staffId`.
@@ -236,7 +236,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### cancelInvitation
 
-- Method and path: `POST /api/invitations/{invitationId}/cancel`
+- Method and path: `POST /invitations/{invitationId}/cancel`
 - Security: `session` with `csrf`.
 - Permission: `staff.manage`.
 - Request: path `invitationId` (uuid). No body.
@@ -247,7 +247,7 @@ Rules for every operation below, unless the operation says otherwise:
 
 ### acceptInvitation
 
-- Method and path: `POST /api/invitations/accept`
+- Method and path: `POST /invitations/accept`
 - Security: none. The token in the body is the credential.
 - Request: body `InvitationAccept`.
 - Response: 200, `result` is `null`.

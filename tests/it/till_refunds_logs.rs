@@ -34,7 +34,7 @@ fn refund(staff: &str, pin: Value) -> Value {
 async fn no_log_line_holds_the_pin_of_a_refund() {
     let (logs, _default) = capture_logs();
     let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
-    let path = format!("/api/staff/{}/pin", ctx.staff);
+    let path = format!("/staff/{}/pin", ctx.staff);
     ok(&f.put(&path, &owner, &json!({"pin": PIN})).await);
     let verifier: String = f
         .scalar(&format!(
@@ -42,7 +42,7 @@ async fn no_log_line_holds_the_pin_of_a_refund() {
             ctx.staff
         ))
         .await;
-    let refunds = format!("/api/sales/{}/refunds", id(4001));
+    let refunds = format!("/sales/{}/refunds", id(4001));
 
     for body in [
         refund(&ctx.staff, json!(PIN)),
@@ -69,7 +69,7 @@ async fn no_log_line_holds_the_pin_of_a_refund() {
     send(&f.app, not_json).await;
 
     let text = logs.text();
-    assert!(text.contains("/api/sales/{saleId}/refunds"), "{text}");
+    assert!(text.contains("/sales/{saleId}/refunds"), "{text}");
     for secret in [PIN, WRONG, "48291"] {
         assert!(!holds_token(&text, secret), "a log line holds {secret}");
     }

@@ -17,10 +17,10 @@ use crate::common::{
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
-const OUTLETS: &str = "/api/outlets";
-const BILL: &str = "/api/bill-settings";
-const TENDERS: &str = "/api/tenders";
-const DISCOUNTS: &str = "/api/discounts";
+const OUTLETS: &str = "/outlets";
+const BILL: &str = "/bill-settings";
+const TENDERS: &str = "/tenders";
+const DISCOUNTS: &str = "/discounts";
 
 fn outlet_bill(number: u32) -> String {
     format!("{OUTLETS}/{}/bill-settings", id(number))

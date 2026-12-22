@@ -163,7 +163,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 ### listSales
 
-- Method and path: `GET /api/sales`
+- Method and path: `GET /sales`
 - Caller: web back office, owner app. The cashier device while online, to find a sale to refund (C106).
 - Request: query parameters, all optional.
   - `outletId` uuid.
@@ -196,7 +196,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 ### getSale
 
-- Method and path: `GET /api/sales/{saleId}`
+- Method and path: `GET /sales/{saleId}`
 - Caller: web back office, owner app, cashier device while online (C106).
 - Request: path parameter `saleId`, uuid.
 - Response: 200, `result` is `Sale`.
@@ -207,7 +207,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 ### createRefund
 
-- Method and path: `POST /api/sales/{saleId}/refunds`
+- Method and path: `POST /sales/{saleId}/refunds`
 - Caller: web back office, and the cashier device while online (owner decision of 18 December 2026, C25).
 - Permission: `sales.refund` (Proposal, O1.ROL: a named exception to `view` and `manage`) held by the role of the staff member who refunds: the signed-in account for the back office, the staff member proved by `staffId` and `staffPin` for a device (C99). The Cashier template does not have to include it. No supervisor approval step exists (17 December 2026).
 - Request: path parameter `saleId`. Body `RefundCreate`.
@@ -262,7 +262,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 ### listRefunds
 
-- Method and path: `GET /api/refunds`
+- Method and path: `GET /refunds`
 - Caller: web back office, owner app.
 - Request: query parameters, all optional: `outletId`, `saleId`, `shiftId`, `staffId`, `tenderKind` (`TenderKind`), `reason`, `businessDateFrom`, `businessDateTo` (the refund's business date), `sort` (`createdAt` or `-createdAt`, default `-createdAt`), `limit` and `cursor`.
 - Response: 200, `result` is an array of `RefundSummary`.
@@ -271,7 +271,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 ### getRefund
 
-- Method and path: `GET /api/refunds/{refundId}`
+- Method and path: `GET /refunds/{refundId}`
 - Caller: web back office, owner app.
 - Request: path parameter `refundId`, uuid.
 - Response: 200, `result` is `Refund`.

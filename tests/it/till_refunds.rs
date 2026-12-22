@@ -28,15 +28,15 @@ fn sale_id(n: u32) -> String {
 }
 
 fn refunds_path(n: u32) -> String {
-    format!("/api/sales/{}/refunds", sale_id(n))
+    format!("/sales/{}/refunds", sale_id(n))
 }
 
 fn shift_path(n: u32) -> String {
-    format!("/api/shifts/{}", id(1000 + n))
+    format!("/shifts/{}", id(1000 + n))
 }
 
 fn pin_path(staff: &str) -> String {
-    format!("/api/staff/{staff}/pin")
+    format!("/staff/{staff}/pin")
 }
 
 // One till with the context of its operations and the sequence of the next one.
@@ -255,11 +255,7 @@ async fn a_till_refunds_with_the_pin_of_a_staff_member() {
     assert_eq!(result["lines"][0]["costAmount"], Value::Null);
     assert_eq!(s.expected_cash(1).await, 22_000);
 
-    let sale = ok(&s
-        .f
-        .get(&format!("/api/sales/{}", sale_id(1)), &s.owner)
-        .await)
-    .clone();
+    let sale = ok(&s.f.get(&format!("/sales/{}", sale_id(1)), &s.owner).await).clone();
     assert_eq!(sale["status"], "partially_refunded");
 
     // The audit entry names the staff member and the device, and holds no PIN and no verifier.

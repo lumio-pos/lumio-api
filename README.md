@@ -64,11 +64,11 @@ It sets no timeout for reading a request, so it relies on the reverse proxy in f
 to cut slow clients. Do not expose it directly.
 
 ```
-curl -i http://127.0.0.1:8080/api/health/live
-curl -i http://127.0.0.1:8080/api/health/ready
+curl -i http://127.0.0.1:8080/health/live
+curl -i http://127.0.0.1:8080/health/ready
 ```
 
-Every route is under the prefix `/api`, so Caddy can send `/api/*` here and the rest to the web app. A path without it, such as `/health/live`, answers the JSON `404`. Every response, errors included, carries `Cache-Control: no-store`.
+The API has its own host, `api.lumiopos.com`, so its paths have no prefix: `https://api.lumiopos.com/health/ready`. A path that matches no route, `/api/health/ready` included, answers the JSON `404`. The web back office reaches the API under `/api` on its own host, where the proxy removes the prefix before it calls the API (`docs/contract/conventions.md`, "Path prefix"). Every response, errors included, carries `Cache-Control: no-store`.
 
 Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"result":null}`. The second one answers `503` with the error code `E-100004` while the database cannot be reached.
 
@@ -127,8 +127,8 @@ Ctrl-C and SIGTERM stop the API and remove the container. After SIGKILL the kern
 
 ## OpenAPI
 
-`openapi.json` is the route reference. The service also serves it at `GET /api/openapi.json`.
-Every body except `GET /api/openapi.json`, the CSV file of `exportReport` and the event stream of `streamOwnerDashboard` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
+`openapi.json` is the route reference. The service also serves it at `GET /openapi.json`.
+Every body except `GET /openapi.json`, the CSV file of `exportReport` and the event stream of `streamOwnerDashboard` has the fields `success`, `message`, `meta`, `errors` and `result`. Error codes have the form `E-<dd><nnnn>`: `dd` is the feature block (`10` is shared) and `nnnn` a serial.
 `openapi.json` is generated. After changing a route or a schema, regenerate and commit it:
 
 ```
