@@ -27,8 +27,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # The test step takes about 14 minutes with 960 tests, so 30 leaves room
-    # and still ends a hung test.
+    # The test step takes about 6 minutes with 1070 tests, so 30 leaves room
+    # for a build without a cache and still ends a hung test. The PostgreSQL
+    # server of the tests lives as long (`SERVER_LIFETIME_SECONDS`).
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
