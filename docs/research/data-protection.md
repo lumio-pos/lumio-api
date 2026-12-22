@@ -47,6 +47,22 @@ seen. A bullet that starts with "Assessment" is a judgement, not a sourced fact.
 - Assessment: hosting the VM and backups in Azure Indonesia Central keeps sales and account data in Indonesia and avoids the unsettled transfer rules. No source requires it. The region is Indonesia Central, settled by the session on 19 December 2026 (`../stack.md`, layer 15).
 - Assessment: every outside service that receives personal data (email sending, error reporting, a sync service in another country, later WhatsApp or a payment gateway) is a sub-processor and possibly a transfer abroad. That is why a hosted error tracker (`../stack.md`, layer 13) needs a residency check. PowerSync Cloud would have needed one too, but the owner decided on 11 December 2026 that sync is a custom op log in the API (Q15).
 
+## Cloudflare as a processor
+
+### Findings
+
+- Cloudflare ends the TLS connection of the clients at its edge and opens a new one to the origin, so the request and response bodies of all API traffic pass through it in plain text. ([Cloudflare SSL/TLS encryption modes, Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/), checked 2026-12-22)
+- Visitors who look up a proxied name get a Cloudflare address, and Cloudflare forwards the client address to the origin in `CF-Connecting-IP`, so Cloudflare handles the IP address of every client. ([Cloudflare IP addresses](https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/) and [HTTP headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/), checked 2026-12-22)
+- Every API answer has `Cache-Control: no-store`, which Cloudflare does not cache. ([Default cache behavior](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/), checked 2026-12-22)
+- The API gives clients photo URLs that point at the Azure blob container (`PhotoUrls` in `src/photos/storage.rs`), so a photo is downloaded without Cloudflare. An upload goes through the API and so through Cloudflare. (Read in the code, 2026-12-22)
+- Where Cloudflare processes and logs requests, how long it keeps them, whether it signs a data processing agreement with Article 14 terms, and whether its terms offer a sub-processor list: not checked.
+
+### Assessment
+
+- Assessment: Cloudflare is a sub-processor of the same kind as Resend and Azure. It receives sign-in credentials, access tokens, sales and staff data in every request, and it is possibly a transfer abroad, because its edge that serves an Indonesian client may sit in another country (not checked). The merchant terms list it as a sub-processor, and the residency check above applies to it.
+- Assessment: because Cloudflare sees all traffic in plain text, a Cloudflare account takeover exposes every tenant's data and could change the DNS record. The owner's Cloudflare account needs two-factor sign-in and as few users as possible.
+- Assessment: the Cloudflare plan and its data processing terms are an owner input before launch.
+
 ## PSE registration
 
 ### Findings

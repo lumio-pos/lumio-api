@@ -28,6 +28,9 @@ It has two disks. The system disk is a Premium SSD of 32 GiB. The data disk `lum
 | `/etc/lumio/owner.env` | root, 0600 | `LUMIO_OWNER_DATABASE_URL`. Read only by `deploy`, for `lumio-migrate`. |
 | `/etc/lumio/operator.env` | root, 0600 | `LUMIO_OPERATOR_DATABASE_URL`. Read only by `lumio-admin`. |
 | `/etc/lumio/caddy.env` | root, 0600 | `LUMIO_API_HOST`, the host name Caddy serves. |
+| `/etc/caddy/origin.pem` | root, 0644 | The Cloudflare Origin CA certificate of the API host (first-time step 12). Public. |
+| `/etc/caddy/origin.key` | root:caddy, 0640 | Its private key. Only root and Caddy read it. |
+| `/etc/caddy/origin-pull-ca.pem` | root, 0644 | The public certificate of the CA that signed the origin pull client certificate. Caddy accepts client certificates of this CA only. Public. |
 | `/etc/lumio/heartbeats.env` | root, 0600 | `LUMIO_HEARTBEAT_BACKUP` and `LUMIO_HEARTBEAT_JOURNAL`, the two heartbeat URLs. Each holds a token. |
 | `/etc/lumio/fcm-service-account.json` | root, 0600 | The Firebase service-account key. |
 | `/etc/pgbackrest/conf.d/site.conf` | root:postgres, 0640 | The storage account and the cipher pass. PostgreSQL runs `archive_command` with its own environment, so pgBackRest reads these from a file and not from `PGBACKREST_*` variables. |
@@ -78,16 +81,20 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
      --sku PremiumV2_LRS --size-gb 32 --disk-iops-read-write 3000 --disk-mbps-read-write 125 \
      --logical-sector-size 4096
    az vm disk attach --resource-group lumio --vm-name lumio --name lumio_db --lun 0 --caching None
-   az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name web --priority 100 \
-     --access Allow --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 80 443
+   ranges=$(curl -fsS https://www.cloudflare.com/ips-v4 | tr '\n' ' ')
+   az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name HTTP --priority 100 \
+     --access Allow --protocol Tcp --source-address-prefixes $ranges --destination-port-ranges 80
+   az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name HTTPS --priority 101 \
+     --access Allow --protocol Tcp --source-address-prefixes $ranges --destination-port-ranges 443
    az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name ssh --priority 110 \
      --access Allow --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 22
    ```
-   SSH is open to every address on purpose, and the owner chose that over one admin address. The VM takes keys only (`passwordauthentication no`, `permitrootlogin prohibit-password`), and fail2ban in step 7 bans an address after three failed sign-ins. Port 80 and 443 are open to every address for now, and LUM-104 limits them to Cloudflare.
+   SSH is open to every address on purpose, and the owner chose that over one admin address. The VM takes keys only (`passwordauthentication no`, `permitrootlogin prohibit-password`), and fail2ban in step 7 bans an address after three failed sign-ins. 
+   HTTP and HTTPS reach the VM only from Cloudflare (owner decision, 22 December 2026, LUM-104). `$ranges` is the 15 IPv4 ranges of <https://www.cloudflare.com/ips-v4>, unquoted so that each is its own value (the page and <https://api.cloudflare.com/client/v4/ips> agreed on 22 December 2026). The VM has no public IPv6 address, so the IPv6 list does not matter. Any other address gets no answer on 80 and 443. The rules `HTTP` and `HTTPS` of the real group already hold these ranges. Caddy listens on 443 only, so nothing answers on port 80 even from Cloudflare (assessment: that rule could be closed, and it stays because the owner chose both ports). When Cloudflare changes its list, change a rule with `az network nsg rule update --resource-group lumio --nsg-name lumio-nsg --name HTTP --source-address-prefixes $ranges` and the same for `HTTPS` (<https://learn.microsoft.com/en-us/cli/azure/network/nsg/rule>, checked 22 December 2026, not run). `check-cloudflare` tells you when ("Alerts").
 
    Why two disks (assessment, prices from <https://prices.azure.com/api/retail/prices> filtered on `indonesiacentral`, checked 22 December 2026). A P4 (32 GiB) gives 120 IOPS and bursts to 3,500 for 30 minutes, and costs $5.28 a month (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types>, checked 22 December 2026). Premium SSD v2 includes 3,000 IOPS and 125 MB/s in the price and bills $0.000119 a GiB an hour, which is about $2.78 a month for 32 GiB. Both disks together cost $8.06 a month, against $10.21 for one 64 GiB P6 that gives 240 IOPS. v2 cannot be an OS disk (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-deploy-premium-v2>, checked 22 December 2026), so the system keeps a P4. In this region a v2 disk belongs on a VM with a zone: on a VM without one Azure may copy the disk in the background for up to 24 hours, and a VM that was stopped may fail to start meanwhile (same page). A disk can grow later and can never shrink: see "Growing the data disk".
 
-   Point the DNS name of the API (an A record) at the public IP address that `az vm create` prints.
+   The DNS record of the API is made in Cloudflare (step 12), pointing at the public IP address that `az vm create` prints.
 
    Then the storage account, with public read on `photos` only, and the role that lets the VM write its backups. `<account>` is a name of 3 to 24 lowercase letters and digits that nobody else on Azure uses.
    ```
@@ -202,20 +209,42 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
     umask 022
     ```
     Install the Firebase key as `/etc/lumio/fcm-service-account.json` (root, 0600), then `install -m 644 $D/systemd/lumio-api.service.d/fcm.conf -t /etc/systemd/system/lumio-api.service.d`. Without the key, leave `fcm.conf` out: the API starts with push off and logs a warning, but a unit with a missing credential file does not start at all.
-12. **First deploy and start.**
+12. **Cloudflare (owner).** The owner buys the domain on Cloudflare (it is not bought yet), so Cloudflare serves its DNS. Every name here is a placeholder: `api.example.com` is the API host. Cloudflare terminates the TLS connection of every client and opens a new one to the VM, so it sees all API traffic in plain text (`research/data-protection.md`, "Cloudflare"). Settled by the session on 22 December 2026 (LUM-104), so the owner can overturn it. Sources are checked 22 December 2026.
+    - **DNS.** An `A` record `api` with the public IP address of the VM and the proxy status Proxied, so visitors get a Cloudflare address and the origin address stays hidden (<https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/>).
+    - **Origin CA certificate** (<https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/>). On the VM, make the key and a request, and keep the key readable by root and Caddy only:
+      ```
+      openssl req -new -newkey rsa:2048 -nodes -subj '/CN=api.example.com' -keyout /etc/caddy/origin.key -out /root/origin.csr
+      chown root:caddy /etc/caddy/origin.key && chmod 640 /etc/caddy/origin.key
+      cat /root/origin.csr
+      ```
+      In the dashboard, Origin Server, Origin Certificates, Create Certificate, "Use my private key and CSR": paste the request, list `api.example.com`, and choose the validity (7, 30, 90, 365, 730, 1095 or 5475 days, <https://developers.cloudflare.com/api/resources/origin_ca_certificates/methods/create/>). 5475 days is 15 years, and Cloudflare sends no expiry notice for an Origin CA certificate, so write the date in the owner's calendar. Save the certificate as `/etc/caddy/origin.pem` (`chmod 644`). Also keep key and certificate in the owner's password manager: `lumio-check-cloudflare` and the backups do not carry them.
+    - **Origin pull certificate** (<https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/zone-level/>). Cloudflare's addresses are shared by all its customers, and a Worker of another customer can send a forged `CF-Connecting-Ip` to an origin that is not on Cloudflare (<https://developers.cloudflare.com/fundamentals/reference/http-headers/>). The API keys its rate limits by that address, so Caddy accepts only connections that show a client certificate from a CA made for this zone alone. On your own machine, never on the VM:
+      ```
+      openssl genrsa -aes256 -out origin-pull-ca.key 4096
+      openssl req -x509 -new -key origin-pull-ca.key -sha256 -days 1826 -subj '/CN=example.com origin pull CA' -out origin-pull-ca.pem
+      openssl req -new -nodes -newkey rsa:4096 -keyout origin-pull.key -subj '/CN=api.example.com' -out origin-pull.csr
+      printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n' > origin-pull.ext
+      openssl x509 -req -in origin-pull.csr -CA origin-pull-ca.pem -CAkey origin-pull-ca.key -CAcreateserial -days 730 -sha256 -extfile origin-pull.ext -out origin-pull.pem
+      ```
+      These are the commands of the Cloudflare page, with the extension file it asks for (run on 22 December 2026, and `openssl verify -purpose sslclient` accepts the result). Copy only `origin-pull-ca.pem` to `/etc/caddy/origin-pull-ca.pem` on the VM (`chmod 644`). In the dashboard, Origin Server, Authenticated Origin Pulls, Zone-level: upload `origin-pull.pem` and `origin-pull.key` (the leaf, not the CA) and switch Zone-level on. Put the CA key with its passphrase and `origin-pull-ca.pem` in the owner's password manager, and delete the leaf key and the request from your machine. Add the notification "Zone-level Authenticated Origin Pulls Certificate Expiration Alert", which writes 30 and 14 days before the leaf expires. The CA expires after 5 years without any notice.
+    - **Settings.** SSL/TLS encryption mode Full (strict), after the certificates are on the VM (<https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/>: the origin certificate must be in its validity period, chain to a trusted CA (Cloudflare Origin CA counts) and name the host). Always Use HTTPS on (<https://developers.cloudflare.com/ssl/edge-certificates/encrypt-visitor-traffic/>), which Caddy relies on: it opens no port 80, and with Full (strict) Cloudflare connects over HTTP for an HTTP request (same page). Bot Fight Mode off, because it may challenge API and mobile app traffic and no rule can skip it (<https://developers.cloudflare.com/bots/get-started/bot-fight-mode/>). Browser Integrity Check off for the API host with a configuration rule that matches the host name, because it challenges clients with no User-Agent or an odd one (<https://developers.cloudflare.com/waf/tools/browser-integrity-check/>). Leave caching alone: every API answer has `Cache-Control: no-store`, which Cloudflare does not cache (<https://developers.cloudflare.com/cache/concepts/default-cache-behavior/>), and photos go from Blob Storage to the clients without Cloudflare.
+    - **Limits to remember** (<https://developers.cloudflare.com/fundamentals/reference/connection-limits/>). Cloudflare ends a request whose answer has not started after 125 seconds (error 524) and a connection that is idle for 900 seconds, and below Enterprise neither can change. The event stream of the owner dashboard sends a keep-alive comment every 15 seconds (axum 0.8.9, `KeepAlive::default()`), so it is never idle. A route that needs over 125 seconds to start answering would fail.
+
+    Caddy turns on strict SNI-Host matching when it requires client certificates (its log says so), so it refuses a request whose Host differs from the TLS server name. Assessment: Cloudflare sends the host of the request as the server name, because the Origin Rules page says that a Host override changes the server name too (<https://developers.cloudflare.com/rules/origin-rules/features/>) and the default itself is not stated there. So make no Origin Rule that overrides only one of the two. The smoke test would show a refusal.
+13. **First deploy and start.**
     ```
     systemctl daemon-reload
     /root/lumio-X.Y.Z/deploy/bin/deploy /root/lumio-X.Y.Z.tar.gz
     systemctl enable lumio-api
     systemctl restart caddy
     ```
-    `deploy` runs the bootstrap file and the migrations, and ends with "lumio-X.Y.Z is running". Caddy gets its certificate when the DNS name points at the VM and ports 80 and 443 are open.
-13. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/api/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Alerts go by email. The free plan has 10 monitors and heartbeats in all. Then put the two heartbeat URLs in place and start the timers, which fail without them:
+    `deploy` runs the bootstrap file and the migrations, and ends with "lumio-X.Y.Z is running". Caddy starts only when the three files of step 12 are in `/etc/caddy`. It loads the certificate from there, asks no ACME server and opens no port for a challenge.
+14. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/api/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Alerts go by email. The free plan has 10 monitors and heartbeats in all. Then put the two heartbeat URLs in place and start the timers, which fail without them:
     ```
     (umask 077; printf 'LUMIO_HEARTBEAT_BACKUP=<URL>\nLUMIO_HEARTBEAT_JOURNAL=<URL>\n' > /etc/lumio/heartbeats.env)
-    systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer
+    systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer lumio-check-cloudflare.timer
     ```
-14. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
+15. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
 
 ## Deploy
 
@@ -280,7 +309,7 @@ Recovery objective: RPO 5 minutes, RTO 4 hours (stack layer 17). The RPO holds o
 
 If the old VM or its disk `lumio_db` still exists, keep the disk and never format it: it can hold writes newer than the last archived WAL. Give the new VM and the new disk other names in every command below.
 
-On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, its network rules, its DNS name and its role, because the storage account and its containers exist, with step 3 on the new empty data disk before the packages, and with `site.conf` of step 8 carrying the same cipher pass), then install the two PostgreSQL files of step 9 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
+On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, its network rules and its role, because the storage account and its containers exist, with step 3 on the new empty data disk before the packages, and with `site.conf` of step 8 carrying the same cipher pass), then install the two PostgreSQL files of step 9 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
 
 ```
 systemctl stop postgresql@18-main
@@ -289,7 +318,7 @@ systemctl start postgresql@18-main
 sudo -u postgres pgbackrest --stanza=lumio check
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 13 (the monitors exist, so only `heartbeats.env` and the timers). The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, which the owner's password manager holds. The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
 
 After a restore:
 
@@ -307,6 +336,9 @@ After a restore:
 | Firebase key | Replace `/etc/lumio/fcm-service-account.json` (root, 0600) and restart the API. |
 | Heartbeat tokens | Make a new heartbeat in Better Stack, edit `heartbeats.env`, delete the old one. The scripts read the file at each run. |
 | pgBackRest cipher pass | It cannot change on an existing repository. Set a new `repo1-path` (for example `/lumio-2`) and a new cipher pass in `azure.conf` and `site.conf`, run `stanza-create` and a full backup, then delete the old path once the new repository holds all you need to keep. |
+| Origin CA certificate | Cloudflare sends no expiry notice for it, so the date is in the owner's calendar (first-time step 12). Make a new certificate in the dashboard from a new request (first-time step 12), write the new key and certificate as `origin.key.new` and `origin.pem.new` in `/etc/caddy` (same owners and modes), then `mv` them over the old ones and `systemctl reload caddy`. A reload loads the new files and keeps open connections (assessment). Check with the smoke test. Revoke the old certificate in the dashboard last. |
+| Origin pull certificate | The leaf lasts 730 days, and Cloudflare writes 30 and 14 days before it ends. Make a new leaf from the same CA (the last three commands of first-time step 12), upload it, check that it is active, then delete the old one (<https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/manage-certificates/>, checked 22 December 2026). Cloudflare uses the newest. The VM needs no change. |
+| Origin pull CA | It lasts 5 years, with no notice. Make a new CA and leaf. Append the new CA certificate to `/etc/caddy/origin-pull-ca.pem` and `systemctl reload caddy`: the file may hold both, and a client certificate of either passes (tried with Caddy 2.11.9 on 22 December 2026). Upload the new leaf, check the smoke test, then take the old CA out of the file and reload. |
 | Storage account access | The VM's managed identity holds no key. Removing its role cuts off backups, so the role stays. |
 
 A secret that leaked is rotated at once, and the journal and the heartbeat monitors are checked for use in between.
@@ -324,9 +356,20 @@ All alerts are emails from Better Stack.
 | The monitor of `/api/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
 | The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
 | The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
+| The journal heartbeat reports `failed units: lumio-check-cloudflare.service` | `check-cloudflare` found that the IPv4 ranges Cloudflare publishes differ from `trusted_proxies` in the installed Caddyfile, or could not read the list. `sudo systemctl start lumio-check-cloudflare.service` prints the `ALERT:` lines. For a changed list follow "When Cloudflare's ranges change" below. |
 | No ping at all from the journal heartbeat | The timer or the VM is down, or `check-journal` itself fails: read `journalctl -u lumio-check-journal -n 20`. |
 
 An incident resolves by itself at the next good run. The email is the record.
+
+When Cloudflare's ranges change:
+
+1. Change the network rules first (`az network nsg rule update`, first-time step 2), so traffic from the new range is not dropped. A range that is gone leaves the rules in the same step.
+2. Change the `trusted_proxies static` line of `deploy/caddy/Caddyfile` to the new list in a pull request. CI adds the first address of the list (`173.245.48.1`) to the runner, so a change that drops that range needs the address in the `deploy-files` job changed too.
+3. After the release is deployed, install the Caddyfile as in the Deploy section and run `systemctl reload caddy`. Then `sudo systemctl start lumio-check-cloudflare.service` ends with no output.
+
+A new range that Caddy does not trust yet is not an outage: its requests reach the API, which then keys them all by the Cloudflare address, so the clients behind it share their rate-limit budgets (assessment). A range that the network rules lack cuts those clients off, which is why the rules come first.
+
+`check-cloudflare` reads <https://www.cloudflare.com/ips-v4> once a day. A failed download is tried again every minute for 5 minutes, so a short outage raises nothing. A run that still fails alerts with `could not read`, and the failed unit stays in the journal check until the next good run, so start the unit again by hand when the network is back. It checks the IPv4 list only, because the VM has no public IPv6 address.
 
 Notes on what can raise the journal alert:
 
@@ -340,20 +383,26 @@ Notes on what can raise the journal alert:
 
 After the first deploy and after a change to the unit or to Caddy. The sign-up and the keying steps need the real host, so run them from outside the VM.
 
-1. `systemctl is-active lumio-api caddy postgresql@18-main` prints three times `active`. `curl -fsS https://api.example.com/api/health/ready` answers 200.
+1. `systemctl is-active lumio-api caddy postgresql@18-main` prints three times `active`. `curl -fsS https://api.example.com/api/health/ready` answers 200, through Cloudflare.
 2. **Sign-up mail.** A real sign-up at the web back office with an address you can read delivers its code (LUM-77: the TLS roots are readable by the unit).
 3. **Push.** `journalctl -u lumio-api -b | grep 'push alerts are off'` finds nothing once `fcm.conf` is installed (LUM-67).
 4. **One listener.** The API connects its listener lazily, so the count is 0 until a stream opens. With one owner-app dashboard stream open, and with 50 open, `sudo -u postgres psql -X -At -c "select count(*) from pg_stat_activity where application_name = 'lumio-api-listen'"` prints `1` (LUM-66).
 5. **OOM protection.** The postmaster has `oom_score_adj` -900 and a backend 0: `cat /proc/$(head -1 /var/lib/postgresql/18/main/postmaster.pid)/oom_score_adj` and the same for the pid of one row of `pg_stat_activity`. Debian's `pg_ctlcluster` sets both, so nothing of ours does. -900 and not -1000 is accepted: in an extreme out-of-memory case the postmaster can still be killed.
-6. **Client keying.** Caddy replaces any `X-Forwarded-For` of a client with the address of its peer. From outside the VM:
+6. **Client keying.** Cloudflare is the peer of Caddy, which takes the client address from `Cf-Connecting-Ip` for such a peer and gives the API that one value in `X-Forwarded-For` (`trusted_proxies` in the Caddyfile). From outside the VM:
    ```
    for i in $(seq 1 21); do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d "{\"email\":\"smoke$i@example.com\"}" https://api.example.com/api/auth/request-password-reset; done
    ```
-   The 21st answer is 429: the limit is 20 an hour for each client address (LUM-39), and the 21 addresses differ, so no per-address limit interferes. Then the same request from the VM through Caddy, with `--resolve api.example.com:443:127.0.0.1`, is not 429. Had Caddy keyed everyone as `127.0.0.1`, the first test would have used the budget of the second client too. The API log shows no address, so this is the check. CI tests the same header handling (`deploy-files`).
+   The 21st answer is 429: the limit is 20 an hour for each client address (LUM-39), and the 21 email addresses differ, so no per-address limit interferes. The same request from a second internet connection, such as a phone on mobile data, is not 429. That second test cannot tell a client address from a Cloudflare address when both connections reach the same Cloudflare address. The API log shows no address, so the proof of the header handling is the CI test with the real Caddyfile (`deploy-files`).
 7. `sudo systemctl stop lumio-api` returns in under 15 seconds, then `sudo systemctl start lumio-api`.
 8. **Caddy reload.** `sudo systemctl reload caddy` succeeds. Caddy's admin API listens on the socket `/run/caddy/admin.sock` (`admin` in the Caddyfile, `RuntimeDirectory=caddy` in the drop-in), which only `caddy` and root can open, so no other process of the VM can load a new configuration. `ls -l /run/caddy/admin.sock` shows it owned by `caddy`.
 9. **Credentials.** With `fcm.conf` installed, `sudo systemctl show -p Environment lumio-api` lists `LUMIO_FCM_SERVICE_ACCOUNT_FILE=/run/credentials/lumio-api.service/fcm-service-account.json` and the unit is active. A unit stuck in `activating` with `LUMIO_FCM_SERVICE_ACCOUNT_FILE cannot be read` in its journal means systemd did not deliver the credential file: check `/etc/lumio/fcm-service-account.json` exists and is readable by root.
 10. **Data disk and SSH guard.** `findmnt /var/lib/postgresql` shows an ext4 device, and `df /var/lib/postgresql/18/main` names the same one. `sudo fail2ban-client status sshd` lists the jail. After a reboot (`sudo systemctl reboot`) the disk, PostgreSQL and fail2ban come back by themselves, as they did on the VM on 22 December 2026.
+11. **Cloudflare.** From outside the VM:
+    - `curl -sS -m 10 -k https://<public IP address>/api/health/ready` and the same with `http://` end with a timeout (curl exit 28): the network rules drop every address but Cloudflare's. `curl -sSI http://api.example.com/api/health/ready` answers a redirect to `https://` from Cloudflare.
+    - With an owner-app access token: `curl -sN -m 150 -H "Authorization: Bearer <token>" https://api.example.com/api/owner-dashboard/events` prints a `dashboard` event and a comment line every 15 seconds and ends only when curl's own 150 seconds are up (exit 28), past the 125 seconds after which Cloudflare ends an answer that has not started (error 524). If it ends earlier, a setting between Cloudflare and Caddy cuts the stream.
+    - `curl -sSI https://api.example.com/api/health/ready` shows `cache-control: no-store`.
+    - On the VM, `curl -sS -k --resolve api.example.com:443:127.0.0.1 https://api.example.com/api/health/ready` fails with a TLS alert about a missing certificate, because Caddy requires the client certificate (the CI test proves that a certificate of another CA fails too).
+    - `sudo systemctl start lumio-check-cloudflare.service` ends with no output: the live Cloudflare list matches the Caddyfile.
 
 ## Launch checklist
 
@@ -363,10 +412,11 @@ Inputs:
 
 - Done: the Azure subscription, the region check of first-time step 1, and the VM `lumio` (`Standard_B2als_v2`, x86-64, Ubuntu Server 26.04, zone 1) with its system disk and the data disk `lumio_db`, which the owner made in the portal. The data disk is formatted and mounted (step 3), PostgreSQL 18 and pgBackRest are installed (step 4, the Caddy packages are not), and fail2ban runs. SSH is open to every address with keys only.
 - The storage account with the containers `backups` and `photos`.
-- The managed-identity role, the DNS name for the API, and the HTTP and HTTPS network rules (LUM-104 limits them to Cloudflare).
+- The managed-identity role. The domain on Cloudflare (the owner buys it) with the proxied `A` record of the API, and the HTTP and HTTPS network rules limited to Cloudflare's ranges (LUM-104: the rules of the real group already hold them).
+- The Cloudflare settings and the two certificates of first-time step 12 (Origin CA certificate and origin pull certificate), and the expiry dates of the Origin CA certificate and the origin pull CA in the owner's calendar.
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
-- The Better Stack account, the monitor and the two heartbeats. The certificate: Caddy gets it from ACME once the DNS name points at the VM.
+- The Better Stack account, the monitor and the two heartbeats.
 
 Measurements on the VM, each recorded in `docs/stack.md`:
 
@@ -375,7 +425,7 @@ Measurements on the VM, each recorded in `docs/stack.md`:
 - Argon2id timing under sustained load (team item 9).
 - Load tests (`examples/push_backlog` starts its own PostgreSQL container, so it cannot use the production database): on a test VM of the same size with Docker, never on the production VM. Run it with banked CPU credits and with them drained, and record both. Include the worst-batch probe. The example has to share the two vCPUs with what it measures, so its times there are an upper bound. After a stopped run check that no container, volume or `lumio-api` process is left (LUM-61). Check `sum(sales_count) = count(sale)` and that the totals match after two tills of one outlet push together (LUM-65).
 - Reports: `listDayCloseReports` over 93 days and `getDayCloseReport` at about 2,000 sales a day, with the wall time and the time the pool connection is held (one of 6). If it is slow, one query per page (LUM-64).
-- Export: the CSV export stream with Caddy in front (no send timeout is set, LUM-65). Refund branch of the export at tens of thousands of refunds (LUM-73). When production holds data, build new `sale` indexes with `create index concurrently` outside a transaction (LUM-73).
+- Export: the CSV export stream with Caddy and Cloudflare in front (no send timeout is set, LUM-65, and Cloudflare ends an answer that has not started after 125 seconds). Refund branch of the export at tens of thousands of refunds (LUM-73). When production holds data, build new `sale` indexes with `create index concurrently` outside a transaction (LUM-73).
 - Fair ingest places (LUM-89): 15 tills pushing their backlogs together, the share of answers that are 429, and the wait of 5 s when the batch time nears it, which sets the read timeout of at least 30 s that the clients need (`contract/sync.md`, "Fair ingest places").
 - Movement budget (LUM-61): the lone largest sale the contract allows, and a batch of 20,000 stock movements, with the CPU credits used up (`contract/sync.md`, "Movement budget").
 - Push: p95 of a push with the NOTIFY commit lock, and the RefreshAll burst of 50 streams against pushes on the pool of 6 (LUM-66). Check that Caddy does not buffer or cut `/api/owner-dashboard/events`, and that a restart ends the streams at once.

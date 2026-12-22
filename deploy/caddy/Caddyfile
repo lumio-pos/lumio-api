@@ -3,6 +3,8 @@
 	admin unix//run/caddy/admin.sock
 	# Without it, a reload keeps the old server alive as long as one event stream stays open.
 	grace_period 10s
+	# Cloudflare connects over HTTPS only, so nothing needs the redirect from port 80.
+	auto_https disable_redirects
 	servers {
 		timeouts {
 			# The API sets no read timeout, so these cut slow clients. 2 minutes carries 6 MiB at
@@ -10,19 +12,38 @@
 			read_header 10s
 			read_body 2m
 		}
+		# Cloudflare is the only peer whose Cf-Connecting-Ip header counts. For any other peer
+		# {client_ip} is the peer itself, so a client cannot forge its address. The ranges are
+		# https://www.cloudflare.com/ips-v4, and deploy/bin/check-cloudflare compares this line
+		# with that list. No trusted_proxies_strict, which skips a value inside these ranges:
+		# Cloudflare sets the header itself and can name one of its own addresses as the client
+		# (a Worker of another zone), and that address is the best key there is.
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+		client_ip_headers Cf-Connecting-Ip
 	}
 }
 
 {$LUMIO_API_HOST} {
+	# The Cloudflare Origin CA certificate (SSL mode Full (strict)), so Caddy asks no ACME server
+	# and needs no port for a challenge. The origin pull client certificate is required: the
+	# Cloudflare ranges are shared by all its customers, and one of them could send a forged
+	# Cf-Connecting-Ip. Only a CA made for this zone is trusted, so only this zone passes.
+	tls /etc/caddy/origin.pem /etc/caddy/origin.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/origin-pull-ca.pem
+		}
+	}
 	handle /api/* {
 		# The largest route limit, the photo upload (src/api/item_photos.rs).
 		request_body {
 			max_size 6MiB
 		}
-		# Caddy replaces any X-Forwarded-For of the client with the address of the peer, which the
-		# API trusts only from a loopback peer (src/api/client_key.rs). Setting trusted_proxies or
-		# header_up here would break that.
+		# The API reads the rightmost X-Forwarded-For value from a loopback peer
+		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
 		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {client_ip}
 			flush_interval -1
 		}
 	}

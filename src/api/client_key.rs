@@ -10,11 +10,13 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const IPV6_PREFIX_BYTES: usize = 6;
 
 // The address a client's budgets are kept under. Caddy runs on the same VM, so every request
-// reaches this service from loopback and the real client is in `X-Forwarded-For`. Caddy sends the
-// address it saw as the rightmost value; by default it drops what the client sent, and if it ever
-// keeps it, that is to the left, so only the rightmost value is trusted. A peer that is not
-// loopback is a client that reached the port directly, and its header is its own claim and is
-// ignored.
+// reaches this service from loopback and the real client is in `X-Forwarded-For`. Caddy replaces
+// the header with one address: the one in `Cf-Connecting-Ip` when the peer is in Cloudflare's
+// ranges, the peer itself otherwise (`deploy/caddy/Caddyfile`). It also refuses a connection that
+// shows no client certificate of this zone, so a client cannot name its own address. Only the
+// rightmost value is trusted, so a value that is ever left of it cannot choose the key. A peer that
+// is not loopback is a client that reached the port directly, and its header is its own claim and
+// is ignored.
 pub(super) fn client_key(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
     let peer = peer.to_canonical();
     let address = if peer.is_loopback() {
