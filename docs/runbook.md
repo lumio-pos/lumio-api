@@ -156,7 +156,6 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    install -d -m 755 /etc/systemd/system/lumio-api.service.d /etc/systemd/system/caddy.service.d /etc/systemd/journald.conf.d
    install -m 644 $D/caddy/lumio.conf -t /etc/systemd/system/caddy.service.d
    install -m 644 $D/journald/zz-lumio.conf -t /etc/systemd/journald.conf.d
-   rm -f /etc/systemd/journald.conf.d/lumio.conf
    install -m 644 $D/caddy/Caddyfile -t /etc/caddy
    install -d -m 750 -o root -g postgres /etc/pgbackrest /etc/pgbackrest/conf.d
    install -m 640 -o root -g postgres $D/pgbackrest/pgbackrest.conf -t /etc/pgbackrest
@@ -379,11 +378,11 @@ The price follows the size at $0.000119 a GiB an hour, and the 3,000 IOPS and 12
 
 Monthly, off the VM (a drill does not run on the production VM: it would take the CPU and the page cache of production and risk touching the real repository). Use a throw-away VM of the same size with the same packages, or a laptop with the same PostgreSQL 18 and pgBackRest.
 
-1. Make a read-and-list SAS for the `backups` container. In `/etc/pgbackrest/conf.d/site.conf` of the drill machine put `repo1-azure-account=<account>`, `repo1-azure-key-type=sas`, `repo1-azure-key=<SAS>` and `repo1-cipher-pass=<the cipher pass>`, and `azure.conf` without its `key-type` line.
+1. Make a read-and-list SAS for the `backups` container that ends after 3 days (`--permissions rl --expiry`, as for the photos in "Rotating secrets"). It cannot be deleted before that without a new account key. In `/etc/pgbackrest/conf.d/site.conf` of the drill machine put `repo1-azure-account=<account>`, `repo1-azure-key-type=sas`, `repo1-azure-key=<SAS>` and `repo1-cipher-pass=<the cipher pass>`, and `azure.conf` without its `key-type` line.
 2. Restore into an empty data directory and time it: `time pgbackrest --stanza=lumio --archive-mode=off restore`. `--archive-mode=off` is not optional: without it the drill cluster, which has `archive_mode = on` from `lumio.conf`, would archive a new timeline and its history file into the production repository wherever the credential can write, and a later real restore could follow that timeline. That time is the RTO measurement, with the time to bring a VM up added. The target is 4 hours.
 3. Start the cluster and wait until `select pg_is_in_recovery()` says `f`.
 4. Run `deploy/drill/counts.sql` against the restored database and against production, and compare per-tenant row counts: `psql -X -At -F'|' --dbname=lumio -f counts.sql`. A difference is expected for the rows written after the last archived WAL (at most 5 minutes). Explain each one in the drill notes.
-5. Write the date, the pgBackRest version, the restore time and the differences in the owner's drill log. Delete the SAS.
+5. Write the date, the pgBackRest version, the restore time and the differences in the owner's drill log.
 
 CI runs the same cycle on every pull request, on a throw-away container (`restore-drill`, `deploy/drill/`). It proves the configuration files and the restore logic. It does not prove Azure, the managed identity or the real restore time.
 
@@ -391,7 +390,7 @@ CI runs the same cycle on every pull request, on a throw-away container (`restor
 
 Recovery objective: RPO 5 minutes, RTO 4 hours (stack layer 17). The RPO holds only while WAL archives at least that often, which `check-backup` watches.
 
-If the old VM or its disk `lumio_db` still exists, keep the disk and never format it: it can hold writes newer than the last archived WAL. Give the new VM and the new disk other names in every command below.
+If the old VM or its disk `lumio_db` still exists, keep the disk and never format it: it can hold writes newer than the last archived WAL. Give the new VM and the new disk other names in every command below. When the old VM still runs, deallocate it first (`az vm deallocate --resource-group lumio --name lumio`), or its WAL and backups go into the same repository as those of the new one.
 
 On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, its network rules and its role, because the storage account and its containers exist, with step 3 on the new empty data disk before the packages, and with `site.conf` of step 8 carrying the same cipher pass), then install the two PostgreSQL files of step 9 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
 
@@ -399,17 +398,35 @@ On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, i
 systemctl stop postgresql@18-main
 sudo -u postgres pgbackrest --stanza=lumio --delta restore
 systemctl start postgresql@18-main
+until [[ $(sudo -u postgres psql -X -At -c 'select pg_is_in_recovery()') == f ]]; do sleep 5; done
 sudo -u postgres pgbackrest --stanza=lumio check
 sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/after_restore.sql
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17). The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"). Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Wait for the loop to end before `check` and before `set_password` below. An error that repeats for minutes means PostgreSQL is not up: read its log in `/var/log/postgresql`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"). Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
+
+A new VM needs the role assignment of first-time step 16 again. With another name, also change `.github/workflows/deploy.yml`, which names the VM `lumio`. That takes effect with the release that carries it.
 
 After a restore:
 
 - The job `delete_lapsed_tenants` (LUM-71) deletes again any tenant that was due, because its subscription dates came back with the restore. A tenant that was deleted after the restore point is back with its rows, and its photo files in the `photos` container are gone. Tell the tenant.
 - A device that pushed operations in the lost minutes pushes them again (rule 8 of the sync checklist, `research/sync.md`). The window N is 14 days (`contract/questions.md`, row 12).
 - Run the smoke test.
+
+### One tenant's data, while production runs
+
+A tenant cannot be restored alone from the pooled cluster (stack layer 17), so restore to a point in time on a second VM and copy its rows by hand. **That VM must not write into the repository.**
+
+- Do first-time steps 1 to 8 with other names, but give it no role on the storage account. Make the read-and-list SAS and change `site.conf` and `azure.conf` as in step 1 of the restore drill. Install the two PostgreSQL files of step 9 without starting anything.
+- Restore and start:
+  ```
+  systemctl stop postgresql@18-main
+  sudo -u postgres pgbackrest --stanza=lumio --delta --archive-mode=off --type=time --target='2027-01-20 10:00:00+07' --target-action=promote restore
+  systemctl start postgresql@18-main
+  until [[ $(sudo -u postgres psql -X -At -c 'select pg_is_in_recovery()') == f ]]; do sleep 5; done
+  ```
+- No `stanza-create`, no `check`, and no first-time steps 10 to 14, so no API, job or backup timer runs there.
+- When the rows are copied, delete the VM and its disks.
 
 ## Rotating secrets
 
@@ -439,7 +456,7 @@ All alerts are emails from Better Stack.
 | Alert | Cause and first step |
 |---|---|
 | The monitor of `/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
-| The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, a backup has errors (damaged pages: `journalctl -u lumio-backup` names the files, and the alert stays until that backup expires), or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
+| The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, the newest backup has errors (damaged pages: `journalctl -u lumio-backup` names the files), or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
 | The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
 | The journal heartbeat reports `failed units: lumio-check-cloudflare.service` | `check-cloudflare` found that the IPv4 ranges Cloudflare publishes differ from `trusted_proxies` in the installed Caddyfile, could not read the list, or found `origin.pem` or `origin-pull-ca.pem` ending within 30 days or unreadable. `sudo systemctl start lumio-check-cloudflare.service` prints the `ALERT:` lines. For a changed list follow "When Cloudflare's ranges change" below. |
 | No ping at all from the journal heartbeat | The timer or the VM is down, or `check-journal` itself fails: read `journalctl -u lumio-check-journal -n 20`. |
