@@ -70,6 +70,7 @@ Decided on 22 December 2026:
 - The VM is the Azure size `Standard_B2als_v2` (2 vCPU, 4 GB RAM), in place of the 1 vCPU and 1 GB decided on 10 December.
 - The VM runs Ubuntu Server 26.04 LTS, chosen by the owner, and has two disks: a 32 GiB Premium SSD for the system and a 32 GiB Premium SSD v2 for the database at `/var/lib/postgresql`. They replace the Ubuntu 24.04 and the single 64 GiB disk that the repository assumed. The owner made the VM in the Azure portal.
 - SSH is open to every address, with keys only and fail2ban. The owner chose that over one admin address.
+- HTTP and HTTPS reach the VM only from Cloudflare. SSH stays open as above. The domain of the API is `lumiopos.com` on Cloudflare, chosen by the owner and not bought yet. Settled by the session (LUM-104): SSL mode Full (strict) with a Cloudflare Origin CA certificate, required origin pull client certificates from a CA made for this zone only, and the client address from `Cf-Connecting-Ip`, trusted from Cloudflare's ranges only (`docs/runbook.md`, `docs/stack.md` layer 16).
 
 ## Not decided
 

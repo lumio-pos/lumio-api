@@ -82,21 +82,45 @@ jobs:
           sudo install -D -m 755 /dev/null /opt/lumio/current/bin/lumio-api
           sudo install -D -m 755 deploy/bin/* -t /opt/lumio/deploy/bin/
           systemd-analyze verify --man=no --recursive-errors=no deploy/systemd/*.service deploy/systemd/*.timer
+      # The Caddyfile names its certificate files under /etc/caddy, where the VM has the Cloudflare
+      # Origin CA certificate and the CA of the origin pull certificate. These are made-up stand-ins,
+      # with two client CAs so that a client certificate of the wrong CA can be tried.
+      - name: Make the test certificates
+        run: |
+          sudo install -d -o "$(id -un)" /etc/caddy
+          cd "$RUNNER_TEMP"
+          key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
+          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test \
+            -keyout /etc/caddy/origin.key -out /etc/caddy/origin.pem
+          for ca in pull other; do
+            openssl req -x509 "${key[@]}" -days 1 -subj "/CN=$ca CA" -keyout "$ca-ca.key" -out "$ca-ca.pem"
+            openssl req -new "${key[@]}" -subj "/CN=$ca client" -keyout "$ca.key" -out "$ca.csr"
+            openssl x509 -req -in "$ca.csr" -CA "$ca-ca.pem" -CAkey "$ca-ca.key" -CAcreateserial -days 1 \
+              -extfile <(printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n') -out "$ca.pem"
+          done
+          cp pull-ca.pem /etc/caddy/origin-pull-ca.pem
       - name: Validate the Caddyfile
         run: LUMIO_API_HOST=api.example.test caddy validate --adapter caddyfile --config deploy/caddy/Caddyfile
-      # The API takes the client address from the rightmost X-Forwarded-For value, so Caddy must
-      # replace a value the client sends (src/api/client_key.rs).
+      # The API takes the client address from the rightmost X-Forwarded-For value (src/api/client_key.rs),
+      # so with Cloudflare in front Caddy must hand it exactly one value, the address that Cloudflare
+      # names in Cf-Connecting-Ip, and trust that header from Cloudflare only.
       - name: Check how Caddy proxies
         run: |
           # The admin socket of the Caddyfile lives here on the VM, made by the caddy unit.
           sudo install -d -o "$(id -un)" /run/caddy
+          # Two peers: the first address of the Cloudflare list, and one that is not Cloudflare's.
+          sudo ip addr add 173.245.48.1/32 dev lo
+          sudo ip addr add 192.0.2.10/32 dev lo
           cat > "$RUNNER_TEMP/upstream.py" <<'PY'
           import http.server
+          import os
 
 
           class Upstream(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
                   self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                  with open(os.environ["UPSTREAM_LOG"], "a") as log:
+                      log.write(self.path + "\n")
                   body = self.headers.get("X-Forwarded-For", "").encode()
                   self.send_response(200)
                   self.send_header("Content-Length", str(len(body)))
@@ -111,8 +135,10 @@ jobs:
 
           http.server.HTTPServer(("127.0.0.1", 8080), Upstream).serve_forever()
           PY
+          export UPSTREAM_LOG="$RUNNER_TEMP/upstream.log"
+          : > "$UPSTREAM_LOG"
           python3 "$RUNNER_TEMP/upstream.py" &
-          LUMIO_API_HOST=http://127.0.0.1:2080 caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
+          LUMIO_API_HOST=api.example.test:2443 caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
           trap 'kill $(jobs -p)' EXIT
 
           expect() {
@@ -121,18 +147,50 @@ jobs:
               exit 1
             fi
           }
-          site=http://127.0.0.1:2080
+          site=https://api.example.test:2443
+          cloudflare=173.245.48.1
+          # One request from a peer address, with a client certificate of the named CA or none.
+          request() {
+            local peer=$1 ca=$2
+            shift 2
+            local cert=()
+            if [[ $ca != none ]]; then
+              cert=(--cert "$RUNNER_TEMP/$ca.pem" --key "$RUNNER_TEMP/$ca.key")
+            fi
+            curl -sS --resolve api.example.test:2443:127.0.0.1 --cacert /etc/caddy/origin.pem \
+              --interface "$peer" "${cert[@]}" "$@"
+          }
+          # What the API sees as X-Forwarded-For when the peer names a client, and the client
+          # forges an X-Forwarded-For of its own as well.
+          forwarded() {
+            request "$1" pull --fail -H "Cf-Connecting-Ip: $2" -H 'X-Forwarded-For: 198.51.100.7' "$site/api/health/ready"
+          }
 
-          forwarded=$(curl -fsS --retry 20 --retry-delay 1 --retry-connrefused \
-            -H 'X-Forwarded-For: 203.0.113.9' "$site/api/health/ready")
-          expect "X-Forwarded-For at the API" "$forwarded" 127.0.0.1
+          request "$cloudflare" pull --fail -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "$site/api/health/ready"
+          expect "Cloudflare peer, IPv4 client" "$(forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
+          expect "Cloudflare peer, IPv6 client" "$(forwarded "$cloudflare" 2001:db8::9)" 2001:db8::9
+          # Cloudflare can name one of its own addresses as the client, which Caddy takes as it is.
+          expect "Cloudflare peer, client inside the Cloudflare ranges" "$(forwarded "$cloudflare" 104.26.1.2)" 104.26.1.2
+          expect "peer outside the Cloudflare ranges" "$(forwarded 192.0.2.10 203.0.113.9)" 192.0.2.10
 
-          expect "a path outside /api" "$(curl -s -o /dev/null -w '%{http_code}' "$site/health")" 404
+          reached=$(wc -l < "$UPSTREAM_LOG")
+          if request "$cloudflare" none --fail -o /dev/null "$site/api/health/ready"; then
+            echo "no client certificate: the request was served" >&2
+            exit 1
+          fi
+          if request "$cloudflare" other --fail -o /dev/null "$site/api/health/ready"; then
+            echo "client certificate of another CA: the request was served" >&2
+            exit 1
+          fi
+          expect "requests that reached the API after two refused handshakes" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+
+          code() { request "$cloudflare" pull -o /dev/null -w '%{http_code}' "$@"; }
+          expect "a path outside /api" "$(code "$site/health")" 404
 
           head -c $((6 * 1024 * 1024)) /dev/zero > "$RUNNER_TEMP/body-6mib"
           head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
-          expect "a 6 MiB body" "$(curl -s -o /dev/null -w '%{http_code}' --data-binary @"$RUNNER_TEMP/body-6mib" "$site/api/x")" 200
-          expect "a body of 6 MiB and 1 byte" "$(curl -s -o /dev/null -w '%{http_code}' --data-binary @"$RUNNER_TEMP/body-over" "$site/api/x")" 413
+          expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/api/x")" 200
+          expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/api/x")" 413
 
   restore-drill:
     runs-on: ubuntu-24.04
