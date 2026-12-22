@@ -90,10 +90,12 @@ fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
 
 /// `select` limited to the days from `from` to `to` of `column`, each bound being optional. A bound
 /// that is not written `YYYY-MM-DD` or is a day that does not exist, or a `from` after the `to`,
-/// answers `E-100008`.
-pub(super) fn filter_range<S: QueryFilter>(
+/// answers `E-100008`. `instant` is the time that `column` was worked out from, the one the list is
+/// ordered by.
+pub(super) fn filter_range<S: QueryFilter, C: ColumnTrait>(
     select: S,
-    column: impl ColumnTrait,
+    column: C,
+    instant: C,
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<S, Response> {
@@ -101,11 +103,24 @@ pub(super) fn filter_range<S: QueryFilter>(
         check_order(from, to)?;
     }
     let mut select = select;
+    // `business_date` is in no index that gives the order of a list, so a range far in the past
+    // would walk the index of `instant` from today. The bound on `instant` stops that. The three
+    // outlet zones are UTC+7 to UTC+9 and a cut-off is under a day, so a business date starts at 9
+    // hours before its UTC midnight at the earliest and ends 7 hours before the UTC midnight 2 days
+    // later at the latest.
     if let Some(from) = from {
-        select = select.filter(Expr::col(column).gte(date_bound(from, "businessDateFrom")?));
+        let from = date_bound(from, "businessDateFrom")?;
+        let start = Expr::cust_with_expr("($1 - 1)::timestamp at time zone 'UTC'", from.clone());
+        select = select
+            .filter(Expr::col(column).gte(from))
+            .filter(Expr::col(instant).gte(start));
     }
     if let Some(to) = to {
-        select = select.filter(Expr::col(column).lte(date_bound(to, "businessDateTo")?));
+        let to = date_bound(to, "businessDateTo")?;
+        let end = Expr::cust_with_expr("($1 + 2)::timestamp at time zone 'UTC'", to.clone());
+        select = select
+            .filter(Expr::col(column).lte(to))
+            .filter(Expr::col(instant).lt(end));
     }
     Ok(select)
 }

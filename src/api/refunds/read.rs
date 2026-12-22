@@ -287,6 +287,7 @@ pub(in crate::api) async fn list_refunds(
     let select = filter_range(
         select,
         refund::Column::BusinessDate,
+        refund::Column::CreatedAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;

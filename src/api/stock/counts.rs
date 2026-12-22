@@ -768,6 +768,7 @@ pub(in crate::api) async fn list_stock_counts(
     let select = filter_range(
         stock_count::Entity::find().filter(stock_count::Column::OutletId.eq(outlet_id)),
         stock_count::Column::BusinessDate,
+        stock_count::Column::CountedAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;

@@ -813,6 +813,7 @@ pub(super) async fn list_shifts(
     let select = filter_range(
         select,
         shift::Column::BusinessDate,
+        shift::Column::OpenedAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;

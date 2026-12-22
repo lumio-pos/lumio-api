@@ -113,6 +113,7 @@ pub(in crate::api) async fn list_stock_movements(
     let select = filter_range(
         select,
         stock_movement::Column::BusinessDate,
+        stock_movement::Column::OccurredAt,
         query.business_date_from.as_deref(),
         query.business_date_to.as_deref(),
     )?;

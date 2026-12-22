@@ -1629,8 +1629,11 @@ async fn the_ledger_is_filtered_and_paged_without_skipping_rows_of_one_instant()
         )
         .await;
     assert_eq!(ok(&on_day).as_array().unwrap().len(), 6);
-    f.run("update stock_movement set business_date = date '2020-01-10' where type = 'waste'")
-        .await;
+    f.run(
+        "update stock_movement set business_date = date '2020-01-10',
+            occurred_at = timestamptz '2020-01-10 05:00+00' where type = 'waste'",
+    )
+    .await;
     let before = f
         .get(
             &format!("{}?businessDateTo=2020-01-10", movements(1)),
@@ -2416,7 +2419,8 @@ async fn counts_are_listed_newest_first_with_no_lines_and_paged() {
 
     // The business date is the outlet's day, whatever today is.
     f.run(&format!(
-        "update stock_count set business_date = date '2020-01-10' where id = '{}'",
+        "update stock_count set business_date = date '2020-01-10',
+            counted_at = timestamptz '2020-01-10 05:00+00' where id = '{}'",
         id(COUNT_1)
     ))
     .await;
