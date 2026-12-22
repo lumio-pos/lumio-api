@@ -34,7 +34,7 @@ use super::{
     paging::{Paging, Sort},
     principal::{AnyPrincipal, Principal},
     query::ApiQuery,
-    read_only::ensure_writable,
+    read_only::{ensure_can_create_outlet, ensure_writable},
     receipt_settings,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet},
@@ -615,7 +615,7 @@ pub(super) async fn get_outlet(
     operation_id = "createOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Create an outlet",
-    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff, accepts the cash tender only, and has no PBJT rate of its own. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
+    description = "Creates an outlet with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the new outlet would be outside their scope. A tenant in `read_only` gets 403 `E-100010`, except that one with no outlet that is not archived may create one, so that it can be invoiced and pay. A repeat of the same `id` with the same values answers 200 with the stored outlet and changes nothing, and the same `id` with other values answers 409 `E-100009`. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The new outlet starts with no devices and no staff, accepts the cash tender only, and has no PBJT rate of its own. Adding an outlet changes the next invoice. The write is recorded as `outlet.create`.",
     request_body(
         content = OutletCreate,
         description = "The new outlet.",
@@ -655,7 +655,7 @@ pub(super) async fn create_outlet(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    ensure_writable(&tx).await?;
+    ensure_can_create_outlet(&tx).await?;
     if let Some(legal_entity_id) = new.legal_entity_id {
         ensure_legal_entity(&tx, legal_entity_id).await?;
     }

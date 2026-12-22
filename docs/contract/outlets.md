@@ -164,7 +164,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `OutletCreate`.
 - Response: 201, `result` is `Outlet`. 200 on a repeat of the same `id` and body.
 - Errors: 403 `E-180002`. 403 `tenant_read_only`. 409 `id_conflict`. A `legalEntityId` that does not exist is `invalid_body` on that field.
-- Rules: a caller that does not work in all outlets is refused with `E-180002`, because the new outlet would be outside its scope. The new outlet starts with the cash tender only, no bill settings override and the default receipt settings (`selling-settings.md`). It has no devices and no staff until they are assigned.
+- Rules: a caller that does not work in all outlets is refused with `E-180002`, because the new outlet would be outside its scope. The new outlet starts with the cash tender only, no bill settings override and the default receipt settings (`selling-settings.md`). It has no devices and no staff until they are assigned. A tenant in `read_only` gets `tenant_read_only`, unless it has no outlet that is not archived (`conventions.md`, "Read-only tenant").
 - Status: Decided that outlets exist with a time zone (owner decision of 10 December 2026). Proposal for the rest (C48, C86).
 
 ### updateOutlet

@@ -7,7 +7,7 @@ Release 1. Design draft for the owner to review. No code is written. Paths, enve
 - One subscription per tenant, priced per outlet, paid monthly or yearly, one plan with everything included. Basis: owner decision of 10 December 2026.
 - A 30-day trial and no free tier. Basis: owner decision of 10 December 2026.
 - A lapse goes to a grace period, then to read-only: selling is blocked, reports and export stay available. Basis: owner decision of 10 December 2026. Proposal (Q4b): grace lasts 7 days and data is kept 12 months after read-only starts.
-- In `read_only`, back-office writes are refused except the allow-list of [conventions.md](conventions.md), "Read-only tenant". The billing operations of this area are on it.
+- In `read_only`, back-office writes are refused except the allow-list of [conventions.md](conventions.md), "Read-only tenant". The billing operations of this area are on it. So is `createOutlet` while the tenant has no active outlet (LUM-110).
 - Every client learns the subscription state, the cashier device included. The state carries no price and no link to a payment page. Basis: `docs/research/client-needs.md`, "Subscription state"; Google Play rule in `docs/research/indonesia-payments-and-tax.md`. The shape of the read is a proposal.
 - Billing happens on the web only, never in the Android apps. Basis: owner decision of 10 December 2026. Proposal: billing routes refuse a caller that does not hold a back-office web session.
 - Invoices are designed so PPN can be switched on later. Lumio is not PKP yet. Basis: owner decision of 10 December 2026. The field layout is a proposal.
