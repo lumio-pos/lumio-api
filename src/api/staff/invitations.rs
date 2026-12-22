@@ -1,6 +1,9 @@
 // The invitation of a staff profile to the back office (`docs/contract/auth.md`, "createInvitation").
 // Every write of an invitation takes the lock of its profile first, as the writes of the profile do,
-// so a create, a cancel, a deactivation and an accept of one profile run one after the other.
+// so a create, a cancel, a deactivation and an accept of one profile run one after the other. The
+// exception is the deactivation of a maker: it cancels the invitations the maker made without the
+// lock of their profiles. It holds the maker's lock and then only invitation rows, and no other
+// write waits for the maker's lock while it holds an invitation row, so the two cannot deadlock.
 
 use std::time::Duration;
 
@@ -11,9 +14,9 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, DbErr, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
-    Set,
+    ColumnTrait, Condition, DbErr, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
+    sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,7 +44,7 @@ use crate::{
     audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
-        entity::{audit_event, invitation},
+        entity::{audit_event, invitation, staff},
     },
     identity::{Email, Identity, InvitationToken, Password},
     mail::{INVITATION_DAYS, Mailer, Message},
@@ -59,7 +62,7 @@ const LIVE_KEY: &str = "invitation_staff_live_key";
 ///
 /// - `pending`: the link can still be used.
 /// - `accepted`: the person set a password and the account exists.
-/// - `cancelled`: a manager cancelled it, or the profile changed role or was deactivated.
+/// - `cancelled`: a manager cancelled it, its profile changed role or was deactivated, or the profile that made it was deactivated.
 /// - `expired`: 7 days passed without an accept. This value is worked out when read, not stored.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -379,24 +382,22 @@ fn single(row: invitation::Model, now: TimeDateTimeWithTimeZone) -> Json<Invitat
     Json(InvitationBody::new(view(row, now), Meta::default()))
 }
 
-/// Cancels the pending invitation that `which` picks out and records `invitation.cancel`. A profile
-/// has one open invitation, so at most one row changes.
+/// Cancels the pending invitations that `which` picks out and records `invitation.cancel` for each.
+/// A profile has one open invitation, but a profile can have made many.
 async fn cancel(
     tx: &TenantTx,
     actor: Uuid,
     which: Condition,
     now: TimeDateTimeWithTimeZone,
-) -> Result<Option<invitation::Model>, ApiError> {
-    let row = invitation::Entity::update_many()
+) -> Result<Vec<invitation::Model>, ApiError> {
+    let rows = invitation::Entity::update_many()
         .col_expr(invitation::Column::CancelledAt, Expr::value(now))
         .filter(which)
         .filter(is_status(InvitationStatus::Pending, now))
         .exec_with_returning(tx)
         .await
-        .map_err(database_error)?
-        .into_iter()
-        .next();
-    if let Some(row) = &row {
+        .map_err(database_error)?;
+    for row in &rows {
         let mut changes = Changes::default();
         changes.record("status", "pending", "cancelled");
         changes
@@ -410,7 +411,7 @@ async fn cancel(
             .await
             .map_err(database_error)?;
     }
-    Ok(row)
+    Ok(rows)
 }
 
 /// Cancels the pending invitation of a profile and records `invitation.cancel`. The caller holds
@@ -426,13 +427,27 @@ pub(super) async fn cancel_pending(
     Ok(())
 }
 
+/// Cancels the pending invitation of a deactivated profile and the pending invitations it made, so
+/// no link outlives its person or its maker.
+pub(super) async fn cancel_pending_of_or_by(
+    tx: &TenantTx,
+    actor: Uuid,
+    staff_id: Uuid,
+) -> Result<(), ApiError> {
+    let which = Condition::any()
+        .add(invitation::Column::StaffId.eq(staff_id))
+        .add(invitation::Column::CreatedBy.eq(staff_id));
+    cancel(tx, actor, which, now()).await?;
+    Ok(())
+}
+
 #[utoipa::path(
     post,
     path = "/invitations",
     operation_id = "createInvitation",
     tag = crate::api::INVITATIONS_TAG,
     summary = "Invite a staff profile to the back office",
-    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007` with the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
+    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007`, with the time until the oldest of the last 20 is an hour old as the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
     request_body(
         content = InvitationCreate,
         description = "The profile to invite and where to send the link.",
@@ -471,6 +486,16 @@ pub(in crate::api) async fn create_invitation(
     let tx = TenantTx::begin(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
+    // `FOR SHARE` waits for the `FOR NO KEY UPDATE` of `deactivateStaff`, which the foreign key on
+    // `created_by` (`FOR KEY SHARE`) does not, so no invitation outlives a deactivation.
+    let maker = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
+        .lock(LockType::Share)
+        .one(&tx)
+        .await
+        .map_err(database_error)?;
+    if maker.is_none_or(|row| row.deactivated_at.is_some()) {
+        return Err(ApiError::NotSignedIn.into());
+    }
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, new.staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
@@ -488,14 +513,19 @@ pub(in crate::api) async fn create_invitation(
         }
         // A trial tenant costs nothing to make, so one tenant must not spend the invitation mail of
         // the others. The audit rows count, because invitations go with a deleted profile.
-        let sent = audit_event::Entity::find()
+        let twentieth = audit_event::Entity::find()
             .filter(audit_event::Column::Action.eq("invitation.create"))
             .filter(audit_event::Column::At.gt(now - HOUR))
-            .count(&tx)
+            .order_by_desc(audit_event::Column::At)
+            .offset(INVITATIONS_PER_TENANT_PER_HOUR - 1)
+            .one(&tx)
             .await
             .map_err(database_error)?;
-        if sent >= INVITATIONS_PER_TENANT_PER_HOUR {
-            return Err(rate_limited(HOUR));
+        // A slot opens when that entry is an hour old.
+        if let Some(entry) = twentieth {
+            return Err(rate_limited(
+                Duration::try_from(entry.at + HOUR - now).unwrap_or(HOUR),
+            ));
         }
 
         // An expired invitation that was never accepted or cancelled still holds the profile's slot
@@ -662,8 +692,8 @@ pub(in crate::api) async fn cancel_invitation(
         .await
         .map_err(database_error)?
         .ok_or(ApiError::InvitationNotFound)?;
-    // The profile first, as every write of an invitation does. A profile the user cannot see hides
-    // its invitation too.
+    // The profile first (see the top of the file). A profile the user cannot see hides its
+    // invitation too.
     let target = scope::load(&tx, session, stored.staff_id)
         .await
         .map_err(|error| match error {
@@ -673,7 +703,11 @@ pub(in crate::api) async fn cancel_invitation(
     guard::ensure_within_rights(session, &target.role)?;
     let now = now();
     let which = Condition::all().add(invitation::Column::Id.eq(invitation_id));
-    let row = match cancel(&tx, session.staff_id, which, now).await? {
+    let row = match cancel(&tx, session.staff_id, which, now)
+        .await?
+        .into_iter()
+        .next()
+    {
         Some(row) => row,
         // Read again under the lock of the profile: the copy above may predate an accept.
         None => invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))

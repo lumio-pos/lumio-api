@@ -74,7 +74,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
 /// - `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.
 /// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
-/// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.
+/// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
 /// - `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.
@@ -504,7 +504,7 @@ impl ApiError {
             ),
             Self::LastOwner => (
                 StatusCode::CONFLICT,
-                "The change would leave the tenant without an active staff profile that holds the Owner role and has a back-office account.",
+                "The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.",
             ),
             Self::RolePermissionForbidden => (
                 StatusCode::BAD_REQUEST,

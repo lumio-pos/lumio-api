@@ -390,11 +390,11 @@ response_examples!(
 
 response_examples!(
     UpdateStaffConflict,
-    "The change would leave the tenant without an active profile that holds the Owner role (`E-130007`), or the request adds an archived outlet (`E-180004`).",
+    "The change would leave the tenant without an active profile that holds the Owner role, works in all outlets and has a back-office account (`E-130007`), or the request adds an archived outlet (`E-180004`).",
     [
         (
             "lastOwner",
-            "The profile is the last active Owner.",
+            "The profile is the last active Owner that works in all outlets and has a back-office account.",
             ApiError::LastOwner
         ),
         (
@@ -407,11 +407,11 @@ response_examples!(
 
 response_examples!(
     DeleteStaffConflict,
-    "The profile is the last active holder of the Owner role (`E-130007`), or a record names it (`E-160004`).",
+    "The change would leave the tenant without an active profile that holds the Owner role, works in all outlets and has a back-office account (`E-130007`), or a record names it (`E-160004`).",
     [
         (
             "lastOwner",
-            "The profile is the last active Owner.",
+            "The profile is the last active Owner that works in all outlets and has a back-office account.",
             ApiError::LastOwner
         ),
         (
@@ -425,7 +425,7 @@ response_examples!(
 response_type!(
     DeactivateStaffConflict,
     ApiError::LastOwner,
-    "The profile is the last active holder of the Owner role (`E-130007`)."
+    "The change would leave the tenant without an active profile that holds the Owner role, works in all outlets and has a back-office account (`E-130007`)."
 );
 
 response_type!(
@@ -833,7 +833,7 @@ pub(super) async fn create_staff(
     operation_id = "updateStaff",
     tag = super::STAFF_TAG,
     summary = "Change a staff profile",
-    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`, and so does taking the last holder that works in all outlets out of all outlets. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     request_body(
         content = StaffUpdate,
@@ -897,6 +897,8 @@ pub(super) async fn update_staff(
     guard::ensure_within_rights(session, &target.role)?;
     if let Some(role) = &new_role {
         guard::ensure_within_rights(session, role)?;
+    }
+    if new_role.is_some() || (target.row.has_all_outlets && !has_all_outlets) {
         guard::ensure_owner_stays(&tx, &target).await?;
     }
     scope::refuse_archived_additions(&outlets, &target.outlet_ids)?;
@@ -967,7 +969,7 @@ pub(super) async fn update_staff(
     operation_id = "deactivateStaff",
     tag = super::STAFF_TAG,
     summary = "Deactivate a staff profile",
-    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile, recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
+    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile and the pending invitations the profile made, each recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -1016,7 +1018,7 @@ pub(super) async fn deactivate_staff(
         identity::revoke_staff_access(&tx, staff_id)
             .await
             .map_err(database_error)?;
-        invitations::cancel_pending(&tx, session.staff_id, staff_id).await?;
+        invitations::cancel_pending_of_or_by(&tx, session.staff_id, staff_id).await?;
         enrolment_code::end_codes_made_by(&tx, staff_id, now).await?;
         record_activity(&tx, session, staff_id, false).await?;
         let after = Reach::of(&target.row, &target.outlet_ids);
@@ -1114,7 +1116,7 @@ pub(super) async fn reactivate_staff(
     operation_id = "deleteStaff",
     tag = super::STAFF_TAG,
     summary = "Delete a staff profile that no record names",
-    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(

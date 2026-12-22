@@ -491,6 +491,30 @@ async fn a_token_must_be_one_to_4096_printable_ascii_characters_with_no_space() 
 }
 
 #[tokio::test]
+async fn a_longest_token_of_random_characters_is_stored_and_moves_between_sessions() {
+    let mut w = World::start().await;
+    // Random characters do not compress, so the token is far over what an index entry can hold.
+    let mut state: u64 = 1;
+    let token: String = (0..4096)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            char::from(33 + u8::try_from((state >> 33) % 94).unwrap())
+        })
+        .collect();
+    let old = w.f.sign_in_app(EMAIL).await;
+    ok(&w.register(&old, &token).await);
+    let new = w.f.sign_in_app(EMAIL).await;
+    ok(&w.register(&new, &token).await);
+    assert_eq!(w.tokens().await, 1);
+    assert_eq!(
+        w.f.scalar::<String>("select token from push_token").await,
+        token
+    );
+}
+
+#[tokio::test]
 async fn deleting_is_idempotent_and_leaves_other_sessions_alone() {
     let mut w = World::start().await;
     let app = w.f.sign_in_app(EMAIL).await;

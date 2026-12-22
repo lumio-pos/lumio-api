@@ -5052,6 +5052,11 @@ const SMALL_PARENTS: [&str; 8] = [
     "account",
 ];
 
+// Tables with a row for each event, refund or stock movement, that have a key to `staff`. Only
+// `staff` is checked among the small parents, because only it has keys from large tables, and
+// `deleteStaff` reads them for each profile it deletes.
+const LARGE_CHILDREN: [&str; 3] = ["audit_event", "refund", "stock_movement"];
+
 // Every table `identity_delete_tenant` has to delete from: the ones with a tenant_id and the tenant,
 // except the kept ones. A reset token has no tenant of its own and goes with its account.
 async fn deleted_tables(superuser: &mut PgConnection) -> Vec<String> {
@@ -5183,7 +5188,7 @@ async fn the_tenant_delete_names_every_table_of_the_tenant_and_each_child_before
 }
 
 #[tokio::test]
-async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
+async fn every_key_to_or_from_a_large_table_has_an_index_that_leads_with_its_columns() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
     let tables = deleted_tables(&mut superuser).await;
@@ -5210,7 +5215,9 @@ async fn every_key_to_a_large_table_has_an_index_that_leads_with_its_columns() {
             columns,
             ..
         } = key;
-        if SMALL_PARENTS.contains(&parent.as_str()) || !tables.contains(&parent) {
+        let small = SMALL_PARENTS.contains(&parent.as_str())
+            && !(parent == "staff" && LARGE_CHILDREN.contains(&child.as_str()));
+        if small || !tables.contains(&parent) {
             continue;
         }
         checked += 1;
