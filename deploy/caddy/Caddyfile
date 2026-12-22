@@ -7,7 +7,7 @@
 	auto_https disable_redirects
 	servers {
 		timeouts {
-			# The API sets no read timeout, so these cut slow clients. 2 minutes carries 6 MiB at
+			# The API has a deadline for JSON bodies only, so these cut slow clients. 2 minutes carries 6 MiB at
 			# about 400 kbit/s. No write timeout, so event streams and the CSV export are never cut.
 			read_header 10s
 			read_body 2m

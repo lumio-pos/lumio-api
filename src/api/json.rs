@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     body::Bytes,
     extract::{FromRequest, Request, rejection::JsonRejection},
@@ -5,8 +7,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::de::DeserializeOwned;
+use tokio::time::timeout;
 
 use super::error::{ApiError, invalid_body};
+
+// A request that waits for its body holds a file descriptor, and about 1,000 of them leave none for
+// a new connection or for the database. Caddy gives a body 2 minutes, for the uploads and pushes.
+const BODY_DEADLINE: Duration = Duration::from_secs(30);
 
 /// A JSON request body that answers a bad body with the shared `E-100005` error body, not with
 /// axum's plain text rejection.
@@ -20,11 +27,20 @@ where
     type Rejection = Response;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        axum::Json::<T>::from_request(request, state)
-            .await
-            .map(|axum::Json(body)| Self(body))
-            .map_err(reject)
+        read_within(BODY_DEADLINE, request, state).await.map(Self)
     }
+}
+
+async fn read_within<S, T>(deadline: Duration, request: Request, state: &S) -> Result<T, Response>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    timeout(deadline, axum::Json::<T>::from_request(request, state))
+        .await
+        .map_err(|_| invalid_body("The request body took too long to arrive.".to_owned()))?
+        .map(|axum::Json(body)| body)
+        .map_err(reject)
 }
 
 /// A JSON request body that is read but not parsed yet, for a route that must take a place in a
@@ -92,5 +108,33 @@ fn reject(rejection: JsonRejection) -> Response {
             invalid_body("The request body does not match the schema of this operation.".to_owned())
         }
         other => invalid_body(other.body_text()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_body_that_does_not_arrive_in_time_answers_400() {
+        let request = Request::post("/")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from_stream(tokio_stream::pending::<
+                Result<Bytes, std::io::Error>,
+            >()))
+            .unwrap();
+        let read = read_within::<_, Value>(Duration::from_millis(20), request, &());
+        let response = timeout(Duration::from_secs(10), read)
+            .await
+            .expect("the read ends at its deadline")
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["errors"][0]["code"], json!("E-100005"));
+        assert_eq!(body["errors"][0]["field"], json!("_root"));
     }
 }

@@ -56,12 +56,13 @@ use std::any::Any;
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State},
     http::{HeaderName, HeaderValue, header},
     middleware,
     response::{self, IntoResponse},
 };
+use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -132,6 +133,12 @@ const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
 const REQUEST_ID_COMPONENT: &str = "RequestId";
 const CACHE_CONTROL_COMPONENT: &str = "CacheControl";
+/// Most bytes of a request body. The largest valid JSON body but that of `pushOperations` is a
+/// modifier group of about 125 KiB. Push, photos and browser errors set their own limit.
+const BODY_LIMIT: usize = 256 * 1024;
+/// The same for a route that answers without a credential: a client with no account can hold as
+/// many of those bodies open as it can open connections.
+const PUBLIC_BODY_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone)]
 struct OpenApiDocument(Bytes);
@@ -146,6 +153,7 @@ struct AppState {
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
     export_budget: reports::ExportBudget,
+    upload_room: item_photos::UploadRoom,
     photos: Option<PhotoStorage>,
     hub: owner_dashboard::Hub,
     billing: BillingConfig,
@@ -199,6 +207,12 @@ impl FromRef<AppState> for reports::ExportBudget {
     }
 }
 
+impl FromRef<AppState> for item_photos::UploadRoom {
+    fn from_ref(state: &AppState) -> Self {
+        state.upload_room.clone()
+    }
+}
+
 impl FromRef<AppState> for owner_dashboard::Hub {
     fn from_ref(state: &AppState) -> Self {
         state.hub.clone()
@@ -247,6 +261,7 @@ pub fn app(
                 min_versions,
                 push_budget: sync::budget::PushBudget::new(),
                 export_budget: reports::ExportBudget::new(),
+                upload_room: item_photos::UploadRoom::new(),
                 photos,
                 hub: owner_dashboard::Hub::new(),
                 billing,
@@ -281,9 +296,22 @@ fn with_middleware(router: Router) -> Router {
                     .on_response(DefaultOnResponse::new().level(Level::INFO)),
             )
             .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(middleware::map_request(copy_body_pieces))
             // Innermost, so the 500 still gets the request id and the request log.
             .layer(CatchPanicLayer::custom(internal_error)),
     )
+}
+
+// Hyper reads into a buffer of 8 KiB, and a piece of a body keeps that buffer until the whole body
+// is read, so a body that comes a byte at a time took about 4 KiB of memory for each byte. With a
+// copy of each piece the buffer is free for the next read.
+async fn copy_body_pieces(request: Request) -> Request {
+    request.map(|body| {
+        Body::from_stream(
+            body.into_data_stream()
+                .map(|piece| piece.map(|bytes| Bytes::copy_from_slice(&bytes))),
+        )
+    })
 }
 
 // Without this a panic drops the connection with no response, no body and no request id.
@@ -303,15 +331,9 @@ pub fn openapi_json() -> String {
 
 fn api_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(base_document())
-        .routes(routes!(auth::start_registration))
-        .routes(routes!(auth::confirm_registration))
-        .routes(routes!(auth::create_session))
+        .merge(public_router())
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
-        .routes(routes!(app_session::create_app_session))
-        .routes(routes!(app_session::refresh_app_session))
-        .routes(routes!(password::request_password_reset))
-        .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
         .routes(routes!(subscription::get_subscription_status))
         .routes(routes!(
@@ -403,7 +425,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             staff::invitations::list_invitations,
             staff::invitations::create_invitation
         ))
-        .routes(routes!(staff::invitations::accept_invitation))
         .routes(routes!(staff::invitations::cancel_invitation))
         .routes(routes!(devices::enrolment_code::create_enrolment_code))
         .routes(routes!(devices::manage::list_devices))
@@ -420,8 +441,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             printers::update_device_printer,
             printers::delete_device_printer
         ))
-        .routes(routes!(devices::enrol::enrol_device))
-        .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(sync::pull::pull_changes))
         .routes(
             routes!(sync::push::push_operations)
@@ -470,9 +489,27 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
-        .routes(routes!(openapi_document));
+        .routes(routes!(openapi_document))
+        // A route with a limit of its own runs that layer after this one, so its own holds.
+        .layer(DefaultBodyLimit::max(BODY_LIMIT));
     document_common_headers(router.get_openapi_mut());
     router
+}
+
+// The routes that read a body before they know who sends it, but `createBrowserError`.
+fn public_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(auth::start_registration))
+        .routes(routes!(auth::confirm_registration))
+        .routes(routes!(auth::create_session))
+        .routes(routes!(app_session::create_app_session))
+        .routes(routes!(app_session::refresh_app_session))
+        .routes(routes!(password::request_password_reset))
+        .routes(routes!(password::confirm_password_reset))
+        .routes(routes!(staff::invitations::accept_invitation))
+        .routes(routes!(devices::enrol::enrol_device))
+        .routes(routes!(devices::refresh::refresh_device_token))
+        .layer(DefaultBodyLimit::max(PUBLIC_BODY_LIMIT))
 }
 
 fn base_document() -> OpenApi {
@@ -922,14 +959,21 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use axum::{
-        body::{Body, to_bytes},
-        http::StatusCode,
-        routing::get,
-    };
+    use axum::{body::to_bytes, http::StatusCode, routing::get};
     use tower::ServiceExt;
 
     use super::*;
+
+    // Calls the function, not the router: a request through `with_middleware` here would cache the
+    // log callsites of the test below as disabled.
+    #[tokio::test]
+    async fn a_body_piece_is_copied() {
+        let piece = Bytes::from(vec![b' '; 10]);
+        let request = copy_body_pieces(Request::new(Body::from(piece.clone()))).await;
+        let read = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(read, piece);
+        assert_ne!(read.as_ptr(), piece.as_ptr());
+    }
 
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);

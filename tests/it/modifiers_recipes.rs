@@ -171,6 +171,46 @@ async fn a_modifier_group_is_made_read_replaced_and_listed_with_all_its_options(
     assert_eq!(column(&by_name.body["result"], "name"), ["Ice", "Cup size"]);
 }
 
+// The largest valid body of any JSON operation but `pushOperations`: every list and name at its
+// most, and the names escaped, which takes 12 bytes for a character.
+#[tokio::test]
+async fn the_largest_modifier_group_is_stored_and_a_body_over_256_kib_is_refused() {
+    let (f, owner) = shop().await;
+    for number in 303..321 {
+        created(
+            &f.post(ITEMS, &owner, &ingredient(number, &format!("I{number}")))
+                .await,
+        );
+    }
+    let name = |number: u32| format!("{number:02}{}", "\u{1F600}".repeat(78));
+    let options = (0..50)
+        .map(|number| {
+            let deltas = (301..321).map(|i| delta(i, "-123456789.123")).collect();
+            option(&name(number), 0, deltas)
+        })
+        .collect();
+    let largest = group(401, &name(50), options)
+        .to_string()
+        .replace('\u{1F600}', r"\ud83d\ude00");
+    let post = |body: String| {
+        let mut request =
+            common::post_json_with(GROUPS, Some(&owner.cookie), Some(&owner.csrf), &Value::Null);
+        *request.body_mut() = body.into();
+        common::send(&f.app, request)
+    };
+
+    assert!(largest.len() > 128 * 1024);
+    // Padded with spaces, which JSON allows after a value.
+    let padded = |length: usize| largest.clone() + &" ".repeat(length - largest.len());
+    assert_error(
+        &post(padded(256 * 1024 + 1)).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "E-100006",
+        "_root",
+    );
+    created(&post(padded(256 * 1024)).await);
+}
+
 #[tokio::test]
 async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_not_allow() {
     let (mut f, owner) = shop().await;

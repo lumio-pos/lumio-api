@@ -23,12 +23,12 @@ The codes in the first column exist in `src/api/error.rs`. The others have no co
 | `E-100002` | 404 | No route matches the path. |
 | `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
 | `E-100004` | 503 | The database cannot serve the request now, or a statement ran past its time limit. Retry later. Settled by the session on 21 December 2026 (LUM-64). |
-| `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
+| `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. A JSON body that has not arrived after 30 seconds answers it too, on `_root`, except on `pushOperations`. Nothing is stored then, and the same request may be sent again. Settled by the session on 23 December 2026 (LUM-114). |
 | `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. `field` names the parameter, a path parameter included. A query that cannot be read as a whole, such as a number that is not a number, an unknown enum value or a missing required parameter, is on `_root`, as a body is. Settled by the session on 22 December 2026 (LUM-90). |
 | `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. A cursor time before 4714 BC, which no row has, is malformed too. |
 | `E-100009` (`id_conflict`) | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `E-100010` (`tenant_read_only`) | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
-| `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |
+| `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation: 16 KiB where no credential is needed, and 256 KiB elsewhere. `pushOperations` takes 1 MiB, `uploadItemPhoto` 6 MiB and `createBrowserError` 64 KiB. Settled by the session on 23 December 2026 (LUM-114). |
 | `E-100007` (`rate_limited`) | 429 | A budget of the client is used up. `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
 
 A proxy in front of the API can answer by itself, for example with a status from 520 to 526 (<https://developers.cloudflare.com/fundamentals/reference/error-responses/>, checked 22 December 2026). Its body is not an `ErrorBody` and it has no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`, as in "Creating a record": a repeat with the same body returns the same record.
