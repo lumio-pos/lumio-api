@@ -194,6 +194,12 @@ impl Fixture {
         created(&self.post("/api/outlets", who, &body).await);
     }
 
+    // Deactivates a staff profile of the tenant.
+    pub async fn deactivate(&self, who: &SignedIn, number: u32) -> Reply {
+        let path = format!("/api/staff/{}/deactivate", id(number));
+        self.post(&path, who, &json!({})).await
+    }
+
     // Puts a device with each letter in the outlet, straight into the table.
     pub async fn add_devices(&mut self, outlet: u32, letters: &[&str]) {
         self.run(&format!(

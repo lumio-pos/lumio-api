@@ -6,7 +6,7 @@ paths:
 
 # Writing the OpenAPI document
 
-utoipa builds `openapi.json` from the attributes and doc comments in `src/`, and clients are generated from it. The owner reviews it item by item, so it is complete and clear. `src/api/health.rs` is a complete operation. Rules marked (test) fail `tests/api.rs` when broken. Review checks the rest.
+utoipa builds `openapi.json` from the attributes and doc comments in `src/`, and clients are generated from it. The owner reviews it item by item, so it is complete and clear. `src/api/health.rs` is a complete operation. Rules marked (test) fail `tests/it/api.rs` when broken. Review checks the rest.
 
 ## Operations
 

@@ -109,7 +109,7 @@ The systemd units, the Caddy site, the PostgreSQL and pgBackRest settings and th
 cargo test
 ```
 
-The database tests start one `postgres:18.7` container for each test binary and give each test its own database in it, so Docker must be running.
+The database tests start one `postgres:18.7` container for the whole run, give each test its own database in it and drop the database when the test ends, so Docker must be running.
 The container removes itself a few seconds after the test process ends, also when it is killed.
 CI also checks formatting, lints and dependencies, as `.github/workflows/ci.yml` lists.
 
