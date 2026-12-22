@@ -20,8 +20,8 @@ RestartSec=2s
 # Jobs stop first, then open requests get 10 s (SHUTDOWN_DRAIN in src/main.rs).
 TimeoutStopSec=15s
 # Assessments: measure on the VM (docs/runbook.md, "Launch checklist").
-MemoryHigh=300M
-MemoryMax=450M
+MemoryHigh=512M
+MemoryMax=768M
 UMask=0077
 
 NoNewPrivileges=yes

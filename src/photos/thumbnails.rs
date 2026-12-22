@@ -9,7 +9,7 @@ use image::{
 /// 320.
 pub(crate) const THUMBNAIL_WIDTHS: [u32; 2] = [160, 320];
 
-// A decode needs the whole image in memory next to PostgreSQL on a 1 GB VM. 16 megapixels cover a
+// A decode needs the whole image in memory next to PostgreSQL on the VM. 16 megapixels cover a
 // 12 megapixel phone photo. A progressive JPEG keeps coefficient buffers of about twice the output
 // next to it, so a larger limit could pass 300 MB.
 const MAX_SIDE: u32 = 8000;

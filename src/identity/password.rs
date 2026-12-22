@@ -21,8 +21,8 @@ const ITERATIONS: u32 = 2;
 const LANES: u32 = 1;
 const SALT_LEN: usize = 16;
 
-// Each hash holds MEMORY_KIB and a core of the one vCPU for its whole run, so two at a time is the
-// most the 1 GB VM serves without starving the rest of the API.
+// Each hash holds MEMORY_KIB and a core for its whole run, so two at a time can hold both vCPUs of
+// the VM. A starting value until the benchmark of team item 9.
 const CONCURRENT_HASHES: usize = 2;
 
 #[derive(Debug, Error)]

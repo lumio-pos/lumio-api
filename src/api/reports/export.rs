@@ -1,7 +1,7 @@
 // The body of `exportReport`, written as it is read. The rows are read in chunks of
 // `CHUNK_ROWS` rows by key, each chunk in a transaction of its own, and each chunk goes to the
 // client before the next is read. So the memory of an export is a few chunks, whatever the range,
-// and no database connection is held while a slow client downloads. The API runs on 1 GB and
+// and no database connection is held while a slow client downloads. The API's memory is capped and
 // pushes of the tills share it (`docs/stack.md`, layer 3), so one export runs at a time. A client
 // that stops reading holds that slot, so a wait for the slot and a wait for the client both end
 // after a time, and a body that ends before its end marker is a failed download.

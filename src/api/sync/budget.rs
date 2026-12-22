@@ -39,7 +39,7 @@ pub(super) const MAX_OPERATIONS: usize = 50;
 /// Most bytes in one request body.
 pub(in crate::api) const BODY_LIMIT: usize = 1024 * 1024;
 /// Pushes that parse and apply a body at once, over all devices of the process. A batch holds a
-/// database connection and a parsed body, and the VM has 1 vCPU and 1 GB. The place is taken after
+/// database connection and a parsed body, and the VM sustains 0.6 vCPU. The place is taken after
 /// the bytes are read and before they are parsed, so a slow upload holds none of the places and at
 /// most this many bodies are parsed at once. A device in flight does hold up to `BODY_LIMIT` bytes
 /// of raw body, and there is one per device. A push that waits for a place holds its body too, and

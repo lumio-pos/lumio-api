@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 
-// sqlx's default of 30 s would let requests pile up on a saturated 1 vCPU. 5 s is far above a
+// sqlx's default of 30 s would let requests pile up on a saturated VM. 5 s is far above a
 // normal transaction and still fails fast to the caller.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -126,8 +126,8 @@ impl Database {
     }
 
     // A listening connection of its own, outside the pool of the requests, so it counts as one
-    // backend next to the pool's six (`docs/stack.md`, "Memory budget"). `PgListener` keeps a
-    // pooled connection, so the pool has one slot and recycles nothing (`max_lifetime` and
+    // backend next to the pool's six (`docs/stack.md`, "Memory budget on the VM"). `PgListener`
+    // keeps a pooled connection, so the pool has one slot and recycles nothing (`max_lifetime` and
     // `idle_timeout` off), because a LISTEN dies with its connection.
     pub(crate) async fn listener(&self) -> Result<PgListener, sqlx::Error> {
         let options = self

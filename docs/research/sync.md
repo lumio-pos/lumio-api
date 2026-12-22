@@ -5,7 +5,7 @@ the owner on 11 December 2026: cashier devices sync through a custom op log buil
 on the current VM, and PowerSync is not used. The signals for looking at it again are under "When
 a simple custom protocol is enough". The other constraints that are decided: a device may sell
 offline for 7 days before it locks, refunds, catalogue edits and staff management are online-only
-at first, there is no LAN mode at launch, and the server is one VM with 1 vCPU and 1 GB RAM.
+at first, there is no LAN mode at launch, and the server is one VM with 2 vCPU and 4 GB RAM (1 vCPU and 1 GB until 22 December 2026).
 
 How to read this file. Each bullet under "Findings" is a sourced fact: the link and the check
 date at the end of the bullet cover every sentence in it. "Search summary only" means the page
@@ -106,7 +106,7 @@ itself was not opened. A bullet that starts with "Assessment" is a judgement.
 
 ### Assessment
 
-- Assessment: the documented development footprint alone is half of the 1 GB VM before PostgreSQL and the API, so self-hosting means a VM of at least 2 vCPU and 4 GB. PowerSync Cloud has no Indonesian or Singapore region, so sales data would leave Indonesia.
+- Assessment: the documented development footprint alone is half of the 1 GB VM before PostgreSQL and the API, so self-hosting means a VM of at least 2 vCPU and 4 GB. PowerSync Cloud has no Indonesian or Singapore region, so sales data would leave Indonesia. The VM has had 2 vCPU and 4 GB since 22 December 2026, but PostgreSQL and the API share it, and the owner's decision of 11 December stands.
 - Assessment: the replication role bypasses RLS, so read-path tenant isolation would rest on Sync Stream queries over JWT claims instead of PostgreSQL policies.
 - Assessment: the queue freeze is the main POS concern. A device back after 7 days must upload every sale before it sees new prices, and one sale the API keeps rejecting stalls its catalogue. The ingest must always accept or explicitly reject.
 - Assessment: PowerSync removes the outbox, push loop, pull cursor, tombstones and client checkpointing. It does not remove the ingest endpoint (validation, idempotency, rejection policy, stock deltas), device enrolment, token minting, the 7-day lock, per-device numbering, minimum client version or the online-only flows. It adds a Node service, bucket storage, slot monitoring and stream deploys.
@@ -123,7 +123,7 @@ itself was not opened. A bullet that starts with "Assessment" is a judgement.
 
 ### Assessment
 
-- Assessment: no third engine fits Android plus the Windows and Linux desktop cashier writing offline against a self-hosted PostgreSQL on a 1 GB VM. Two engines changed ownership or announced shutdowns in 2026, which is the lock-in risk a 7-day-offline POS cannot absorb.
+- Assessment: no third engine fits Android plus the Windows and Linux desktop cashier writing offline against a self-hosted PostgreSQL on one small VM. Two engines changed ownership or announced shutdowns in 2026, which is the lock-in risk a 7-day-offline POS cannot absorb.
 
 ## When a simple custom protocol is enough
 
@@ -136,7 +136,7 @@ All assessment.
 | Pulled data is server-authoritative and low-volume | Yes |
 | Scope is a small fixed hierarchy | Yes (tenant, outlet, device) |
 | Client languages are served by an engine | Partly. The Android apps are Kotlin, which PowerSync serves with a GA SDK. The desktop cashier for Windows and Linux comes after release 1 and is written in Rust with GPUI (decided by the owner on 11 December 2026). |
-| Server budget is tight | Yes (1 GB, where an extra sync service is a real cost) |
+| Server budget is tight | Yes (one VM of 4 GB that sustains 0.6 vCPU, where an extra sync service is a real cost) |
 
 Signals that should trigger buying later: offline editing of shared records (open bills across
 tablets, LAN mode), per-user dynamic queries over large datasets, real-time multi-device

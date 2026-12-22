@@ -34,8 +34,8 @@ const BATCH: i32 = 5;
 const BUDGET: Duration = Duration::from_secs(45);
 
 // The pool's statement_timeout is 5 s. The delete of a tenant with a million rows is one statement
-// that runs for minutes on the one vCPU. It fits only with the foreign key indexes of
-// migrations/20261220000028_delete_lapsed_tenants.sql.
+// that runs for minutes on the VM's sustained 0.6 vCPU. It fits only with the foreign key indexes
+// of migrations/20261220000028_delete_lapsed_tenants.sql.
 const DELETE_TIMEOUT: &str = "set local statement_timeout = '10min'";
 
 pub(super) fn jobs(storage: PhotoStorage) -> Vec<Job> {

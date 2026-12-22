@@ -19,7 +19,7 @@ mod budget;
 /// Where the real transport sends mail.
 pub const RESEND_ENDPOINT: &str = "https://api.resend.com/emails";
 
-// A slow Resend must not pile up tasks on the 1 GB VM, and nothing is retried.
+// A slow Resend must not pile up tasks on the VM, and nothing is retried.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 // The lifetimes the identity migrations give the code and the link.

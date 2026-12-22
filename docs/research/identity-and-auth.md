@@ -47,8 +47,8 @@ judgement, not a sourced fact.
 
 ### Assessment
 
-- Assessment: pick the Argon2id row only after a benchmark on the real VM under sustained load (team choice 9 in `../open-questions.md`). A burstable 1 vCPU VM can run out of CPU credits during a burst of logins, so cap concurrent hashes with a semaphore and return 429 beyond it.
-- Assessment: whether the 1 vCPU, 1 GB VM is a B-series size is not recorded. If it is Standard_B1s, its retirement needs a plan.
+- Assessment: pick the Argon2id row only after a benchmark on the real VM under sustained load (team choice 9 in `../open-questions.md`). A burstable VM, as the `Standard_B2als_v2` is, can run out of CPU credits during a burst of logins, so cap concurrent hashes with a semaphore and return 429 beyond it.
+- Assessment: the VM is the `Standard_B2als_v2` of the Basv2 series since 22 December 2026, not the Standard_B1s above, so that retirement does not concern it.
 
 ## Google sign-in
 
