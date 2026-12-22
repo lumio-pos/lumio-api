@@ -238,6 +238,42 @@ async fn wrong_method_gets_json_405_with_allow_header() {
     );
 }
 
+// A client with no credential can hold as many bodies open as it can open connections.
+#[tokio::test]
+async fn a_public_route_reads_at_most_16_kib_of_body() {
+    let document: Value = serde_json::from_str(&lumio_api::openapi_json()).unwrap();
+    let public: Vec<_> = operations(&document)
+        .into_iter()
+        .filter(|(path, _, operation)| {
+            operation.get("requestBody").is_some()
+                && operation["security"]
+                    .as_array()
+                    .is_none_or(|schemes| schemes.is_empty())
+                // It has its own limit (`tests/it/browser_errors.rs`).
+                && *path != "/browser-errors"
+        })
+        .collect();
+    assert!(!public.is_empty());
+
+    for (path, method, _) in public {
+        for (length, over) in [(16 * 1024, false), (16 * 1024 + 1, true)] {
+            let request = Request::builder()
+                .method(method.to_ascii_uppercase().as_str())
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(vec![b' '; length]))
+                .unwrap();
+            let reply = send(request).await;
+            assert_eq!(
+                reply.status == StatusCode::PAYLOAD_TOO_LARGE,
+                over,
+                "{path} with {length} bytes answered {}",
+                reply.status
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn served_openapi_document_matches_committed_file() {
     let reply = get("/openapi.json").await;

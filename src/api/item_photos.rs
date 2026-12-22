@@ -55,8 +55,7 @@ use crate::{
 };
 
 /// The body limit of `uploadItemPhoto`, above the largest file so that a file over the cap
-/// answers with its own message and not with the limit of the transport. The routes of JSON keep
-/// the default of axum.
+/// answers with its own message and not with the limit of the transport.
 pub(super) const ROUTE_BODY_LIMIT: usize = 6 * 1024 * 1024;
 
 /// How far the thumbnails of a photo are.

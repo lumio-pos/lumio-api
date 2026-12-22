@@ -132,6 +132,12 @@ const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
 const REQUEST_ID_COMPONENT: &str = "RequestId";
 const CACHE_CONTROL_COMPONENT: &str = "CacheControl";
+/// Most bytes of a request body. The largest valid JSON body but that of `pushOperations` is a
+/// modifier group of about 125 KiB. Push, photos and browser errors set their own limit.
+const BODY_LIMIT: usize = 256 * 1024;
+/// The same for a route that answers without a credential: a client with no account can hold as
+/// many of those bodies open as it can open connections.
+const PUBLIC_BODY_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone)]
 struct OpenApiDocument(Bytes);
@@ -303,15 +309,9 @@ pub fn openapi_json() -> String {
 
 fn api_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(base_document())
-        .routes(routes!(auth::start_registration))
-        .routes(routes!(auth::confirm_registration))
-        .routes(routes!(auth::create_session))
+        .merge(public_router())
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
-        .routes(routes!(app_session::create_app_session))
-        .routes(routes!(app_session::refresh_app_session))
-        .routes(routes!(password::request_password_reset))
-        .routes(routes!(password::confirm_password_reset))
         .routes(routes!(password::change_password))
         .routes(routes!(subscription::get_subscription_status))
         .routes(routes!(
@@ -403,7 +403,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             staff::invitations::list_invitations,
             staff::invitations::create_invitation
         ))
-        .routes(routes!(staff::invitations::accept_invitation))
         .routes(routes!(staff::invitations::cancel_invitation))
         .routes(routes!(devices::enrolment_code::create_enrolment_code))
         .routes(routes!(devices::manage::list_devices))
@@ -420,8 +419,6 @@ fn api_router() -> OpenApiRouter<AppState> {
             printers::update_device_printer,
             printers::delete_device_printer
         ))
-        .routes(routes!(devices::enrol::enrol_device))
-        .routes(routes!(devices::refresh::refresh_device_token))
         .routes(routes!(sync::pull::pull_changes))
         .routes(
             routes!(sync::push::push_operations)
@@ -470,9 +467,27 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(health::liveness))
         .routes(routes!(health::readiness))
-        .routes(routes!(openapi_document));
+        .routes(routes!(openapi_document))
+        // A route with a limit of its own runs that layer after this one, so its own holds.
+        .layer(DefaultBodyLimit::max(BODY_LIMIT));
     document_common_headers(router.get_openapi_mut());
     router
+}
+
+// The routes that read a body before they know who sends it, but `createBrowserError`.
+fn public_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(auth::start_registration))
+        .routes(routes!(auth::confirm_registration))
+        .routes(routes!(auth::create_session))
+        .routes(routes!(app_session::create_app_session))
+        .routes(routes!(app_session::refresh_app_session))
+        .routes(routes!(password::request_password_reset))
+        .routes(routes!(password::confirm_password_reset))
+        .routes(routes!(staff::invitations::accept_invitation))
+        .routes(routes!(devices::enrol::enrol_device))
+        .routes(routes!(devices::refresh::refresh_device_token))
+        .layer(DefaultBodyLimit::max(PUBLIC_BODY_LIMIT))
 }
 
 fn base_document() -> OpenApi {
