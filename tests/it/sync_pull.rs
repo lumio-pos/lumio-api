@@ -545,6 +545,55 @@ async fn a_cursor_behind_the_purge_gets_a_full_download() {
     );
 }
 
+// A restore sets the counter of the tenant back, so a till that pulled before it holds a cursor that
+// later changes pass. `db/after_restore.sql` puts the counter far ahead, so that cursor resets.
+#[tokio::test]
+async fn a_cursor_from_before_a_restore_gets_a_full_download_once_the_counter_passes_it() {
+    let mut s = shop().await;
+    let restored: i64 = s.f.scalar("select v from tenant_change_seq").await;
+    for number in 20..23 {
+        s.f.create_profile(&s.owner, number, &s.cashier, &[1]).await;
+    }
+    let mut till = Local::default();
+    till.sync(&s.f, &s.till, 500).await;
+    let cursor = till.cursor.clone().unwrap();
+
+    s.f.run(&format!(
+        "update tenant_change_seq set v = {restored};
+         delete from sync_change where version > {restored}"
+    ))
+    .await;
+    s.f.run(include_str!("../../db/after_restore.sql")).await;
+    for number in 30..34 {
+        s.f.create_profile(&s.owner, number, &s.cashier, &[1]).await;
+    }
+
+    let result = ok(&s.f.pull(&s.till, Some(&cursor), 500).await).clone();
+    assert_eq!(result["reset"], true);
+    till.apply(&result);
+    assert!(till.ids("staff_profile").contains(&id(33)));
+    assert_eq!(
+        ok(&s.f.pull(&s.till, till.cursor.as_deref(), 500).await)["reset"],
+        false
+    );
+}
+
+// The file also reaches a tenant that has no counter row, and a second restore moves the counter
+// ahead again.
+#[tokio::test]
+async fn the_file_for_after_a_restore_moves_every_tenant_ahead_each_time_it_runs() {
+    let mut s = shop().await;
+    s.f.run("delete from tenant_change_seq").await;
+    let counters = "select string_agg(v || '/' || purged_through, ',') from tenant_change_seq";
+    for expected in ["1000000/1000000", "2000000/2000000"] {
+        s.f.run(include_str!("../../db/after_restore.sql")).await;
+        assert_eq!(s.f.scalar::<String>(counters).await, expected);
+    }
+    // The counter still counts on from there.
+    s.f.create_profile(&s.owner, 20, &s.cashier, &[1]).await;
+    assert_eq!(s.f.scalar::<String>(counters).await, "2000001/2000000");
+}
+
 // Writers that run while a till pulls, one of them rolled back, and a profile write and a role
 // write at the same moment: every record the till holds ends at its last version, and nothing
 // waits for ever.
