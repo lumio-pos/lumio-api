@@ -714,8 +714,13 @@ impl Fields {
     }
 }
 
-// Names the first ingredient that is not one, by its position in the body.
-async fn check_ingredients(tx: &TenantTx, options: &[OptionFields]) -> Result<(), Response> {
+// Names the first ingredient that is not one, by its position in the body. One that the group
+// holds passes, so a body that a client read back does not fail on it.
+async fn check_ingredients(
+    tx: &TenantTx,
+    options: &[OptionFields],
+    held: &HashSet<Uuid>,
+) -> Result<(), Response> {
     let wanted: Vec<Uuid> = options
         .iter()
         .flat_map(|option| option.deltas_as_sent.iter().map(|(id, _)| *id))
@@ -723,7 +728,7 @@ async fn check_ingredients(tx: &TenantTx, options: &[OptionFields]) -> Result<()
     let found = ingredients_among(tx, &wanted).await?;
     for (position, option) in options.iter().enumerate() {
         for (index, (ingredient_id, _)) in option.deltas_as_sent.iter().enumerate() {
-            if !found.contains(ingredient_id) {
+            if !found.contains(ingredient_id) && !held.contains(ingredient_id) {
                 return Err(
                     ApiError::CatalogueReferenceMissing.into_response_in_field(format!(
                         "options.{position}.ingredientDeltas.{index}.ingredientId"
@@ -984,7 +989,7 @@ pub(super) async fn create_modifier_group(
             (StatusCode::OK, ModifierGroup::new(stored, &options))
         }
         None => {
-            check_ingredients(&tx, &fields.options).await?;
+            check_ingredients(&tx, &fields.options, &HashSet::new()).await?;
             let row = modifier_group::ActiveModel {
                 tenant_id: Set(tx.tenant_id()),
                 id: Set(id),
@@ -1079,7 +1084,7 @@ pub(super) async fn get_modifier_group(
     operation_id = "updateModifierGroup",
     tag = super::CATALOGUE_TAG,
     summary = "Replace a modifier group and its options",
-    description = "Replaces the group and its list of options: every field of the body is needed. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. The checks of `createModifierGroup` apply, except that an option `id` is allowed when it belongs to this group, and any other `id` answers 400 `E-210016` on its field. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
+    description = "Replaces the group and its list of options: every field of the body is needed. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. The checks of `createModifierGroup` apply, except that an option `id` is allowed when it belongs to this group, and any other `id` answers 400 `E-210016` on its field. An ingredient that an option of the group already names is accepted after it stops being an ingredient. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
     params(("modifierGroupId" = String, Path, format = "uuid", description = "The modifier group.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
     request_body(
         content = ModifierGroupInput,
@@ -1136,7 +1141,11 @@ pub(super) async fn update_modifier_group(
     let before = options_of_group_id(&tx, group_id).await?;
     let known: HashSet<Uuid> = before.iter().map(|option| option.id).collect();
     fields.require_options_in(&known)?;
-    check_ingredients(&tx, &fields.options).await?;
+    let held: HashSet<Uuid> = before
+        .iter()
+        .flat_map(|option| option.deltas.iter().map(|(id, _)| *id))
+        .collect();
+    check_ingredients(&tx, &fields.options, &held).await?;
 
     let stored: HashMap<Uuid, &OptionState> =
         before.iter().map(|option| (option.id, option)).collect();
