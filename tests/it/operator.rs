@@ -46,9 +46,11 @@ fn wib_midnight_sql(date: &str) -> String {
     format!("(timestamp '{date}' - interval '7 hours') at time zone 'UTC'")
 }
 
-// `expression` plus one month, worked out in UTC as the job does.
+// `expression` plus one month, worked out in WIB as the job does.
 fn plus_month_sql(expression: &str) -> String {
-    format!("(({expression}) at time zone 'UTC' + interval '1 month') at time zone 'UTC'")
+    format!(
+        "(({expression}) at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'"
+    )
 }
 
 fn request(number: &str, paid_on: &str) -> MarkInvoicePaid {
@@ -366,7 +368,7 @@ async fn paying_in_read_only_moves_the_period_to_the_payment_date() {
         let start = shop.time_text(&wib_midnight_sql(&paid_on)).await;
         let end = shop
             .time_text(&format!(
-                "(({}) at time zone 'UTC' + interval '{added}') at time zone 'UTC'",
+                "(({}) at time zone 'Asia/Jakarta' + interval '{added}') at time zone 'Asia/Jakarta'",
                 wib_midnight_sql(&paid_on)
             ))
             .await;
@@ -1071,7 +1073,10 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
         .f
         .scalar(&format!(
             "select {} from invoice",
-            time_sql("((period_start at time zone 'UTC') + interval '1 year') at time zone 'UTC'")
+            time_sql(
+                "((period_start at time zone 'Asia/Jakarta') + interval '1 year')
+                     at time zone 'Asia/Jakarta'"
+            )
         ))
         .await;
     // The lock the job and the change of the interval take first.
@@ -1101,8 +1106,8 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
     run(
         &mut held,
         "update invoice set billing_interval = 'yearly',
-                 period_end = (((period_start at time zone 'UTC') + interval '1 year')
-                     at time zone 'UTC');
+                 period_end = (((period_start at time zone 'Asia/Jakarta') + interval '1 year')
+                     at time zone 'Asia/Jakarta');
              update subscription set billing_interval = 'yearly';
              commit",
     )

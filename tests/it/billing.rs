@@ -265,7 +265,7 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
     assert_eq!(
         invoice["periodEnd"],
         shop.time_of(
-            "trial_ends_at at time zone 'UTC' + interval '1 month'",
+            "(trial_ends_at at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'",
             "subscription",
         )
         .await
@@ -298,6 +298,33 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
     assert_eq!(invoice["buyerTaxId"], Value::Null);
     // The audit log records what people do. The job is not a person.
     assert_eq!(shop.f.audit_entries("subscription.update").await, 0);
+}
+
+#[tokio::test]
+async fn a_period_that_starts_on_the_first_in_wib_ends_on_the_first_in_wib() {
+    let mut shop = Shop::start(1).await;
+    // 00:00 WIB on 1 March 2027.
+    shop.f
+        .run("update subscription set trial_ends_at = '2027-02-28T17:00:00Z'")
+        .await;
+    let start = shop.start_of_next().await;
+    assert_eq!(shop.sync(start - WINDOW).await, 1);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2027-03-31T17:00:00.000Z"
+    );
+
+    // The year from there holds 29 February 2028.
+    ok(&shop.patch_interval("yearly").await);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2028-02-29T17:00:00.000Z"
+    );
+    ok(&shop.patch_interval("monthly").await);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2027-03-31T17:00:00.000Z"
+    );
 }
 
 #[tokio::test]
@@ -405,7 +432,7 @@ async fn choosing_yearly_amends_the_open_invoice_and_a_repeat_records_nothing() 
     assert_eq!(invoice["total"], 2 * PLAN_YEARLY_PER_OUTLET);
     let year = shop
         .time_of(
-            "period_start at time zone 'UTC' + interval '1 year'",
+            "(period_start at time zone 'Asia/Jakarta' + interval '1 year') at time zone 'Asia/Jakarta'",
             "invoice",
         )
         .await;
@@ -873,7 +900,7 @@ async fn a_tenant_that_adds_its_first_outlet_after_the_start_is_still_invoiced()
     assert_eq!(
         amended["periodEnd"],
         shop.time_of(
-            "trial_ends_at at time zone 'UTC' + interval '1 year'",
+            "(trial_ends_at at time zone 'Asia/Jakarta' + interval '1 year') at time zone 'Asia/Jakarta'",
             "subscription"
         )
         .await
