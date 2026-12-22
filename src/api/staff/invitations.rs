@@ -14,8 +14,7 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, Condition, DbErr, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
+    ColumnTrait, Condition, DbErr, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
     sea_query::LockType,
 };
@@ -448,7 +447,7 @@ pub(super) async fn cancel_pending_of_or_by(
     operation_id = "createInvitation",
     tag = crate::api::INVITATIONS_TAG,
     summary = "Invite a staff profile to the back office",
-    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007` with the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
+    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007`, with the time until the oldest of the last 20 is an hour old as the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
     request_body(
         content = InvitationCreate,
         description = "The profile to invite and where to send the link.",
@@ -514,14 +513,19 @@ pub(in crate::api) async fn create_invitation(
         }
         // A trial tenant costs nothing to make, so one tenant must not spend the invitation mail of
         // the others. The audit rows count, because invitations go with a deleted profile.
-        let sent = audit_event::Entity::find()
+        let twentieth = audit_event::Entity::find()
             .filter(audit_event::Column::Action.eq("invitation.create"))
             .filter(audit_event::Column::At.gt(now - HOUR))
-            .count(&tx)
+            .order_by_desc(audit_event::Column::At)
+            .offset(INVITATIONS_PER_TENANT_PER_HOUR - 1)
+            .one(&tx)
             .await
             .map_err(database_error)?;
-        if sent >= INVITATIONS_PER_TENANT_PER_HOUR {
-            return Err(rate_limited(HOUR));
+        // A slot opens when that entry is an hour old.
+        if let Some(entry) = twentieth {
+            return Err(rate_limited(
+                Duration::try_from(entry.at + HOUR - now).unwrap_or(HOUR),
+            ));
         }
 
         // An expired invitation that was never accepted or cancelled still holds the profile's slot

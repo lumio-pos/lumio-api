@@ -561,6 +561,30 @@ async fn the_21st_invitation_of_an_hour_answers_429_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn the_wait_after_the_20th_invitation_ends_when_the_oldest_leaves_the_hour() {
+    let (mut f, owner) = Fixture::with_profiles(21).await;
+    for number in 1..=20 {
+        let email = format!("p{number}@warungsiti.example");
+        f.invite_for_token(&owner, 100 + number, number, &email)
+            .await;
+    }
+    // The 20 entries are 10 minutes old, and the first is 55 minutes old, so a slot opens in 5.
+    f.run("update audit_event set at = now() - interval '10 minutes' where action = 'invitation.create'")
+        .await;
+    f.run(&format!(
+        "update audit_event set at = now() - interval '55 minutes' where entity_id = '{}'",
+        id(101)
+    ))
+    .await;
+
+    let refused = f.invite(&owner, 121, 21, "p21@warungsiti.example").await;
+    assert_error(&refused, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+    let wait = refused.body["meta"]["retryAfterSeconds"].as_u64().unwrap();
+    assert!((295..=300).contains(&wait), "{wait}");
+    assert_eq!(refused.headers["retry-after"], wait.to_string().as_str());
+}
+
+#[tokio::test]
 async fn a_manager_cannot_cancel_the_invitation_of_an_owner_profile() {
     let (mut f, owner) = Fixture::with_profiles(0).await;
     let owner_role = f.role_id("Owner").await;
