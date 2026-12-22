@@ -1,6 +1,6 @@
 # Offline selling and sync contract draft
 
-Design draft for the owner. No code. Paths use the prefix in [conventions.md](conventions.md), "Path prefix". Error codes use block `20` (sync), for the operation envelope only: payload rules use the codes of the area that owns the payload. The shared rules (envelope, shared failures, device credential states, read-only tenant, caching) are in [conventions.md](conventions.md).
+Design draft for the owner. No code. Paths follow [conventions.md](conventions.md), "Path prefix". Error codes use block `20` (sync), for the operation envelope only: payload rules use the codes of the area that owns the payload. The shared rules (envelope, shared failures, device credential states, read-only tenant, caching) are in [conventions.md](conventions.md).
 
 ## Scope
 
