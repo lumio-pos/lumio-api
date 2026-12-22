@@ -245,7 +245,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
     systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer lumio-check-cloudflare.timer
     ```
 15. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
-16. **Automatic deploys (owner).** Publishing a GitHub Release deploys it ("Deploy"). Settled by the session on 22 December 2026 (LUM-107), so the owner can overturn it. The commands run on your own machine after `az login` and `gh auth login`, as an admin of the repository, and have not been run yet. `<subscription id>` is the subscription of the VM. The sources are checked 22 December 2026.
+16. **Automatic deploys (owner).** Publishing a GitHub Release deploys it ("Deploy"). Settled by the session on 22 December 2026 (LUM-107), so the owner can overturn it. The commands run on your own machine after `az login` and `gh auth login`, as an admin of the repository. The session ran them on 22 December 2026 with the owner's approval. `<subscription id>` is the subscription of the VM. The sources are checked 22 December 2026.
     - **Who may sign in.** GitHub Free gives a private repository no protected environments and no branch protection (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>), so with an environment name in the subject anyone who may push could reach the VM. The repository customises the subject instead, so that only a release published by the owner signs in (<https://docs.github.com/en/actions/reference/security/oidc>). Code pushed unseen to `develop` or `main` still goes out with the next release that the owner publishes. A run started again keeps the person who started it first as its actor, so the files of a published release must not change afterwards. Immutable releases stop that (<https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases>, <https://docs.github.com/en/rest/repos/repos#enable-immutable-releases>).
       ```
       gh api --method PUT repos/lumio-pos/lumio-api/actions/oidc/customization/sub \
@@ -286,7 +286,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
       gh variable set AZURE_TENANT_ID --repo lumio-pos/lumio-api --body "$(az account show --query tenantId --output tsv)"
       gh variable set AZURE_SUBSCRIPTION_ID --repo lumio-pos/lumio-api --body "$(az account show --query id --output tsv)"
       ```
-    - **What it gives.** Run Command runs a script on the VM as root, so whoever holds this identity is root on the VM. That is why the role is scoped to the one VM and the credential to one kind of event and one person. None of it has run yet (22 December 2026).
+    - **What it gives.** Run Command runs a script on the VM as root, so whoever holds this identity is root on the VM. That is why the role is scoped to the one VM and the credential to one kind of event and one person. Tried on 22 December 2026: a push by the owner from a throwaway branch asked for a token, `azure/login` printed the subject with `event_name:push`, and Azure refused it (`AADSTS700213`). Not tried yet: a sign-in from a release and Run Command with this role. The first release after `v0.1.0` shows both.
 
 ## Deploy
 
@@ -501,7 +501,7 @@ Inputs:
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
 - The Better Stack account, the monitor and the two heartbeats.
-- The identity, the role and the three repository variables of first-time step 16, which the deploy workflow needs (not run yet).
+- The identity, the role, the two repository settings and the three repository variables of first-time step 16, which the deploy workflow needs. Done on 22 December 2026.
 
 Measurements on the VM, each recorded in `docs/stack.md`:
 
