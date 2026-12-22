@@ -637,7 +637,7 @@ impl Shop {
                                     opened_by, opening_float)
                  select d.tenant_id, ('0196a3f0-7b3c-7d2e-9c1a-' || lpad(n::text, 12, '0'))::uuid,
                         d.outlet_id, d.id, date '2026-12-01' + n,
-                        timestamptz '2026-12-01 10:00+00' + least(n, 4) * interval '1 minute',
+                        timestamptz '2026-12-01 10:00+00' + least(n, 4) * interval '1 day',
                         (select id from staff limit 1), 0
                  from device d, generate_series(1, 5) n where d.id = '{device}'"
             ))

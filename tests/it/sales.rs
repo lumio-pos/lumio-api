@@ -551,6 +551,9 @@ async fn the_date_filters_bound_the_business_date_and_include_both_days() {
     assert_eq!(count(format!("businessDateTo={date}")).await, 5);
     assert_eq!(count(format!("businessDateFrom={after}")).await, 0);
     assert_eq!(count(format!("businessDateTo={before}")).await, 0);
+    // The bound on the instant reaches past both ends of the calendar.
+    let all = "businessDateFrom=0001-01-01&businessDateTo=9999-12-31";
+    assert_eq!(count(all.to_owned()).await, 5);
 
     for (query, field) in [
         (
@@ -815,6 +818,34 @@ async fn the_flags_of_a_sale_come_in_a_fixed_order_and_their_reasons_stay_hidden
     let reply = s.f.get(&sale_path(1), &s.owner).await;
     assert_eq!(ok(&reply)["flags"], flags);
     assert!(!reply.body.to_string().contains("E-4000"), "{}", reply.body);
+}
+
+// The dates of the list also bound `sold_at`, so the first and the last instant of a business date
+// in the zones and with the cut-offs furthest apart must stay inside the bound.
+#[tokio::test]
+async fn a_business_date_lists_its_first_and_its_last_instant() {
+    let mut s = shop().await;
+    for (outlet, zone, cutoff) in [(1, "Asia/Jayapura", "00:00"), (2, "Asia/Jakarta", "23:59")] {
+        s.f.run(&format!(
+            "update outlet_business_day set time_zone = '{zone}', business_day_cutoff = '{cutoff}'
+             where outlet_id = '{}'",
+            id(outlet)
+        ))
+        .await;
+    }
+    for (which, n, at) in [
+        (0, 1, "2020-01-09T15:00:00Z"),
+        (0, 2, "2020-01-10T14:59:59.999999Z"),
+        (1, 3, "2020-01-10T16:59:00Z"),
+        (1, 4, "2020-01-11T16:58:59.999999Z"),
+    ] {
+        let payload = changed(s.bill(n, which as u32 + 1), &[("/soldAt", json!(at))]);
+        s.sell(which, payload).await;
+    }
+    let day = s
+        .list("businessDateFrom=2020-01-10&businessDateTo=2020-01-10")
+        .await;
+    assert_eq!(ids(&day), sale_ids(&[4, 3, 2, 1]));
 }
 
 #[tokio::test]
