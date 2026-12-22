@@ -8,7 +8,7 @@ Every value in this file is a placeholder: `example.com` hosts, `<angle brackets
 
 One VM, Ubuntu Server 26.04 LTS x86_64, chosen by the owner on 22 December 2026. The binary needs glibc 2.39 or newer and 26.04 has 2.43 (read on the VM on 22 December 2026). CI builds for x86_64 only and on `ubuntu-24.04` runners, because a binary linked against glibc 2.39 runs on 2.43 and the other way round it would not (assessment). The VM runs PostgreSQL 18, Caddy, the API, pgBackRest and fail2ban, with no Docker and no swap.
 
-It has two disks. The system disk is a Premium SSD of 32 GiB. The data disk `lumio_db` is a Premium SSD v2 of 32 GiB, formatted ext4 and mounted at `/var/lib/postgresql`, so the cluster, its WAL and its `pg_wal` are on it and nothing else of the database is on the system disk.
+It has two disks. The system disk is a Premium SSD of 32 GiB. The data disk `lumio_db` is a Premium SSD v2 of 32 GiB, formatted ext4 and mounted at `/var/lib/postgresql`, so the cluster and its WAL are on it. The PostgreSQL configuration and log stay on the system disk.
 
 | What | Where |
 |---|---|
@@ -61,7 +61,7 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    az vm list-skus --location indonesiacentral --size Standard_B2als_v2 --output table
    az vm list-usage --location indonesiacentral --output table
    ```
-   The first command must list the size with no restriction, and its Zones column names the availability zones the subscription may use (zones 2 and 3 refuse this size for the owner's subscription, checked with this command on 22 December 2026, so the VM is in zone 1). The second must leave 2 vCPUs free in the total and in the Basv2 family. Ask Azure for more quota if it does not. If the size is not sold there, run the same with `southeastasia`, check that Premium SSD v2 is offered there (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-deploy-premium-v2>, "Regional availability", checked 22 December 2026), and record the fallback in `docs/stack.md`, layer 15, in the same pull request (data then leaves Indonesia, `research/data-protection.md`). A VM that already runs keeps its region.
+   The first command must list the size. Its Zones column names every zone that sells it, and its Restrictions column names the zones that refuse it for this subscription (`type: Zone`). Use a zone that Restrictions does not name. For the owner's subscription it names zones 2 and 3 (run on 22 December 2026), so the VM is in zone 1. Only a restriction of `type: Location` means the region refuses the size. The second must leave 2 vCPUs free in the total and in the Basv2 family. Ask Azure for more quota if it does not. If the region does not sell the size or refuses it, run the same with `southeastasia`, check that Premium SSD v2 is offered there (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-deploy-premium-v2>, "Regional availability", checked 22 December 2026), and record the fallback in `docs/stack.md`, layer 15, in the same pull request (data then leaves Indonesia, `research/data-protection.md`). A VM that already runs keeps its region.
 2. **Azure resources (owner).** The owner made these in the Azure portal on 22 December 2026, so the commands below have not been run. They follow the Azure CLI reference (<https://learn.microsoft.com/en-us/cli/azure/vm>, <https://learn.microsoft.com/en-us/cli/azure/disk> and <https://learn.microsoft.com/en-us/cli/azure/vm/disk>, checked 22 December 2026) and are the way to rebuild the same VM.
    - The VM `lumio` in zone 1: Ubuntu Server 26.04 LTS (Gen2, Trusted Launch), a system disk of Premium SSD 32 GiB (the image is 30 GB, so 32 GiB is the smallest size that fits), a system-assigned identity and accelerated networking. `<admin user>` is its sign-in name.
    - The data disk `lumio_db`: Premium SSD v2, 32 GiB, 3,000 IOPS and 125 MB/s, a 4096-byte sector size, in the same zone, at LUN 0. It is not deleted with the VM.
@@ -103,9 +103,10 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
 3. **Data disk.** Before any package, because the PostgreSQL package puts its cluster in `/var/lib/postgresql`. The disk is mounted there first, so the cluster lands on it. Debian's `postgresql@.service` has `RequiresMountsFor=/var/lib/postgresql/18/main` (<https://salsa.debian.org/postgresql/postgresql-common>, `systemd/system/postgresql@.service`, checked 22 December 2026), so PostgreSQL does not start on an empty folder when the disk is missing. `nofail` lets the VM boot and SSH work even then.
    ```
    disk=/dev/disk/azure/data/by-lun/0
-   test -b "$disk" && wipefs --noheadings "$disk"
+   test -b "$disk" && echo "disk found"
+   wipefs --noheadings "$disk"
    ```
-   The `wipefs` line must print nothing. If it prints a line, the disk holds data, so stop and find out whose. On an empty disk:
+   The block must print `disk found` and nothing else. Without that line there is no disk at LUN 0, so attach it first. Any other line means the disk holds data, so stop and find out whose. On an empty disk:
    ```
    mkfs.ext4 -L lumio_db "$disk"
    mkdir -p /var/lib/postgresql
@@ -153,7 +154,7 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    install -m 640 -o root -g postgres $D/pgbackrest/azure.conf -t /etc/pgbackrest/conf.d
    systemctl daemon-reload && systemctl restart systemd-journald
    ```
-7. **SSH guard.** SSH takes keys only, so a failed sign-in is a scanner. fail2ban 1.1.0 comes from Ubuntu. `deploy/fail2ban/lumio.local` bans an address for a day after three failed sign-ins within a day, doubles the ban each time the same address comes back (up to 5 weeks), and sets `mode = aggressive`, which adds the `ddos` and `extra` filters to the default (`filter.d/sshd.conf`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/config/filter.d/sshd.conf>, checked 22 December 2026). It bans port 22 only on purpose: many phones and shops share one carrier address, so a ban on every port could cut tills off from the API. The admin address goes in a second file that stays out of the repository, so you can never ban yourself (`ignoreip`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/man/jail.conf.5>, checked 22 December 2026). Three failed sign-ins from one address were banned on the VM on 22 December 2026.
+7. **SSH guard.** SSH takes keys only, so a failed sign-in is a scanner. fail2ban 1.1.0 comes from Ubuntu. `deploy/fail2ban/lumio.local` bans an address for a day after three failed sign-ins within a day, doubles the ban each time the same address comes back (up to 5 weeks), and sets `mode = aggressive`, which adds the `ddos` and `extra` filters to the default (`filter.d/sshd.conf`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/config/filter.d/sshd.conf>, checked 22 December 2026). It bans port 22 only on purpose: many phones and shops share one carrier address, so a ban on every port could cut tills off from the API. The admin address goes in a second file that stays out of the repository, so you cannot ban yourself while you keep that address (`ignoreip`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/man/jail.conf.5>, checked 22 December 2026). Three failed sign-ins from one address were banned on the VM on 22 December 2026.
    ```
    apt-get install -y fail2ban
    install -m 644 $D/fail2ban/lumio.local -t /etc/fail2ban/jail.d
@@ -244,7 +245,7 @@ The alerts are under "Alerts".
 
 ## Growing the data disk
 
-A disk can grow and never shrink, so start small and grow when `df -h /var/lib/postgresql` passes about 70 % (assessment). The CLI option is `az disk update --size-gb` (<https://learn.microsoft.com/en-us/cli/azure/disk>, <https://learn.microsoft.com/en-us/azure/virtual-machines/linux/expand-disks>, checked 22 December 2026, not run). The page says a Premium SSD v2 grows with the VM running when the VM uses an NVMe controller. This size has only SCSI (seen in the portal on 22 December 2026), so stop the VM first, which takes the API down meanwhile (assessment). A v2 disk takes any whole number of GiB.
+A disk can grow and never shrink, so start small and grow when `df -h /var/lib/postgresql` passes about 70 % (assessment). The CLI option is `az disk update --size-gb` (<https://learn.microsoft.com/en-us/cli/azure/disk>, <https://learn.microsoft.com/en-us/azure/virtual-machines/linux/expand-disks>, checked 22 December 2026, not run). The page says a Premium SSD v2 grows with the VM running when the VM uses an NVMe controller. This VM uses SCSI (`az vm show`, `storageProfile.diskControllerType`, read on 22 December 2026), so stop the VM first, which takes the API down meanwhile (assessment). A v2 disk takes any whole number of GiB.
 
 ```
 az vm deallocate --resource-group lumio --name lumio
@@ -276,6 +277,8 @@ CI runs the same cycle on every pull request, on a throw-away container (`restor
 ## Real restore
 
 Recovery objective: RPO 5 minutes, RTO 4 hours (stack layer 17). The RPO holds only while WAL archives at least that often, which `check-backup` watches.
+
+If the old VM or its disk `lumio_db` still exists, keep the disk and never format it: it can hold writes newer than the last archived WAL. Give the new VM and the new disk other names in every command below.
 
 On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, its network rules, its DNS name and its role, because the storage account and its containers exist, with step 3 on the new empty data disk before the packages, and with `site.conf` of step 8 carrying the same cipher pass), then install the two PostgreSQL files of step 9 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
 
@@ -321,7 +324,7 @@ All alerts are emails from Better Stack.
 | The monitor of `/api/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
 | The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
 | The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
-| No ping at all from the journal heartbeat | The timer or the VM is down. |
+| No ping at all from the journal heartbeat | The timer or the VM is down, or `check-journal` itself fails: read `journalctl -u lumio-check-journal -n 20`. |
 
 An incident resolves by itself at the next good run. The email is the record.
 
