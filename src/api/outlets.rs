@@ -655,7 +655,7 @@ pub(super) async fn create_outlet(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    ensure_can_create_outlet(&tx).await?;
+    ensure_can_create_outlet(&tx, new.id).await?;
     if let Some(legal_entity_id) = new.legal_entity_id {
         ensure_legal_entity(&tx, legal_entity_id).await?;
     }

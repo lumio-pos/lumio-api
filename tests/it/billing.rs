@@ -1519,3 +1519,21 @@ async fn of_two_creates_at_once_a_lapsed_tenant_with_no_outlet_keeps_one() {
     assert_eq!(statuses, [StatusCode::CREATED, StatusCode::FORBIDDEN]);
     assert_eq!(shop.f.count("outlet").await, 1);
 }
+
+#[tokio::test]
+async fn a_lapsed_tenant_that_repeats_its_first_outlet_gets_the_stored_one() {
+    let mut shop = Shop::start(0).await;
+    shop.f
+        .run("update subscription set trial_ends_at = date_trunc('second', now()) - interval '40 days'")
+        .await;
+    let (first, second) = tokio::join!(shop.create_outlet(1), shop.create_outlet(1));
+    let mut statuses = [first.status, second.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    assert_eq!(first.body["result"], second.body["result"]);
+
+    let repeat = shop.create_outlet(1).await;
+    assert_eq!(repeat.status, StatusCode::OK, "{}", repeat.body);
+    assert_eq!(repeat.body["result"], first.body["result"]);
+    assert_eq!(shop.f.count("outlet").await, 1);
+}

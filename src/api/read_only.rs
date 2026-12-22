@@ -1,4 +1,4 @@
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, prelude::Uuid};
 
 use super::{
     error::{ApiError, database_error},
@@ -22,13 +22,15 @@ pub(super) async fn ensure_writable(tx: &TenantTx) -> Result<(), ApiError> {
 
 /// As `ensure_writable`, except that a `read_only` tenant with no active outlet may add one, or it
 /// could never be invoiced and pay. The lock lets only one of two creates at the same time pass.
-pub(super) async fn ensure_can_create_outlet(tx: &TenantTx) -> Result<(), ApiError> {
+/// The outlet `id` itself does not count, so a repeat of that create is answered as a repeat.
+pub(super) async fn ensure_can_create_outlet(tx: &TenantTx, id: Uuid) -> Result<(), ApiError> {
     if !subscription::load_in(tx).await?.is_read_only() {
         return Ok(());
     }
     lock_subscription(tx).await.map_err(database_error)?;
     let active = outlet::Entity::find()
         .filter(outlet::Column::ArchivedAt.is_null())
+        .filter(outlet::Column::Id.ne(id))
         .count(tx)
         .await
         .map_err(database_error)?;
