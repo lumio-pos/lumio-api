@@ -22727,7 +22727,7 @@
           "staff"
         ],
         "summary": "Delete a staff profile that no record names",
-        "description": "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+        "description": "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made or a discount that names it as beneficiary, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
         "operationId": "deleteStaff",
         "parameters": [
           {

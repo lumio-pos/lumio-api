@@ -1,10 +1,11 @@
 // The operation `sale.create` that a cashier device pushes: what is stored as sent, what is
 // flagged, what counts in the shift, and what is refused (`docs/contract/sync.md`).
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::common::{
-    DEVICE_KEY_A, EMAIL, Reply, SignedIn,
+    DEVICE_KEY_A, EMAIL, Reply, SignedIn, assert_error,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, created, id, item, ok},
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, error, flags, results, statuses, till_shop},
@@ -505,6 +506,28 @@ async fn an_item_a_tender_or_a_staff_member_the_tenant_does_not_hold_is_flagged(
     .await
     .unwrap();
     assert_eq!(actors, (true, true));
+}
+
+#[tokio::test]
+async fn a_profile_that_a_discount_names_as_beneficiary_is_not_deleted() {
+    let mut s = shop().await;
+    let cashier = s.f.role_id("Cashier").await;
+    let helper = json!({
+        "id": id(1), "name": "Budi", "roleId": cashier, "hasAllOutlets": true, "outletIds": [],
+    });
+    created(&s.f.post("/staff", &s.owner, &helper).await);
+    let sale = changed(
+        s.bill(1, 1),
+        &[("/lines/0/discounts/0/beneficiaryStaffId", json!(id(1)))],
+    );
+    let c = &s.ctx;
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, sale)]).await;
+    assert_eq!(statuses(&reply), ["applied"; 2]);
+
+    let path = format!("/staff/{}", id(1));
+    let refused = s.f.delete(&path, &s.owner).await;
+    assert_error(&refused, StatusCode::CONFLICT, "E-160004", "_root");
+    assert_eq!(ok(&s.f.get(&path, &s.owner).await)["name"], "Budi");
 }
 
 #[tokio::test]

@@ -246,7 +246,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
 - Errors: 403 `E-130005`. 403 `tenant_read_only`. 404 `E-160001`. 409 `E-130007`. 409 `E-160004`.
-- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its invitations, whatever their state, so a cancelled or expired one does not make a never-used profile undeletable.
+- Rules: only a profile that no record names can be deleted. A record is a sale, refund, shift, cash movement or audit entry made by the profile, a discount that names the profile as beneficiary (settled by the session on 23 December 2026, LUM-122), a linked account, and a PIN that was ever set, because a PIN means the profile could have acted on a till. Anything else is deactivated, never deleted (C46). The row goes together with its invitations, whatever their state, so a cancelled or expired one does not make a never-used profile undeletable.
 - Status: Proposal (PRD LUM-A-33, C46).
 
 ### setStaffPin

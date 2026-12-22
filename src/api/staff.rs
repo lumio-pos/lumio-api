@@ -46,7 +46,7 @@ use crate::{
     audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
-        entity::{role, staff},
+        entity::{role, sale_line_discount, staff},
     },
     identity::{self, Session},
     permission::Permission,
@@ -1116,7 +1116,7 @@ pub(super) async fn reactivate_staff(
     operation_id = "deleteStaff",
     tag = super::STAFF_TAG,
     summary = "Delete a staff profile that no record names",
-    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
+    description = "Deletes a profile that no record names. It needs `staff.manage`. A profile that a record names, such as an audit entry it made or a discount that names it as beneficiary, or that is linked to a back-office account or ever had a PIN set, answers 409 `E-160004`: deactivate it instead. The invitations of a profile that is deleted go with it, so a pending, cancelled or expired invitation does not make it undeletable. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. A tenant in `read_only` gets 403 `E-100010`. The write is recorded as `staff.delete`.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     security(("session" = [], "csrf" = [])),
     responses(
@@ -1149,6 +1149,16 @@ pub(super) async fn delete_staff(
     // Neither the account nor a PIN that was ever set has a key that points at the profile, so no
     // key refuses this delete. A PIN means the profile could have acted on a till.
     if target.row.account_id.is_some() || target.row.pin_set_at.is_some() {
+        return Err(ApiError::StaffHasRecords.into());
+    }
+    // A sale may name a beneficiary the tenant does not hold, so no key points at the profile.
+    let discounted = sale_line_discount::Entity::find()
+        .filter(sale_line_discount::Column::TenantId.eq(tx.tenant_id()))
+        .filter(sale_line_discount::Column::BeneficiaryStaffId.eq(staff_id))
+        .one(&tx)
+        .await
+        .map_err(database_error)?;
+    if discounted.is_some() {
         return Err(ApiError::StaffHasRecords.into());
     }
     staff::Entity::delete_by_id((tx.tenant_id(), staff_id))
