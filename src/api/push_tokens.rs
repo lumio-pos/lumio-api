@@ -104,10 +104,12 @@ pub(super) async fn register_push_token(
         .await
         .map_err(database_error)?;
     // One install has one token, so a token that another session of the tenant holds is that
-    // install's older sign-in.
+    // install's older sign-in. The md5 matches the index, and the comparison of the token rules out
+    // a collision.
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "delete from push_token where tenant_id = $1 and token = $2 and family_id <> $3",
+        "delete from push_token
+         where tenant_id = $1 and md5(token) = md5($2::text) and token = $2 and family_id <> $3",
         [
             tx.tenant_id().into(),
             body.token.clone().into(),
