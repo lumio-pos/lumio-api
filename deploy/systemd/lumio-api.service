@@ -22,6 +22,8 @@ TimeoutStopSec=15s
 # An assessment: measure on the VM (docs/runbook.md, "Launch checklist"). No MemoryHigh: it freezes
 # the process, while MemoryMax kills it and systemd starts it again (docs/stack.md, layer 15).
 MemoryMax=768M
+# A request holds one while its body arrives. The default soft limit of 1024 is about 1,000 slow clients.
+LimitNOFILE=8192
 UMask=0077
 
 NoNewPrivileges=yes
