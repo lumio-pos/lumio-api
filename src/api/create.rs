@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, IntoActiveModel, PrimaryKeyTrait,
-    QueryFilter, QuerySelect, Select, SqlErr, TryInsertResult, prelude::Uuid, sea_query::LockType,
+    QueryFilter, QuerySelect, Select, SqlErr, TryInsertResult,
+    prelude::Uuid,
+    sea_query::{LockType, OnConflict},
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -33,10 +35,17 @@ impl<T> Created<T> {
 pub(super) trait CreateHash {
     fn create_hash(&self) -> Option<&[u8]>;
 
-    /// The answer to an insert of this row that the database refused. A table with a unique
-    /// constraint besides its key overrides it, because that constraint is not an unexpected error.
+    /// The answer to an insert of this row that the database refused. A table whose insert can hit
+    /// a key to another table overrides it, because that is not an unexpected error.
     fn insert_error(error: DbErr) -> ApiError {
         database_error(error)
+    }
+
+    /// The answer when a unique index besides the key skipped the insert. A table with such an
+    /// index overrides it, because a taken name or barcode is not an unexpected error.
+    fn taken() -> ApiError {
+        tracing::error!("a record that blocked an insert is not there");
+        ApiError::Internal
     }
 }
 
@@ -98,8 +107,7 @@ where
     Ok(found.into_iter().collect())
 }
 
-/// A write that a unique index besides the primary key refused is `taken`. The primary key is
-/// never the cause: an insert names it as its conflict target, and an update never changes it.
+/// An update that a unique index refused is `taken`.
 pub(super) fn name_taken(error: DbErr, taken: ApiError) -> ApiError {
     match error.sql_err() {
         Some(SqlErr::UniqueConstraintViolation(_)) => taken,
@@ -154,8 +162,12 @@ where
     E::ActiveModel: ActiveModelTrait<Entity = E> + Send,
     (Uuid, Uuid): Into<<E::PrimaryKey as PrimaryKeyTrait>::ValueType>,
 {
+    // No conflict target: a target names only the key, so a twin that is still in flight passes it
+    // and then fails on another unique index, such as the name. Without one, every unique index
+    // waits for the other transaction and the twin is skipped.
     let inserted = E::insert(row)
-        .on_conflict_do_nothing()
+        .on_conflict(OnConflict::new().do_nothing().to_owned())
+        .try_insert()
         .exec_with_returning_many(tx)
         .await
         .map_err(E::Model::insert_error)?;
@@ -164,13 +176,10 @@ where
     {
         return Ok(Created::New(stored));
     }
-    // The id is taken, so nothing came back: the stored record decides between a repeat and a
-    // conflict. The one-row form of the call fails on a taken id instead of reporting it.
+    // Nothing came back, so a row blocked the insert. With this id, the stored record decides
+    // between a repeat and a conflict. With none, another unique index did.
     find::<E>(tx, id, hash)
         .await?
         .map(Created::Repeat)
-        .ok_or_else(|| {
-            tracing::error!(%id, "a record that blocked an insert is not there");
-            ApiError::Internal
-        })
+        .ok_or_else(E::Model::taken)
 }

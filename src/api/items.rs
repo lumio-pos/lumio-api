@@ -467,6 +467,10 @@ impl CreateHash for item::Model {
     fn insert_error(error: DbErr) -> ApiError {
         write_error(error)
     }
+
+    fn taken() -> ApiError {
+        ApiError::BarcodeTaken
+    }
 }
 
 impl Item {

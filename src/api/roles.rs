@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use sea_orm::{ActiveModelTrait, DbErr, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
@@ -379,8 +379,8 @@ impl CreateHash for role::Model {
         self.create_hash.as_deref()
     }
 
-    fn insert_error(error: DbErr) -> ApiError {
-        create::name_taken(error, ApiError::RoleNameTaken)
+    fn taken() -> ApiError {
+        ApiError::RoleNameTaken
     }
 }
 

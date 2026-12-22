@@ -4,7 +4,9 @@
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use lumio_api::db::Database;
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 
 use crate::common::{
     self, EMAIL, Reply, assert_error, denied,
@@ -734,6 +736,31 @@ async fn a_repeat_of_createtender_answers_the_stored_tender_and_a_clash_of_ids_i
         "E-140001",
         "name",
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_creates_sent_at_once_all_answer_with_the_one_stored_tender() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // The race is inside one INSERT, so no lock held from outside can place it. It shows only
+    // when many twins arrive together, and then in some rounds, not in every one.
+    f.app = common::app(Database::new(f.db.app_pool(20)));
+    for round in 0..20 {
+        let body =
+            json!({"id": id(200 + round), "kind": "edc_card", "name": format!("EDC {round}")});
+        let mut twins = JoinSet::new();
+        for _ in 0..20 {
+            let app = f.app.clone();
+            let request =
+                common::post_json_with(TENDERS, Some(&owner.cookie), Some(&owner.csrf), &body);
+            twins.spawn(async move { common::send(&app, request).await.status });
+        }
+        let mut statuses = twins.join_all().await;
+        statuses.sort();
+        let mut expected = vec![StatusCode::OK; 19];
+        expected.push(StatusCode::CREATED);
+        assert_eq!(statuses, expected, "round {round}");
+    }
 }
 
 #[tokio::test]
