@@ -37,7 +37,7 @@ except where a line names 19 December 2026.
 | 3 | HTTP middleware, rate limiting and sync ingest budget | tower, tower-http, an in-house keyed limiter | tower 0.5.3, tower-http 0.7.1 (2026-08-31). No governor. |
 | 4 | Sessions and tokens | opaque tokens for every credential, own session table for the web, jsonwebtoken only for device-key proofs and the FCM assertion | jsonwebtoken 12.0.0 (2026-11-13, MSRV 1.88). Alternatives: tower-sessions 0.15.0 (2026-02-01), tower-sessions-sqlx-store 0.16.0 (2026-11-11, on sqlx ^0.9), axum-login 0.19.0 (2026-11-21). |
 | 5 | Secrets | outside the repo and the binary | not verified |
-| 6 | OpenAPI and client code | utoipa with utoipa-axum | utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4) |
+| 6 | OpenAPI and client code | utoipa with utoipa-axum, Scalar for the page at `/docs` | utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4), @scalar/api-reference 1.89.0 (2026-12-18) |
 | 7 | Database engine and version | PostgreSQL 18 on the same VM | PostgreSQL 18.7 (2026-11-12, supported until 2030-11-14) |
 | 8 | Database access layer | SeaORM 2 on SQLx 0.9 | sea-orm 2.0.4 (2026-09-27, MSRV 1.94.0), sqlx 0.9.1 (2026-11-18, MSRV 1.94.0) |
 | 9 | Migrations | sqlx migrate, a separate deploy step | sqlx and sqlx-cli 0.9.1 |
@@ -109,13 +109,13 @@ except where a line names 19 December 2026.
 
 ### 6. OpenAPI and client code
 
-- **Pick.** utoipa plus utoipa-axum (OpenApiRouter and `routes!`), serving a JSON spec at `GET /openapi.json`. The web back office (React, in the repository `lumio-web`) builds a TypeScript client from it, and the Android apps build Kotlin code from it. The TypeScript tool was not researched. What the Kotlin side needs from the spec is in `research/client-needs.md`.
-- **Version.** utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4).
+- **Pick.** utoipa plus utoipa-axum (OpenApiRouter and `routes!`), serving a JSON spec at `GET /openapi.json`. The web back office (React, in the repository `lumio-web`) builds a TypeScript client from it, and the Android apps build Kotlin code from it. The TypeScript tool was not researched. What the Kotlin side needs from the spec is in `research/client-needs.md`. The reference page at `GET /docs` is Scalar (`@scalar/api-reference`, MIT): one static file, `deploy/docs/index.html`, which Caddy serves and which reads `/openapi.json` of the same host. It is no route of the API. The browser of the reader loads the script from `cdn.jsdelivr.net` (fixed version, `integrity` value, and a Content-Security-Policy that allows that path and the inline script by its hash only). Nothing of the page runs on the VM and no data goes from the API to jsDelivr.
+- **Version.** utoipa 6.0.0 (2026-09-22, MSRV 1.88), utoipa-axum 0.3.0 (2026-09-22, requires utoipa ^6.0.0 and axum ^0.8.4). @scalar/api-reference 1.89.0 (published 2026-12-18, `dist/browser/standalone.js` is 4.9 MB, 1.4 MB gzip).
 - **Maturity.** Stable, new major (three months old).
 - **Why.** Handlers and spec live in one place, so the client apps stay in step. The spec is built at compile time, so there is almost no runtime memory cost (assessment).
 - **Risk.** axum 0.8.9, utoipa 6.0.0 and utoipa-axum 0.3.0 must move together. Tutorials written for 5.x may not compile (YAML now uses yaml_serde, and expression ignore was removed). Nested-router behaviour is undocumented. Settled in the code: `openapi.json` declares OpenAPI 3.1.0.
 - **Alternative.** aide (not checked).
-- **Sources.** <https://crates.io/api/v1/crates/utoipa>, <https://raw.githubusercontent.com/juhaku/utoipa/master/utoipa/CHANGELOG.md>, <https://crates.io/api/v1/crates/utoipa-axum>, <https://docs.rs/utoipa-axum/latest/utoipa_axum/>
+- **Sources.** <https://crates.io/api/v1/crates/utoipa>, <https://raw.githubusercontent.com/juhaku/utoipa/master/utoipa/CHANGELOG.md>, <https://crates.io/api/v1/crates/utoipa-axum>, <https://docs.rs/utoipa-axum/latest/utoipa_axum/>, <https://registry.npmjs.org/@scalar/api-reference> and <https://github.com/scalar/scalar/blob/main/documentation/configuration.md> (checked 22 December 2026)
 
 ### 7. Database engine and version
 

@@ -136,3 +136,5 @@ cargo run --example openapi > openapi.json
 ```
 
 A test fails when the committed file differs from the generated one.
+
+`GET /docs` on the API host shows the same spec as a Scalar page. Caddy serves it from `deploy/docs/index.html`, so it is no route of the API and not in `openapi.json`. To use a new Scalar version, change the version in the `src` URL of the script tag and the `integrity` value of that tag in the page (`curl -fsSL <src URL> | openssl dgst -sha384 -binary | openssl base64 -A`, written as `sha384-...`). If the inline script changes, set its new sha256 in the `Content-Security-Policy` of `deploy/caddy/Caddyfile`: the `deploy-files` job fails with the value to use.
