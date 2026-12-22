@@ -95,10 +95,10 @@ Enum `InvitationStatus`:
 
 - `pending`: the link can still be used.
 - `accepted`: the person set a password and the account exists.
-- `cancelled`: a manager cancelled it, or a role change or a deactivation of the profile did.
+- `cancelled`: a manager cancelled it, a role change or deactivation of its profile did, or the deactivation of the profile that made it.
 - `expired`: 7 days passed. This value is worked out when read, not stored.
 
-Changing the role of a profile or deactivating it cancels its pending invitation (`staff.md`). An invitation links the account to an existing staff profile. That is how a back-office account and a PIN profile become one person (`CLAUDE.md` "Fixed", 11 December 2026). The role and the outlets of the person come from the profile (`staff.md`, `roles.md`), not from the invitation. Proposal (C93).
+Changing the role of a profile or deactivating it cancels its pending invitation, and deactivating a profile cancels the pending invitations it made (`staff.md`). An invitation links the account to an existing staff profile. That is how a back-office account and a PIN profile become one person (`CLAUDE.md` "Fixed", 11 December 2026). The role and the outlets of the person come from the profile (`staff.md`, `roles.md`), not from the invitation. Proposal (C93).
 
 ## Operations
 

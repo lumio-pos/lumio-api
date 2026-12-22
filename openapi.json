@@ -5796,7 +5796,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, or the profile changed role or was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
+              "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, its profile changed role or was deactivated, or the profile that made it was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
               "enum": [
                 "pending",
                 "accepted",
@@ -23328,7 +23328,7 @@
           "staff"
         ],
         "summary": "Deactivate a staff profile",
-        "description": "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile, recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
+        "description": "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile and the pending invitations the profile made, each recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
         "operationId": "deactivateStaff",
         "parameters": [
           {
@@ -31429,7 +31429,7 @@
           },
           "status": {
             "type": "string",
-            "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, or the profile changed role or was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
+            "description": "Where an invitation is.\n\n- `pending`: the link can still be used.\n- `accepted`: the person set a password and the account exists.\n- `cancelled`: a manager cancelled it, its profile changed role or was deactivated, or the profile that made it was deactivated.\n- `expired`: 7 days passed without an accept. This value is worked out when read, not stored.",
             "enum": [
               "pending",
               "accepted",

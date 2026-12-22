@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::common::{
     ACCEPT_INVITATION as ACCEPT, EMAIL, GET_SESSION, NEW_PASSWORD, PASSWORD, Reply, SIGN_IN,
     SignedIn, WEB_ORIGIN, app_with_transport, assert_error, assert_ok,
-    fixture::{Fixture, column, created, id, ok},
+    fixture::{Fixture, column, commit_later, created, id, ok},
     is_token, post_json, post_json_with, resend_to, send, sign_up, stand_in,
 };
 
@@ -815,6 +815,66 @@ async fn a_role_change_or_a_deactivation_cancels_the_pending_invitation() {
     assert_eq!(f.audit_entries("invitation.cancel").await, 2);
 
     assert_ok(&f.accept(&tokens[2], NEW_PASSWORD).await);
+}
+
+#[tokio::test]
+async fn a_deactivation_cancels_the_pending_invitations_the_profile_made() {
+    let (mut f, owner) = Fixture::with_profiles(3).await;
+    let outlet = id(901);
+    let manager = f
+        .add_staff(MANAGER_EMAIL, "Manager", &[outlet.as_str()])
+        .await;
+    let first = f
+        .invite_for_token(&manager, 101, 1, "p1@warungsiti.example")
+        .await;
+    let second = f
+        .invite_for_token(&manager, 102, 2, "p2@warungsiti.example")
+        .await;
+    let by_owner = f
+        .invite_for_token(&owner, 103, 3, "p3@warungsiti.example")
+        .await;
+
+    let manager_path = format!("{STAFF}/{}", f.staff_of(MANAGER_EMAIL).await);
+    ok(&f
+        .post(&format!("{manager_path}/deactivate"), &owner, &json!({}))
+        .await);
+    assert_eq!(f.listed_ids(&owner, "status=cancelled").await.len(), 2);
+    token_refused(&f.accept(&first, NEW_PASSWORD).await);
+    token_refused(&f.accept(&second, NEW_PASSWORD).await);
+    assert_eq!(f.audit_entries("invitation.cancel").await, 2);
+    let owner_staff = f.staff_of(EMAIL).await;
+    let actors: i64 = f
+        .scalar(&format!(
+            "select count(*) from audit_event
+             where action = 'invitation.cancel' and actor_staff_id = '{owner_staff}'"
+        ))
+        .await;
+    assert_eq!(actors, 2);
+    // The invitation of another maker stays.
+    assert_ok(&f.accept(&by_owner, NEW_PASSWORD).await);
+}
+
+#[tokio::test]
+async fn a_profile_deactivated_while_the_request_ran_makes_no_invitation() {
+    let (mut f, _owner) = Fixture::with_profiles(1).await;
+    let outlet = id(901);
+    let manager = f
+        .add_staff(MANAGER_EMAIL, "Manager", &[outlet.as_str()])
+        .await;
+    // The deactivation has not committed when the request authenticates, so the session still
+    // works. The request must then wait for it and refuse.
+    let mut other = f
+        .hold(&format!(
+            "update staff set deactivated_at = now()
+             where account_id = (select id from account where email = '{MANAGER_EMAIL}')"
+        ))
+        .await;
+
+    let invite = f.invite(&manager, 101, 1, INVITED_EMAIL);
+    let (reply, ()) = tokio::join!(invite, commit_later(&mut other));
+    assert_error(&reply, StatusCode::UNAUTHORIZED, "E-110006", "_root");
+    assert_eq!(f.count("invitation").await, 0);
+    assert_eq!(f.audit_entries("invitation.create").await, 0);
 }
 
 #[tokio::test]
