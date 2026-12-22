@@ -86,7 +86,8 @@ fn alert_type() -> Schema {
 
 /// Writes the alert for every token whose person is active, works in the outlet and holds the
 /// permission of the alert. A role or an outlet that changed applies from the next alert. It joins
-/// the transaction of the event and writes nothing when no token qualifies.
+/// the transaction of the event and writes nothing when no token qualifies. A token that another
+/// transaction deletes meanwhile is skipped, so the foreign key of the outbox never fails on it.
 pub(crate) async fn enqueue(
     tx: &TenantTx,
     alert: PushAlertType,
@@ -104,7 +105,8 @@ pub(crate) async fn enqueue(
              and (s.has_all_outlets
                   or exists (select from staff_outlet so
                              where so.tenant_id = s.tenant_id and so.staff_id = s.id
-                                 and so.outlet_id = $4))",
+                                 and so.outlet_id = $4))
+         for key share of t",
         [
             tx.tenant_id().into(),
             alert.name().into(),

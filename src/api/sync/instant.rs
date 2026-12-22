@@ -2,7 +2,8 @@
 // is an instant in UTC, so the cast in SQL never reads `now`, `epoch` or `infinity`.
 
 /// Whether `text` is an RFC 3339 instant in UTC with a fixed shape: `2026-12-20T09:00:00Z`, with an
-/// optional fraction of 1 to 9 digits. It does not say the date exists: the database does.
+/// optional fraction of 1 to 9 digits, before year 9999. It does not say the date exists: the
+/// database does.
 pub(in crate::api) fn is_utc_instant(text: &str) -> bool {
     let Some(text) = text.strip_suffix('Z') else {
         return false;
@@ -18,7 +19,10 @@ pub(in crate::api) fn is_utc_instant(text: &str) -> bool {
         && (0..19)
             .filter(|index| ![4, 7, 10, 13, 16].contains(index))
             .all(digits_at);
+    // An outlet east of UTC has business date 10000-01-01 in the last hours of year 9999, which the
+    // lists cannot read, so the whole year is out.
     whole_ok
+        && !whole.starts_with("9999")
         && fraction.is_none_or(|fraction| {
             (1..=9).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
@@ -34,6 +38,7 @@ mod tests {
             "2026-12-20T09:00:00Z",
             "2026-12-20T09:00:00.1Z",
             "2026-12-20T09:00:00.123456789Z",
+            "9998-12-31T23:59:59Z",
             // The shape only: the database refuses a date that does not exist.
             "2026-13-45T25:61:61Z",
         ] {
@@ -54,6 +59,8 @@ mod tests {
             "2026-12-20T09:00:0aZ",
             "26-12-20T09:00:00Z",
             "２026-12-20T09:00:00Z",
+            "9999-01-01T00:00:00Z",
+            "9999-12-31T23:59:59.999Z",
         ] {
             assert!(!is_utc_instant(bad), "{bad}");
         }

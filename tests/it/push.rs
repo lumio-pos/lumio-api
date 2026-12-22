@@ -27,7 +27,7 @@ use crate::common::{
     assert_not_signed_in, bad_body, bearer,
     device::Till,
     fcm::{PUBLIC_KEY_DER, key_file},
-    fixture::{AppTokens, Fixture, ITEMS, created, id, item, ok},
+    fixture::{AppTokens, Fixture, ITEMS, commit_later, created, id, item, ok},
     post_json, post_json_with, send, sign_up,
     sync::{Ctx, free_line, free_sale, statuses, till_shop},
 };
@@ -731,6 +731,24 @@ async fn many_closes_before_a_run_give_one_message_for_each_token() {
     assert_eq!(w.outbox().await, 0);
 }
 
+#[tokio::test]
+async fn a_close_applies_while_another_transaction_deletes_a_token_it_would_alert() {
+    let mut w = World::start().await;
+    w.owner_phone().await;
+    w.phone(EMAIL, "second-phone").await;
+    w.open_shift(1).await;
+    let mut held =
+        w.f.hold(&format!(
+            "delete from push_token where token = '{OWNER_PHONE}'"
+        ))
+        .await;
+    let n = w.seq();
+    let close = w.ctx.close(n, 1, 0);
+    let (reply, ()) = tokio::join!(w.push(vec![close]), commit_later(&mut held));
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(w.outbox().await, 1);
+}
+
 // ---- low stock
 
 #[tokio::test]
@@ -788,6 +806,18 @@ async fn a_sale_that_is_quarantined_after_its_stock_was_written_alerts_nothing()
         .await,
         "100000"
     );
+}
+
+#[tokio::test]
+async fn a_sale_applies_while_another_transaction_deletes_a_token_it_would_alert() {
+    let mut w = World::start().await;
+    w.owner_phone().await;
+    w.open_shift(1).await;
+    w.set_threshold(PLAIN, Some("50")).await;
+    let mut held = w.f.hold("delete from push_token").await;
+    let (statuses, ()) = tokio::join!(w.sell_all(&[(1, PLAIN, 60)]), commit_later(&mut held));
+    assert_eq!(statuses, ["applied"]);
+    assert_eq!(w.outbox().await, 0);
 }
 
 #[tokio::test]

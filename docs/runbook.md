@@ -399,9 +399,10 @@ systemctl stop postgresql@18-main
 sudo -u postgres pgbackrest --stanza=lumio --delta restore
 systemctl start postgresql@18-main
 sudo -u postgres pgbackrest --stanza=lumio check
+sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/after_restore.sql
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17). The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"). Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
 
 After a restore:
 
