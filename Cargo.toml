@@ -40,6 +40,12 @@ tower = { version = "0.5.3", features = ["util"] }
 [lints.rust]
 unsafe_code = "forbid"
 
+# Full debug info is three quarters of each test binary, and writing it took
+# most of a local build. Backtraces keep their files and lines. For variables
+# in a debugger, set CARGO_PROFILE_DEV_DEBUG=full for one build.
+[profile.dev]
+debug = "line-tables-only"
+
 # Most tests hash a password with Argon2id, which took two thirds of the
 # test run unoptimised.
 [profile.dev.package.argon2]
