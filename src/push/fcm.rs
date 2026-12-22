@@ -36,9 +36,10 @@ const MAX_TOKEN_LIFETIME_SECS: u64 = 3600;
 // after the same time.
 const MESSAGE_TTL: &str = "86400s";
 
-// FCM's own spelling of the two answers that say the token itself is dead.
+// FCM's own spelling of the answers that say the token itself is dead.
 const UNREGISTERED: &str = "UNREGISTERED";
 const SENDER_ID_MISMATCH: &str = "SENDER_ID_MISMATCH";
+const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
 
 /// Why the FCM client could not be built, such as an empty root store. reqwest's own text is only
 /// "builder error", so this keeps the reason. The builder never holds the key.
@@ -85,7 +86,7 @@ pub(crate) enum Outcome {
         detail: SendDetail,
     },
     /// The key or the setup is at fault, not the message: nothing will go until it is fixed. The
-    /// token exchange failed, or FCM answered 401.
+    /// token exchange failed, or FCM answered 401 or 403.
     Fault(SendDetail),
 }
 
@@ -177,15 +178,18 @@ impl FcmClient {
             return Outcome::Delivered;
         }
         let after = retry_after(&response);
+        let (error_code, error_status) = error_code(response).await;
         let detail = SendDetail {
             status: Some(status),
-            error_code: error_code(response).await,
+            error_code: error_code.clone().or(error_status),
             kind: "FCM refused the message",
         };
-        match (status.as_u16(), detail.error_code.as_deref()) {
-            (404, Some(UNREGISTERED)) | (403, Some(SENDER_ID_MISMATCH)) => Outcome::TokenGone,
+        match (status.as_u16(), error_code.as_deref()) {
+            (404, Some(UNREGISTERED))
+            | (400, Some(INVALID_ARGUMENT))
+            | (403, Some(SENDER_ID_MISMATCH)) => Outcome::TokenGone,
             (400, _) => Outcome::Rejected(detail),
-            (401, _) => {
+            (401 | 403, None) => {
                 // The token may have been revoked, so the next run asks for a new one.
                 *self.0.token.lock().await = None;
                 Outcome::Fault(detail)
@@ -290,17 +294,49 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-// The FCM error code of an error body: the `errorCode` of the FCM detail, else the canonical
-// `status`. The message is not read, because it can quote the token.
-async fn error_code(response: reqwest::Response) -> Option<String> {
-    let body: Value = response.json().await.ok()?;
-    let error = body.get("error")?;
-    error
-        .get("details")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find_map(|detail| detail.get("errorCode")?.as_str())
-        .or_else(|| error.get("status")?.as_str())
-        .map(str::to_owned)
+// The `errorCode` of the FCM detail in an error body, and the canonical `status`. A body that names
+// a wrong field is about our message, so it has no code: `INVALID_ARGUMENT` stands for both and
+// means a dead token only when the message is right
+// (https://firebase.google.com/docs/cloud-messaging/error-codes). The text of the error is not
+// read, because it can quote the token.
+async fn error_code(response: reqwest::Response) -> (Option<String>, Option<String>) {
+    let body: Value = response.json().await.unwrap_or_default();
+    let error = &body["error"];
+    let details = error["details"].as_array().map_or(&[][..], Vec::as_slice);
+    let code = details
+        .iter()
+        .find_map(|detail| detail["errorCode"].as_str())
+        .filter(|_| {
+            !details
+                .iter()
+                .any(|detail| detail["fieldViolations"].is_array())
+        });
+    (
+        code.map(str::to_owned),
+        error["status"].as_str().map(str::to_owned),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_error_that_names_a_wrong_field_has_no_fcm_code() {
+        let fcm = json!({"errorCode": INVALID_ARGUMENT});
+        let field = json!({"fieldViolations": [{"field": "message.android.ttl"}]});
+        for (details, code) in [
+            (json!([fcm]), Some(INVALID_ARGUMENT)),
+            (json!([field]), None),
+            (json!([fcm, field]), None),
+        ] {
+            let body = json!({"error": {"status": INVALID_ARGUMENT, "details": details}});
+            let response = axum::http::Response::new(body.to_string());
+            let (found, status) = error_code(response.into()).await;
+            assert_eq!(found.as_deref(), code, "{body}");
+            assert_eq!(status.as_deref(), Some(INVALID_ARGUMENT));
+        }
+    }
 }

@@ -124,7 +124,14 @@ async fn google_endpoint(
             let Some(answer) = state.answers.pop_front() else {
                 return Json(json!({"name": "projects/lumio-test/messages/1"})).into_response();
             };
-            let mut error = json!({"code": answer.status, "message": "stand-in", "status": "X"});
+            // FCM names a bad message and a dead token with the same status, and only the dead
+            // token with an `errorCode`.
+            let name = if answer.status == 400 {
+                "INVALID_ARGUMENT"
+            } else {
+                "X"
+            };
+            let mut error = json!({"code": answer.status, "message": "stand-in", "status": name});
             if let Some(code) = answer.error_code {
                 error["details"] = json!([{
                     "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError",
@@ -1105,7 +1112,11 @@ async fn one_alert(w: &mut World) {
 
 #[tokio::test]
 async fn a_dead_token_is_dropped_with_its_alerts() {
-    for (status, code) in [(404, "UNREGISTERED"), (403, "SENDER_ID_MISMATCH")] {
+    for (status, code) in [
+        (404, "UNREGISTERED"),
+        (400, "INVALID_ARGUMENT"),
+        (403, "SENDER_ID_MISMATCH"),
+    ] {
         let mut w = World::start().await;
         w.owner_phone().await;
         w.phone(EMAIL, "live-phone").await;
@@ -1121,27 +1132,31 @@ async fn a_dead_token_is_dropped_with_its_alerts() {
 
 #[tokio::test]
 async fn an_answer_no_rule_covers_defers_that_message_and_the_next_run_sends_the_rest() {
-    let mut w = World::start().await;
-    w.owner_phone().await;
-    w.phone(EMAIL, "second-phone").await;
-    one_alert(&mut w).await;
-    // A 404 that is not UNREGISTERED: the token stays and its message backs off.
-    w.google.fail_next(404, Some("NOT_FOUND"), None);
-    w.run().await;
-    assert_eq!(w.google.requests().len(), 1);
-    assert_eq!(w.tokens().await, 2);
-    assert_eq!(w.outbox().await, 2);
-    assert_eq!(
-        w.f.scalar::<i64>("select count(*) from push_outbox where attempts = 1")
-            .await,
-        1
-    );
-    // The message that backs off is not first any more, so the other one goes.
-    w.run().await;
-    assert_eq!(w.google.requests().len(), 2);
-    assert_eq!(w.outbox().await, 1);
-    let sent = w.google.sent();
-    assert_ne!(sent[0].0, sent[1].0);
+    // A 404 that is not UNREGISTERED and a 403 about one token: the token stays and its message
+    // backs off.
+    for (status, code) in [(404, "NOT_FOUND"), (403, "THIRD_PARTY_PERMISSION_DENIED")] {
+        let mut w = World::start().await;
+        w.owner_phone().await;
+        w.phone(EMAIL, "second-phone").await;
+        one_alert(&mut w).await;
+        w.google.fail_next(status, Some(code), None);
+        w.run().await;
+        assert_eq!(w.google.requests().len(), 1, "{code}");
+        assert_eq!(w.tokens().await, 2, "{code}");
+        assert_eq!(w.outbox().await, 2, "{code}");
+        assert_eq!(
+            w.f.scalar::<i64>("select count(*) from push_outbox where attempts = 1")
+                .await,
+            1,
+            "{code}"
+        );
+        // The message that backs off is not first any more, so the other one goes.
+        w.run().await;
+        assert_eq!(w.google.requests().len(), 2, "{code}");
+        assert_eq!(w.outbox().await, 1, "{code}");
+        let sent = w.google.sent();
+        assert_ne!(sent[0].0, sent[1].0, "{code}");
+    }
 }
 
 #[tokio::test]
@@ -1176,7 +1191,7 @@ async fn an_invalid_message_is_dropped_and_the_token_stays() {
     let mut w = World::start().await;
     w.owner_phone().await;
     one_alert(&mut w).await;
-    w.google.fail_next(400, Some("INVALID_ARGUMENT"), None);
+    w.google.fail_next(400, None, None);
     w.run().await;
     assert_eq!(w.tokens().await, 1);
     assert_eq!(w.outbox().await, 0);
@@ -1289,25 +1304,29 @@ async fn a_token_endpoint_that_refuses_ends_the_run_and_loses_nothing() {
 }
 
 #[tokio::test]
-async fn a_401_drops_the_access_token_and_the_next_run_exchanges_again() {
-    let mut w = World::start().await;
-    w.owner_phone().await;
-    one_alert(&mut w).await;
-    w.google.fail_next(401, Some("UNAUTHENTICATED"), None);
-    w.run().await;
-    assert_eq!(w.outbox().await, 1);
-    assert_eq!(
-        w.f.scalar::<i64>("select count(*) from push_outbox where attempts = 0")
-            .await,
-        1
-    );
-    w.run().await;
-    assert_eq!(w.google.exchanges().len(), 2);
-    assert_eq!(w.outbox().await, 0);
-    assert_eq!(
-        w.google.requests().last().unwrap().authorization,
-        "Bearer stand-in-token-2"
-    );
+async fn a_refused_key_keeps_the_alerts_and_the_next_run_exchanges_again() {
+    // 403 is what FCM answers when the key lacks its role or the API is off.
+    for status in [401, 403] {
+        let mut w = World::start().await;
+        w.owner_phone().await;
+        one_alert(&mut w).await;
+        w.google.fail_next(status, None, None);
+        w.run().await;
+        assert_eq!(w.outbox().await, 1);
+        assert_eq!(
+            w.f.scalar::<i64>("select count(*) from push_outbox where attempts = 0")
+                .await,
+            1,
+            "{status}"
+        );
+        w.run().await;
+        assert_eq!(w.google.exchanges().len(), 2, "{status}");
+        assert_eq!(w.outbox().await, 0);
+        assert_eq!(
+            w.google.requests().last().unwrap().authorization,
+            "Bearer stand-in-token-2"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1336,7 +1355,7 @@ async fn the_logs_never_show_a_key_a_token_or_an_assertion() {
     w.run().await;
     w.f.run("update push_outbox set next_attempt_at = now()")
         .await;
-    w.google.fail_next(400, Some("INVALID_ARGUMENT"), None);
+    w.google.fail_next(400, None, None);
     w.run().await;
     let text = logs.text();
     assert!(text.contains("FCM could not take a push message"), "{text}");
