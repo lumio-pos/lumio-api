@@ -1,10 +1,20 @@
 // `uploadItemPhoto`, `deleteItemPhoto`, the thumbnail job and the cleanup job, against a stand-in
 // of the blob container (`tests/common/blob.rs`).
 
-use axum::http::{Method, StatusCode};
+use std::{convert::Infallible, time::Duration};
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
 use image::{ImageFormat, RgbImage};
 use lumio_api::Runner;
 use serde_json::{Value, json};
+use tokio::{
+    sync::mpsc::{UnboundedSender, unbounded_channel},
+    task::JoinSet,
+};
+use tokio_stream::StreamExt;
 
 use crate::common::{
     self, EMAIL, Reply, SignedIn, assert_error,
@@ -296,6 +306,11 @@ async fn a_file_that_cannot_be_a_photo_is_refused_and_nothing_is_stored() {
     assert_eq!(shop.f.count("item_photo").await, 0);
     assert_eq!(shop.f.count("photo_blob_deletion").await, 0);
     assert_eq!(shop.f.audit_entries("item_photo.upload").await, 0);
+
+    // Exactly 5 MiB is stored.
+    let mut full = png(32, 32);
+    full.resize(5 * 1024 * 1024, 0);
+    ok(&shop.upload(201, "image/png", full).await);
 }
 
 #[tokio::test]
@@ -422,6 +437,43 @@ async fn an_item_that_is_not_on_sale_is_not_stamped_by_its_photo() {
     assert_eq!(shop.version().await, version);
     ok(&shop.f.delete(&photo_path(201), &shop.owner).await);
     assert_eq!(shop.version().await, version);
+}
+
+// An upload that sends nothing and says on `reading` when the API starts to read it.
+fn stalled_upload(owner: &SignedIn, reading: &UnboundedSender<()>) -> Request<Body> {
+    let reading = reading.clone();
+    let chunks = tokio_stream::iter(std::iter::once(()).map(move |()| {
+        reading.send(()).unwrap();
+        Ok::<_, Infallible>(Vec::new())
+    }));
+    Request::put(photo_path(201))
+        .header(header::COOKIE, &owner.cookie)
+        .header("x-csrf-token", &owner.csrf)
+        .header(header::CONTENT_TYPE, "image/png")
+        .body(Body::from_stream(chunks.chain(tokio_stream::pending())))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_ninth_upload_at_once_answers_503_before_its_body_is_read() {
+    let shop = Shop::open().await;
+    let (reading, mut read) = unbounded_channel();
+    let mut held = JoinSet::new();
+    for _ in 0..8 {
+        let (app, request) = (shop.f.app.clone(), stalled_upload(&shop.owner, &reading));
+        held.spawn(async move { common::send(&app, request).await });
+        read.recv().await.unwrap();
+    }
+
+    let ninth = common::send(&shop.f.app, stalled_upload(&shop.owner, &reading));
+    let reply = tokio::time::timeout(Duration::from_secs(10), ninth)
+        .await
+        .expect("a full room refuses and does not read");
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+    assert!(read.try_recv().is_err());
+
+    held.shutdown().await;
+    ok(&shop.upload(201, "image/png", png(64, 64)).await);
 }
 
 #[tokio::test]

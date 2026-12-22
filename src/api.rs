@@ -152,6 +152,7 @@ struct AppState {
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
     export_budget: reports::ExportBudget,
+    upload_room: item_photos::UploadRoom,
     photos: Option<PhotoStorage>,
     hub: owner_dashboard::Hub,
     billing: BillingConfig,
@@ -205,6 +206,12 @@ impl FromRef<AppState> for reports::ExportBudget {
     }
 }
 
+impl FromRef<AppState> for item_photos::UploadRoom {
+    fn from_ref(state: &AppState) -> Self {
+        state.upload_room.clone()
+    }
+}
+
 impl FromRef<AppState> for owner_dashboard::Hub {
     fn from_ref(state: &AppState) -> Self {
         state.hub.clone()
@@ -253,6 +260,7 @@ pub fn app(
                 min_versions,
                 push_budget: sync::budget::PushBudget::new(),
                 export_budget: reports::ExportBudget::new(),
+                upload_room: item_photos::UploadRoom::new(),
                 photos,
                 hub: owner_dashboard::Hub::new(),
                 billing,
