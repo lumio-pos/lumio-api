@@ -990,6 +990,12 @@ async fn listitems_filters_searches_sorts_and_pages() {
     // The barcode filter is exact, and the others combine.
     assert_eq!(listed(&list("?barcode=8991111111111").await), ["Iced Tea"]);
     assert!(listed(&list("?barcode=899111").await).is_empty());
+    assert_error(
+        &list("?barcode=%00").await,
+        StatusCode::BAD_REQUEST,
+        "E-100008",
+        "barcode",
+    );
     assert_eq!(
         listed(&list(&format!("?categoryId={}", id(102))).await),
         ["Bread", "Tea cake"]
