@@ -786,6 +786,29 @@ async fn a_pair_made_in_the_grace_spends_the_pair_made_before_it() {
 }
 
 #[tokio::test]
+async fn a_refresh_leaves_the_spent_tokens_of_the_family_as_they_are() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.tokens().await;
+    let second = Tokens::of(&f.refresh(&first.refresh).await);
+    let third = Tokens::of(&f.refresh(&second.refresh).await);
+    // The refresh that gave `third` spent `first`, so only `second` and `third` are not spent.
+    let version = format!(
+        "select xmin::text from credential
+         where token_hash = sha256(convert_to('{}', 'UTF8'))",
+        first.refresh
+    );
+    let before: String = f.scalar(&version).await;
+
+    Tokens::of(&f.refresh(&third.refresh).await);
+    assert_eq!(f.scalar::<String>(&version).await, before);
+
+    // A spent token that is used again is still a reuse.
+    f.let_the_grace_pass().await;
+    assert_refresh_refused(&f.refresh(&first.refresh).await);
+    assert_eq!(f.rows("true").await, 0);
+}
+
+#[tokio::test]
 async fn a_refresh_waits_for_a_password_change_and_then_finds_nothing() {
     let mut f = Fixture::signed_up().await;
     let tokens = f.tokens().await;
