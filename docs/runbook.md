@@ -57,7 +57,7 @@ The unit sets `LUMIO_ENV=production`, `LUMIO_BIND_ADDR=127.0.0.1:8080` and `RUST
 
 ## First-time setup
 
-Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do the others on the new VM in one root shell (`ssh <admin user>@<public IP address>`, then `sudo -i`), because later steps use the variable `D` that step 6 sets. A step marked "owner" needs an input the session does not have (see "Launch checklist").
+Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. Do the others on the new VM in one root shell (`ssh <admin user>@<public IP address>`, then `sudo -i`), because later steps use the variable `D` that step 6 sets. A step marked "owner" needs an input the session does not have (see "Launch checklist").
 
 1. **Region and size.** The size is `Standard_B2als_v2` (2 vCPU, 4 GiB, x86-64, no temporary disk).
    ```
@@ -245,15 +245,97 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
     systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer lumio-check-cloudflare.timer
     ```
 15. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
+16. **Automatic deploys (owner).** Publishing a GitHub Release deploys it ("Deploy"). Settled by the session on 22 December 2026 (LUM-107), so the owner can overturn it. The commands run on your own machine after `az login` and `gh auth login`, as an admin of the repository, and have not been run yet. `<subscription id>` is the subscription of the VM. The sources are checked 22 December 2026.
+    - **Who may sign in.** GitHub Free gives a private repository no protected environments and no branch protection (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>), so with an environment name in the subject anyone who may push could reach the VM. The repository customises the subject instead, so that only a release published by the owner signs in (<https://docs.github.com/en/actions/reference/security/oidc>). Code pushed unseen to `develop` or `main` still goes out with the next release that the owner publishes. A run started again keeps the person who started it first as its actor, so the files of a published release must not change afterwards. Immutable releases stop that (<https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases>, <https://docs.github.com/en/rest/repos/repos#enable-immutable-releases>).
+      ```
+      gh api --method PUT repos/lumio-pos/lumio-api/actions/oidc/customization/sub \
+        -F use_default=false -f 'include_claim_keys[]=repo' -f 'include_claim_keys[]=event_name' -f 'include_claim_keys[]=actor_id'
+      gh api --method PUT repos/lumio-pos/lumio-api/immutable-releases
+      ```
+    - **Identity.** A user-assigned managed identity that GitHub Actions signs in to without a secret (<https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity>). `sub_claim_prefix` is printed by the first `gh api` below, and for this repository, made after 15 July 2026, it has the form `repo:<owner>@<owner id>/<repository>@<repository id>`. The last command prints the GitHub user id of the owner, who must be the person signed in to `gh`.
+      ```
+      az identity create --resource-group lumio --name lumio-deploy --location indonesiacentral
+      gh api repos/lumio-pos/lumio-api/actions/oidc/customization/sub
+      gh api user --jq .id
+      az identity federated-credential create --resource-group lumio --identity-name lumio-deploy \
+        --name github-release --issuer https://token.actions.githubusercontent.com \
+        --audiences api://AzureADTokenExchange \
+        --subject '<sub_claim_prefix>:event_name:release:actor_id:<owner user id>'
+      ```
+      A wrong subject is accepted here and fails at the first sign-in. `azure/login` prints the subject claim before it signs in, so compare that line with the credential.
+    - **Role.** A custom role with the one action that `az vm run-command invoke` needs (<https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles>, <https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command>). It can be assigned in the resource group `lumio`, and it is assigned to the identity at the scope of the VM `lumio` alone.
+      ```
+      cat > lumio-deploy-role.json <<'EOF'
+      {
+        "Name": "Lumio Deploy",
+        "IsCustom": true,
+        "Description": "Runs a command on the VM lumio.",
+        "Actions": ["Microsoft.Compute/virtualMachines/runCommand/action"],
+        "NotActions": [],
+        "AssignableScopes": ["/subscriptions/<subscription id>/resourceGroups/lumio"]
+      }
+      EOF
+      az role definition create --role-definition @lumio-deploy-role.json
+      az role assignment create --role 'Lumio Deploy' --assignee-principal-type ServicePrincipal \
+        --assignee-object-id "$(az identity show --resource-group lumio --name lumio-deploy --query principalId --output tsv)" \
+        --scope "$(az vm show --resource-group lumio --name lumio --query id --output tsv)"
+      ```
+    - **Repository variables.** They are ids, not secrets, so they are variables (`vars.` in the workflow).
+      ```
+      gh variable set AZURE_CLIENT_ID --repo lumio-pos/lumio-api --body "$(az identity show --resource-group lumio --name lumio-deploy --query clientId --output tsv)"
+      gh variable set AZURE_TENANT_ID --repo lumio-pos/lumio-api --body "$(az account show --query tenantId --output tsv)"
+      gh variable set AZURE_SUBSCRIPTION_ID --repo lumio-pos/lumio-api --body "$(az account show --query id --output tsv)"
+      ```
+    - **What it gives.** Run Command runs a script on the VM as root, so whoever holds this identity is root on the VM. That is why the role is scoped to the one VM and the credential to one kind of event and one person. None of it has run yet (22 December 2026).
 
 ## Deploy
 
+Publishing the GitHub Release deploys it. `.github/workflows/deploy.yml` starts when a release is published and is not a pre-release (<https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release>, event `released`, checked 22 December 2026). One run at a time goes, and a second release waits. The job:
+
+1. Signs in to Azure with OpenID Connect as the identity `lumio-deploy` of first-time step 16.
+2. Refuses a tag that is not `vX.Y.Z`. Reads the address and the sha256 of `lumio-X.Y.Z.tar.gz` from the release, and asks GitHub for a signed link to it. The link needs no token and ends after minutes, so no GitHub token reaches the VM (<https://docs.github.com/en/rest/releases/assets>, checked 22 December 2026).
+3. Sends `deploy/remote-install` to the VM with Run Command (<https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command>, checked 22 December 2026). It runs as root: it refuses an older version than the running one, downloads the tarball, writes the checksum file, runs `deploy`, then `check-installed`.
+4. Passes only when the output of the VM has the line `exit status: 0`. Run Command answers "Enable succeeded" and `az` exits 0 even when the script fails (tried on this VM on 22 December 2026), and it keeps only the last 4096 bytes of the output, so the script prints its exit status last.
+5. Asks `https://api.lumiopos.com/openapi.json` for `info.version`, which must be the version of the release. That proves the new version answers through Cloudflare and Caddy.
+
+When a run is red, the log of "Install on the VM" holds the output of the VM. Fix the cause, then run the job again ("Re-run all jobs", which makes a new signed link). Or install by hand, as below.
+
+- A failure before the switch leaves the running release alone. A release that does not become ready is switched back, its folder is deleted, and the API keeps running. After a failed migration the same release can be run again too.
+- When only the check of the live version failed, run the job again: the script sees that `current` already is the release, skips the install and checks again.
+- When the job timed out or was cancelled, the script on the VM goes on: Run Command cannot be cancelled from here and may run for 90 minutes. Wait until it has ended, then run the job again. It skips the install when `current` already is the release.
+- After a script that was killed, or a reboot in the middle, delete `/opt/lumio/releases/lumio-X.Y.Z` by hand if `current` does not point at it.
+- After a `rollback`, a run for the newer version says "already installed". Run `rollback` again instead. A run for an older version than the running one is refused.
+- A release that needs a changed unit or setting to start fails, and its `differs:` lines are never printed. Install that file by hand first, as below.
+
+Each line `differs: <installed file> (deploy/<file>)` is a warning in the run. It says that a file of the release under `deploy/` is not what the VM has installed, or the VM has none. The run installs none of them, and a unit that a release removes stays installed and is not listed. Set `D=/opt/lumio/deploy`, run the install line of the step for the file (step 6, 7, 9 or 11 of first-time setup), then:
+
+| File under `deploy/` | Then |
+|---|---|
+| `systemd/lumio-api.service`, `systemd/lumio-api.service.d/fcm.conf` | `systemctl daemon-reload`, `systemctl restart lumio-api` |
+| other `systemd/*.service` and `*.timer` | `systemctl daemon-reload`, and `systemctl enable --now <timer>` for a new timer |
+| `caddy/lumio.conf` | `systemctl daemon-reload`, `systemctl restart caddy` |
+| `caddy/Caddyfile` | `systemctl reload caddy` |
+| `journald/lumio.conf` | `systemctl restart systemd-journald` |
+| `pgbackrest/pgbackrest.conf`, `pgbackrest/azure.conf` | nothing, pgBackRest reads them at each run (assessment) |
+| `postgresql/pg_hba.conf` | `systemctl reload postgresql@18-main` |
+| `postgresql/lumio.conf` | `systemctl restart postgresql@18-main`, which ends every open connection |
+| `fail2ban/lumio.local` | `systemctl restart fail2ban` |
+
+The scripts and the page of `/docs` need no copy: `/opt/lumio/deploy` follows `current`. The `Content-Security-Policy` of the Caddyfile names the hash of the page's inline script, so when the release changed the page, install the Caddyfile and reload Caddy as well. `sudo /opt/lumio/deploy/bin/check-installed` lists the same files by hand and prints nothing once they match. It lists `fcm.conf` only when it is installed.
+
+Limits:
+
+- `v0.1.0` is installed by hand (first-time steps 5 and 13), because it is the first release and its tag has no `deploy.yml`. The workflow file that runs is the one in the tagged commit, so a change to `deploy.yml` or `deploy/remote-install` takes effect with the release that carries it. A first run also needs first-time step 16.
+- Only a release event started by the owner signs in to Azure (first-time step 16). Code pushed unseen to `develop` or `main` goes out with the next release that the owner publishes, so review it before. Immutable releases stop a change of a published release's files.
+- `remote-install` stops with a message when `/opt/lumio/deploy/bin/deploy` is not on the VM.
+
+To deploy by hand:
+
 1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the GitHub Release to the VM, as in first-time step 5.
 2. `sudo /opt/lumio/deploy/bin/deploy lumio-X.Y.Z.tar.gz`.
+3. `sudo /opt/lumio/deploy/bin/check-installed`, and install each file it lists as above.
 
-`deploy` checks the checksum and refuses a file name that is not `lumio-X.Y.Z.tar.gz` or a version already installed. It unpacks to `/opt/lumio/releases`, runs `db/bootstrap.sql` (idempotent, and the migration of the operator function needs its role) and the release's `lumio-migrate` as a transient user with the owner credential, points `previous` at the running release and `current` at the new one, restarts the API and waits 30 seconds for `/health/ready`. When the API is not ready it points both links back, deletes the new release folder, restarts the old release and exits 1, so after the cause is fixed (a variable missing from `api.env`, say) the same file can be deployed again. It also refuses a `.sha256` file that does not name exactly this tarball. Both scripts run `systemctl reset-failed lumio-api` before a restart: a release that crashes five times in ten seconds leaves the unit at systemd's start limit, where a plain restart fails. Outside the scripts, after a crash loop is fixed, run `systemctl reset-failed lumio-api` yourself. It keeps the three newest releases and never deletes `current` or `previous`. One deploy or rollback runs at a time.
-
-Compare what a release changes under `deploy/` with the installed copies (the pull request says which files changed) and install those files again, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, and a change under `fail2ban/` needs `systemctl restart fail2ban`. The scripts and the page of `/docs` need no copy: `/opt/lumio/deploy` follows `current`. The `Content-Security-Policy` of the Caddyfile names the hash of the page's inline script, so when the release changed the page, install the Caddyfile and `systemctl reload caddy` as well.
+`deploy` checks the checksum and refuses a file name that is not `lumio-X.Y.Z.tar.gz` or a version already installed. It unpacks to `/opt/lumio/releases`, runs `db/bootstrap.sql` (idempotent, and the migration of the operator function needs its role) and the release's `lumio-migrate` as a transient user with the owner credential, points `previous` at the running release and `current` at the new one, restarts the API and waits 30 seconds for `/health/ready`. When the run ends with `current` not pointing at the new release, because the bootstrap, the migration or the readiness check failed, it deletes the new release folder. In the last case it first points both links back and restarts the old release, so after the cause is fixed (a variable missing from `api.env`, say) the same file can be deployed again. It also refuses a `.sha256` file that does not name exactly this tarball. Both scripts run `systemctl reset-failed lumio-api` before a restart: a release that crashes five times in ten seconds leaves the unit at systemd's start limit, where a plain restart fails. Outside the scripts, after a crash loop is fixed, run `systemctl reset-failed lumio-api` yourself. It keeps the three newest releases and never deletes `current` or `previous`. One deploy or rollback runs at a time.
 
 The VM keeps three releases. An older one is still on its GitHub Release.
 
@@ -419,6 +501,7 @@ Inputs:
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
 - The Better Stack account, the monitor and the two heartbeats.
+- The identity, the role and the three repository variables of first-time step 16, which the deploy workflow needs (not run yet).
 
 Measurements on the VM, each recorded in `docs/stack.md`:
 
