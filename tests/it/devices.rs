@@ -11,6 +11,7 @@ use crate::common::{
     },
     fixture::{Fixture, column, commit_later, created, id, ok},
     is_token, key_der, out_of_scope, post_json, request, send, sign_up,
+    sync::{op, statuses},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -352,6 +353,36 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
         .post(&codes_path(1), &owner, &json!({"deviceId": first.device}))
         .await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
+async fn a_till_that_sends_its_live_id_needs_a_code_made_for_it() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let till = f.enrolled(&owner, 1, &KEY_A).await;
+
+    // As a new device it would get an epoch under which nothing it queued can be booked.
+    let code = f.code(&owner, 1, None).await;
+    invalid_code(&f.enrol(&code, &KEY_B, Some(&till.device)).await);
+    assert!(!f.code_is_spent(&code).await);
+    assert_eq!(f.attempts(&code).await, 0);
+    assert_eq!(f.devices().await, 1);
+
+    // Another tenant learns nothing from the id.
+    sign_up(&f.app, &mut f.inbox, OTHER_EMAIL).await;
+    let other = f.sign_in(OTHER_EMAIL).await;
+    f.add_outlet(&other, 2, "Kedai 2").await;
+    let theirs = f.code(&other, 2, None).await;
+    created(&f.enrol(&theirs, &KEY_B, Some(&till.device)).await);
+
+    let again = f.till_of(&owner, 1, &KEY_B, Some(&till.device)).await;
+    let reply = f.push(&again, &[op(&till.epoch, 1, 1)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    // A revoked till is a new device with the same code.
+    ok(&f.revoke(&till.device, &owner).await);
+    created(&f.enrol(&code, &KEY_A, Some(&till.device)).await);
 }
 
 #[tokio::test]
