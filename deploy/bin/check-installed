@@ -23,7 +23,7 @@ for unit in "$src"/systemd/*.service "$src"/systemd/*.timer; do
 done
 differs caddy/lumio.conf /etc/systemd/system/caddy.service.d/lumio.conf
 differs caddy/Caddyfile /etc/caddy/Caddyfile
-differs journald/lumio.conf /etc/systemd/journald.conf.d/lumio.conf
+differs journald/zz-lumio.conf /etc/systemd/journald.conf.d/zz-lumio.conf
 differs pgbackrest/pgbackrest.conf /etc/pgbackrest/pgbackrest.conf
 differs pgbackrest/azure.conf /etc/pgbackrest/conf.d/azure.conf
 differs fail2ban/lumio.local /etc/fail2ban/jail.d/lumio.local

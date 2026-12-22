@@ -155,7 +155,8 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    install -m 644 $D/systemd/lumio-*.service $D/systemd/lumio-*.timer -t /etc/systemd/system
    install -d -m 755 /etc/systemd/system/lumio-api.service.d /etc/systemd/system/caddy.service.d /etc/systemd/journald.conf.d
    install -m 644 $D/caddy/lumio.conf -t /etc/systemd/system/caddy.service.d
-   install -m 644 $D/journald/lumio.conf -t /etc/systemd/journald.conf.d
+   install -m 644 $D/journald/zz-lumio.conf -t /etc/systemd/journald.conf.d
+   rm -f /etc/systemd/journald.conf.d/lumio.conf
    install -m 644 $D/caddy/Caddyfile -t /etc/caddy
    install -d -m 750 -o root -g postgres /etc/pgbackrest /etc/pgbackrest/conf.d
    install -m 640 -o root -g postgres $D/pgbackrest/pgbackrest.conf -t /etc/pgbackrest
@@ -316,7 +317,7 @@ Each line `differs: <installed file> (deploy/<file>)` is a warning in the run. I
 | other `systemd/*.service` and `*.timer` | `systemctl daemon-reload`, and `systemctl enable --now <timer>` for a new timer |
 | `caddy/lumio.conf` | `systemctl daemon-reload`, `systemctl restart caddy` |
 | `caddy/Caddyfile` | `systemctl reload caddy` |
-| `journald/lumio.conf` | `systemctl restart systemd-journald` |
+| `journald/zz-lumio.conf` | `rm -f /etc/systemd/journald.conf.d/lumio.conf`, `systemctl restart systemd-journald` |
 | `pgbackrest/pgbackrest.conf`, `pgbackrest/azure.conf` | nothing, pgBackRest reads them at each run (assessment) |
 | `postgresql/pg_hba.conf` | `systemctl reload postgresql@18-main` |
 | `postgresql/lumio.conf` | `systemctl restart postgresql@18-main`, which ends every open connection |
@@ -462,7 +463,7 @@ Notes on what can raise the journal alert:
 - Every `ERROR` event of the API is a fixed message, and client text never becomes an `ERROR` (browser reports log at `info`). The check reads the exact `level` field of each JSON line and ignores a line that is not JSON. No log text leaves the VM.
 - A tenant whose deletion fails (LUM-71, `delete_lapsed_tenants`) logs `job failed` at `ERROR` once a day until someone fixes it, so this alert catches it. Look for the tenant in the log and at the photo container.
 - The first run of the check reads the journal from its start, so a new VM may alert once for a past error.
-- The journal holds at most 1 GiB and 30 days (`deploy/journald/lumio.conf`). 1 GiB covers about 4.7 hours of a browser-error flood at the measured 3.6 MB a minute (assessment).
+- The journal holds at most 1 GiB and 30 days (`deploy/journald/zz-lumio.conf`), and it forwards nothing to `/var/log/syslog`. 1 GiB covers about 4.7 hours of a browser-error flood at the measured 3.6 MB a minute (assessment).
 
 ## Smoke test
 
