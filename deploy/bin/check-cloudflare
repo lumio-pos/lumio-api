@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Daily, as root. Exits 1 and prints one ALERT line per problem when the IPv4 ranges that
 # Cloudflare publishes differ from the ones in the installed Caddyfile (trusted_proxies), which are
-# also the ones the network rules of the VM must allow. The failed unit is what the journal check
-# reports. What to do then is in docs/runbook.md, "Alerts".
+# also the ones the network rules of the VM must allow, and when the Origin CA certificate or the CA
+# of the origin pull certificate in /etc/caddy ends within 30 days or cannot be read. Cloudflare
+# sends no notice for either. The failed unit is what the journal check reports. What to do then is
+# in docs/runbook.md, "Alerts".
 set -euo pipefail
 
 export LC_ALL=C
@@ -15,6 +17,13 @@ alert() {
 	echo "ALERT: $*" >&2
 	failed=1
 }
+
+# Of a bundle, openssl reads the first certificate.
+for cert in /etc/caddy/origin.pem /etc/caddy/origin-pull-ca.pem; do
+	if ! openssl x509 -in "$cert" -noout -checkend $((30 * 86400)) >/dev/null 2>&1; then
+		alert "$cert ends within 30 days or cannot be read"
+	fi
+done
 
 # The list changes rarely, so a short outage of Cloudflare or of the VM's network must not raise
 # an alert. curl tries again every minute for 5 minutes, and only a run that still fails alerts.

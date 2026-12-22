@@ -243,7 +243,7 @@ The web back office builds its TypeScript client from `openapi.json` and holds a
 ### Certificate pinning
 
 - **Need.** A rotation plan if the app pins keys: pin the CA or intermediate with spare pins, or do not pin.
-- **Why.** Caddy renews certificates on its own, and a device offline for 7 days could miss a pin change.
+- **Why.** The apps do not see the certificate of the VM. Cloudflare ends their TLS connection and shows its own edge certificate, which Cloudflare renews and changes on its own schedule (not checked), and the Origin CA certificate on the VM is seen by Cloudflare only. A pin on the leaf or on one CA would break when Cloudflare rotates, and a device offline for 7 days could miss a pin change (LUM-104).
 - **Basis.** Android advises always including a backup pin, otherwise a key or CA change needs an app update to restore connectivity, and notes that a pin expiry date can let attackers bypass pinning ([Android: network security configuration](https://developer.android.com/privacy-and-security/security-config), checked 2026-12-11).
 
 ### Crash reports

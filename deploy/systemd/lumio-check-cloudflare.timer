@@ -1,5 +1,5 @@
 [Unit]
-Description=Lumio Cloudflare ranges check, every day
+Description=Lumio Cloudflare ranges and certificates check, every day
 
 [Timer]
 OnCalendar=daily
