@@ -9,7 +9,7 @@ pub mod sync;
 
 use std::{
     cell::RefCell,
-    io,
+    io::{self, Write as _},
     net::{Ipv4Addr, SocketAddr},
     num::NonZeroU32,
     sync::{
@@ -594,9 +594,9 @@ pub async fn run(superuser: &mut PgConnection, sql: &str) {
         .unwrap();
 }
 
-// One PostgreSQL server per test binary, started by the first test that needs it. Each test
-// copies the migrated template into a database of its own, so it sees a fresh schema and no
-// other test's rows.
+// One PostgreSQL server for the whole run of the `it` binary, started by the first test that needs
+// it. Each test copies the migrated template into a database of its own, so it sees a fresh schema
+// and no other test's rows, and drops it when it ends.
 //
 // A static is never dropped, so the container has to end another way, also when the test process
 // is killed. The process keeps one session named `LEASE` open for its whole life. A loop in the
@@ -605,9 +605,10 @@ pub async fn run(superuser: &mut PgConnection, sql: &str) {
 // taken, counts as neither held nor gone. A longer interval could miss the lease of a binary that
 // ends within it, and the container would then wait the 120 s meant for a process that never
 // connects. Docker removes the stopped container with its volume. `timeout` stops the server
-// after `SERVER_LIFETIME_SECONDS` if the process hangs with its session open.
+// after `SERVER_LIFETIME_SECONDS` if the process hangs with its session open. That is as long as
+// the CI job may run, because the one server serves every test.
 const LEASE: &str = "lumio_test_lease";
-const SERVER_LIFETIME_SECONDS: &str = "900";
+const SERVER_LIFETIME_SECONDS: &str = "1800";
 const WATCH_LEASE: &str = r#"
 docker-entrypoint.sh postgres "$@" &
 server=$!
@@ -631,6 +632,8 @@ const TEMPLATE: &str = "lumio_template";
 struct Server {
     host: String,
     port: u16,
+    // Takes the name of each database whose test has ended, for the lease thread to drop.
+    ended: mpsc::UnboundedSender<String>,
     // Held so the handle is never dropped, which would remove the container.
     _container: ContainerAsync<GenericImage>,
 }
@@ -649,9 +652,9 @@ impl Server {
             )))
             // The server is a throwaway: `fsync` is off because nothing in it must survive a crash,
             // and `shared_buffers` is below the default 128 MB to keep memory low. 200 connections
-            // cover the tests of one binary running at once: each opens a pool of up to 6 and up
-            // to 3 single connections. INT is PostgreSQL's fast shutdown: the default TERM waits
-            // for every client to leave.
+            // cover the tests of the run at once: each opens a pool of up to 6 and up to 3 single
+            // connections. INT is PostgreSQL's fast shutdown: the default TERM waits for every
+            // client to leave.
             .with_cmd(
                 [
                     "--signal=INT",
@@ -677,19 +680,22 @@ impl Server {
             .start()
             .await
             .unwrap();
+        let (ended, names) = mpsc::unbounded_channel();
         let server = Self {
             host: container.get_host().await.unwrap().to_string(),
             port: container.get_host_port_ipv4(5432.tcp()).await.unwrap(),
+            ended,
             _container: container,
         };
-        server.take_lease().await;
+        server.take_lease(names).await;
         server.prepare_template().await;
         server
     }
 
     // The session lives on a thread and runtime of its own: one made on a test's runtime would die
-    // with that test.
-    async fn take_lease(&self) {
+    // with that test. The same session drops each database whose test has ended, so a drop never
+    // waits on a test's thread and cannot fail a test.
+    async fn take_lease(&self, mut ended: mpsc::UnboundedReceiver<String>) {
         let url = format!(
             "{}?application_name={LEASE}",
             self.connection_string("postgres", "postgres")
@@ -701,9 +707,22 @@ impl Server {
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                let _lease = PgConnection::connect(&url).await.unwrap();
+                let mut lease = PgConnection::connect(&url).await.unwrap();
                 taken.send(()).unwrap();
-                std::future::pending::<()>().await;
+                // The sender sits in a static, so the loop ends only with the process.
+                while let Some(name) = ended.recv().await {
+                    // `force` ends the sessions that the pools of the test have not closed yet.
+                    let sql = format!("drop database {name} with (force)");
+                    let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .execute(&mut lease)
+                        .await;
+                    // A failed drop is reported and the loop goes on, because a panic would end the
+                    // lease and stop the server under every other test. Not `eprintln!`: this thread
+                    // inherits the output capture of the test that started it.
+                    if let Err(error) = dropped {
+                        writeln!(io::stderr(), "{name} was not dropped: {error}").unwrap();
+                    }
+                }
             });
         });
         wait.await.unwrap();
@@ -745,6 +764,15 @@ async fn bootstrap(superuser: &mut PgConnection) {
 pub struct TestDb {
     server: &'static Server,
     name: String,
+}
+
+// The database is dropped when its test ends, so a whole run does not keep hundreds of them.
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        if self.server.ended.send(self.name.clone()).is_err() {
+            eprintln!("{} was not dropped: the lease is gone", self.name);
+        }
+    }
 }
 
 impl TestDb {

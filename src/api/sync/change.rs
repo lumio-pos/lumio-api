@@ -242,7 +242,7 @@ pub(in crate::api) async fn stamp_staff(
     stamp(tx, &changes).await
 }
 
-// tests/sync_stamps.rs copies the statement below, so a change to it changes that test too.
+// tests/it/sync_stamps.rs copies the statement below, so a change to it changes that test too.
 //
 // Gives each change the next version of the tenant and replaces the row of its record and scope.
 // All the versions are taken in one statement, so the counter row is updated once.
