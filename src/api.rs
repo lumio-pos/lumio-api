@@ -56,12 +56,13 @@ use std::any::Any;
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State},
     http::{HeaderName, HeaderValue, header},
     middleware,
     response::{self, IntoResponse},
 };
+use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -295,9 +296,22 @@ fn with_middleware(router: Router) -> Router {
                     .on_response(DefaultOnResponse::new().level(Level::INFO)),
             )
             .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(middleware::map_request(copy_body_pieces))
             // Innermost, so the 500 still gets the request id and the request log.
             .layer(CatchPanicLayer::custom(internal_error)),
     )
+}
+
+// Hyper reads into a buffer of 8 KiB, and a piece of a body keeps that buffer until the whole body
+// is read, so a body that comes a byte at a time took about 4 KiB of memory for each byte. With a
+// copy of each piece the buffer is free for the next read.
+async fn copy_body_pieces(request: Request) -> Request {
+    request.map(|body| {
+        Body::from_stream(
+            body.into_data_stream()
+                .map(|piece| piece.map(|bytes| Bytes::copy_from_slice(&bytes))),
+        )
+    })
 }
 
 // Without this a panic drops the connection with no response, no body and no request id.
@@ -945,14 +959,21 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use axum::{
-        body::{Body, to_bytes},
-        http::StatusCode,
-        routing::get,
-    };
+    use axum::{body::to_bytes, http::StatusCode, routing::get};
     use tower::ServiceExt;
 
     use super::*;
+
+    // Calls the function, not the router: a request through `with_middleware` here would cache the
+    // log callsites of the test below as disabled.
+    #[tokio::test]
+    async fn a_body_piece_is_copied() {
+        let piece = Bytes::from(vec![b' '; 10]);
+        let request = copy_body_pieces(Request::new(Body::from(piece.clone()))).await;
+        let read = to_bytes(request.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(read, piece);
+        assert_ne!(read.as_ptr(), piece.as_ptr());
+    }
 
     #[derive(Clone, Default)]
     struct Logs(Arc<Mutex<Vec<u8>>>);
