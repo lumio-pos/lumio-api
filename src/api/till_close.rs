@@ -49,7 +49,7 @@ const OUTLET_EXAMPLE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0";
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DayCloseDevice {
-    /// The device. It is listed when it was enrolled to the outlet before the business day ended and did not leave the outlet before the day started. A revoked device stays listed until it reports an empty outbox after its revocation, or 7 days pass since it was revoked.
+    /// The device. It is listed when it was enrolled to the outlet before the business day ended and did not leave the outlet before the day started. A revoked device stays listed until it confirms an empty outbox after its revocation (`pushOperations`), or 7 days pass since it was revoked.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

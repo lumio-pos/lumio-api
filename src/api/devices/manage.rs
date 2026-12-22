@@ -369,7 +369,8 @@ pub(in crate::api) async fn revoke_device(
     let mut row = find(&tx, session, device_id, true).await?;
     if row.revoked_at.is_none() {
         row = device::Entity::update_many()
-            .col_expr(device::Column::RevokedAt, Expr::current_timestamp())
+            // Read under the row lock, so a push that held it has a `last_sync_at` before the revoke.
+            .col_expr(device::Column::RevokedAt, Expr::cust("clock_timestamp()"))
             .filter(device::Column::Id.eq(device_id))
             .exec_with_returning(&tx)
             .await

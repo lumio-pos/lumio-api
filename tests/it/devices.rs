@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -10,7 +12,7 @@ use crate::common::{
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
     fixture::{Fixture, column, commit_later, created, id, ok},
-    is_token, key_der, out_of_scope, post_json, request, send, sign_up,
+    is_token, key_der, out_of_scope, post_json, request, run, send, sign_up,
     sync::{op, statuses},
 };
 
@@ -1214,6 +1216,38 @@ async fn a_revoke_keeps_the_credential_and_ends_the_codes_of_the_device() {
     let new = Enrolled::of(&f.enrol(&for_new, &KEY_B, None).await);
     assert_eq!(new.letter, "A");
     assert_ne!(new.device, device.device);
+}
+
+#[tokio::test]
+async fn a_revoke_is_later_than_a_push_that_it_waited_for() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.enrolled(&owner, 1, &KEY_A).await.device;
+    // A push holds the row of the device and sets `last_sync_at` after the revoke has started.
+    let mut push = f
+        .hold(&format!(
+            "select from device where id = '{device}' for no key update"
+        ))
+        .await;
+
+    let (path, body) = (revoke_path(&device), json!({}));
+    let revoke = f.post(&path, &owner, &body);
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        run(
+            &mut push,
+            "update device set last_sync_at = clock_timestamp()",
+        )
+        .await;
+        run(&mut push, "commit").await;
+    };
+    let (reply, ()) = tokio::join!(revoke, commit);
+    ok(&reply);
+    let later: bool = f
+        .scalar("select revoked_at > last_sync_at from device")
+        .await;
+    assert!(later, "the push looks like one since the revoke");
 }
 
 #[tokio::test]
