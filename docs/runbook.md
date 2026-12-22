@@ -6,7 +6,9 @@ Every value in this file is a placeholder: `example.com` hosts, `<angle brackets
 
 ## The VM
 
-One VM, Ubuntu 24.04 LTS x86_64 (assessment: the binary needs glibc 2.39 or newer, so an older release cannot run it, and CI builds for x86_64 only). It runs PostgreSQL 18, Caddy, the API and pgBackRest, with no Docker.
+One VM, Ubuntu Server 26.04 LTS x86_64, chosen by the owner on 22 December 2026. The binary needs glibc 2.39 or newer and 26.04 has 2.43 (read on the VM on 22 December 2026). CI builds for x86_64 only and on `ubuntu-24.04` runners, because a binary linked against glibc 2.39 runs on 2.43 and the other way round it would not (assessment). The VM runs PostgreSQL 18, Caddy, the API, pgBackRest and fail2ban, with no Docker and no swap.
+
+It has two disks. The system disk is a Premium SSD of 32 GiB. The data disk `lumio_db` is a Premium SSD v2 of 32 GiB, formatted ext4 and mounted at `/var/lib/postgresql`, so the cluster, its WAL and its `pg_wal` are on it and nothing else of the database is on the system disk.
 
 | What | Where |
 |---|---|
@@ -14,7 +16,8 @@ One VM, Ubuntu 24.04 LTS x86_64 (assessment: the binary needs glibc 2.39 or newe
 | Scripts | `/opt/lumio/deploy`, a symlink to `/opt/lumio/current/deploy`, so the scripts always match the running release |
 | Site values | `/etc/lumio/`, root only |
 | Units | `/etc/systemd/system/` |
-| Database | `/var/lib/postgresql/18/main`, configuration in `/etc/postgresql/18/main/` |
+| Database | `/var/lib/postgresql/18/main` on the data disk, configuration in `/etc/postgresql/18/main/` on the system disk |
+| Data disk | `/dev/disk/azure/data/by-lun/0` (LUN 0), label `lumio_db`, mounted by UUID from `/etc/fstab` with `defaults,nofail` |
 | Backups | Azure Blob container `backups`. WAL waits in `pg_wal` until pgBackRest has archived it, and its async spool in `/var/spool/pgbackrest` holds only acknowledgements |
 
 ### Files and modes
@@ -28,6 +31,8 @@ One VM, Ubuntu 24.04 LTS x86_64 (assessment: the binary needs glibc 2.39 or newe
 | `/etc/lumio/heartbeats.env` | root, 0600 | `LUMIO_HEARTBEAT_BACKUP` and `LUMIO_HEARTBEAT_JOURNAL`, the two heartbeat URLs. Each holds a token. |
 | `/etc/lumio/fcm-service-account.json` | root, 0600 | The Firebase service-account key. |
 | `/etc/pgbackrest/conf.d/site.conf` | root:postgres, 0640 | The storage account and the cipher pass. PostgreSQL runs `archive_command` with its own environment, so pgBackRest reads these from a file and not from `PGBACKREST_*` variables. |
+| `/etc/fail2ban/jail.d/lumio.local` | root, 0644 | The ban rules for SSH, copied from `deploy/fail2ban/lumio.local`. |
+| `/etc/fail2ban/jail.d/site.local` | root, 0644 | `ignoreip`, the admin address that is never banned. Site value, not in the repository. |
 
 Database passwords are 64 hex characters from `openssl rand -hex 32`, so no file needs quoting or URL escaping.
 
@@ -49,28 +54,38 @@ The unit sets `LUMIO_ENV=production`, `LUMIO_BIND_ADDR=127.0.0.1:8080` and `RUST
 
 ## First-time setup
 
-Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do the others on the new VM in one root shell (`ssh azureuser@<public IP address>`, then `sudo -i`), because later steps use the variable `D` that step 5 sets. A step marked "owner" needs an input the session does not have (see "Launch checklist").
+Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do the others on the new VM in one root shell (`ssh <admin user>@<public IP address>`, then `sudo -i`), because later steps use the variable `D` that step 6 sets. A step marked "owner" needs an input the session does not have (see "Launch checklist").
 
 1. **Region and size.** The size is `Standard_B2als_v2` (2 vCPU, 4 GiB, x86-64, no temporary disk).
    ```
    az vm list-skus --location indonesiacentral --size Standard_B2als_v2 --output table
    az vm list-usage --location indonesiacentral --output table
    ```
-   The first command must list the size with no restriction, and the second must leave 2 vCPUs free in the total and in the Basv2 family. Ask Azure for more quota if it does not. If the size is not sold there, run the same with `southeastasia`, and record the fallback in `docs/stack.md`, layer 15, in the same pull request (data then leaves Indonesia, `research/data-protection.md`). A VM that already runs keeps its region.
-2. **Azure resources (owner).** The VM, with one Premium SSD of 64 GiB (P6) that holds the system and the database, and no data disk. `<admin address>` is the public IP address you sign in from. The commands of this step follow the Azure CLI reference (<https://learn.microsoft.com/en-us/cli/azure/vm>, checked 22 December 2026) and have not been run yet.
+   The first command must list the size with no restriction, and its Zones column names the availability zones the subscription may use (zones 2 and 3 refuse this size for the owner's subscription, checked with this command on 22 December 2026, so the VM is in zone 1). The second must leave 2 vCPUs free in the total and in the Basv2 family. Ask Azure for more quota if it does not. If the size is not sold there, run the same with `southeastasia`, check that Premium SSD v2 is offered there (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-deploy-premium-v2>, "Regional availability", checked 22 December 2026), and record the fallback in `docs/stack.md`, layer 15, in the same pull request (data then leaves Indonesia, `research/data-protection.md`). A VM that already runs keeps its region.
+2. **Azure resources (owner).** The owner made these in the Azure portal on 22 December 2026, so the commands below have not been run. They follow the Azure CLI reference (<https://learn.microsoft.com/en-us/cli/azure/vm>, <https://learn.microsoft.com/en-us/cli/azure/disk> and <https://learn.microsoft.com/en-us/cli/azure/vm/disk>, checked 22 December 2026) and are the way to rebuild the same VM.
+   - The VM `lumio` in zone 1: Ubuntu Server 26.04 LTS (Gen2, Trusted Launch), a system disk of Premium SSD 32 GiB (the image is 30 GB, so 32 GiB is the smallest size that fits), a system-assigned identity and accelerated networking. `<admin user>` is its sign-in name.
+   - The data disk `lumio_db`: Premium SSD v2, 32 GiB, 3,000 IOPS and 125 MB/s, a 4096-byte sector size, in the same zone, at LUN 0. It is not deleted with the VM.
    ```
    az group create --name lumio --location indonesiacentral
-   az vm create --resource-group lumio --name lumio-api --image Ubuntu2404 --size Standard_B2als_v2 \
-     --storage-sku Premium_LRS --os-disk-size-gb 64 \
-     --admin-username azureuser --ssh-key-values ~/.ssh/id_ed25519.pub \
+   az vm create --resource-group lumio --name lumio --zone 1 \
+     --image Canonical:ubuntu-26_04-lts:server:latest --size Standard_B2als_v2 \
+     --storage-sku Premium_LRS --os-disk-size-gb 32 \
+     --security-type TrustedLaunch --enable-secure-boot true --enable-vtpm true --accelerated-networking true \
+     --admin-username '<admin user>' --ssh-key-values ~/.ssh/id_ed25519.pub \
      --public-ip-sku Standard --public-ip-address-allocation static --assign-identity '[system]' \
-     --nsg lumio-api-nsg --nsg-rule NONE
-   az network nsg rule create --resource-group lumio --nsg-name lumio-api-nsg --name web --priority 100 \
+     --nsg lumio-nsg --nsg-rule NONE
+   az disk create --resource-group lumio --name lumio_db --location indonesiacentral --zone 1 \
+     --sku PremiumV2_LRS --size-gb 32 --disk-iops-read-write 3000 --disk-mbps-read-write 125 \
+     --logical-sector-size 4096
+   az vm disk attach --resource-group lumio --vm-name lumio --name lumio_db --lun 0 --caching None
+   az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name web --priority 100 \
      --access Allow --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 80 443
-   az network nsg rule create --resource-group lumio --nsg-name lumio-api-nsg --name ssh --priority 110 \
-     --access Allow --protocol Tcp --source-address-prefixes '<admin address>' --destination-port-ranges 22
+   az network nsg rule create --resource-group lumio --nsg-name lumio-nsg --name ssh --priority 110 \
+     --access Allow --protocol Tcp --source-address-prefixes Internet --destination-port-ranges 22
    ```
-   Assessment: 64 GiB is a starting size, and the owner's call. P4 (32 GiB) gives 120 IOPS, P6 240 and P10 (128 GiB) 500, and all three burst to 3,500 for 30 minutes (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types>, checked 22 December 2026). A disk can grow later while the VM runs, and it can never shrink (<https://learn.microsoft.com/en-us/azure/virtual-machines/linux/expand-disks>, checked 22 December 2026).
+   SSH is open to every address on purpose, and the owner chose that over one admin address. The VM takes keys only (`passwordauthentication no`, `permitrootlogin prohibit-password`), and fail2ban in step 7 bans an address after three failed sign-ins. Port 80 and 443 are open to every address for now, and LUM-104 limits them to Cloudflare.
+
+   Why two disks (assessment, prices from <https://prices.azure.com/api/retail/prices> filtered on `indonesiacentral`, checked 22 December 2026). A P4 (32 GiB) gives 120 IOPS and bursts to 3,500 for 30 minutes, and costs $5.28 a month (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types>, checked 22 December 2026). Premium SSD v2 includes 3,000 IOPS and 125 MB/s in the price and bills $0.000119 a GiB an hour, which is about $2.78 a month for 32 GiB. Both disks together cost $8.06 a month, against $10.21 for one 64 GiB P6 that gives 240 IOPS. v2 cannot be an OS disk (<https://learn.microsoft.com/en-us/azure/virtual-machines/disks-deploy-premium-v2>, checked 22 December 2026), so the system keeps a P4. In this region a v2 disk belongs on a VM with a zone: on a VM without one Azure may copy the disk in the background for up to 24 hours, and a VM that was stopped may fail to start meanwhile (same page). A disk can grow later and can never shrink: see "Growing the data disk".
 
    Point the DNS name of the API (an A record) at the public IP address that `az vm create` prints.
 
@@ -81,15 +96,31 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    az storage container-rm create --resource-group lumio --storage-account <account> --name backups --public-access off
    az storage container-rm create --resource-group lumio --storage-account <account> --name photos --public-access blob
    az role assignment create --role 'Storage Blob Data Contributor' --assignee-principal-type ServicePrincipal \
-     --assignee-object-id "$(az vm show --resource-group lumio --name lumio-api --query identity.principalId --output tsv)" \
+     --assignee-object-id "$(az vm show --resource-group lumio --name lumio --query identity.principalId --output tsv)" \
      --scope "$(az storage account show --resource-group lumio --name <account> --query id --output tsv)/blobServices/default/containers/backups"
    ```
-   Make the SAS of the `photos` container as in "Rotating secrets", for step 9.
-3. **Packages.**
+   Make the SAS of the `photos` container as in "Rotating secrets", for step 11.
+3. **Data disk.** Before any package, because the PostgreSQL package puts its cluster in `/var/lib/postgresql`. The disk is mounted there first, so the cluster lands on it. Debian's `postgresql@.service` has `RequiresMountsFor=/var/lib/postgresql/18/main` (<https://salsa.debian.org/postgresql/postgresql-common>, `systemd/system/postgresql@.service`, checked 22 December 2026), so PostgreSQL does not start on an empty folder when the disk is missing. `nofail` lets the VM boot and SSH work even then.
+   ```
+   disk=/dev/disk/azure/data/by-lun/0
+   test -b "$disk" && wipefs --noheadings "$disk"
+   ```
+   The `wipefs` line must print nothing. If it prints a line, the disk holds data, so stop and find out whose. On an empty disk:
+   ```
+   mkfs.ext4 -L lumio_db "$disk"
+   mkdir -p /var/lib/postgresql
+   echo "UUID=$(blkid -s UUID -o value "$disk") /var/lib/postgresql ext4 defaults,nofail 0 2" >> /etc/fstab
+   systemctl daemon-reload
+   mount /var/lib/postgresql
+   findmnt /var/lib/postgresql
+   ```
+   `findmnt` must show an ext4 device. The disk is formatted as a whole, with no partition table. A reboot brings it back by itself.
+4. **Packages.**
    ```
    apt-get update && apt-get install -y postgresql-common curl jq ca-certificates
    /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
    apt-get install -y postgresql-18 pgbackrest
+   df /var/lib/postgresql/18/main /var/lib/postgresql
    apt-get install -y debian-keyring debian-archive-keyring apt-transport-https gnupg
    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
@@ -97,15 +128,15 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    apt-get update && apt-get install -y caddy=2.11.9
    apt-mark hold caddy
    ```
-   Ubuntu's own pgBackRest is too old for managed-identity sign-in, which needs 2.58 (assessment on the Ubuntu version). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated (turn on unattended-upgrades): the API refuses to start with no root certificates (LUM-77).
-4. **Get the first release.** On your own machine, signed in to GitHub, `gh release download vX.Y.Z --repo lumio-pos/lumio-api --pattern 'lumio-*'` saves `lumio-X.Y.Z.tar.gz` and its `.sha256`. The VM itself needs no GitHub token. Copy both with `scp` to the home folder of `azureuser` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
+   The `df` line must show one device for both paths, the data disk of step 3. PostgreSQL 18.7 and pgBackRest 2.60.1 come from apt.postgresql.org (PGDG), which has builds for 26.04 (installed on the VM on 22 December 2026). Use PGDG's pgBackRest and not Ubuntu's: managed-identity sign-in needs 2.58, and Ubuntu's version for 26.04 was not checked (assessment). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated: Ubuntu Server turns on unattended upgrades by default (seen on the VM on 22 December 2026), so leave them on. The API refuses to start with no root certificates (LUM-77).
+5. **Get the first release.** On your own machine, signed in to GitHub, `gh release download vX.Y.Z --repo lumio-pos/lumio-api --pattern 'lumio-*'` saves `lumio-X.Y.Z.tar.gz` and its `.sha256`. The VM itself needs no GitHub token. Copy both with `scp` to the home folder of `<admin user>` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
    ```
-   mv /home/azureuser/lumio-X.Y.Z.tar.gz* /root/ && cd /root
+   mv "/home/<admin user>"/lumio-X.Y.Z.tar.gz* /root/ && cd /root
    sha256sum --check lumio-X.Y.Z.tar.gz.sha256
    tar -xzf lumio-X.Y.Z.tar.gz -C /root
    ```
    The sha256 proves the copy is whole, not who built it, so take both files only from the GitHub Release.
-5. **Directories and files.**
+6. **Directories and files.**
    ```
    install -d -m 755 /opt/lumio /opt/lumio/releases
    ln -s /opt/lumio/current/deploy /opt/lumio/deploy
@@ -122,7 +153,16 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    install -m 640 -o root -g postgres $D/pgbackrest/azure.conf -t /etc/pgbackrest/conf.d
    systemctl daemon-reload && systemctl restart systemd-journald
    ```
-6. **pgBackRest account and cipher pass.** Replace `<account>` with the storage account name.
+7. **SSH guard.** SSH takes keys only, so a failed sign-in is a scanner. fail2ban 1.1.0 comes from Ubuntu. `deploy/fail2ban/lumio.local` bans an address for a day after three failed sign-ins within a day, doubles the ban each time the same address comes back (up to 5 weeks), and sets `mode = aggressive`, which adds the `ddos` and `extra` filters to the default (`filter.d/sshd.conf`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/config/filter.d/sshd.conf>, checked 22 December 2026). It bans port 22 only on purpose: many phones and shops share one carrier address, so a ban on every port could cut tills off from the API. The admin address goes in a second file that stays out of the repository, so you can never ban yourself (`ignoreip`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/man/jail.conf.5>, checked 22 December 2026). Three failed sign-ins from one address were banned on the VM on 22 December 2026.
+   ```
+   apt-get install -y fail2ban
+   install -m 644 $D/fail2ban/lumio.local -t /etc/fail2ban/jail.d
+   printf '[DEFAULT]\nignoreip = 127.0.0.1/8 ::1 <admin address>\n' > /etc/fail2ban/jail.d/site.local
+   systemctl restart fail2ban
+   fail2ban-client status sshd
+   ```
+   `<admin address>` is the public IP address you sign in from. The status lists the jail `sshd`. Lift a ban with `fail2ban-client set sshd unbanip <address>`. When you are locked out yourself, run that from the Azure portal (Run command on the VM) or with `az vm run-command invoke --resource-group lumio --name lumio --command-id RunShellScript --scripts "fail2ban-client set sshd unbanip <address>"` (<https://learn.microsoft.com/en-us/cli/azure/vm/run-command>, checked 22 December 2026, not run).
+8. **pgBackRest account and cipher pass.** Replace `<account>` with the storage account name.
    ```
    umask 027
    { echo '[global]'; echo 'repo1-azure-account=<account>'; echo "repo1-cipher-pass=$(openssl rand -hex 32)"; } > /etc/pgbackrest/conf.d/site.conf
@@ -130,7 +170,7 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    grep cipher-pass /etc/pgbackrest/conf.d/site.conf
    ```
    Put that cipher pass in the owner's password manager now. **Without it no backup can be read**, and the VM is the only other place that has it.
-7. **PostgreSQL.** The restart turns on `archive_mode`.
+9. **PostgreSQL.** The restart turns on `archive_mode`.
    ```
    install -m 644 -o postgres -g postgres $D/postgresql/lumio.conf -t /etc/postgresql/18/main/conf.d
    install -m 640 -o postgres -g postgres $D/postgresql/pg_hba.conf /etc/postgresql/18/main/pg_hba.conf
@@ -139,7 +179,7 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    sudo -u postgres pgbackrest --stanza=lumio stanza-create
    sudo -u postgres pgbackrest --stanza=lumio check
    ```
-8. **Database and roles.** The first `deploy` needs the roles and their passwords, so make them from the unpacked release. The file is read by root's shell, because `postgres` cannot enter `/root`.
+10. **Database and roles.** The first `deploy` needs the roles and their passwords, so make them from the unpacked release. The file is read by root's shell, because `postgres` cannot enter `/root`.
    ```
    sudo -u postgres createdb lumio
    sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/bootstrap.sql
@@ -155,13 +195,13 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
    sudo -u postgres psql -X -q --dbname=lumio -c "alter role lumio_operator connection limit 2"
    ```
    The roles belong to the cluster, so the connection limit holds for every database. It is not in `db/bootstrap.sql`, because the tests run that file in parallel against one shared cluster. `lumio_operator` signs in over the local socket only (`pg_hba.conf`), and the `host=` parameter of its URL names that socket.
-9. **Site values (owner).** Append the other variables of the `api.env` table to `/etc/lumio/api.env`. Then:
+11. **Site values (owner).** Append the other variables of the `api.env` table to `/etc/lumio/api.env`. Then:
     ```
     echo 'LUMIO_API_HOST=api.example.com' > /etc/lumio/caddy.env
     umask 022
     ```
     Install the Firebase key as `/etc/lumio/fcm-service-account.json` (root, 0600), then `install -m 644 $D/systemd/lumio-api.service.d/fcm.conf -t /etc/systemd/system/lumio-api.service.d`. Without the key, leave `fcm.conf` out: the API starts with push off and logs a warning, but a unit with a missing credential file does not start at all.
-10. **First deploy and start.**
+12. **First deploy and start.**
     ```
     systemctl daemon-reload
     /root/lumio-X.Y.Z/deploy/bin/deploy /root/lumio-X.Y.Z.tar.gz
@@ -169,27 +209,27 @@ Steps 1 and 2 run on your own machine with the Azure CLI, after `az login`. Do t
     systemctl restart caddy
     ```
     `deploy` runs the bootstrap file and the migrations, and ends with "lumio-X.Y.Z is running". Caddy gets its certificate when the DNS name points at the VM and ports 80 and 443 are open.
-11. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/api/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Alerts go by email. The free plan has 10 monitors and heartbeats in all. Then put the two heartbeat URLs in place and start the timers, which fail without them:
+13. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/api/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Alerts go by email. The free plan has 10 monitors and heartbeats in all. Then put the two heartbeat URLs in place and start the timers, which fail without them:
     ```
     (umask 077; printf 'LUMIO_HEARTBEAT_BACKUP=<URL>\nLUMIO_HEARTBEAT_JOURNAL=<URL>\n' > /etc/lumio/heartbeats.env)
     systemctl enable --now lumio-backup.timer lumio-check-backup.timer lumio-check-journal.timer
     ```
-12. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
+14. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
 
 ## Deploy
 
-1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the GitHub Release to the VM, as in first-time step 4.
+1. Copy `lumio-X.Y.Z.tar.gz` and its `.sha256` from the GitHub Release to the VM, as in first-time step 5.
 2. `sudo /opt/lumio/deploy/bin/deploy lumio-X.Y.Z.tar.gz`.
 
 `deploy` checks the checksum and refuses a file name that is not `lumio-X.Y.Z.tar.gz` or a version already installed. It unpacks to `/opt/lumio/releases`, runs `db/bootstrap.sql` (idempotent, and the migration of the operator function needs its role) and the release's `lumio-migrate` as a transient user with the owner credential, points `previous` at the running release and `current` at the new one, restarts the API and waits 30 seconds for `/api/health/ready`. When the API is not ready it points both links back, deletes the new release folder, restarts the old release and exits 1, so after the cause is fixed (a variable missing from `api.env`, say) the same file can be deployed again. It also refuses a `.sha256` file that does not name exactly this tarball. Both scripts run `systemctl reset-failed lumio-api` before a restart: a release that crashes five times in ten seconds leaves the unit at systemd's start limit, where a plain restart fails. Outside the scripts, after a crash loop is fixed, run `systemctl reset-failed lumio-api` yourself. It keeps the three newest releases and never deletes `current` or `previous`. One deploy or rollback runs at a time.
 
-Compare what a release changes under `deploy/` with the installed copies (the pull request says which files changed) and install those files again, as in first-time step 5 (the units, Caddy, journald and pgBackRest) and step 7 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` needs `systemctl restart postgresql@18-main`, which ends every open connection. The scripts need no copy: `/opt/lumio/deploy` follows `current`.
+Compare what a release changes under `deploy/` with the installed copies (the pull request says which files changed) and install those files again, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, and a change under `fail2ban/` needs `systemctl restart fail2ban`. The scripts need no copy: `/opt/lumio/deploy` follows `current`.
 
 The VM keeps three releases. An older one is still on its GitHub Release.
 
 ## Rollback
 
-`sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it works depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 5 (the units, Caddy, journald and pgBackRest) and step 7 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` needs `systemctl restart postgresql@18-main`, which ends every open connection.
+`sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it works depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, and a change under `fail2ban/` needs `systemctl restart fail2ban`.
 
 ## Backup
 
@@ -201,6 +241,25 @@ Data of a deleted tenant (LUM-71) stays in the backups until they expire, so up 
 - List them: `sudo -u postgres pgbackrest --stanza=lumio info`.
 
 The alerts are under "Alerts".
+
+## Growing the data disk
+
+A disk can grow and never shrink, so start small and grow when `df -h /var/lib/postgresql` passes about 70 % (assessment). The CLI option is `az disk update --size-gb` (<https://learn.microsoft.com/en-us/cli/azure/disk>, <https://learn.microsoft.com/en-us/azure/virtual-machines/linux/expand-disks>, checked 22 December 2026, not run). The page says a Premium SSD v2 grows with the VM running when the VM uses an NVMe controller. This size has only SCSI (seen in the portal on 22 December 2026), so stop the VM first, which takes the API down meanwhile (assessment). A v2 disk takes any whole number of GiB.
+
+```
+az vm deallocate --resource-group lumio --name lumio
+az disk update --resource-group lumio --name lumio_db --size-gb 64
+az vm start --resource-group lumio --name lumio
+```
+
+Then on the VM, as root. The disk has no partition, so `resize2fs` grows the file system on the device itself, and it works while the disk is mounted:
+
+```
+resize2fs /dev/disk/azure/data/by-lun/0
+df -h /var/lib/postgresql
+```
+
+The price follows the size at $0.000119 a GiB an hour, and the 3,000 IOPS and 125 MB/s stay included (<https://prices.azure.com/api/retail/prices>, checked 22 December 2026). A larger size does not raise them: `--disk-iops-read-write` and `--disk-mbps-read-write` of the same command do, at a price.
 
 ## Restore drill
 
@@ -218,7 +277,7 @@ CI runs the same cycle on every pull request, on a throw-away container (`restor
 
 Recovery objective: RPO 5 minutes, RTO 4 hours (stack layer 17). The RPO holds only while WAL archives at least that often, which `check-backup` watches.
 
-On a new VM, do first-time steps 1 to 6 (in step 2 only the VM, its network rules, its DNS name and its role, because the storage account and its containers exist, and with `site.conf` carrying the same cipher pass), then install the two PostgreSQL files of step 7 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
+On a new VM, do first-time steps 1 to 8 (in step 2 only the VM, its data disk, its network rules, its DNS name and its role, because the storage account and its containers exist, with step 3 on the new empty data disk before the packages, and with `site.conf` of step 8 carrying the same cipher pass), then install the two PostgreSQL files of step 9 without starting anything and leave out `stanza-create` and `check`: the new cluster has another system identifier than the repository, so `stanza-create` would fail, and with `archive_mode` on it would push foreign WAL. Then restore, and run `check` last:
 
 ```
 systemctl stop postgresql@18-main
@@ -227,7 +286,7 @@ systemctl start postgresql@18-main
 sudo -u postgres pgbackrest --stanza=lumio check
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 8 (only from `set_password` on: the restored cluster already has the roles and databases) to 11 (the monitors exist, so only `heartbeats.env` and the timers). The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 13 (the monitors exist, so only `heartbeats.env` and the timers). The data of a single tenant cannot be restored from the pooled cluster, so a tenant who lost data in error needs a point-in-time restore on a second VM and a copy of its rows by hand (stack layer 17).
 
 After a restore:
 
@@ -261,7 +320,7 @@ All alerts are emails from Better Stack.
 |---|---|
 | The monitor of `/api/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
 | The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
-| The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit or a disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
+| The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
 | No ping at all from the journal heartbeat | The timer or the VM is down. |
 
 An incident resolves by itself at the next good run. The email is the record.
@@ -291,15 +350,17 @@ After the first deploy and after a change to the unit or to Caddy. The sign-up a
 7. `sudo systemctl stop lumio-api` returns in under 15 seconds, then `sudo systemctl start lumio-api`.
 8. **Caddy reload.** `sudo systemctl reload caddy` succeeds. Caddy's admin API listens on the socket `/run/caddy/admin.sock` (`admin` in the Caddyfile, `RuntimeDirectory=caddy` in the drop-in), which only `caddy` and root can open, so no other process of the VM can load a new configuration. `ls -l /run/caddy/admin.sock` shows it owned by `caddy`.
 9. **Credentials.** With `fcm.conf` installed, `sudo systemctl show -p Environment lumio-api` lists `LUMIO_FCM_SERVICE_ACCOUNT_FILE=/run/credentials/lumio-api.service/fcm-service-account.json` and the unit is active. A unit stuck in `activating` with `LUMIO_FCM_SERVICE_ACCOUNT_FILE cannot be read` in its journal means systemd did not deliver the credential file: check `/etc/lumio/fcm-service-account.json` exists and is readable by root.
+10. **Data disk and SSH guard.** `findmnt /var/lib/postgresql` shows an ext4 device, and `df /var/lib/postgresql/18/main` names the same one. `sudo fail2ban-client status sshd` lists the jail. After a reboot (`sudo systemctl reboot`) the disk, PostgreSQL and fail2ban come back by themselves, as they did on the VM on 22 December 2026.
 
 ## Launch checklist
 
-Each line is an input only the owner has, or a measurement that only the VM can give. None is done by this pull request.
+Each line is an input only the owner has, or a measurement that only the VM can give. A line that says "done" was done on the VM on 22 December 2026. The others are open.
 
 Inputs:
 
-- Azure subscription, the region check of first-time step 1, the VM (`Standard_B2als_v2`, x86-64) with a Premium SSD, and the storage account with the containers `backups` and `photos`.
-- The managed-identity role, the DNS name for the API, and the network rules.
+- Done: the Azure subscription, the region check of first-time step 1, and the VM `lumio` (`Standard_B2als_v2`, x86-64, Ubuntu Server 26.04, zone 1) with its system disk and the data disk `lumio_db`, which the owner made in the portal. The data disk is formatted and mounted (step 3), PostgreSQL 18 and pgBackRest are installed (step 4, the Caddy packages are not), and fail2ban runs. SSH is open to every address with keys only.
+- The storage account with the containers `backups` and `photos`.
+- The managed-identity role, the DNS name for the API, and the HTTP and HTTPS network rules (LUM-104 limits them to Cloudflare).
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
 - The Better Stack account, the monitor and the two heartbeats. The certificate: Caddy gets it from ACME once the DNS name points at the VM.
@@ -307,7 +368,7 @@ Inputs:
 Measurements on the VM, each recorded in `docs/stack.md`:
 
 - Memory: resident size of the API, PostgreSQL, Caddy and pgBackRest under load against the rows of "Memory budget on the VM", and whether `MemoryHigh=512M` and `MemoryMax=768M` fit. Free memory and the page cache left, with no swap. Above `MemoryHigh` the kernel slows the API down instead of ending it, and `Restart=on-failure` does not react to that, so also record `systemctl show lumio-api -p MemoryPeak` and the `high` line of `/sys/fs/cgroup/system.slice/lumio-api.service/memory.events`, which should stay 0.
-- Disk: `pg_test_fsync` on the disk of the database, and whether 240 IOPS are enough once the burst is spent.
+- Disk: done, `pg_test_fsync -s 3` on the data disk (stack layer 15 has the numbers). Open: the load tests below on the data disk, and whether the 120 IOPS of the system disk, which carries the journal and the PostgreSQL log, are enough once its burst of 3,500 is spent.
 - Argon2id timing under sustained load (team item 9).
 - Load tests (`examples/push_backlog` starts its own PostgreSQL container, so it cannot use the production database): on a test VM of the same size with Docker, never on the production VM. Run it with banked CPU credits and with them drained, and record both. Include the worst-batch probe. The example has to share the two vCPUs with what it measures, so its times there are an upper bound. After a stopped run check that no container, volume or `lumio-api` process is left (LUM-61). Check `sum(sales_count) = count(sale)` and that the totals match after two tills of one outlet push together (LUM-65).
 - Reports: `listDayCloseReports` over 93 days and `getDayCloseReport` at about 2,000 sales a day, with the wall time and the time the pool connection is held (one of 6). If it is slow, one query per page (LUM-64).
