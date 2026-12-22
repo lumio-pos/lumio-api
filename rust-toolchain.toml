@@ -1,0 +1,6 @@
+# CI and local builds use the same compiler, so a new stable release with new lints cannot fail
+# an unrelated pull request. Move it forward on purpose, in its own pull request.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

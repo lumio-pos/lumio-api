@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs the lumio-admin command of the running release with the operator credential, as a transient
+# user, so the credential never reaches this shell or the command line. Sudo logs who ran it.
+# Usage: sudo lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your name>"
+set -euo pipefail
+
+if [[ $EUID -ne 0 ]]; then
+	echo "lumio-admin: run with sudo" >&2
+	exit 1
+fi
+
+exec systemd-run --pipe --wait --quiet --collect \
+	-p DynamicUser=yes -p EnvironmentFile=/etc/lumio/operator.env \
+	/opt/lumio/current/bin/lumio-admin "$@"

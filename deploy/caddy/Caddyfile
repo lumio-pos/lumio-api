@@ -1,0 +1,77 @@
+{
+	# A socket only caddy and root can open, so no other process of the VM can load a new config.
+	admin unix//run/caddy/admin.sock
+	# Without it, a reload keeps the old server alive as long as one event stream stays open.
+	grace_period 10s
+	# Cloudflare connects over HTTPS only, so nothing needs the redirect from port 80.
+	auto_https disable_redirects
+	servers {
+		timeouts {
+			# The API sets no read timeout, so these cut slow clients. 2 minutes carries 6 MiB at
+			# about 400 kbit/s. No write timeout, so event streams and the CSV export are never cut.
+			read_header 10s
+			read_body 2m
+		}
+		# Cloudflare is the only peer whose Cf-Connecting-Ip header counts. For any other peer
+		# {client_ip} is the peer itself, so a client cannot forge its address. The ranges are
+		# https://www.cloudflare.com/ips-v4, and deploy/bin/check-cloudflare compares this line
+		# with that list. No trusted_proxies_strict, which skips a value inside these ranges:
+		# Cloudflare sets the header itself and can name one of its own addresses as the client
+		# (a Worker of another zone), and that address is the best key there is.
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+		client_ip_headers Cf-Connecting-Ip
+	}
+}
+
+{$LUMIO_API_HOST} {
+	# The Cloudflare Origin CA certificate (SSL mode Full (strict)), so Caddy asks no ACME server
+	# and needs no port for a challenge. The origin pull client certificate is required: the
+	# Cloudflare ranges are shared by all its customers, and one of them could send a forged
+	# Cf-Connecting-Ip. Only a CA made for this zone is trusted, so only this zone passes.
+	tls /etc/caddy/origin.pem /etc/caddy/origin.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/origin-pull-ca.pem
+		}
+	}
+	# The largest route limit, the photo upload (src/api/item_photos.rs).
+	request_body {
+		max_size 6MiB
+	}
+	# The API reference page of /docs is a file of Caddy and no route of the API, so the contract
+	# and the generated clients do not carry it. It reads /openapi.json of this host. The policy
+	# lets the browser of the reader load scripts of Scalar from jsDelivr only (the page pins the
+	# version and its integrity value) and run the inline script of the page by its hash. The hash
+	# must match the page: CI (deploy-files) fails when it does not.
+	@docs {
+		method GET HEAD
+		path /docs
+	}
+	@docs-slash {
+		method GET HEAD
+		path /docs/
+	}
+	redir @docs-slash /docs
+	handle @docs {
+		# /opt/lumio/deploy follows the running release, so a deploy needs no copy of the page.
+		root * /opt/lumio/deploy/docs
+		rewrite * /
+		header {
+			Content-Security-Policy "default-src 'none'; script-src https://cdn.jsdelivr.net/npm/@scalar/ 'sha256-I/0lSbQ9K+KW2dvTITm4KSSJzXq2oSI3s9XmViYVtG0='; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			# The browser asks again before it reuses the page, so a new release shows at once.
+			Cache-Control no-cache
+		}
+		file_server
+	}
+	handle {
+		# The API reads the rightmost X-Forwarded-For value from a loopback peer
+		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {client_ip}
+			flush_interval -1
+		}
+	}
+}

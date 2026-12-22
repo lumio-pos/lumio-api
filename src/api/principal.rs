@@ -1,0 +1,229 @@
+use axum::{
+    extract::{FromRef, FromRequestParts},
+    http::{HeaderName, request::Parts},
+};
+use sea_orm::prelude::Uuid;
+
+use super::{
+    bearer, cookie,
+    devices::principal::DevicePrincipal,
+    error::{ApiError, identity_error},
+};
+use crate::{
+    identity::{AppAccessToken, DeviceSession, Identity, Session, SessionToken},
+    permission::Permission,
+};
+
+const X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
+
+/// The one credential a request carries.
+pub(super) enum Credential {
+    Cookie(SessionToken),
+    Bearer(AppAccessToken),
+}
+
+/// The signed-in user by the session cookie or by an owner-app access token. The owner app is
+/// read-only at launch (`CLAUDE.md`, "Fixed"), so only reads it makes and `deleteSession` take
+/// this, never another write. The billing routes wrap it in `BillingCaller`, which lets only the
+/// cookie through, so `updateSubscriptionInterval` is a write that a bearer token cannot make. Without a live session the route answers 401 `E-110006`, and with a
+/// wrong CSRF token on a cookie 403 `E-110007`. A bearer token needs no CSRF token. The origin
+/// layer has already refused a cross-site request.
+pub(super) struct AnyPrincipal {
+    pub(super) session: Session,
+    pub(super) credential: Credential,
+}
+
+/// The signed-in user of a request that carries an owner-app access token and nothing else. A
+/// cookie gets 401 `E-110006` with no lookup, so the web back office cannot use a route that takes
+/// this. The owner app is the only caller of the owner dashboard (`docs/contract/reports-owner-app.md`).
+pub(super) struct AppPrincipal {
+    pub(super) session: Session,
+    /// The token family of the access token, which names the sign-in session of the app.
+    pub(super) family_id: Uuid,
+}
+
+/// The signed-in back-office user of a request that carries the session cookie. A bearer token
+/// gets 401 `E-110006`. Every route takes this one unless the owner app calls it.
+pub(super) struct Principal {
+    pub(super) session: Session,
+    pub(super) token: SessionToken,
+}
+
+impl AnyPrincipal {
+    /// Refuses with 403 `E-110011` a caller whose role lacks the permission. A handler calls it
+    /// before any other check, so a caller without the permission learns nothing about a record.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+}
+
+impl AppPrincipal {
+    /// As `AnyPrincipal::require`.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+}
+
+impl Principal {
+    /// As `AnyPrincipal::require`.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.session, permission)
+    }
+
+    /// Refuses with 403 `E-180002` a caller who does not work in all outlets. A write that reaches
+    /// every outlet of the tenant needs it.
+    pub(super) fn require_all_outlets(&self) -> Result<(), ApiError> {
+        if self.session.has_all_outlets {
+            Ok(())
+        } else {
+            Err(ApiError::OutletOutOfScope)
+        }
+    }
+}
+
+/// Who calls a route that a signed-in user and a cashier device both read.
+pub(super) enum UserOrDevice<P> {
+    User(P),
+    Device(DeviceSession),
+}
+
+/// Takes the user `P` of the request, and the cashier device when the request has no user session.
+/// A device token has the shape of an owner-app token, so the lookup of the owner app finds no
+/// session for it, and the device lookup is the next to try. A refusal of the user session itself,
+/// such as the CSRF check, is the answer.
+pub(super) async fn user_or_device<P, S>(
+    parts: &mut Parts,
+    state: &S,
+) -> Result<UserOrDevice<P>, ApiError>
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+    P: FromRequestParts<S, Rejection = ApiError>,
+{
+    match P::from_request_parts(parts, state).await {
+        Ok(user) => Ok(UserOrDevice::User(user)),
+        Err(ApiError::NotSignedIn) => {
+            let device = DevicePrincipal::from_request_parts(parts, state).await?;
+            Ok(UserOrDevice::Device(device.session))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// The Owner role holds every permission in its session, even one added after its list was stored.
+pub(super) fn require(session: &Session, permission: Permission) -> Result<(), ApiError> {
+    if session
+        .permissions
+        .iter()
+        .any(|held| held == permission.name())
+    {
+        Ok(())
+    } else {
+        Err(ApiError::PermissionDenied)
+    }
+}
+
+impl<S> FromRequestParts<S> for AnyPrincipal
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let credential = credential(parts)?;
+        let session = match &credential {
+            Credential::Cookie(token) => cookie_session(parts, state, token).await?,
+            Credential::Bearer(token) => app_session(state, token).await?,
+        };
+        Ok(Self {
+            session,
+            credential,
+        })
+    }
+}
+
+impl<S> FromRequestParts<S> for AppPrincipal
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Credential::Bearer(token) = credential(parts)? else {
+            return Err(ApiError::NotSignedIn);
+        };
+        let session = app_session(state, &token).await?;
+        // The lookup of an app access token always finds its family.
+        let family_id = session.family_id.ok_or(ApiError::Internal)?;
+        Ok(Self { session, family_id })
+    }
+}
+
+impl<S> FromRequestParts<S> for Principal
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Credential::Cookie(token) = credential(parts)? else {
+            return Err(ApiError::NotSignedIn);
+        };
+        let session = cookie_session(parts, state, &token).await?;
+        Ok(Self { session, token })
+    }
+}
+
+// A request with both a cookie and a bearer token has two claims to who it is, and picking one
+// would let a stray header or cookie decide, so it is refused like a request with neither.
+fn credential(parts: &Parts) -> Result<Credential, ApiError> {
+    match (cookie::token(&parts.headers), bearer::value(&parts.headers)) {
+        (Some(token), None) => Ok(Credential::Cookie(token)),
+        (None, Some(raw)) => AppAccessToken::parse(raw)
+            .map(Credential::Bearer)
+            .ok_or(ApiError::NotSignedIn),
+        _ => Err(ApiError::NotSignedIn),
+    }
+}
+
+async fn app_session<S>(state: &S, token: &AppAccessToken) -> Result<Session, ApiError>
+where
+    Identity: FromRef<S>,
+{
+    Identity::from_ref(state)
+        .app_session(token)
+        .await
+        .map_err(identity_error)?
+        .ok_or(ApiError::NotSignedIn)
+}
+
+// Only a cookie is sent by the browser by itself, so only a cookie session needs the CSRF token.
+async fn cookie_session<S>(
+    parts: &Parts,
+    state: &S,
+    token: &SessionToken,
+) -> Result<Session, ApiError>
+where
+    Identity: FromRef<S>,
+{
+    let session = Identity::from_ref(state)
+        .session(token)
+        .await
+        .map_err(identity_error)?
+        .ok_or(ApiError::NotSignedIn)?;
+    let csrf_ok = parts.method.is_safe()
+        || parts.headers.get(&X_CSRF_TOKEN).is_some_and(|value| {
+            session
+                .csrf_token
+                .as_ref()
+                .is_some_and(|csrf| csrf.matches(value.as_bytes()))
+        });
+    if csrf_ok {
+        Ok(session)
+    } else {
+        Err(ApiError::CrossSiteRequest)
+    }
+}

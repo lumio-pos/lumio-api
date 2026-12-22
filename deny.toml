@@ -1,0 +1,23 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained. testcontainers 0.28.0, the latest, needs it to copy files into containers, which the tests never do (dev-only)." },
+]
+
+[licenses]
+# ISC is the licence of ring, rustls-webpki and untrusted, which reqwest's TLS stack needs. It is as
+# permissive as MIT.
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+private = { ignore = true }
+# rustls-platform-verifier, which reqwest 0.13 uses for the system roots, lists webpki-root-certs for
+# wasm32 only, so the API never builds it. cargo-deny checks every target.
+exceptions = [{ crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] }]
+
+[bans]
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

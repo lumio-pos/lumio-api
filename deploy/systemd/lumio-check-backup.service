@@ -1,0 +1,7 @@
+[Unit]
+Description=Lumio backup check
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lumio/heartbeats.env
+ExecStart=/opt/lumio/deploy/bin/check-backup

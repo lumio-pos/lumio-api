@@ -1,0 +1,1 @@
+Test keys only: they sign the proofs of the device tests and protect nothing. The `.proof.txt` files were signed once with `openssl dgst -sha256 -sign` and a DER-to-`r||s` conversion, not with the code under test.

@@ -1,0 +1,404 @@
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use reqwest::{Client, StatusCode, redirect::Policy};
+use serde::Serialize;
+
+use budget::{MailBudget, Pool};
+
+use crate::{
+    WebOrigin,
+    identity::{Email, InvitationToken, RegistrationCode, ResetToken},
+};
+
+mod budget;
+
+/// Where the real transport sends mail.
+pub const RESEND_ENDPOINT: &str = "https://api.resend.com/emails";
+
+// A slow Resend must not pile up tasks on the VM, and nothing is retried.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+// The lifetimes the identity migrations give the code and the link.
+const CODE_MINUTES: u32 = 10;
+const LINK_MINUTES: u32 = 30;
+
+/// How long an invitation link works. `createInvitation` sets the expiry from it, so the email and
+/// the record say the same.
+pub const INVITATION_DAYS: u32 = 7;
+
+/// An email the API sends. It has no `Debug`, so no log line can print the code, the token or the
+/// address in it.
+pub enum Message {
+    RegistrationCode { to: Email, code: RegistrationCode },
+    AccountExists { to: Email },
+    PasswordReset { to: Email, token: ResetToken },
+    Invitation { to: Email, token: InvitationToken },
+}
+
+impl Message {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::RegistrationCode { .. } => "registration_code",
+            Self::AccountExists { .. } => "account_exists",
+            Self::PasswordReset { .. } => "password_reset",
+            Self::Invitation { .. } => "invitation",
+        }
+    }
+
+    fn pool(&self) -> Pool {
+        match self {
+            Self::RegistrationCode { .. } => Pool::SignUp,
+            Self::AccountExists { .. } | Self::PasswordReset { .. } => Pool::Account,
+            Self::Invitation { .. } => Pool::Invitation,
+        }
+    }
+
+    // The link is built here from the configured origin and nowhere else, so a request header can
+    // never point it at another site.
+    fn render(&self, web_origin: &WebOrigin) -> Mail {
+        let origin = web_origin.as_str();
+        let (to, subject, text) = match self {
+            Self::RegistrationCode { to, code } => (
+                to,
+                "Your Lumio sign-up code",
+                format!(
+                    "Your Lumio sign-up code is {}.\n\nIt is valid for {CODE_MINUTES} minutes. \
+                     If you did not ask for it, ignore this email.",
+                    code.as_str()
+                ),
+            ),
+            Self::AccountExists { to } => (
+                to,
+                "You already have a Lumio account",
+                format!(
+                    "Someone asked to sign up with this address, but it already has a Lumio \
+                     account.\n\nSign in at {origin}. If you forgot your password, reset it from \
+                     the sign-in page. If you did not ask to sign up, ignore this email."
+                ),
+            ),
+            Self::PasswordReset { to, token } => (
+                to,
+                "Reset your Lumio password",
+                format!(
+                    "Open this link to choose a new password:\n\n{origin}/reset-password#token={}\n\n\
+                     The link is valid for {LINK_MINUTES} minutes and works once. If you did not \
+                     ask for it, ignore this email.",
+                    token.as_str()
+                ),
+            ),
+            Self::Invitation { to, token } => (
+                to,
+                "You are invited to Lumio",
+                format!(
+                    "You are invited to sign in to the Lumio back office. Open this link to choose \
+                     your password:\n\n{origin}/accept-invitation#token={}\n\n\
+                     The link is valid for {INVITATION_DAYS} days and works once. If you did not \
+                     expect this invitation, ignore this email.",
+                    token.as_str()
+                ),
+            ),
+        };
+        Mail {
+            kind: self.kind(),
+            to: to.as_str().to_owned(),
+            subject,
+            text,
+        }
+    }
+}
+
+/// The rendered email, as the transport sends it. It has no `Debug`, for the reason `Message` has none.
+struct Mail {
+    kind: &'static str,
+    to: String,
+    subject: &'static str,
+    text: String,
+}
+
+/// The Resend API key. It has no `Display`, and `Debug` hides it.
+pub struct ResendApiKey(String);
+
+impl ResendApiKey {
+    /// Printable ASCII with no space, so the key always makes a valid header.
+    pub fn parse(raw: String) -> Option<Self> {
+        (!raw.is_empty() && raw.chars().all(|c| c.is_ascii_graphic())).then_some(Self(raw))
+    }
+}
+
+impl fmt::Debug for ResendApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ResendApiKey(<hidden>)")
+    }
+}
+
+/// The sender of every email: an address, or a name and an address in angle brackets, such as
+/// `Lumio <no-reply@example.com>`.
+#[derive(Debug)]
+pub struct MailFrom(String);
+
+impl MailFrom {
+    /// Keeps `raw` as it is. A sender Resend would refuse is turned away here, so it fails at
+    /// startup and not at every send.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (name, address) = match raw.strip_suffix('>').and_then(|rest| rest.rsplit_once('<')) {
+            Some((name, address)) => (name.trim(), address),
+            None => ("", raw),
+        };
+        let name_ok = !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '<' | '>'));
+        let address_ok =
+            Email::parse(address).is_some_and(|email| email.as_str().eq_ignore_ascii_case(address));
+        (name_ok && address_ok).then(|| Self(raw.to_owned()))
+    }
+}
+
+/// Why an email was not sent. It holds a status or a kind and never the request, the response or
+/// the `reqwest` error, whose text can name the URL and which carries nothing we would want in a log.
+#[derive(Debug, thiserror::Error)]
+enum MailError {
+    #[error("Resend answered {0}")]
+    Status(StatusCode),
+    #[error("the request to Resend timed out")]
+    Timeout,
+    #[error("the connection to Resend failed")]
+    Connect,
+    #[error("the request to Resend failed")]
+    Request,
+}
+
+impl MailError {
+    fn from_request(error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_connect() {
+            Self::Connect
+        } else {
+            Self::Request
+        }
+    }
+}
+
+/// Why the Resend transport could not be built, such as an empty root store. reqwest's own text
+/// is only "builder error", so this keeps the reason. The builder never holds the key.
+#[derive(Debug, thiserror::Error)]
+#[error("the mail client could not be built: {0}")]
+pub struct MailClientError(String);
+
+/// How emails leave the API. The log transport only says that a mail would go out and never logs
+/// the recipient, the code or the link, which are secrets in a log.
+#[derive(Clone)]
+pub struct MailTransport(Kind);
+
+#[derive(Clone)]
+enum Kind {
+    Log,
+    Resend(Arc<Resend>),
+}
+
+struct Resend {
+    client: Client,
+    endpoint: String,
+    key: ResendApiKey,
+    from: MailFrom,
+}
+
+#[derive(Serialize)]
+struct ResendRequest<'a> {
+    from: &'a str,
+    to: [&'a str; 1],
+    subject: &'a str,
+    text: &'a str,
+}
+
+impl Resend {
+    async fn send(&self, mail: &Mail) -> Result<(), MailError> {
+        let body = ResendRequest {
+            from: &self.from.0,
+            to: [&mail.to],
+            subject: mail.subject,
+            text: &mail.text,
+        };
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .bearer_auth(&self.key.0)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| MailError::from_request(&error))?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(MailError::Status(status))
+        }
+    }
+}
+
+impl MailTransport {
+    pub fn log() -> Self {
+        Self(Kind::Log)
+    }
+
+    // The endpoint is a parameter so a test can point it at a local server.
+    pub fn resend(
+        endpoint: &str,
+        key: ResendApiKey,
+        from: MailFrom,
+    ) -> Result<Self, MailClientError> {
+        let client = hardened_client(SEND_TIMEOUT).map_err(MailClientError)?;
+        Ok(Self(Kind::Resend(Arc::new(Resend {
+            client,
+            endpoint: endpoint.to_owned(),
+            key,
+            from,
+        }))))
+    }
+}
+
+/// The HTTP client of a service that is sent a secret (a key, an assertion or a SAS). A redirect
+/// would send the secret to wherever the answer points, and the VM reaches these services
+/// directly, so a proxy variable must not reroute it. The error is the reason, because reqwest's
+/// own text for a builder failure is only "builder error".
+pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
+    install_crypto_provider();
+    Client::builder()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|error| {
+            std::error::Error::source(&error).map_or_else(|| error.to_string(), ToString::to_string)
+        })
+}
+
+/// Installs ring as the process-wide rustls provider. reqwest, built with `rustls-no-provider`,
+/// panics when it builds a client and finds none. `MailTransport::resend` calls this, and so must
+/// a test that builds its own client. An error only means a provider is installed already, and
+/// ring is the only one this crate enables.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange, \
+              and ring is the only provider this crate builds without aws-lc-rs"
+)]
+pub fn install_crypto_provider() {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        tracing::debug!("a rustls crypto provider is installed already");
+    }
+}
+
+/// Sends emails after the answer, so a send never changes the status or the time of a response.
+#[derive(Clone)]
+pub struct Mailer {
+    transport: MailTransport,
+    web_origin: WebOrigin,
+    budget: Arc<MailBudget>,
+}
+
+impl Mailer {
+    pub fn new(transport: MailTransport, web_origin: WebOrigin) -> Self {
+        Self {
+            transport,
+            web_origin,
+            budget: Arc::new(MailBudget::new(Instant::now())),
+        }
+    }
+
+    /// Starts the send in its own task and returns at once. A failure is logged with its kind and
+    /// never retried. A message over the hourly budget of its pool is not sent and is logged the
+    /// same way, and the caller answers as if it had gone, so the budget shows nothing about the
+    /// address. A message over the in-flight limit waits in its task for a slot.
+    pub fn send(&self, message: Message) {
+        if !self.budget.admit(message.pool(), Instant::now()) {
+            tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
+            return;
+        }
+        let mailer = self.clone();
+        tokio::spawn(async move {
+            // Waits for a slot instead of dropping the mail: the hourly pools bound how many tasks
+            // wait. Held until the send ends, so the in-flight limit counts it.
+            let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
+                tracing::error!(kind = message.kind(), "email not sent, mail slots closed");
+                return;
+            };
+            let mail = message.render(&mailer.web_origin);
+            if let Err(error) = mailer.deliver(&mail).await {
+                tracing::warn!(kind = mail.kind, %error, "email not sent");
+            }
+        });
+    }
+
+    async fn deliver(&self, mail: &Mail) -> Result<(), MailError> {
+        match &self.transport.0 {
+            Kind::Log => {
+                tracing::info!(kind = mail.kind, "email not sent, no sender is set up");
+                Ok(())
+            }
+            Kind::Resend(resend) => resend.send(mail).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_budget_is_logged_without_its_address_and_not_sent() {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let mailer = Mailer {
+            transport: MailTransport::log(),
+            web_origin: WebOrigin::parse("https://app.lumio.test").unwrap(),
+            budget: Arc::new(MailBudget::with_limits(8, 1, 1, 1, Instant::now())),
+        };
+        for _ in 0..2 {
+            mailer.send(Message::AccountExists {
+                to: Email::parse("siti@warungsiti.example").unwrap(),
+            });
+        }
+        tokio::task::yield_now().await;
+
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let dropped: Vec<_> = logs
+            .lines()
+            .filter(|line| line.contains("email not sent, mail budget spent"))
+            .collect();
+        assert_eq!(dropped.len(), 1, "{logs}");
+        assert!(dropped[0].contains(r#""kind":"account_exists""#), "{logs}");
+        assert!(!logs.contains("warungsiti"), "{logs}");
+    }
+}

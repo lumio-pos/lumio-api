@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Installs a release tarball made by deploy/package: checks it, migrates, switches
+# /opt/lumio/current to it, restarts the API and waits for /health/ready. When the API does not
+# come up, it switches back to the release that ran before.
+# Usage, as root: deploy <lumio-X.Y.Z.tar.gz>   (lumio-X.Y.Z.tar.gz.sha256 sits beside it)
+set -euo pipefail
+
+root=/opt/lumio
+ready_url=http://127.0.0.1:8080/health/ready
+
+die() {
+	echo "deploy: $*" >&2
+	exit 1
+}
+
+# Waits up to 30 s for the API to answer ready.
+wait_ready() {
+	local start=$SECONDS
+	while ((SECONDS - start < 30)); do
+		if curl -fs --max-time 2 -o /dev/null "$ready_url"; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+# A crash loop of a release can leave the unit at its start limit, where a plain restart fails, so
+# reset that first. Whether the API came up is for wait_ready to say.
+restart_api() {
+	systemctl reset-failed lumio-api || true
+	systemctl restart lumio-api || true
+}
+
+# Points the symlink $1 at $2 in one atomic rename.
+point() {
+	ln -sfn "$2" "$1.new"
+	mv -T "$1.new" "$1"
+}
+
+[[ $# -eq 1 ]] || die "usage: deploy <lumio-X.Y.Z.tar.gz>"
+[[ $EUID -eq 0 ]] || die "run as root"
+
+tarball=$(realpath -e -- "$1")
+file=$(basename -- "$tarball")
+name=${file%.tar.gz}
+[[ $name =~ ^lumio-[0-9]+\.[0-9]+\.[0-9]+$ && $file == "$name.tar.gz" ]] ||
+	die "the file name must be lumio-X.Y.Z.tar.gz"
+
+exec 9>/run/lumio-deploy.lock
+flock -n 9 || die "another deploy or rollback is running"
+
+release=$root/releases/$name
+[[ ! -e $release ]] || die "$name is already installed"
+
+# The checksum file must name this tarball, or it would vouch for another file.
+sums=$tarball.sha256
+[[ -f $sums && $(wc -l <"$sums") -eq 1 && $(cut -d' ' -f3- <"$sums") == "$file" ]] ||
+	die "$file.sha256 must hold one checksum, of $file"
+(cd -- "$(dirname -- "$tarball")" && sha256sum --check --quiet -- "$file.sha256") ||
+	die "the checksum does not match"
+
+install -d -m 755 "$root/releases"
+incoming=$(mktemp -d "$root/releases/.incoming.XXXXXX")
+trap 'rm -rf -- "$incoming"' EXIT
+tar --no-same-owner -xzf "$tarball" -C "$incoming"
+[[ -d $incoming/$name && ! -L $incoming/$name ]] || die "the tarball has no folder $name"
+for path in bin/lumio-api bin/lumio-migrate bin/lumio-admin db/bootstrap.sql; do
+	[[ -f $incoming/$name/$path ]] || die "the tarball has no $name/$path"
+done
+mv -- "$incoming/$name" "$release"
+
+# The roles belong to the cluster, and the migration that grants lumio_operator its function
+# fails without them. The file is idempotent.
+runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio --file="$release/db/bootstrap.sql"
+
+# A transient user reads the owner credential, so no secret passes through this shell or argv.
+systemd-run --pipe --wait --quiet --collect \
+	-p DynamicUser=yes -p EnvironmentFile=/etc/lumio/owner.env \
+	"$release/bin/lumio-migrate"
+
+old_current=$(readlink -e -- "$root/current" || true)
+old_previous=$(readlink -e -- "$root/previous" || true)
+if [[ -n $old_current ]]; then
+	point "$root/previous" "$old_current"
+fi
+point "$root/current" "$release"
+restart_api
+
+# The failed release is deleted, so a retry of the same file, once the cause is fixed, is not
+# refused as already installed.
+if ! wait_ready; then
+	if [[ -z $old_current ]]; then
+		systemctl stop lumio-api || true
+		rm -f -- "$root/current"
+		rm -rf -- "$release"
+		die "the API is not ready and there is no earlier release to return to; fix the cause and run deploy again"
+	fi
+	point "$root/current" "$old_current"
+	if [[ -n $old_previous ]]; then
+		point "$root/previous" "$old_previous"
+	else
+		rm -f -- "$root/previous"
+	fi
+	rm -rf -- "$release"
+	restart_api
+	wait_ready || die "$name is not ready, and the earlier release is not ready either"
+	die "$name is not ready, so $(basename -- "$old_current") runs again; fix the cause and run deploy again"
+fi
+
+# Keep the three newest releases, and never the current or the previous one.
+mapfile -t releases < <(find "$root/releases" -mindepth 1 -maxdepth 1 -type d -name 'lumio-*' | sort -V)
+excess=$((${#releases[@]} - 3))
+if ((excess > 0)); then
+	for dir in "${releases[@]:0:excess}"; do
+		if [[ $dir != "$(readlink -e -- "$root/current")" && $dir != "$(readlink -e -- "$root/previous")" ]]; then
+			rm -rf -- "$dir"
+		fi
+	done
+fi
+
+echo "deploy: $name is running"

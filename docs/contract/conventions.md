@@ -1,0 +1,125 @@
+# Contract conventions
+
+The eight area drafts of this folder share these rules, and each draft cites a section by name instead of restating it.
+A rule marked proposal is confirmed by the team or the owner through `questions.md`, under the id given.
+
+## Path prefix
+
+There is no path prefix. The API has its own host, `api.lumiopos.com`, so a path in this folder is the whole path: `GET /health/ready` is `https://api.lumiopos.com/health/ready`. A path that starts with `/api` matches no route and answers the JSON 404. Decided by the owner on 22 December 2026 (LUM-105, row 22 of `questions.md`).
+
+The web back office shares one origin with the API in the browser, under `/api` on the host of the web app (decided by the owner for `lumio-web` on 22 December 2026). The proxy of that host removes the prefix before it calls the API (`handle_path /api/*` in Caddy), and the web client sets `/api` as its base URL, so the browser sees one origin and `Sec-Fetch-Site: same-origin`, the `__Host-` cookie and the origin check hold. Row 23 of `questions.md` relies on this. The block of the web host proxies to `127.0.0.1:8080`, not to `api.lumiopos.com`, and repeats the `client_auth`, `request_body`, `header_up X-Forwarded-For {client_ip}` and `flush_interval` of `deploy/caddy/Caddyfile`. Without them the API sees the address of Cloudflare, and every shop shares one rate limit.
+
+## Envelope, errors and request id
+
+The envelope, the `x-request-id` header and parameter, `ErrorBody` and the rule that every operation lists its 4xx and 5xx are in `.claude/rules/openapi.md`, "Operations". The field-error shape (`field`, `code`, `message`, `_root`) is `../open-questions.md` item 19. Proposal (row 19): a validation failure answers 400, a state conflict answers 409, and a nested field is a dot path such as `items.0.price`.
+
+## Shared failures
+
+The codes in the first column exist in `src/api/error.rs`. The others have no code yet, and the drafts name them as in the first column and never write a number for them. Proposal (C108).
+
+| Name | Status | Meaning |
+|---|---|---|
+| `E-100001` | 500 | An unexpected error in the service. |
+| `E-100002` | 404 | No route matches the path. |
+| `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
+| `E-100004` | 503 | The database cannot serve the request now, or a statement ran past its time limit. Retry later. Settled by the session on 21 December 2026 (LUM-64). |
+| `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. |
+| `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. `field` names the parameter, a path parameter included. A query that cannot be read as a whole, such as a number that is not a number, an unknown enum value or a missing required parameter, is on `_root`, as a body is. Settled by the session on 22 December 2026 (LUM-90). |
+| `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. A cursor time before 4714 BC, which no row has, is malformed too. |
+| `E-100009` (`id_conflict`) | 409 | A create repeats an `id` with another body (see "Creating a record"). |
+| `E-100010` (`tenant_read_only`) | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
+| `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation. |
+| `E-100007` (`rate_limited`) | 429 | A budget of the client is used up. `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
+
+A proxy in front of the API can answer by itself, for example with a status from 520 to 526 (<https://developers.cloudflare.com/fundamentals/reference/error-responses/>, checked 22 December 2026). Its body is not an `ErrorBody` and it has no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`, as in "Creating a record": a repeat with the same body returns the same record.
+
+Besides the budgets per client address of the public and device routes, one budget is kept per device: the staff PIN checks of `createRefund`, 30 in 10 minutes, answered with `E-100007` and counted by the handler after the body, the device state, the read-only state and the lock of the profile have passed, because the address of a till is shared by a whole shop and the device is known only after the credential is read. It counts every check that hashes, for an unknown profile too, and nothing else. It lives in the memory of the process, as the others do, and a full table lets a new device through, because the permits that cap the hashes at the same time still bound the CPU. Settled by the session on 21 December 2026 (LUM-74), with the figure an assessment: a till refunds a few times an hour, and 30 is one PBKDF2 run every 20 seconds.
+
+A missing or expired credential (401) and a missing permission (403) come from the auth area (block 11). An unknown outlet or an outlet outside the scope comes from the outlets area (block 18). A device state comes from the devices area (block 17). This folder defines none of them. The drafts write `invalid_body` and `payload_too_large` by name. Their codes are `E-100005` and `E-100006`. `rate_limited` is `E-100007`, `invalid_query` is `E-100008`, `id_conflict` is `E-100009`, `tenant_read_only` is `E-100010` and `invalid_cursor` is `E-100011` (settled by the session on 19 December 2026).
+
+## Paging and sorting
+
+Item 20 of `../open-questions.md` fixes offset paging for bounded lists and a cursor for long lists, and leaves the names open. Proposal (row 20):
+
+- Offset lists take `page` (from 1) and `pageSize` (1 to 200, default 50) and return `meta.page`, `meta.pageSize` and `meta.total`.
+- Cursor lists take `cursor` and `limit` (1 to 200, default 50) and return `meta.nextCursor` and `meta.hasMore`. They return no total.
+- `result` is the array of rows. `sort` takes a camelCase field name, with `-` in front for descending order (C113).
+- The sync pull is not a list. It keeps its own cursor in `result` (`sync.md`).
+
+## Money, quantities, dates and names
+
+Money, quantities and dates follow `../open-questions.md` items 18 and 21, and field text follows `.claude/rules/openapi.md`, "Schemas and fields". Item 18 leaves the rounding rule open. Proposal (row 18): a percent amount is rounded half up to whole rupiah, per bill. The names below are proposals (C113):
+
+- A money field ends in `Amount`. A cost field is a decimal string with up to 9 whole digits and 4 places, stored as whole ten-thousandths of a rupiah. Settled by the session on 21 December 2026 (LUM-57).
+- A quantity is a decimal string with up to 3 places. The recipe and modifier amounts (`IngredientQuantity`) also have at most 9 whole digits and are stored as whole thousandths, and the API writes them without a trailing zero. Settled by the session on 20 December 2026 (LUM-54). A rate is a percent written as a decimal string, such as `"11"` or `"11.5"`.
+- A boolean starts with `is` or `has`. An enum value is snake_case. A tag is lowercase kebab-case.
+- A date filter is `businessDateFrom` and `businessDateTo`, both inclusive.
+
+## Creating a record
+
+The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49).
+
+## Credentials and permissions
+
+A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
+
+The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` only and gets 403 on every other route.
+
+| Operation | `active` | `locked` | `revoked` | Tenant `read_only` |
+|---|---|---|---|---|
+| `pushOperations` | yes | yes | yes | yes |
+| `pullChanges` | yes | yes | 403 | yes |
+| `refreshDeviceToken` | yes | yes | yes, until the drain ends or 7 days after `revokedAt`, push-only tokens | yes |
+| `getSubscriptionStatus` | yes | yes | 403 | yes |
+| `listSales`, `getSale` | yes | yes | 403 | yes |
+| `createRefund` | yes | yes | 403 | `tenant_read_only` |
+| `listDevicePrinters` | yes | yes | 403 | yes |
+| `createDevicePrinter`, `updateDevicePrinter`, `deleteDevicePrinter` | yes | yes | 403 | `tenant_read_only` |
+
+A device sends `x-lumio-app` on `pullChanges`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
+
+`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. Enrolment and the staff PIN operations are defined by blocks 16 and 17.
+
+## Outlet scope
+
+An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110).
+
+## Read-only tenant
+
+In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back office is refused with `tenant_read_only`, except these operations. The list is a proposal (C1) and lives only here.
+
+- `getSubscriptionStatus`, `getSubscription`, `getBillingPlan`, `updateSubscriptionInterval`, `listInvoices`, `getInvoice`.
+- `revokeDevice`, `deactivateStaff`, `cancelInvitation` (settled by the session on 20 December 2026: it only removes access), and `createEnrolmentCode` with a `deviceId` (re-enrolment of an existing device).
+- `createSession`, `deleteSession`, `createAppSession`, `refreshAppSession`, `confirmPasswordReset`, `changePassword` and `acceptInvitation`, which change no business data or finish a write that a manager made before the lapse.
+- `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
+
+The device operations follow the table above. `enrolDevice` and `refreshDeviceToken` take no tenant state check. Ingest never refuses a sale with `tenant_read_only`.
+
+## Cost fields
+
+Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111).
+
+## Caching
+
+Every response carries `Cache-Control: no-store`. Proposal (C112).
+
+## Error blocks
+
+Error codes are `E-<block><serial>`, as in `src/api/error.rs`. Proposal (C51).
+
+| Block | Area |
+|---|---|
+| 10 | Shared |
+| 11 | Auth |
+| 12 | Billing |
+| 13 | Roles and permissions |
+| 14 | Selling settings |
+| 15 | Shifts and till close |
+| 16 | Staff and PINs |
+| 17 | Devices and enrolment |
+| 18 | Outlets, legal entities and tenant |
+| 20 | Sync |
+| 21 | Catalogue |
+| 22 | Stock |
+| 40 | Sales and refunds |
+| 60 | Reports, owner dashboard, push tokens and browser errors |

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Nightly backup, as the postgres user: a full one on Sunday, a differential one on the other days
+# (pgBackRest makes a full one when it finds none to build on), then a check that WAL archiving
+# works. The timer runs at 02:00 in Jakarta, so "Sunday" is the Jakarta day.
+set -euo pipefail
+
+if [[ $(TZ=Asia/Jakarta date +%u) -eq 7 ]]; then
+	type="full"
+else
+	type="diff"
+fi
+
+pgbackrest --stanza=lumio --type="$type" backup
+pgbackrest --stanza=lumio check

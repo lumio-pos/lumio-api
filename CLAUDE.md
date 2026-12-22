@@ -1,0 +1,110 @@
+# CLAUDE.md
+
+The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one, except where "Decided on 19 December 2026" below says otherwise. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`) and later the desktop cashier (`lumio-desktop`).
+
+@CONTRIBUTING.md
+
+## Fixed
+
+Decided by the owner. Do not reopen these without the owner.
+
+Decided on 10 December 2026:
+
+- Stack: Rust with axum on tokio, PostgreSQL, SeaORM on SQLx, utoipa. Versions live in `Cargo.toml`. The PostgreSQL major version, the tokio line and the migration tool are team working defaults in `docs/open-questions.md`, not owner decisions.
+- Lumio serves retail and counter-service F&B only. Tables, kitchen routing and courses wait for phase 2.
+- Hosting: one Azure VM.
+- Identity is built in-house in Rust, not bought from a hosted provider.
+- Tenant model: tenant, optional legal entity, outlet, device. No brand level.
+- Tenant isolation is PostgreSQL row-level security. The app role owns nothing and cannot bypass it, and every tenant query runs in a transaction that sets the tenant first.
+- A device sells offline for up to 7 days, then it locks. Refunds, catalogue edits and staff management are online-only at first. No LAN mode at launch.
+- Payments at launch are manual tenders only: cash plus configurable non-cash tenders (EDC card, EDC QRIS, static QRIS, bank transfer) that the cashier confirms, with an optional reference number. No payment gateway. Dynamic QRIS and ECR-linked EDC are phase 2.
+- Stock: deducted at payment, negative stock allowed and flagged, moving-average cost, recipes versioned from the first release.
+- Billing: priced per outlet, paid monthly or yearly, one plan with everything included. A 30-day trial and no free tier. After a lapse comes a grace period, then read-only: selling is blocked, reports and export stay available. Billing happens on the web only, never in the Android apps.
+- Lumio is not PKP yet. Invoices are designed so PPN can be switched on later.
+- The owner phone app is read-only at launch.
+
+Decided on 11 December 2026:
+
+- The release split is confirmed. Release 1 is the Android apps and the full web back office (`lumio-web`). `docs/research/client-needs.md` lists the features of each release once it exists. The desktop cashier for Windows and Linux (`lumio-desktop`, Rust with GPUI) follows after release 1.
+- Sync: the cashier syncs through a custom operation log in this API, on the one VM. No PowerSync.
+- Staff PINs have 6 digits for everyone. On the cashier a staff member picks their own profile and enters the PIN, with no email. A PIN works only on a device enrolled to the outlet. An email is required only to sign in to the back office. Easy PINs such as 123456 are rejected, and repeated wrong PINs lock the profile.
+- Roles: release 1 ships the templates Owner, Manager and Cashier, which a tenant clones and edits.
+- Retail in release 1: one unit and one barcode per item. No variants, multiple units, price levels or customer debt.
+- Release 1 has recipes that are mixed per order only. Stocked prep items and production batches stay in phase 2.
+- A shift belongs to the till, records who opened and closed it, and must be open to sell. Till close is a day-close report per outlet and business date with totals per tender, plus manual matching of non-cash tenders by reference number.
+- Each order gets a short daily order number. An order ticket prints as a second slip, and each outlet can switch it off.
+- Payment gateway and digital receipts (phase 2) are switched on per tenant by platform staff only. GoFood is the first integration after release 1.
+
+Decided on 17 December 2026:
+
+- No action needs a supervisor approval. An action the staff member's role lacks is refused.
+- A staff member can work in several outlets.
+- The PBJT rate is set per tenant, and an outlet can override it.
+- Discounts have no ceiling. A manager creates the discounts and a cashier picks from them. A manual discount is a permission in the role, and the Cashier template does not have it.
+
+Decided on 18 December 2026:
+
+- Each tenant picks, with one switch, whether its item prices include PBJT or PBJT is added on top.
+- PBJT is set per item. Each item has a flag, on by default, and a shop that also sells goods PBJT does not cover turns it off for them.
+- Promotions in release 1 are the discounts a manager creates and a cashier picks. Automatic promotions wait for a later phase.
+- A refund is made in the web back office and in the cashier app while it is online, by a staff member whose role has the refund permission.
+- Tenants pay the subscription by bank transfer, and Lumio staff mark the invoice paid.
+- An outlet added in the middle of a paid period is billed pro rata on the next invoice.
+
+Decided on 19 December 2026:
+
+- Every proposed answer in `docs/contract/questions.md` is the basis to build on.
+- `lumio-api` is built by the owner's Claude Code sessions, auth included.
+- Until release 1 of the API is finished, the session squash merges each work pull request into `develop` itself once the gates and CI pass, and builds the milestones strictly one after another. Release and back-merge pull requests stay with the owner. For this repository this bullet takes precedence over `CONTRIBUTING.md`, "Roles" and "Pull requests", where they say the owner merges.
+- Until then the session also settles open product and team points itself and records each one where the repository keeps decisions, marked as settled by the session so the owner can overturn it.
+- These crates may be added, each in the pull request that first needs it and with the fewest features: argon2, rand, sha2, pbkdf2, base64, rust_decimal, tokio-stream, reqwest, jsonwebtoken, image, and proptest for tests, plus rustls (default features off, `ring`, `std` and `tls12`), added by the session under O11 below. Any other new crate is asked for first.
+- The owner handed the open questions in `docs/open-questions.md` to the session ("open questions? you decide!"). Its answers follow, each marked as settled by the session.
+- Q23: nothing is ported from the earlier desktop point of sale into this repository in release 1. Settled by the session.
+- O2: the payment gateway and digital receipts are included in the one plan. The API has no entitlement model, only the per-tenant switch. Settled by the session.
+- O8: client developers get read access to this repository and commit a copy of `openapi.json` in their own repository. The GitHub Release carries the file too ("Releases"). Granting the access is the owner's action. Settled by the session.
+- O11: the HTTP client is reqwest 0.13 with `rustls-no-provider` and a direct rustls on ring (LUM-77). Settled by the session.
+- The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
+
+Decided on 22 December 2026:
+
+- The VM is the Azure size `Standard_B2als_v2` (2 vCPU, 4 GB RAM), in place of the 1 vCPU and 1 GB decided on 10 December.
+- The VM runs Ubuntu Server 26.04 LTS, chosen by the owner, and has two disks: a 32 GiB Premium SSD for the system and a 32 GiB Premium SSD v2 for the database at `/var/lib/postgresql`. They replace the Ubuntu 24.04 and the single 64 GiB disk that the repository assumed. The owner made the VM in the Azure portal.
+- SSH is open to every address, with keys only and fail2ban. The owner chose that over one admin address.
+- HTTP and HTTPS reach the VM only from Cloudflare. SSH stays open as above. The domain `lumiopos.com` is active on Cloudflare, and `api.lumiopos.com` points at the VM through Cloudflare's proxy. Settled by the session (LUM-104): SSL mode Full (strict) with a Cloudflare Origin CA certificate, required origin pull client certificates from a CA made for this zone only, and the client address from `Cf-Connecting-Ip`, trusted from Cloudflare's ranges only (`docs/runbook.md`, `docs/stack.md` layer 16).
+- The API has its own host, `api.lumiopos.com`, so no path starts with `/api`: `https://api.lumiopos.com/health/ready`, and the same for every route, `/openapi.json` included. The web back office keeps one origin with the API in the browser, under `/api` (decided for `lumio-web` on 22 December 2026). The proxy of the web host removes the prefix before it calls this API, and the web client sets `/api` as its base URL, so `Sec-Fetch-Site: same-origin`, the `__Host-` cookie and the origin check stay as they are. The web host is not set up yet.
+
+## Not decided
+
+Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.
+
+## API contract
+
+The API is REST. Its contract is `openapi.json`, generated from the code and served at `GET /openapi.json`. Every route is in it. `.claude/rules/openapi.md` says how it is written. `README.md`, "OpenAPI", has the command that regenerates it, and a test fails when the committed file is stale.
+
+## Checks
+
+The `check` job in `.github/workflows/ci.yml` runs these. A change to one list changes the other in the same pull request.
+
+```
+cargo fmt --check
+cargo deny --locked check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+## Releases
+
+- The version is `package.version` in `Cargo.toml`, and `Cargo.lock` changes with it. It is `0.1.0` today, so a first release `v0.1.0` gets the empty release commit that `/release` describes.
+- Tag `vX.Y.Z`, release name `vX.Y.Z`.
+- The GitHub Release carries `openapi.json`, `lumio-X.Y.Z.tar.gz` and `lumio-X.Y.Z.tar.gz.sha256`, which `/release` attaches. The last two are the artifact `lumio-X.Y.Z` of the CI run for the push of the merge commit to `main`. Find that run with `gh run list --workflow ci --event push --branch main --commit <merge commit>`, wait until it passes, and get them with `gh run download <run-id> --name lumio-X.Y.Z --dir <empty directory outside the repository>`.
+
+## Claude Code
+
+- Always loaded: `.claude/rules/git-workflow.md`, `code-quality.md`, `subagents.md`.
+- Agents: researcher, research-lead, implementer, reviewer. When to use each is in `.claude/rules/subagents.md`.
+- Path rules:
+
+| Rule | Loads for |
+|---|---|
+| `.claude/rules/openapi.md` | `src/**/*.rs`, `openapi.json` |
+| `.claude/rules/rust.md` | `src/**/*.rs`, `tests/**/*.rs`, `examples/**/*.rs` |
