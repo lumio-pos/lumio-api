@@ -547,6 +547,31 @@ async fn a_date_that_does_not_exist_is_quarantined_by_the_database() {
 }
 
 #[tokio::test]
+async fn an_instant_in_year_9999_is_quarantined_because_its_business_date_would_be_year_10000() {
+    let s = shop().await;
+    let c = s.ctx.clone();
+    let sale = changed(
+        s.bill(1, 1),
+        &[("/soldAt", json!("9999-12-31T23:59:59.000Z"))],
+    );
+    let mut late_open = c.open(3, 2, 0);
+    late_open["shiftOpen"]["openedAt"] = json!("9999-12-31T23:59:59Z");
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, sale), late_open]).await;
+    // The lists decode every business date, so a stored one in year 10000 would break them for good.
+    ok(&s.f.get("/sales", &s.owner).await);
+    ok(&s.f.get(SHIFTS, &s.owner).await);
+    assert_eq!(statuses(&reply), ["applied", "quarantined", "quarantined"]);
+    let found: Vec<(&str, &str)> = results(&reply)[1..].iter().map(error).collect();
+    assert_eq!(
+        found,
+        [
+            ("E-200003", "saleCreate.soldAt"),
+            ("E-200003", "shiftOpen.openedAt")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_receipt_number_that_the_till_used_before_flags_the_later_sale() {
     let mut s = shop().await;
     let c = s.ctx.clone();
