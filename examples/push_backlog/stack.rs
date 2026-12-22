@@ -1,6 +1,6 @@
 // The two programs under test and how they are bound to the size of the production VM: a
-// PostgreSQL container with one CPU and a memory limit, and the release build of the API, pinned to
-// the same CPU, as a child process whose peak memory is read from /proc.
+// PostgreSQL container with two CPUs and a memory limit, and the release build of the API, pinned
+// to the same CPUs, as a child process whose peak memory is read from /proc.
 
 use std::{
     fs::{self, File},
@@ -23,11 +23,13 @@ use crate::LoadError;
 
 pub const POSTGRES_TAG: &str = "18.7";
 pub const DATABASE: &str = "lumio";
-// The VM has one vCPU for the API and PostgreSQL together, so both are held to the same CPU. The
-// 640 MiB is what is left of 1 GiB after the system (about 150 MiB) and the API (the 200 MiB pass
-// line), and `shared_buffers` is the 128 MiB of `docs/stack.md`.
-pub const PINNED_CPU: &str = "0";
-pub const POSTGRES_MEMORY_MIB: i64 = 640;
+// The VM has two vCPUs for the API and PostgreSQL together, so both are held to the same two CPUs.
+// The 2,816 MiB is 4 GiB less the system (250 MiB), the API at its cap (768 MiB), Caddy (50 MiB)
+// and pgBackRest (70 MiB), rounded down to a multiple of 256 (`docs/stack.md`, "Memory budget on
+// the VM"). The memory and connection settings are those of `deploy/postgresql/lumio.conf`. WAL
+// archiving is off, so a run leaves out what pgBackRest costs.
+pub const PINNED_CPUS: &str = "0,1";
+pub const POSTGRES_MEMORY_MIB: i64 = 2816;
 const SHM_BYTES: u64 = 128 * 1024 * 1024;
 // A container left behind by a killed run stops itself after this many seconds.
 const LIFETIME_SECONDS: &str = "7200";
@@ -67,13 +69,11 @@ impl Postgres {
                     "docker-entrypoint.sh",
                     "postgres",
                     "-c",
-                    "shared_buffers=128MB",
+                    "shared_buffers=1GB",
+                    "-c",
+                    "effective_cache_size=2GB",
                     "-c",
                     "max_connections=20",
-                    "-c",
-                    "maintenance_work_mem=32MB",
-                    "-c",
-                    "autovacuum_max_workers=2",
                 ]
                 .map(str::to_owned),
             )
@@ -81,7 +81,7 @@ impl Postgres {
             .with_shm_size(SHM_BYTES)
             .with_host_config_modifier(move |host_config| {
                 host_config.auto_remove = Some(true);
-                host_config.cpuset_cpus = Some(PINNED_CPU.to_owned());
+                host_config.cpuset_cpus = Some(PINNED_CPUS.to_owned());
                 host_config.memory = Some(memory);
                 host_config.memory_swap = Some(memory);
             })
@@ -182,7 +182,7 @@ impl Api {
         let file = File::create(log)?;
         let mut command = Command::new("setpriv");
         command
-            .args(["--pdeathsig", "KILL", "taskset", "-c", PINNED_CPU])
+            .args(["--pdeathsig", "KILL", "taskset", "-c", PINNED_CPUS])
             .arg(binary)
             .env_clear()
             .env("LUMIO_ENV", "development")
@@ -195,7 +195,7 @@ impl Api {
             .env("LUMIO_BANK_ACCOUNT_NUMBER", "000-000-0000")
             .env("LUMIO_BANK_ACCOUNT_HOLDER", "PT Uji Lumio")
             .env("LUMIO_BIND_ADDR", format!("127.0.0.1:{port}"))
-            .env("TOKIO_WORKER_THREADS", "1")
+            .env("TOKIO_WORKER_THREADS", "2")
             .env("RUST_LOG", "info")
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)

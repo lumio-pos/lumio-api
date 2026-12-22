@@ -211,7 +211,7 @@ The web back office builds its TypeScript client from `openapi.json` and holds a
 ### Browser error endpoint
 
 - **Need.** A first-party endpoint that takes browser errors, and may also take Content Security Policy reports, and writes them to the API's JSON logs. A report carries no page contents, form values or session identifiers.
-- **Why.** Nothing else on the 1 GB VM can take them. Self-hosted error trackers ask for far more memory than the VM has (assessment).
+- **Why.** Nothing else on the VM can take them. Self-hosted error trackers ask for far more memory than the VM has (assessment, written for 1 GB and not checked again for 4 GB).
 - **Basis.** Raised by `lumio-web` O5, an owner question there. It is needed only if that question picks this route. Where a hosted error service would send data is the residency check of `../contract/questions.md`, row 11.
 
 ## Catalogue, printing and app delivery

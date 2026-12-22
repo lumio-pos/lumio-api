@@ -169,8 +169,8 @@ async fn load(storage: &PhotoStorage, claim: &Claim) -> Result<Source, JobError>
         }
         Err(error) => return Err(error.into()),
     };
-    // The decode holds the whole image in memory and takes seconds on the one vCPU, so it runs on
-    // the blocking pool, which the runtime caps.
+    // The decode holds the whole image in memory and takes seconds on the VM's sustained 0.6 vCPU,
+    // so it runs on the blocking pool, which the runtime caps.
     let decode = tokio::task::spawn_blocking(move || make_thumbnails(&original, format));
     let made = tokio::time::timeout(DECODE_TIMEOUT, decode)
         .await

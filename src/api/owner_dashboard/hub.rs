@@ -21,8 +21,8 @@ use crate::{
 };
 
 /// Streams open at once. One is a task, a small buffer and a socket, so 50 fit in the memory
-/// budget of the 1 GB VM (`docs/stack.md`, "Memory budget", capped SSE streams). A starting value
-/// to measure on the VM.
+/// budget of the VM (`docs/stack.md`, "Memory budget on the VM", capped SSE streams). A starting
+/// value to measure on the VM.
 const MAX_STREAMS: usize = 50;
 /// What a refused stream is told to wait. A place frees when a stream ends, which is at the latest
 /// when its token expires, and 30 seconds keeps the phones that were refused from asking in a loop.

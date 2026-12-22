@@ -51,8 +51,9 @@ const REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 const PASSWORD: Budget = Budget::new(20, HOUR);
 
 // A manager sets the PINs of a shop in one sitting, with a few retries. Every set is a PBKDF2 hash
-// on the one vCPU, and a trial tenant costs nothing to make, so no tenant may spend the CPU of the
-// others. 60 in 10 minutes is far above a shop and is about one set every 10 seconds.
+// on the VM's sustained 0.6 vCPU, and a trial tenant costs nothing to make, so no tenant may spend
+// the CPU of the others. 60 in 10 minutes is far above a shop and is about one set every 10
+// seconds.
 const STAFF_PIN: Budget = Budget::new(60, Duration::from_secs(10 * 60));
 
 // A till enrols once, when a manager sets it up, and a shop sets up its tills in one sitting with a
@@ -75,11 +76,11 @@ const START_PER_EMAIL: Budget = Budget::new(3, HOUR);
 // stays in front of the database.
 const RESET_PER_EMAIL: Budget = Budget::new(3, Duration::from_secs(15 * 60));
 
-// Every staff PIN check of a refund on a till is one PBKDF2 run on the one vCPU, and a stolen device
-// token could send them for any staff id. A till refunds a few times an hour, so 30 in 10 minutes is
-// far above a shop and is one run every 20 seconds per till (assessment). The middleware cannot
-// see the device, and would count the refunds of the back office that hash nothing, so this budget
-// is counted by the handler, per device.
+// Every staff PIN check of a refund on a till is one PBKDF2 run on the VM's sustained 0.6 vCPU, and
+// a stolen device token could send them for any staff id. A till refunds a few times an hour, so 30
+// in 10 minutes is far above a shop and is one run every 20 seconds per till (assessment). The
+// middleware cannot see the device, and would count the refunds of the back office that hash
+// nothing, so this budget is counted by the handler, per device.
 const REFUND_PIN: Budget = Budget::new(30, Duration::from_secs(10 * 60));
 
 // A browser error report is anonymous and each one becomes a log line of up to about 60 KB on the

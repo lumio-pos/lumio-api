@@ -87,7 +87,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 
 - **Options.** 12 MiB t=3 or 9 MiB t=4 (equal-defence OWASP rows), or OWASP's headline 19 MiB t=2.
 - **Working default.** Benchmark on the VM under sustained load, then choose on CPU and RAM together.
-- **Reason.** No timing exists on 1 vCPU. Lower memory costs more CPU, and CPU is likely the tighter resource (assessment).
+- **Reason.** No timing exists on the VM, which sustains 0.6 vCPU. Lower memory costs more CPU, and CPU is likely the tighter resource (assessment).
 - **In the code.** 19 MiB, t=2, p=1 with at most 2 hashes at once, in `src/identity/password.rs` (LUM-13), until the benchmark.
 - **What waits on it.** Owner and manager sign-in.
 

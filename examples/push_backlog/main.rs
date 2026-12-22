@@ -1,6 +1,6 @@
 // Load test of `pushOperations` (LUM-61): several tills come back after 7 days offline and push
-// their sales through the real routes of a release build of the API, which is held to one CPU and
-// the PostgreSQL container to the memory the 1 GB VM leaves it. It reports how long the backlog
+// their sales through the real routes of a release build of the API, which is held to two CPUs and
+// the PostgreSQL container to the memory the 4 GB VM leaves it. It reports how long the backlog
 // takes to drain, how long a read and a stock receipt of the owner wait meanwhile, what the largest
 // sale and the largest batch the contract allows do to the other callers, and the peak memory of
 // the API, checks every row against what the tills sent, and exits 1 when a pass line or a check
@@ -946,10 +946,10 @@ fn report(args: &Args, outcome: &Outcome) -> bool {
         sales::instant(outcome.started_ms)
     );
     println!(
-        "machine: {}, API and PostgreSQL {} pinned to CPU {}, PostgreSQL {} limited to {} MiB with shared_buffers 128 MiB and fsync on",
+        "machine: {}, API and PostgreSQL {} pinned to CPUs {}, PostgreSQL {} limited to {} MiB with shared_buffers 1 GiB, effective_cache_size 2 GiB and fsync on",
         cpu_model(),
         stack::POSTGRES_TAG,
-        stack::PINNED_CPU,
+        stack::PINNED_CPUS,
         stack::POSTGRES_TAG,
         stack::POSTGRES_MEMORY_MIB
     );

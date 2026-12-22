@@ -12,8 +12,8 @@ use tokio::{
 };
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-// The 1 GiB VM cannot afford tokio's default of 512 blocking threads with 2 MiB stacks.
-// 4 still fits the 2 to 4 concurrent password hashes planned for the blocking pool.
+// tokio's default of 512 blocking threads with 2 MiB stacks is far more than the VM can run. 4 still
+// fits the 2 to 4 concurrent password hashes planned for the blocking pool.
 const MAX_BLOCKING_THREADS: usize = 4;
 
 // The stack doc's one shared pool of about 6, inside PostgreSQL's max_connections of about 20 on

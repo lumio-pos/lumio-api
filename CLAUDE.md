@@ -12,7 +12,7 @@ Decided on 10 December 2026:
 
 - Stack: Rust with axum on tokio, PostgreSQL, SeaORM on SQLx, utoipa. Versions live in `Cargo.toml`. The PostgreSQL major version, the tokio line and the migration tool are team working defaults in `docs/open-questions.md`, not owner decisions.
 - Lumio serves retail and counter-service F&B only. Tables, kitchen routing and courses wait for phase 2.
-- Hosting: one Azure VM with 1 vCPU and 1 GB RAM.
+- Hosting: one Azure VM.
 - Identity is built in-house in Rust, not bought from a hosted provider.
 - Tenant model: tenant, optional legal entity, outlet, device. No brand level.
 - Tenant isolation is PostgreSQL row-level security. The app role owns nothing and cannot bypass it, and every tenant query runs in a transaction that sets the tenant first.
@@ -64,6 +64,10 @@ Decided on 19 December 2026:
 - O8: client developers get read access to this repository and commit a copy of `openapi.json` in their own repository. The GitHub Release carries the file too ("Releases"). Granting the access is the owner's action. Settled by the session.
 - O11: the HTTP client is reqwest 0.13 with `rustls-no-provider` and a direct rustls on ring (LUM-77). Settled by the session.
 - The release 1 work is the issues under the YouTrack epics LUM-12 and LUM-24 to LUM-32, one pull request per issue.
+
+Decided on 22 December 2026:
+
+- The VM is the Azure size `Standard_B2als_v2` (2 vCPU, 4 GB RAM), in place of the 1 vCPU and 1 GB decided on 10 December.
 
 ## Not decided
 
