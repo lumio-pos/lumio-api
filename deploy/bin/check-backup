@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Hourly, as root. Exits 1 and prints one ALERT line per problem when the WAL waiting to be archived
-# is large, the newest backup is older than 26 hours or WAL archiving fails. The failed unit is what the journal
-# check reports. When all is well it pings the backup heartbeat (LUMIO_HEARTBEAT_BACKUP).
+# is large, the newest backup is older than 26 hours or has errors, or WAL archiving fails. The
+# failed unit is what the journal check reports. When all is well it pings the backup heartbeat
+# (LUMIO_HEARTBEAT_BACKUP).
 set -euo pipefail
 
 : "${LUMIO_HEARTBEAT_BACKUP:?LUMIO_HEARTBEAT_BACKUP is not set}"
@@ -31,6 +32,11 @@ if info=$(runuser -u postgres -- pgbackrest --stanza=lumio info --output=json); 
 		alert "there is no backup"
 	elif (($(date +%s) - newest > max_age)); then
 		alert "the newest backup is from $(date -d "@$newest" --iso-8601=seconds)"
+	fi
+	# A bad page checksum only makes backup warn, and info keeps the mark.
+	damaged=$(jq -r '[.[] | select(.name == "lumio") | .backup[]] | max_by(.timestamp.stop) | select(.error == true) | .label' <<<"$info")
+	if [[ -n $damaged ]]; then
+		alert "the newest backup $damaged has errors"
 	fi
 else
 	alert "pgbackrest info failed"
