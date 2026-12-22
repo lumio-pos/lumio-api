@@ -275,6 +275,8 @@ impl MailTransport {
 pub(crate) fn hardened_client(timeout: Duration) -> Result<Client, String> {
     install_crypto_provider();
     Client::builder()
+        // Resend answers 403 to a request without one, and reqwest sends none by itself.
+        .user_agent("lumio-api")
         .timeout(timeout)
         .redirect(Policy::none())
         .no_proxy()
