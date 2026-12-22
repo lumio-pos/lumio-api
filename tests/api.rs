@@ -42,7 +42,11 @@ impl Reply {
 }
 
 async fn send(request: Request<Body>) -> Reply {
-    let response = app(unreachable_database()).oneshot(request).await.unwrap();
+    send_to(app(unreachable_database()), request).await
+}
+
+async fn send_to(app: Router, request: Request<Body>) -> Reply {
+    let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -453,13 +457,15 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
         Method::OPTIONS,
     ];
     let document = get("/api/openapi.json").await.json();
+    // One app for all of the about 600 requests, because building it takes about 0.1 s.
+    let app = app(unreachable_database());
     let probe = async |path: &str, method: Method| {
         let request = Request::builder()
             .method(method)
             .uri(path)
             .body(Body::empty())
             .unwrap();
-        let reply = send(request).await;
+        let reply = send_to(app.clone(), request).await;
         assert_eq!(
             reply.headers[header::CACHE_CONTROL],
             "no-store",
