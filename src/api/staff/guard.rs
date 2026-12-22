@@ -27,10 +27,11 @@ pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Res
     }
 }
 
-/// Refuses a change that takes an active profile out of the Owner role, or out of use, when no
-/// other active profile that holds the Owner role has an account. The Owner role row is locked
-/// until the commit, so of two such changes made at the same time the second counts after the
-/// first has committed.
+/// Refuses a change that takes an active profile out of the Owner role, out of use or out of all
+/// outlets, when no other active profile that holds the Owner role has an account. A profile that
+/// works in all outlets is replaced only by one that does too, because the catalogue, the settings
+/// and the outlets need all outlets. The Owner role row is locked until the commit, so of two such
+/// changes made at the same time the second counts after the first has committed.
 pub(super) async fn ensure_owner_stays(tx: &TenantTx, target: &Target) -> Result<(), ApiError> {
     // Only a profile that can sign in to the back office keeps the tenant owned: the work of the
     // Owner role, roles and billing, is done there.
@@ -45,14 +46,15 @@ pub(super) async fn ensure_owner_stays(tx: &TenantTx, target: &Target) -> Result
         .one(tx)
         .await
         .map_err(database_error)?;
-    let others = staff::Entity::find()
+    let mut others = staff::Entity::find()
         .filter(staff::Column::RoleId.eq(target.role.id))
         .filter(staff::Column::DeactivatedAt.is_null())
         .filter(staff::Column::AccountId.is_not_null())
-        .filter(staff::Column::Id.ne(target.row.id))
-        .count(tx)
-        .await
-        .map_err(database_error)?;
+        .filter(staff::Column::Id.ne(target.row.id));
+    if target.row.has_all_outlets {
+        others = others.filter(staff::Column::HasAllOutlets.eq(true));
+    }
+    let others = others.count(tx).await.map_err(database_error)?;
     if others == 0 {
         Err(ApiError::LastOwner)
     } else {

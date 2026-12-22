@@ -12,7 +12,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - Tills check the PIN offline against a verifier they pull, and lock a profile after wrong PINs. The format and the counts are under "The PIN verifier" and "Wrong PINs and locks". Basis: working default of team item 16 and the count of team item 17, settled by the session on 19 December 2026 ("The PIN verifier"). The length of the timed lock is a proposal (C121).
 - The server checks a PIN itself for one operation, `createRefund` on a device (`sales-refunds.md`, C99). It uses the same verifier and the same lock counts, kept on the server.
 - A role change or a deactivation cancels the pending back-office invitation of the profile (`auth.md`). A deactivation ends the back-office sessions and app tokens of the linked account at once.
-- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026.
+- Never above your own rights (`roles.md`, "Scope", `E-130005`). Nobody can leave the tenant without an active Owner profile (`E-130007`). Only an active profile with a back-office account keeps the tenant owned, so an Owner profile without an account does not count. Settled by the session on 19 December 2026. At least one of them also works in all outlets, because the catalogue, the settings and the outlets need all outlets. Settled by the session on 22 December 2026 (LUM-109).
 - No supervisor PIN approval exists. Basis: owner decision of 17 December 2026.
 - Not in this draft: the invitation and the account link (`auth.md`), roles and permissions (`roles.md`), enrolment and devices (`devices.md`), the sync pull mechanics (`sync.md`), a till-side sign-out, a staff photo, a staff report and any retention job for the name of a former staff member (C46).
 
@@ -216,7 +216,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `staffId`. Body `StaffUpdate`.
 - Response: 200, `result` is `Staff`.
 - Errors: 403 `E-130005`. 403 `E-180002`. 403 `tenant_read_only`. 404 `E-160001`. 409 `E-130007`. 409 `E-180004`. A `roleId` or an outlet that does not exist is `invalid_body` on its field.
-- Rules: `E-130005` applies to the current role and to the new `roleId`. Moving the last active Owner profile to another role is `E-130007`. A different `roleId` cancels the pending invitation of the profile in the same transaction, and records `invitation.cancel`. A change of the outlets does not. The role change reaches a signed-in user at their next request and a till at its next pull (`roles.md`).
+- Rules: `E-130005` applies to the current role and to the new `roleId`. Moving the last active Owner profile to another role, or setting `hasAllOutlets` false on the last one that works in all outlets, is `E-130007`. A different `roleId` cancels the pending invitation of the profile in the same transaction, and records `invitation.cancel`. A change of the outlets does not. The role change reaches a signed-in user at their next request and a till at its next pull (`roles.md`).
 - Status: Proposal (PRD LUM-A-33 story 2).
 
 ### deactivateStaff

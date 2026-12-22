@@ -666,6 +666,85 @@ async fn an_owner_profile_without_an_account_does_not_keep_the_tenant_owned() {
 }
 
 #[tokio::test]
+async fn the_only_owner_who_works_in_all_outlets_cannot_be_narrowed_or_removed() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 901, "Kedai 1").await;
+    let manager_role = f.role_id("Manager").await;
+    let me = f.staff_id(BUSINESS).await;
+    let me_path = format!("{STAFF}/{me}");
+    let narrow = json!({"hasAllOutlets": false, "outletIds": [id(901)]});
+
+    last_owner(&f.patch(&me_path, &owner, &narrow).await);
+
+    // A second Owner who works in one outlet only does not keep the catalogue and the settings
+    // reachable, because those need all outlets.
+    f.add_staff(OWNER2_EMAIL, "Owner", &[&id(901)]).await;
+    let second_path = format!("{STAFF}/{}", f.staff_id(OWNER2_EMAIL).await);
+    last_owner(&f.patch(&me_path, &owner, &narrow).await);
+    last_owner(
+        &f.patch(&me_path, &owner, &json!({"roleId": manager_role}))
+            .await,
+    );
+    last_owner(
+        &f.post(&format!("{me_path}/deactivate"), &owner, &json!({}))
+            .await,
+    );
+    last_owner(&f.delete(&me_path, &owner).await);
+    assert_eq!(
+        ok(&f.get(&me_path, &owner).await)["hasAllOutlets"],
+        json!(true)
+    );
+
+    // A second Owner in all outlets frees the first.
+    ok(&f
+        .patch(
+            &second_path,
+            &owner,
+            &json!({"hasAllOutlets": true, "outletIds": []}),
+        )
+        .await);
+    ok(&f.patch(&me_path, &owner, &narrow).await);
+    // The second Owner is now the last one that works in all outlets.
+    let second = f.sign_in(OWNER2_EMAIL).await;
+    last_owner(
+        &f.patch(
+            &second_path,
+            &second,
+            &json!({"hasAllOutlets": false, "outletIds": [id(901)]}),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_tenant_with_no_owner_in_all_outlets_can_still_change_its_owners() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 901, "Kedai 1").await;
+    let manager_role = f.role_id("Manager").await;
+    let second = f.add_staff(OWNER2_EMAIL, "Owner", &[&id(901)]).await;
+    let first = f.staff_id(BUSINESS).await;
+    let first_path = format!("{STAFF}/{first}");
+    let second_path = format!("{STAFF}/{}", f.staff_id(OWNER2_EMAIL).await);
+    // Put the tenant in the state the earlier code allowed: both Owners work in one outlet.
+    f.run(&format!(
+        "update staff set has_all_outlets = false where id = '{first}';
+         insert into staff_outlet (tenant_id, staff_id, outlet_id)
+         select tenant_id, id, '{}' from staff where id = '{first}'",
+        id(901),
+    ))
+    .await;
+
+    ok(&f
+        .patch(&second_path, &second, &json!({"name": "Rina S."}))
+        .await);
+    ok(&f
+        .patch(&first_path, &second, &json!({"roleId": manager_role}))
+        .await);
+}
+
+#[tokio::test]
 async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
     let mut f = Fixture::signed_up().await;
     let first = f.sign_in(EMAIL).await;
