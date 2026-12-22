@@ -135,8 +135,9 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
    apt-get update && apt-get install -y caddy=2.11.9
    apt-mark hold caddy
+   systemctl disable --now caddy
    ```
-   The `df` line must show one device for both paths, the data disk of step 3. PostgreSQL 18.7 and pgBackRest 2.60.1 come from apt.postgresql.org (PGDG), which has builds for 26.04 (installed on the VM on 22 December 2026). Use PGDG's pgBackRest and not Ubuntu's: managed-identity sign-in needs 2.58, and Ubuntu's version for 26.04 was not checked (assessment). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated: Ubuntu Server turns on unattended upgrades by default (seen on the VM on 22 December 2026), so leave them on. The API refuses to start with no root certificates (LUM-77).
+   Caddy stays off until step 13: the package starts it with a welcome page on port 80. The `df` line must show one device for both paths, the data disk of step 3. PostgreSQL 18.7 and pgBackRest 2.60.1 come from apt.postgresql.org (PGDG), which has builds for 26.04 (installed on the VM on 22 December 2026). Use PGDG's pgBackRest and not Ubuntu's: managed-identity sign-in needs 2.58, and Ubuntu's version for 26.04 was not checked (assessment). The Caddy version is the one CI validates the Caddyfile with, so a Caddy upgrade changes `deploy-files` in `.github/workflows/ci.yml` in a pull request first. Keep `ca-certificates` installed and updated: Ubuntu Server turns on unattended upgrades by default (seen on the VM on 22 December 2026), so leave them on. The API refuses to start with no root certificates (LUM-77).
 5. **Get the first release.** On your own machine, signed in to GitHub, `gh release download vX.Y.Z --repo lumio-pos/lumio-api --pattern 'lumio-*'` saves `lumio-X.Y.Z.tar.gz` and its `.sha256`. The VM itself needs no GitHub token. Copy both with `scp` to the home folder of `<admin user>` on the VM (not `/tmp`, which any local user can write to, while root runs the scripts of what it unpacks), then:
    ```
    mv "/home/<admin user>"/lumio-X.Y.Z.tar.gz* /root/ && cd /root
@@ -236,7 +237,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
     systemctl daemon-reload
     /root/lumio-X.Y.Z/deploy/bin/deploy /root/lumio-X.Y.Z.tar.gz
     systemctl enable lumio-api
-    systemctl restart caddy
+    systemctl enable --now caddy
     ```
     `deploy` runs the bootstrap file and the migrations, and ends with "lumio-X.Y.Z is running". Caddy starts only when the three files of step 12 are in `/etc/caddy`. It loads the certificate from there, asks no ACME server and opens no port for a challenge.
 14. **Better Stack (owner).** One HTTP monitor on `GET https://api.example.com/health/ready`, run from outside the VM. Two heartbeats: one with a period of 1 hour and a grace of 30 minutes for the backup check, one with a period of 5 minutes and a grace of 5 minutes for the journal check. Alerts go by email. The free plan has 10 monitors and heartbeats in all. Then put the two heartbeat URLs in place and start the timers, which fail without them:
@@ -494,14 +495,17 @@ Each line is an input only the owner has, or a measurement that only the VM can 
 
 Inputs:
 
-- Done: the Azure subscription, the region check of first-time step 1, and the VM `lumio` (`Standard_B2als_v2`, x86-64, Ubuntu Server 26.04, zone 1) with its system disk and the data disk `lumio_db`, which the owner made in the portal. The data disk is formatted and mounted (step 3), PostgreSQL 18 and pgBackRest are installed (step 4, the Caddy packages are not), and fail2ban runs. SSH is open to every address with keys only.
-- The storage account with the containers `backups` and `photos`.
-- The managed-identity role. The domain on Cloudflare (the owner buys it) with the proxied `A` record of the API, and the HTTP and HTTPS network rules limited to Cloudflare's ranges (LUM-104: the rules of the real group already hold them).
+- Done: the Azure subscription, the region check of first-time step 1, and the VM `lumio` (`Standard_B2als_v2`, x86-64, Ubuntu Server 26.04, zone 1) with its system disk and the data disk `lumio_db`, which the owner made in the portal. The data disk is formatted and mounted (step 3). SSH is open to every address with keys only.
+- Done: the storage account with the containers `backups` and `photos`, the role of the VM's identity on `backups`, and the SAS of `photos`, which ends on 22 December 2028.
+- Done: the domain on Cloudflare with the proxied `A` record of the API, and the HTTP and HTTPS network rules limited to Cloudflare's ranges (LUM-104).
+- Done (LUM-108): steps 4 to 10 with the files of `v0.1.0`. Caddy is installed and off. `site.local` of fail2ban is not written, so no address is exempt from a ban. The three database roles sign in with the passwords of `/etc/lumio`. A full backup went to `backups`, and a restore of it into a folder of its own on the VM, with the WAL written after it, came up with the database, the roles and a marker made after the backup. The cluster held no data yet, so this proves the path and not the RTO.
+- Open: put the cipher pass of `/etc/pgbackrest/conf.d/site.conf` in the owner's password manager (step 8). Until then a lost VM means lost backups.
+- Of step 11, `api.env` holds the database URL and the two photo values, and `caddy.env` the host. Open: `LUMIO_WEB_ORIGIN`, because the web host is not set up yet, and the lines below.
 - The Cloudflare settings and the two certificates of first-time step 12 (Origin CA certificate and origin pull certificate). `check-cloudflare` alerts 30 days before the Origin CA certificate or the origin pull CA ends; the owner also keeps both dates.
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
 - The Better Stack account, the monitor and the two heartbeats.
-- The identity, the role, the two repository settings and the three repository variables of first-time step 16, which the deploy workflow needs. Done on 22 December 2026.
+- Done: the identity, the role, the two repository settings and the three repository variables of first-time step 16, which the deploy workflow needs.
 
 Measurements on the VM, each recorded in `docs/stack.md`:
 
