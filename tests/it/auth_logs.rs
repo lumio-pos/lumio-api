@@ -65,6 +65,7 @@ async fn a_code_and_a_notice_are_mailed_after_the_answer_and_no_secret_is_logged
     inbox.assert_empty().await;
 
     let text = logs.text();
+    assert!(text.contains(CONFIRM), "{text}");
     assert!(!holds_token(&text, &code), "a log line holds the code");
     for secret in [PASSWORD, EMAIL, BUSINESS] {
         assert!(!text.contains(secret), "a log line holds {secret}");
@@ -164,6 +165,7 @@ async fn a_reset_link_a_token_and_the_passwords_are_never_logged() {
     assert_eq!(send(&app, change).await.status, 400);
 
     let text = logs.text();
+    assert!(text.contains(RESET), "{text}");
     for secret in [
         first_link.as_str(),
         first_token.as_str(),

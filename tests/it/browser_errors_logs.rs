@@ -250,5 +250,6 @@ async fn a_report_that_is_refused_is_not_logged() {
     .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
 
+    assert!(logs.text().contains(BROWSER_ERRORS), "{}", logs.text());
     assert!(reports(&logs).is_empty(), "{}", logs.text());
 }

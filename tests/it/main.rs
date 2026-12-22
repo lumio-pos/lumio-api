@@ -1,5 +1,7 @@
 // The integration tests are one binary, because each binary links the whole crate and starts a
-// PostgreSQL server of its own.
+// PostgreSQL server of its own. A new file goes in this directory and needs a `mod` line below:
+// without it the file is not compiled and its tests never run. `tests/capture_logs.rs` stays
+// apart, because its regression shows only in a process with one log capture.
 
 #[path = "../common/mod.rs"]
 mod common;
