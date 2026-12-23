@@ -419,7 +419,7 @@ impl Ingest<'_> {
             .tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "select pg_input_is_valid($1::text, 'timestamptz') as instant,
+                "select coalesce(pg_input_is_valid($1::text, 'timestamptz'), false) as instant,
                         pg_input_is_valid($2::text, 'jsonb') as json",
                 [created_at.map(str::to_owned).into(), raw.clone().into()],
             ))

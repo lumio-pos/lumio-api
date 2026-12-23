@@ -66,7 +66,7 @@ const ENROLMENT: Budget = Budget::new(20, HOUR);
 // owner app: it is still half a try a second for anyone guessing a 256-bit token.
 const DEVICE_REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 
-// One mailbox gets at most 3 sign-up emails an hour. 72 starts a day then give at most 5 + 71 = 76
+// One mailbox gets at most 3 sign-up emails an hour. 72 codes a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
 // codes in 24 hours that drops sign-ups for someone else's address.
 const START_PER_EMAIL: Budget = Budget::new(3, HOUR);
@@ -268,6 +268,18 @@ struct Tables {
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
+// Plus-addressing reaches one mailbox, so its aliases share one budget.
+fn mailbox_key(email: &Email) -> [u8; 32] {
+    let address = email.as_str();
+    let mailbox = match address.split_once('@') {
+        Some((local, domain)) => {
+            format!("{}@{domain}", local.split('+').next().unwrap_or(local))
+        }
+        None => address.to_owned(),
+    };
+    Sha256::digest(mailbox.as_bytes()).into()
+}
+
 impl RateLimiter {
     pub(super) fn new() -> Self {
         Self::default()
@@ -301,15 +313,7 @@ impl RateLimiter {
         email: &Email,
         now: Instant,
     ) -> bool {
-        // Plus-addressing reaches one mailbox, so its aliases share one budget.
-        let address = email.as_str();
-        let mailbox = match address.split_once('@') {
-            Some((local, domain)) => {
-                format!("{}@{domain}", local.split('+').next().unwrap_or(local))
-            }
-            None => address.to_owned(),
-        };
-        let key = (group, Sha256::digest(mailbox.as_bytes()).into());
+        let key = (group, mailbox_key(email));
         let mut tables = self.lock();
         // A full table lets a new address through: the budget of a mailbox is a courtesy to its
         // owner, and refusing would silently drop honest mail whenever an attacker fills the
@@ -318,6 +322,14 @@ impl RateLimiter {
             return true;
         }
         tables.emails.count(key, group.budget(), now).is_ok()
+    }
+
+    /// Takes back what `email_within_budget` counted, for a request that caused no mail.
+    pub(super) fn give_back_email(&self, group: EmailGroup, email: &Email) {
+        let key = (group, mailbox_key(email));
+        if let Some(window) = self.lock().emails.windows.get_mut(&key) {
+            window.give_back();
+        }
     }
 
     /// Counts one browser error report against the budget of the whole service, and says how long
