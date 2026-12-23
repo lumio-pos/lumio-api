@@ -4,7 +4,7 @@
 
 use std::{
     sync::atomic::{AtomicU32, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use sha1::Sha1;
 use sqlx::PgConnection;
 
-use super::{PASSWORD, Reply, TestDb, app_of, app_parts, fixture::ok, run, scalar, send};
+use super::{
+    PASSWORD, Reply, TestDb, app_of, app_parts, fixture::ok, run, scalar, send, until_waiting,
+};
 
 pub const CONSOLE_ORIGIN: &str = "https://console.lumio.test";
 pub const CONSOLE_HOST: &str = "console.lumio.test";
@@ -308,15 +310,7 @@ impl Platform {
                 tokio::spawn(async move { send(&app, request).await })
             })
             .collect();
-        let mut other = self.db.connect("postgres").await;
-        let waiting = "select count(*) from pg_stat_activity
-             where wait_event_type = 'Lock' and datname = current_database()";
-        // A statement of the operator ends after 5 seconds.
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while scalar::<i64>(&mut other, waiting).await < expected {
-            assert!(Instant::now() < deadline, "not every request waited");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_waiting(&mut self.db.connect("postgres").await, expected).await;
         run(&mut self.superuser, &format!("{meanwhile}; commit")).await;
         let mut replies = Vec::new();
         for reply in sent {
