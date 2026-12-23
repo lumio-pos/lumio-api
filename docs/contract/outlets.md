@@ -1,6 +1,6 @@
 # Tenant, outlets and legal entities contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-34 as corrected by `questions.md`, "PRD corrections", and adds the outlet fields that `sync.md` leaves to this area. Error codes use block `18`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-34 as corrected by `questions.md`, "PRD corrections", and adds the outlet fields that `sync.md` leaves to this area. Error codes use block `18`.
 
 ## Scope
 

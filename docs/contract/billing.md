@@ -1,6 +1,6 @@
 # Billing and subscription contract draft
 
-Release 1. Design draft for the owner to review. No code is written. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+Release 1, built. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
 
 ## Scope
 

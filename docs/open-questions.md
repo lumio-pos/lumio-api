@@ -46,10 +46,8 @@ The session cannot supply these. The owner holds each one. LUM-72
 
 These are the choices inside the fixed stack that the owner has not confirmed one by one. Until
 that happens, each recommendation is the working default for the build, and the session may settle
-an open part itself, marked as settled by the session (`CLAUDE.md`, "Fixed", 19 December 2026). The
-first two milestones (service skeleton and tenant isolation) already build on four of them: the
-PostgreSQL version, the tokio line, where migrations run, and no pooler. The others are not built
-yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
+an open part itself, marked as settled by the session (`CLAUDE.md`, "Fixed", 19 December 2026). What the
+code does today is under "In the code" of each item. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 
 ### 1. PostgreSQL major version
 
@@ -97,7 +95,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** A) They take plain business dates and the outlet, apply the outlet's business day cut-off on the server, and return business dates per row. B) They take and return instants, and the client applies the cut-off.
 - **Working default.** A, adopted on 13 December 2026. Report endpoints take plain business dates and the outlet, apply the outlet's business day cut-off on the server and return a business date per row. The outlet resource carries its IANA time zone, so clients can show instants in the outlet's zone.
 - **Reason.** Assessment. The server holds the cut-off and the outlet's time zone, and an owner may sit in another zone than the outlet. The day-close report per outlet and business date, decided by the owner on 11 December 2026, has this shape.
-- **In the code.** Built for the day-close reports (LUM-64) and for the sales summary, the item sales and the export (LUM-65), which take plain business dates. The owner dashboard is not built yet.
+- **In the code.** Built for the day-close reports (LUM-64) and for the sales summary, the item sales and the export (LUM-65), which take plain business dates. The owner dashboard (LUM-66) shows the current business date of each outlet.
 - **What waits on it.** The report and day-close endpoints, the keys of the rollup tables, and the report screens of the web back office.
 
 ### 27. Does the web back office use the live stream?
@@ -106,7 +104,7 @@ yet. Reasons marked "assessment" are judgements. The sources are in `stack.md`.
 - **Options.** A) No stream for the web app in release 1. B) The web app uses the same stream, so the stream route accepts the cookie session next to a bearer token.
 - **Working default.** A, adopted on 13 December 2026. The web back office has no live stream in release 1, and the stream route accepts a bearer token only.
 - **Reason.** Assessment. The web back office is a report and settings tool, and no decision asks for live totals there. The web notes say a live dashboard could be added later with server-sent events, which work with cookie sessions.
-- **In the code.** Not built yet.
+- **In the code.** Built (LUM-66). `streamOwnerDashboard` takes the owner-app token only.
 - **What waits on it.** The authentication schemes the stream route accepts, and how many open streams the semaphore cap must allow (`contract/questions.md`, row 15).
 
 ### 29. Mail service

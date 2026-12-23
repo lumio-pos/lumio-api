@@ -1,6 +1,6 @@
 # Sales reads and refunds contract draft
 
-Draft for the owner to review. No code is written. Shared rules (path prefix, envelope, shared failures, paging, money and dates, outlet scope, read-only tenant, cost fields, credentials, error blocks) are in `conventions.md`. This area uses error block `40`.
+Release 1, built. Shared rules (path prefix, envelope, shared failures, paging, money and dates, outlet scope, read-only tenant, cost fields, credentials, error blocks) are in `conventions.md`. This area uses error block `40`.
 
 ## Scope
 

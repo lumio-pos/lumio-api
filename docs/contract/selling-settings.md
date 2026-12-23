@@ -1,6 +1,6 @@
 # Selling settings contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written.
+Release 1, built. Paths follow `conventions.md`, "Path prefix".
 
 ## Scope
 

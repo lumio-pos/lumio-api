@@ -1,6 +1,6 @@
 # Shifts and till close contract draft
 
-Design draft for the owner to review. Paths, the envelope, paging, money, dates and names follow `conventions.md`. Business dates are plain `YYYY-MM-DD` strings (`format: date`) derived on the server from the outlet's cut-off (team item 21). Instants are RFC 3339 UTC (`format: date-time`). Ids are UUIDs.
+Release 1, built. Paths, the envelope, paging, money, dates and names follow `conventions.md`. Business dates are plain `YYYY-MM-DD` strings (`format: date`) derived on the server from the outlet's cut-off (team item 21). Instants are RFC 3339 UTC (`format: date-time`). Ids are UUIDs.
 
 ## Scope
 

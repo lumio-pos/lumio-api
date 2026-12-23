@@ -1,7 +1,7 @@
 # Contract conventions
 
-The eight area drafts of this folder share these rules, and each draft cites a section by name instead of restating it.
-A rule marked proposal is confirmed by the team or the owner through `questions.md`, under the id given.
+The area files of this folder share these rules, and each cites a section by name instead of restating it.
+A rule marked proposal was accepted on 19 December 2026 as the basis to build on (`questions.md`, under the id given). The mark means that the owner can still change it, not that it is unbuilt.
 
 ## Path prefix
 
@@ -15,7 +15,7 @@ The envelope, the `x-request-id` header and parameter, `ErrorBody` and the rule 
 
 ## Shared failures
 
-The codes in the first column exist in `src/api/error.rs`. The others have no code yet, and the drafts name them as in the first column and never write a number for them. Proposal (C108).
+Every code below exists in `src/api/error.rs`. The area files use the name in brackets. Proposal (C108).
 
 | Name | Status | Meaning |
 |---|---|---|

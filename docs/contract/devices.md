@@ -1,6 +1,6 @@
 # Devices and enrolment contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and states the device credential and the device proof that `auth.md` and `conventions.md` leave to this area. Error codes use block `17`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and states the device credential and the device proof that `auth.md` and `conventions.md` leave to this area. Error codes use block `17`.
 
 ## Scope
 

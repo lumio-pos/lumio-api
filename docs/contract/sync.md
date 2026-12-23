@@ -1,6 +1,6 @@
 # Offline selling and sync contract draft
 
-Design draft for the owner. No code. Paths follow [conventions.md](conventions.md), "Path prefix". Error codes use block `20` (sync), for the operation envelope only: payload rules use the codes of the area that owns the payload. The shared rules (envelope, shared failures, device credential states, read-only tenant, caching) are in [conventions.md](conventions.md).
+Release 1, built. Paths follow [conventions.md](conventions.md), "Path prefix". Error codes use block `20` (sync), for the operation envelope only: payload rules use the codes of the area that owns the payload. The shared rules (envelope, shared failures, device credential states, read-only tenant, caching) are in [conventions.md](conventions.md).
 
 ## Scope
 
@@ -374,7 +374,7 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
   - Sales are pushed only. A device does not receive another device's sales in release 1.
   - Cash refunds (Settled by the session on 21 December 2026, LUM-74): the entity `cash_refund` is one `cash_movement` of the kind `cash_refund`, stamped `upsert` in the transaction of the refund, after its audit entry, with the outlet of the sale as scope. It is never a delete, because a movement is never removed. A till gets the change only when the movement is in a shift that this device opened. For any other till the loader finds no body, the change is left out of the page, and the cursor still moves past it. A full download holds the cash refunds of the open shifts of the device, so a till that was wiped learns the cash it must count. A refund made on the till and one made in the back office reach the till the same way, and the till applies the cash from the pull only, by the id of the movement, so the cash of a refund is never counted twice. A page may hold fewer changes than `limit`, and none at all while `hasMore` is true, when changes of other tills were left out of it. The client keeps pulling until `hasMore` is false and never takes an empty page for the end. The cursor prefix is `v6` for this entity: a `v5` cursor gets `reset: true`, which re-reads the reference data once, because a till that held a `v5` cursor was never stamped for the refunds before it.
   - Refunds are not operations. A refund is an online HTTP call (sales area), so the device never queues one. The device does not pull refunds either. The one effect it needs is cash out of its own shift, which arrives as a `cash_refund` change (Proposal, C106), so a refund made in the back office reaches the device at its next pull and its expected cash and printed close slip include it. A device that refunds must push its outbox first, so the sale and the shift exist on the server.
-- Status: Proposal (O1.SYN). Cursor design, tombstones and reset are assessments of `docs/research/sync.md`. Catalogue, staff and role bodies wait on their own areas.
+- Status: Proposal (O1.SYN). Cursor design, tombstones and reset are assessments of `docs/research/sync.md`.
 
 ## Error codes (block 20)
 

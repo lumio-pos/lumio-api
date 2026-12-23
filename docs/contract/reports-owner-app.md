@@ -1,6 +1,6 @@
 # Reports, owner app and client delivery contract draft
 
-Draft for the owner to review. No code. Error block `60`, so codes read `E-60nnnn`. Paths, the envelope, shared failures, paging, money and date formats, outlet scope and the read-only tenant rule are in [conventions.md](conventions.md) and are not repeated here.
+Release 1, built. Error block `60`, so codes read `E-60nnnn`. Paths, the envelope, shared failures, paging, money and date formats, outlet scope and the read-only tenant rule are in [conventions.md](conventions.md) and are not repeated here.
 
 ## Scope
 

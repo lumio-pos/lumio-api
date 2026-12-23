@@ -1,6 +1,6 @@
 # Auth contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It replaces section 8.5 of the PRD LUM-A-29 and settles what the PRD left open. Error codes use block `11`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It replaces section 8.5 of the PRD LUM-A-29 and settles what the PRD left open. Error codes use block `11`.
 
 ## Scope
 

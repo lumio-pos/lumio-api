@@ -1,6 +1,6 @@
 # Staff and PINs contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17, answered under "The PIN verifier"). Error codes use block `16`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-33 as corrected by `questions.md`, "PRD corrections", and gives the PIN rules and the PIN verifier that both cashier apps wait for (team item 17, answered under "The PIN verifier"). Error codes use block `16`.
 
 ## Scope
 
