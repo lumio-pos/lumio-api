@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
     routing::post,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lumio_api::ApiJson;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -584,6 +585,12 @@ fn assert_property_documented(at: &str, definition: &Value) {
             || is_nullable_reference(definition),
         "{at}: no type, $ref or nullable reference"
     );
+    assert!(
+        definition.get("allOf").is_none() || definition["type"].is_string(),
+        "{at}: a null fails the reference of an `allOf`"
+    );
+    // The Kotlin generator names a class for a bare null type and never writes it.
+    assert!(definition["type"] != "null", "{at}: a bare null type");
     for (name, property) in definition["properties"].as_object().into_iter().flatten() {
         assert_property_documented(&format!("{at}.{name}"), property);
     }
@@ -594,6 +601,39 @@ fn assert_property_documented(at: &str, definition: &Value) {
     {
         assert_property_documented(&format!("{at}[]"), items);
     }
+}
+
+#[tokio::test]
+async fn an_operation_that_uses_the_database_lists_500_and_an_unsafe_one_403() {
+    let document = get("/openapi.json").await.json();
+    let mut missing = Vec::new();
+    for (path, method, operation) in operations(&document) {
+        let responses = operation["responses"].as_object().unwrap();
+        // The readiness check answers 503 for a database that is down, and has no other failure.
+        if path != "/health/ready"
+            && responses.contains_key("503")
+            && !responses.contains_key("500")
+        {
+            missing.push(format!("{method} {path}: 500"));
+        }
+        if method != "get" && !responses.contains_key("403") {
+            missing.push(format!("{method} {path}: 403"));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[tokio::test]
+async fn the_example_pin_verifier_has_the_layout_the_server_writes() {
+    let document = get("/openapi.json").await.json();
+    let example = document["components"]["schemas"]["DeviceStaffProfile"]["properties"]
+        ["pinVerifier"]["examples"][0]
+        .as_str()
+        .unwrap();
+    let parts: Vec<&str> = example.split('$').collect();
+    assert_eq!(parts.len(), 4, "{example}");
+    assert_eq!(STANDARD.decode(parts[2]).unwrap().len(), 16, "{example}");
+    assert_eq!(STANDARD.decode(parts[3]).unwrap().len(), 32, "{example}");
 }
 
 #[tokio::test]

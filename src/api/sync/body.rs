@@ -142,8 +142,13 @@ pub(in crate::api) struct DeviceStaffProfile {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1")
     )]
     role_id: String,
-    /// The PIN verifier. Null means no PIN is set, so the profile cannot sign in on a till.
-    #[schema(required = true, examples("pbkdf2-sha256$100000$c2FsdA$aGFzaA"))]
+    /// The PIN verifier: `pbkdf2-sha256$<iterations>$<salt>$<key>`, PBKDF2-HMAC-SHA256 over the 6 digits, with the 16-byte salt and the 32-byte key in padded base64. Null means no PIN is set, so the profile cannot sign in on a till.
+    #[schema(
+        required = true,
+        examples(
+            "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY="
+        )
+    )]
     pin_verifier: Option<String>,
     #[schema(inline)]
     lock_state: StaffLockState,

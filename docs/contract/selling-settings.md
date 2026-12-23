@@ -75,12 +75,12 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
 1. Line amount: item price as the tenant entered it, plus modifiers, 0 when that is below 0, times quantity (items area).
-2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine".
+2. Discounts: line discounts, then order discounts, one after another, each on what the earlier ones left (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine". A line carries at most 5 discounts, its shares of order discounts included, so the till lets a cashier pick no more.
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
    - `true`, PBJT inside the price: the amount after discounts already contains PBJT. PBJT is that amount times `pbjtRate` divided by 100 plus `pbjtRate`, and the base is the amount less PBJT. Nothing is added, so PBJT does not change the bill total.
 
-Each percent amount is rounded half up to whole rupiah per bill, not per line (Proposal, `conventions.md`, "Money, quantities, dates and names"). How an order discount and the tax are split across lines is defined in `sync.md`. The device reads `isTaxed` from the item it last pulled, and the sale line keeps the answer (`taxRatePercent` null, `sync.md`). Discount and PBJT are each stored as their own amount on the sale. The sale carries the mode that applied (`isTaxInclusive` on the sale, `sync.md`), also when it has no tax line, so a later change of the switch never changes a sale that exists.
+A line discount is rounded half up to whole rupiah on its line, and an order discount and PBJT are rounded once for the bill (Proposal, `conventions.md`, "Money, quantities, dates and names"). How an order discount and the tax are split across lines is defined in `sync.md`. The device reads `isTaxed` from the item it last pulled, and the sale line keeps the answer (`taxRatePercent` null, `sync.md`). Discount and PBJT are each stored as their own amount on the sale. The sale carries the mode that applied (`isTaxInclusive` on the sale, `sync.md`), also when it has no tax line, so a later change of the switch never changes a sale that exists.
 
 ### Discount
 
@@ -101,8 +101,8 @@ A discount a manager creates and a cashier picks. Basis: owner decision 17 Decem
 
 Enum `DiscountKind`:
 
-- `percent`: a percent of the base. `percent` is set, `amount` is null.
-- `amount`: a fixed rupiah amount. `amount` is set, `percent` is null.
+- `percent`: a percent of the base.
+- `amount`: a fixed amount of rupiah.
 
 Enum `DiscountOrigin` (stored on the sale line discount, `sync.md`):
 

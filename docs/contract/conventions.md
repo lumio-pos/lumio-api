@@ -49,7 +49,7 @@ Item 20 of `../open-questions.md` fixes offset paging for bounded lists and a cu
 
 ## Money, quantities, dates and names
 
-Money, quantities and dates follow `../open-questions.md` items 18 and 21, and field text follows `.claude/rules/openapi.md`, "Schemas and fields". Item 18 leaves the rounding rule open. Proposal (row 18): a percent amount is rounded half up to whole rupiah, per bill. The names below are proposals (C113):
+Money, quantities and dates follow `../open-questions.md` items 18 and 21, and field text follows `.claude/rules/openapi.md`, "Schemas and fields". Item 18 leaves the rounding rule open. Proposal (row 18): a percent amount is rounded half up to whole rupiah, per bill, and that of a line discount on its line. The names below are proposals (C113):
 
 - A money field ends in `Amount`. A cost field is a decimal string with up to 9 whole digits and 4 places, stored as whole ten-thousandths of a rupiah. Settled by the session on 21 December 2026 (LUM-57).
 - A quantity is a decimal string with up to 3 places. The recipe and modifier amounts (`IngredientQuantity`) also have at most 9 whole digits and are stored as whole thousandths, and the API writes them without a trailing zero. Settled by the session on 20 December 2026 (LUM-54). A rate is a percent written as a decimal string, such as `"11"` or `"11.5"`.
@@ -64,7 +64,7 @@ The client sends the `id` (UUID) of every new record. A repeat with the same bod
 
 A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
 
-The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` only and gets 403 on every other route.
+The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` and `refreshDeviceToken` only and gets 403 on every other route.
 
 | Operation | `active` | `locked` | `revoked` | Tenant `read_only` |
 |---|---|---|---|---|

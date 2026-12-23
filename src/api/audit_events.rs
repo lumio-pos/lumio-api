@@ -59,7 +59,7 @@ pub(super) struct AuditEvent {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca3")
     )]
     actor_device_id: Option<String>,
-    /// What happened, as `<entityType>.<verb>`.
+    /// What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`.
     #[schema(examples("role.update"))]
     action: String,
     /// The kind of record, in snake_case.
@@ -88,14 +88,14 @@ fn changed_fields(description: &'static str, example: Value) -> Schema {
 
 fn before() -> Schema {
     changed_fields(
-        "The fields the write changed, as they were, keyed by their names in the API. Null for a create.",
+        "The fields the write changed, as they were, keyed by their names in the API. Null when the entry holds no earlier values, as for a create.",
         json!({"name": "Cashier"}),
     )
 }
 
 fn after() -> Schema {
     changed_fields(
-        "The fields the write changed, as they are, keyed by their names in the API. Null for a delete.",
+        "The fields the write changed, as they are, keyed by their names in the API. Null when the entry holds no new values, as for a delete.",
         json!({"name": "Senior cashier"}),
     )
 }

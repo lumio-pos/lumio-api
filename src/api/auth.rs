@@ -83,6 +83,7 @@ pub(super) struct SessionCreate {
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -136,6 +137,7 @@ pub(super) async fn start_registration(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -256,6 +258,7 @@ pub(super) async fn get_session(
         ),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]

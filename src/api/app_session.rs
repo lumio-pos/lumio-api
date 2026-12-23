@@ -9,8 +9,8 @@ use super::{
     auth::{InvalidSignInRequest, SignInRefused},
     envelope::{Meta, meta, no_errors, success_true},
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, ErrorDetail, PayloadTooLarge, RateLimited,
-        RateLimitedOrBusy, identity_error, response_type,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, ErrorDetail, Internal, PayloadTooLarge,
+        RateLimited, RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
 };
@@ -133,6 +133,7 @@ fn result() -> Schema {
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -173,6 +174,7 @@ pub(super) async fn create_app_session(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]

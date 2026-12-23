@@ -188,7 +188,7 @@ fn outlet_ids() -> Schema {
                 .examples(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"]),
         )
         .description(Some(
-            "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant.",
+            "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. Archived outlets are included, and `isActive` of `listOutlets` tells them apart. A change to an archived outlet, its settings or its stock answers `E-180004`, but its sales can still be refunded and its shifts force-closed.",
         ))
         .examples([serde_json::json!(["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"])])
         .into()

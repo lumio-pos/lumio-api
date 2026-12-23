@@ -62,7 +62,7 @@ pub(super) struct DayCloseDevice {
     /// When the device last pushed with nothing left in its outbox. A pull, or a push that left operations in the outbox, does not move it. Null when it never did.
     #[schema(required = true, format = DateTime, examples("2026-12-20T17:30:00.000Z"))]
     last_sync_at: Option<String>,
-    /// True when the device has an open shift of this business date or an earlier one.
+    /// True when the device has an open shift at this outlet of this business date or an earlier one.
     #[schema(examples(false))]
     has_open_shift: bool,
     /// True when `lastSyncAt` is null or before `businessDayEndsAt`: sales of the day may still be on the device. A backlog that is still uploading keeps it true.
@@ -157,10 +157,10 @@ pub(super) struct DayCloseReport {
     /// How many rows `listDayCloseTenderPayments` returns for the day.
     #[schema(minimum = 0, examples(18))]
     non_cash_payment_count: i64,
-    /// How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.
+    /// How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day, or, when that time cannot be read, that arrived in it. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.
     #[schema(minimum = 0, examples(0))]
     quarantined_operation_count: i64,
-    /// How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.
+    /// How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.
     #[schema(minimum = 0, examples(0))]
     unknown_shift_operation_count: i64,
 }

@@ -42,8 +42,8 @@ const MAX_PERCENT: i16 = 10_000;
 
 /// How the value of a discount is read.
 ///
-/// - `percent`: a percent of the base. `percent` is set and `amount` is null.
-/// - `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.
+/// - `percent`: a percent of the base.
+/// - `amount`: a fixed amount of rupiah.
 // The value is also the `kind` column of `discount`.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

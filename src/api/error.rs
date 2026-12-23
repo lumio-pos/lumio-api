@@ -44,7 +44,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
 /// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
-/// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.
+/// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.

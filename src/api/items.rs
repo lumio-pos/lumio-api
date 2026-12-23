@@ -365,10 +365,10 @@ pub(super) struct ItemListQuery {
     /// `true` lists ingredients and `false` the others. Absent lists both.
     #[param(example = false)]
     is_ingredient: Option<bool>,
-    /// 1 to 120 characters. Lists the items whose name holds this text, ignoring letter case, and the item whose barcode is exactly this text.
+    /// 1 to 120 characters. Lists the items whose name holds this text, ignoring letter case, and the items whose barcode is exactly this text.
     #[param(min_length = 1, max_length = 120, example = "tea")]
     search: Option<String>,
-    /// Only the item with exactly this barcode, whether it is on or archived.
+    /// Only the items with exactly this barcode. At most one of them is on, and archived items can share it. Send `isActive=true` to find the one on sale.
     #[param(example = "8991234567890")]
     barcode: Option<String>,
 }

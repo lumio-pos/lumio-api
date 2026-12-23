@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
@@ -354,6 +354,9 @@
           "429": {
             "$ref": "#/components/responses/RateLimitedOrBusy"
           },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
           }
@@ -456,6 +459,9 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -638,6 +644,9 @@
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
           }
@@ -650,7 +659,7 @@
           "auth"
         ],
         "summary": "Ask for a password reset link by email",
-        "description": "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account. An address gets at most 3 requests in 15 minutes: the next ones answer the same 200 and change nothing, so the link already sent stays valid. A client address gets at most 20 requests an hour on this route, `confirmPasswordReset` and `changePassword` together, and the next ones answer 429 `E-100007`.",
+        "description": "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account. An address gets at most 3 requests in 15 minutes: the next ones answer the same 200 and change nothing, so the link already sent stays valid. A client address gets at most 20 requests an hour on this route, `confirmPasswordReset`, `changePassword` and `acceptInvitation` together, and the next ones answer 429 `E-100007`.",
         "operationId": "requestPasswordReset",
         "parameters": [
           {
@@ -736,6 +745,9 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -836,6 +848,9 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -1027,6 +1042,9 @@
           "403": {
             "$ref": "#/components/responses/CrossSiteRequest"
           },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
           }
@@ -1135,6 +1153,9 @@
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
           }
@@ -1236,6 +1257,9 @@
           },
           "429": {
             "$ref": "#/components/responses/RateLimitedOrBusy"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
           },
           "503": {
             "$ref": "#/components/responses/DatabaseUnavailable"
@@ -2663,7 +2687,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.",
+              "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it. It is accepted by `pushOperations` and `refreshDeviceToken` only, and gets 403 `E-170005` on every other route.",
               "enum": [
                 "active",
                 "locked",
@@ -2804,7 +2828,7 @@
           "devices"
         ],
         "summary": "Enrol a till with an enrolment code",
-        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+        "description": "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. There is no replay: when the answer is lost, a repeat answers `E-170002` and the enrolment stays, so the manager makes a new code. For a till that enrols again, the code names the same `deviceId` and nobody revokes the till, because its unsent operations would be lost. For a new till, the manager revokes the unused one, which otherwise keeps the day close incomplete. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
         "operationId": "enrolDevice",
         "parameters": [
           {
@@ -2913,6 +2937,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
           },
           "409": {
             "description": "All 26 device letters of the outlet are taken by devices that are not revoked (`E-170006`), or the outlet is archived (`E-180004`). The code is not spent.",
@@ -4578,7 +4605,7 @@
           "devices"
         ],
         "summary": "Revoke a cashier device",
-        "description": "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Its live enrolment codes end in the same transaction. Its letter is free for a later enrolment, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
+        "description": "Revokes a device at once, for a till that is lost or retired. It needs `devices.manage`. A revoked device gets 403 `E-170005` on every route except `pushOperations` and `refreshDeviceToken`, and no enrolment code can enrol it again. Its credential is kept, so it can push the operations it has not sent and then wipe itself. Its live enrolment codes end in the same transaction. Its letter is free for a later enrolment, and its outlet can be archived. A device that is revoked already is returned as it is, with the first `revokedAt`, so a repeat is safe, and only the first revoke is recorded, as `device.revoke`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`. It works when the tenant is `read_only`, because it only removes access.",
         "operationId": "revokeDevice",
         "parameters": [
           {
@@ -4808,7 +4835,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base. `percent` is set and `amount` is null.\n- `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.",
+              "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base.\n- `amount`: a fixed amount of rupiah.",
               "enum": [
                 "percent",
                 "amount"
@@ -7068,7 +7095,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "1 to 120 characters. Lists the items whose name holds this text, ignoring letter case, and the item whose barcode is exactly this text.",
+            "description": "1 to 120 characters. Lists the items whose name holds this text, ignoring letter case, and the items whose barcode is exactly this text.",
             "required": false,
             "schema": {
               "type": "string",
@@ -7080,7 +7107,7 @@
           {
             "name": "barcode",
             "in": "query",
-            "description": "Only the item with exactly this barcode, whether it is on or archived.",
+            "description": "Only the items with exactly this barcode. At most one of them is on, and archived items can share it. Send `isActive=true` to find the one on sale.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7969,7 +7996,7 @@
           "catalogue"
         ],
         "summary": "Upload the photo of an item",
-        "description": "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006`, bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, and one more answers 503 `E-210019` before its body is read. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+        "description": "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, and one more answers 503 `E-210019` before its body is read. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
         "operationId": "uploadItemPhoto",
         "parameters": [
           {
@@ -8734,7 +8761,7 @@
           "catalogue"
         ],
         "summary": "Create a recipe version for an item",
-        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
+        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. A sale of an item with a recipe takes its ingredients out of stock and not the item itself, also when `isStocked` is true. A recipe of an ingredient is stored, but a sale of an item that uses the ingredient does not read it. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
         "operationId": "createRecipeVersion",
         "parameters": [
           {
@@ -15653,7 +15680,7 @@
           "stock"
         ],
         "summary": "List the stock ledger of an outlet",
-        "description": "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A page read oldest first can miss a movement that a slower write commits later with an earlier time, so read the newest first when following the ledger. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
+        "description": "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A movement of a sale has the time of the sale, so a till that was offline adds movements days back. A client that keeps a copy reads the last days again, whatever the order. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
         "operationId": "listStockMovements",
         "parameters": [
           {
@@ -15718,7 +15745,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
               "enum": [
                 "sale",
                 "refund_return",
@@ -17618,7 +17645,7 @@
           "push-tokens"
         ],
         "summary": "Register the push token of the owner app",
-        "description": "Stores the FCM token of the sign-in session of the caller, so the server can send push alerts to this install. It is idempotent: the call replaces the token that the session stored, so a new token from FCM needs no delete first. A token that another session of the tenant stored, such as a phone that signed in again, moves to this session. There is one token per session and no switch per outlet. The server sends a high-priority data message that holds only `PushAlertPayload`, so the app loads the data after a tap. The kinds are described in `PushAlertType`. A person gets an alert only when the profile is active, works in the outlet of the event and holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock` and `devices.view` for `device_silent`. The permission and the outlets are read when the event happens. The alert arrives within a few minutes of the event, and a phone that was offline gets one message of each kind at most. A message that could not be sent for 24 hours is dropped. The server drops the token when the session ends or when FCM says the token is no longer valid. A shift that a manager closes with `forceCloseShift` sends no alert. It needs no permission beyond the session, it works in a tenant in `read_only`, a cookie session gets 401 `E-110006`, and the write is not recorded in the audit log.",
+        "description": "Stores the FCM token of the sign-in session of the caller, so the server can send push alerts to this install. It is idempotent: the call replaces the token that the session stored, so a new token from FCM needs no delete first. The app calls it after sign-in, at every start of the app while signed in, and whenever FCM gives a new token. A token that another session of the tenant stored, such as a phone that signed in again, moves to this session. There is one token per session and no switch per outlet. The server sends a high-priority data message that holds only `PushAlertPayload`, so the app loads the data after a tap. The kinds are described in `PushAlertType`. A person gets an alert only when the profile is active, works in the outlet of the event and holds the permission of the screen the tap opens: `shifts.view` for `shift_closed`, `stock.view` for `low_stock` and `devices.view` for `device_silent`. The permission and the outlets are read when the event happens. The alert arrives within a few minutes of the event, and a phone that was offline gets one message of each kind at most. A message that could not be sent for 24 hours is dropped. The server drops the token when the session ends or when FCM says the token is no longer valid. A session also ends when its refresh token expires, 30 days after the last refresh and at most 90 days after the sign-in, so an app that only receives alerts refreshes its session in the background and asks the user to sign in before `refreshExpiresAt`. A shift that a manager closes with `forceCloseShift` sends no alert. It needs no permission beyond the session, it works in a tenant in `read_only`, a cookie session gets 401 `E-110006`, and the write is not recorded in the audit log.",
         "operationId": "registerPushToken",
         "parameters": [
           {
@@ -18667,7 +18694,7 @@
           "reports"
         ],
         "summary": "Export a report of a range of business dates as a CSV file",
-        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads it right, with commas between cells and a CRLF after every record, the last one included. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and the clock of the server for a refund, in UTC with milliseconds. A cell with no value is empty. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows add up to the lines of `listItemSalesReport`, and the `amount` of the refund rows to `refundAmount` of `getSalesSummaryReport`. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows of the current business date can come from slightly different moments and the rows of past dates are exact. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
+        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and the clock of the server for a refund, in UTC with milliseconds. A cell with no value is empty. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows add up to the lines of `listItemSalesReport`, and the `amount` of the refund rows to `refundAmount` of `getSalesSummaryReport`. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
         "operationId": "exportReport",
         "parameters": [
           {
@@ -20231,7 +20258,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "A01-000412"
+            "example": "A-000412"
           },
           {
             "name": "status",
@@ -20604,7 +20631,7 @@
           "refunds"
         ],
         "summary": "Refund part or all of a sale",
-        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device that is online calls it for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times the units refunded over the units sold, rounded half up, so the refunds of one line never add up to more than the line total and the last unit takes the rest. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund` is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
+        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device that is online calls it for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund` is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
         "operationId": "createRefund",
         "parameters": [
           {
@@ -21945,7 +21972,7 @@
           "shifts"
         ],
         "summary": "Get the report of a shift",
-        "description": "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund made after the close lowers the cash and the tender totals of the shift it names, and a sale or a cash movement can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "description": "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund can still name the shift until the close of the till reaches the server, and it then lowers the cash and the tender totals, and a sale or a cash movement can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
         "operationId": "getShiftReport",
         "parameters": [
           {
@@ -24838,7 +24865,7 @@
           "sync"
         ],
         "summary": "Push the queued operations of the device",
-        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales of one request write at most 20,000 stock movements: the first sale that would pass that and every later operation answer the same way, and a sale is stored whatever it writes when no earlier sale of the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends every operation it still keeps again, unchanged and in order. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales of one request write at most 20,000 stock movements: the first sale that would pass that and every later operation answer the same way, and a sale is stored whatever it writes when no earlier sale of the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends every operation it still keeps again, unchanged and in order. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
         "operationId": "pushOperations",
         "parameters": [
           {
@@ -24877,7 +24904,7 @@
                       "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f02",
                       "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                       "event": "hard_lock",
-                      "failedAttempts": 5,
+                      "failedAttempts": 10,
                       "occurredAt": "2026-12-20T09:00:00.000Z"
                     }
                   }
@@ -26234,7 +26261,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What happened, as `<entityType>.<verb>`.",
+            "description": "What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`.",
             "examples": [
               "role.update"
             ]
@@ -26268,7 +26295,7 @@
               "object",
               "null"
             ],
-            "description": "The fields the write changed, as they are, keyed by their names in the API. Null for a delete.",
+            "description": "The fields the write changed, as they are, keyed by their names in the API. Null when the entry holds no new values, as for a delete.",
             "examples": [
               {
                 "name": "Senior cashier"
@@ -26288,7 +26315,7 @@
               "object",
               "null"
             ],
-            "description": "The fields the write changed, as they were, keyed by their names in the API. Null for a create.",
+            "description": "The fields the write changed, as they were, keyed by their names in the API. Null when the entry holds no earlier values, as for a create.",
             "examples": [
               {
                 "name": "Cashier"
@@ -26717,7 +26744,7 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the movement was made.",
+            "description": "The till clock when the movement was made. For a cash refund, the server clock.",
             "examples": [
               "2026-12-20T10:15:00.000Z"
             ]
@@ -26729,7 +26756,7 @@
               }
             ],
             "type": "object",
-            "description": "The staff member who was signed in on the till.",
+            "description": "The staff member who was signed in on the till. For a cash refund, the one who made the refund, also from the back office.",
             "examples": [
               {
                 "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
@@ -26813,7 +26840,7 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the movement was made, in UTC.",
+            "description": "The till clock when the movement was made, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.",
             "examples": [
               "2026-12-20T10:15:00.000Z"
             ]
@@ -27511,7 +27538,7 @@
           },
           "hasOpenShift": {
             "type": "boolean",
-            "description": "True when the device has an open shift of this business date or an earlier one.",
+            "description": "True when the device has an open shift at this outlet of this business date or an earlier one.",
             "examples": [
               false
             ]
@@ -27657,7 +27684,7 @@
           "quarantinedOperationCount": {
             "type": "integer",
             "format": "int64",
-            "description": "How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.",
+            "description": "How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day, or, when that time cannot be read, that arrived in it. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.",
             "examples": [
               0
             ],
@@ -27737,7 +27764,7 @@
           "unknownShiftOperationCount": {
             "type": "integer",
             "format": "int64",
-            "description": "How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.",
+            "description": "How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.",
             "examples": [
               0
             ],
@@ -28204,7 +28231,7 @@
             "type": "string",
             "description": "The receipt number of the sale, as the till sent it.",
             "examples": [
-              "A01-000412"
+              "A-000412"
             ],
             "maxLength": 64
           },
@@ -28369,7 +28396,7 @@
                   "kind": "sale_payment",
                   "paymentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
                   "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
-                  "receiptNumber": "A01-000412",
+                  "receiptNumber": "A-000412",
                   "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
                   "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
                   "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
@@ -28493,7 +28520,7 @@
           },
           "state": {
             "type": "string",
-            "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.",
+            "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it. It is accepted by `pushOperations` and `refreshDeviceToken` only, and gets 403 `E-170005` on every other route.",
             "enum": [
               "active",
               "locked",
@@ -29990,7 +30017,7 @@
           },
           "lockState": {
             "type": "string",
-            "description": "The lock the server holds on a staff profile. A timed lock lives on the till only.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
+            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` releases the one of the refund check.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
             "enum": [
               "none",
               "hard"
@@ -30013,9 +30040,9 @@
               "string",
               "null"
             ],
-            "description": "The PIN verifier. Null means no PIN is set, so the profile cannot sign in on a till.",
+            "description": "The PIN verifier: `pbkdf2-sha256$<iterations>$<salt>$<key>`, PBKDF2-HMAC-SHA256 over the 6 digits, with the 16-byte salt and the 32-byte key in padded base64. Null means no PIN is set, so the profile cannot sign in on a till.",
             "examples": [
-              "pbkdf2-sha256$100000$c2FsdA$aGFzaA"
+              "pbkdf2-sha256$100000$AAECAwQFBgcICQoLDA0ODw==$NXPNhI1SFbpSCwK0pN4tp13JDC1L6Cwo+BTbNCuYgmY="
             ]
           },
           "roleId": {
@@ -30031,7 +30058,7 @@
       },
       "DeviceState": {
         "type": "string",
-        "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.",
+        "description": "Where a device is, worked out on every read from `revokedAt` and the last contact.\n\n- `active`: the device may sync and sell.\n- `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.\n- `revoked`: a manager revoked it. It is accepted by `pushOperations` and `refreshDeviceToken` only, and gets 403 `E-170005` on every other route.",
         "enum": [
           "active",
           "locked",
@@ -30331,7 +30358,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base. `percent` is set and `amount` is null.\n- `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.",
+            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base.\n- `amount`: a fixed amount of rupiah.",
             "enum": [
               "percent",
               "amount"
@@ -30553,7 +30580,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base. `percent` is set and `amount` is null.\n- `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.",
+            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base.\n- `amount`: a fixed amount of rupiah.",
             "enum": [
               "percent",
               "amount"
@@ -30887,7 +30914,10 @@
             ]
           },
           "result": {
-            "type": "null",
+            "type": [
+              "object",
+              "null"
+            ],
             "description": "Always `null`: this response returns no data.",
             "examples": [
               null
@@ -31195,7 +31225,10 @@
             ]
           },
           "result": {
-            "type": "null",
+            "type": [
+              "object",
+              "null"
+            ],
             "description": "Always `null`: this response returns no data.",
             "examples": [
               null
@@ -31224,7 +31257,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, or does not match the schema of the operation. `field` is `_root`.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -34597,7 +34630,7 @@
               "string",
               "null"
             ],
-            "description": "Street address for the receipt and the back office. Null means none.",
+            "description": "Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. Null means none.",
             "examples": [
               "Jl. Pahlawan No. 12, Samarinda"
             ],
@@ -35666,7 +35699,7 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets, legal entities and the tenant.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
@@ -38299,9 +38332,9 @@
           },
           "receiptNumber": {
             "type": "string",
-            "description": "The receipt number, made of the till code and a counter of the till.",
+            "description": "The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.",
             "examples": [
-              "A01-000412"
+              "A-000412"
             ]
           },
           "receivedAt": {
@@ -38532,7 +38565,7 @@
                 "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                 "soldAt": "2026-12-20T10:15:00.000Z",
                 "orderNumber": "A-017",
-                "receiptNumber": "A01-000412",
+                "receiptNumber": "A-000412",
                 "orderNote": null,
                 "lines": [
                   {
@@ -38687,11 +38720,32 @@
                   "recipeVersionId": null,
                   "quantity": 2,
                   "listUnitPrice": 20000,
-                  "modifiers": [],
+                  "modifiers": [
+                    {
+                      "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
+                      "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
+                      "name": "Large",
+                      "priceDelta": 2000,
+                      "ingredientDeltas": []
+                    }
+                  ],
                   "note": null,
                   "taxRatePercent": "10",
-                  "lineAmount": 40000,
-                  "discounts": [],
+                  "lineAmount": 44000,
+                  "discounts": [
+                    {
+                      "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
+                      "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                      "name": "Member",
+                      "kind": "amount",
+                      "scope": "line",
+                      "origin": "preset",
+                      "percent": null,
+                      "amount": 4000,
+                      "reason": null,
+                      "beneficiaryStaffId": null
+                    }
+                  ],
                   "netAmount": 40000,
                   "totalAmount": 44000
                 }
@@ -38721,9 +38775,9 @@
           },
           "receiptNumber": {
             "type": "string",
-            "description": "The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.",
+            "description": "The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.",
             "examples": [
-              "A01-000412"
+              "A-000412"
             ],
             "maxLength": 64
           },
@@ -38739,7 +38793,7 @@
           "soldAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the sale was paid, in UTC. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.",
+            "description": "The till clock when the sale was paid, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.",
             "examples": [
               "2026-12-20T10:15:00.000Z"
             ]
@@ -38816,7 +38870,7 @@
       },
       "SaleFlag": {
         "type": "string",
-        "description": "A fact about a sale that the server accepted and that the owner should look at.\n\n- `unknown_reference`: the sale names an item, a tender, a staff member or a shift that the server does not know, or a shift of another till.\n- `receipt_number_reused`: another sale of the same till has this receipt number already.\n- `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out is more than the stock records can hold, and then the sale takes no stock out.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount.\n- `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.",
+        "description": "A fact about a sale that the server accepted and that the owner should look at.\n\n- `unknown_reference`: the sale names an item, a tender, a staff member or a shift that the server does not know, or a shift of another till.\n- `receipt_number_reused`: another sale of the same till has this receipt number already.\n- `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out is more than the stock records can hold, and then the sale takes no stock out.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.",
         "enum": [
           "clock_out_of_range",
           "receipt_number_reused",
@@ -38867,12 +38921,12 @@
                 {
                   "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
                   "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
-                  "name": "Member 5%",
-                  "kind": "percent",
+                  "name": "Member",
+                  "kind": "amount",
                   "scope": "line",
                   "origin": "preset",
-                  "percent": "5",
-                  "amount": 2000,
+                  "percent": null,
+                  "amount": 4000,
                   "reason": null,
                   "beneficiaryStaffId": null
                 }
@@ -38911,7 +38965,7 @@
             "format": "int64",
             "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
             "examples": [
-              42000
+              44000
             ],
             "maximum": 10000000000000,
             "minimum": -10000000000000
@@ -39073,12 +39127,12 @@
                 {
                   "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
                   "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
-                  "name": "Member 5%",
-                  "kind": "percent",
+                  "name": "Member",
+                  "kind": "amount",
                   "scope": "line",
                   "origin": "preset",
-                  "percent": "5",
-                  "amount": 2000,
+                  "percent": null,
+                  "amount": 4000,
                   "reason": null,
                   "beneficiaryStaffId": null
                 }
@@ -39116,7 +39170,7 @@
             "format": "int64",
             "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.",
             "examples": [
-              42000
+              44000
             ]
           },
           "listUnitPrice": {
@@ -39246,9 +39300,9 @@
           "amount": {
             "type": "integer",
             "format": "int64",
-            "description": "The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. A discount has no ceiling. A negative value is kept as sent and flags the sale `totals_mismatch`.",
+            "description": "The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. It is what the discount really takes off, never more than what is left of the line: a voucher of 10000 on a line of 8000 sends 8000. A negative value is kept as sent and flags the sale `totals_mismatch`.",
             "examples": [
-              2000
+              4000
             ],
             "maximum": 10000000000000,
             "minimum": -10000000000000
@@ -39288,7 +39342,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base. `percent` is set and `amount` is null.\n- `amount`: a fixed amount of rupiah. `amount` is set and `percent` is null.",
+            "description": "How the value of a discount is read.\n\n- `percent`: a percent of the base.\n- `amount`: a fixed amount of rupiah.",
             "enum": [
               "percent",
               "amount"
@@ -39517,7 +39571,7 @@
                   "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                   "soldAt": "2026-12-20T10:15:00.000Z",
                   "orderNumber": "A-017",
-                  "receiptNumber": "A01-000412",
+                  "receiptNumber": "A-000412",
                   "discountAmount": 4000,
                   "taxAmount": 4000,
                   "totalAmount": 44000,
@@ -39647,9 +39701,9 @@
           },
           "receiptNumber": {
             "type": "string",
-            "description": "The receipt number, made of the till code and a counter of the till.",
+            "description": "The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.",
             "examples": [
-              "A01-000412"
+              "A-000412"
             ]
           },
           "shiftId": {
@@ -40342,7 +40396,7 @@
               ],
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
-            "description": "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant.",
+            "description": "The outlets the user may act in. A profile that works in all outlets lists every outlet of the tenant. Archived outlets are included, and `isActive` of `listOutlets` tells them apart. A change to an archived outlet, its settings or its stock answers `E-180004`, but its sales can still be refunded and its shifts force-closed.",
             "examples": [
               [
                 "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
@@ -40864,7 +40918,7 @@
           "closedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the shift was closed, in UTC.",
+            "description": "The till clock when the shift was closed, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.",
             "examples": [
               "2026-12-20T17:00:00.000Z"
             ]
@@ -41156,7 +41210,7 @@
       },
       "ShiftFlag": {
         "type": "string",
-        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
+        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -41351,7 +41405,7 @@
           "openedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the shift was opened, in UTC.",
+            "description": "The till clock when the shift was opened, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.",
             "examples": [
               "2026-12-20T09:00:00.000Z"
             ]
@@ -41810,7 +41864,7 @@
           },
           "lockState": {
             "type": "string",
-            "description": "The lock the server holds on a staff profile. A timed lock lives on the till only.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
+            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` releases the one of the refund check.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
             "enum": [
               "none",
               "hard"
@@ -42186,7 +42240,7 @@
       },
       "StaffLockEvent": {
         "type": "string",
-        "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began. A manager must release it online.",
+        "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began, at 5 wrong PINs in a row. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began, at 10 wrong PINs in a row. A manager must release it online.",
         "enum": [
           "timed_lock",
           "hard_lock"
@@ -42208,7 +42262,7 @@
         "properties": {
           "event": {
             "type": "string",
-            "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began. A manager must release it online.",
+            "description": "What the device reports about the lock.\n\n- `timed_lock`: the timed lock began, at 5 wrong PINs in a row. The server keeps the report and changes nothing.\n- `hard_lock`: the hard lock began, at 10 wrong PINs in a row. A manager must release it online.",
             "enum": [
               "timed_lock",
               "hard_lock"
@@ -42222,7 +42276,7 @@
             "format": "int32",
             "description": "Wrong PINs counted on this device.",
             "examples": [
-              5
+              10
             ],
             "maximum": 10,
             "minimum": 1
@@ -42239,7 +42293,7 @@
           "occurredAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The device clock when the lock began, in UTC.",
+            "description": "The device clock when the lock began, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.",
             "examples": [
               "2026-12-20T09:00:00.000Z"
             ]
@@ -43568,7 +43622,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The goods receipt that wrote the row. Null on a row that no receipt wrote.",
+            "description": "The goods receipt or stock count that wrote the row. Null on every other row.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
             ],
@@ -43701,7 +43755,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The sale that wrote the row. Null on a row that no sale wrote.",
+            "description": "The sale of a `sale` row, or the refunded sale on the rows of a refund. Null on every other row.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b02"
             ],
@@ -43713,7 +43767,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The sale line that wrote the row. Null on a row that no sale line wrote.",
+            "description": "The sale line of a `sale` row, or the refunded line on the rows of a refund. Null on every other row.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b03"
             ],
@@ -43736,7 +43790,7 @@
               "string",
               "null"
             ],
-            "description": "`quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.",
+            "description": "`quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. On the waste row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. Null without `costs.view`.",
             "examples": [
               "-2750"
             ],
@@ -43744,7 +43798,7 @@
           },
           "type": {
             "type": "string",
-            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
             "enum": [
               "sale",
               "refund_return",
@@ -43762,7 +43816,7 @@
               "string",
               "null"
             ],
-            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid, for the other rows the average cost when the row was written. Null without `costs.view`.",
+            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written. Null without `costs.view`.",
             "examples": [
               "1100"
             ],
@@ -44219,7 +44273,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Start of the paid period. Null before the first payment.",
+            "description": "Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`, so the two can be several intervals apart. The dates of one period are on its invoice. Null before the first payment.",
             "examples": [
               "2027-01-18T09:00:00.000Z"
             ]
@@ -44671,14 +44725,13 @@
         ],
         "properties": {
           "cashMovementCreate": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/CashMovementCreatePayload"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `type` is `cash_movement.create`, else null.",
             "examples": [
@@ -44712,14 +44765,13 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
           "saleCreate": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/SaleCreatePayload"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `type` is `sale.create`, else null.",
             "examples": [
@@ -44736,14 +44788,13 @@
             "minimum": 1
           },
           "shiftClose": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/ShiftClosePayload"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `type` is `shift.close`, else null.",
             "examples": [
@@ -44751,14 +44802,13 @@
             ]
           },
           "shiftOpen": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/ShiftOpenPayload"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `type` is `shift.open`, else null.",
             "examples": [
@@ -44766,14 +44816,13 @@
             ]
           },
           "staffLockReport": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/StaffLockReportPayload"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `type` is `staff_lock.report`, else null.",
             "examples": [
@@ -44860,7 +44909,7 @@
       },
       "SyncOperationFlag": {
         "type": "string",
-        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.",
+        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -45144,14 +45193,13 @@
             ]
           },
           "cashRefund": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/CashMovement"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash the server paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
             "examples": [
@@ -45159,14 +45207,13 @@
             ]
           },
           "category": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/Category"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `category` and `action` is `upsert`, else null.",
             "examples": [
@@ -45174,14 +45221,13 @@
             ]
           },
           "discount": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/Discount"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `discount` and `action` is `upsert`, else null.",
             "examples": [
@@ -45216,14 +45262,13 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
           "item": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/DeviceItem"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `item` and `action` is `upsert`, else null.",
             "examples": [
@@ -45231,14 +45276,13 @@
             ]
           },
           "modifier": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/DeviceModifier"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `modifier` and `action` is `upsert`, else null.",
             "examples": [
@@ -45246,14 +45290,13 @@
             ]
           },
           "modifierGroup": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/DeviceModifierGroup"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `modifier_group` and `action` is `upsert`, else null.",
             "examples": [
@@ -45261,14 +45304,13 @@
             ]
           },
           "outlet": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/DeviceOutletConfig"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `outlet` and `action` is `upsert`, else null.",
             "examples": [
@@ -45276,14 +45318,13 @@
             ]
           },
           "role": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/Role"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `role` and `action` is `upsert`, else null. It has the version of the role, so permission checks work offline.",
             "examples": [
@@ -45291,14 +45332,13 @@
             ]
           },
           "staffProfile": {
-            "allOf": [
+            "oneOf": [
+              {
+                "type": "null"
+              },
               {
                 "$ref": "#/components/schemas/DeviceStaffProfile"
               }
-            ],
-            "type": [
-              "object",
-              "null"
             ],
             "description": "Filled when `entity` is `staff_profile` and `action` is `upsert`, else null.",
             "examples": [
@@ -46847,7 +46887,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "opaque",
-        "description": "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005`."
+        "description": "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005` on every route except `pushOperations`."
       },
       "session": {
         "type": "apiKey",
@@ -46920,7 +46960,7 @@
     },
     {
       "name": "reports",
-      "description": "The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and the CSV export of both. A range covers at most 93 days."
+      "description": "The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. A range covers at most 93 days."
     },
     {
       "name": "roles",

@@ -68,7 +68,7 @@ pub(in crate::api) struct DayCloseTenderPayment {
     )]
     sale_id: String,
     /// The receipt number of the sale, as the till sent it.
-    #[schema(max_length = 64, examples("A01-000412"))]
+    #[schema(max_length = 64, examples("A-000412"))]
     receipt_number: String,
     /// The shift of the sale payment, or the shift the refund names. Null for a refund made without a shift.
     #[schema(
@@ -112,7 +112,7 @@ fn payment_example() -> serde_json::Value {
         "kind": "sale_payment",
         "paymentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
         "saleId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
-        "receiptNumber": "A01-000412",
+        "receiptNumber": "A-000412",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
         "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
