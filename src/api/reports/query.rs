@@ -60,15 +60,21 @@ impl Totals {
             .ok_or_else(past_range)
     }
 
-    /// The sales less the refunds, both without PBJT, whose cost is unknown.
-    pub(super) fn uncosted(&self) -> Result<i64, ApiError> {
+    /// The sales less the refunds, both without PBJT.
+    pub(super) fn income(&self) -> Result<i64, ApiError> {
         let refunds = self
             .refund_amount
             .checked_sub(self.refund_tax_amount)
             .ok_or_else(past_range)?;
         self.sales_excluding_tax()?
             .checked_sub(refunds)
-            .and_then(|income| income.checked_sub(self.costed_amount))
+            .ok_or_else(past_range)
+    }
+
+    /// The part of the income whose cost is unknown.
+    pub(super) fn uncosted(&self) -> Result<i64, ApiError> {
+        self.income()?
+            .checked_sub(self.costed_amount)
             .ok_or_else(past_range)
     }
 
@@ -91,6 +97,12 @@ impl Totals {
             cost_e4: CostSum(self.cost_e4.0.checked_add(other.cost_e4.0)?),
         })
     }
+}
+
+/// The gross profit in ten-thousandths of a rupiah: the income whose cost is known less that cost.
+/// The one place of the formula.
+pub(super) fn gross_profit_e4(costed_amount: i64, cost_e4: CostSum) -> i128 {
+    i128::from(costed_amount) * 10_000 - cost_e4.0
 }
 
 /// The rollup of one outlet and one business date.

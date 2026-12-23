@@ -167,7 +167,8 @@ impl StockReason {
 }
 
 /// Whether a caller may see cost fields. The one place that decides it, and the only way a cost
-/// reaches a response: every `*Cost*` field of a stock response is built by `show`.
+/// reaches a response: every `*Cost*` field of a stock response is built by `show`. Only
+/// `getProfitReport` does without it, because it refuses a caller without `costs.view`.
 #[derive(Clone, Copy)]
 pub(super) struct Costs(bool);
 
@@ -212,7 +213,7 @@ fn field_name(path: &str) -> &str {
 }
 
 /// A cost in ten-thousandths of a rupiah as the API writes it.
-fn cost_text(e4: i128) -> String {
+pub(super) fn cost_text(e4: i128) -> String {
     decimal::text(e4, COST_PLACES)
 }
 

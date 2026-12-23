@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use self::{
-    query::{CostSum, ItemLine, SummaryLine, past_range},
+    query::{CostSum, ItemLine, SummaryLine, gross_profit_e4, past_range},
     range::DateRange,
 };
 use super::{
@@ -38,6 +38,7 @@ pub(in crate::api) mod cash;
 mod csv;
 mod export;
 mod lines;
+pub(in crate::api) mod profit;
 mod query;
 mod range;
 pub(in crate::api) mod rollup;
@@ -408,11 +409,8 @@ fn outlets_of(session: &Session, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, A
     }
 }
 
-// The cost and the gross profit, which is the income whose cost is known less that cost. The one
-// place of the formula. Both sides are in ten-thousandths of a rupiah.
 fn cost_and_profit(costs: Costs, costed_amount: i64, cost_e4: CostSum) -> [Option<String>; 2] {
-    let profit_e4 = i128::from(costed_amount) * 10_000 - cost_e4.0;
-    [cost_e4.0, profit_e4].map(|e4| costs.show(e4))
+    [cost_e4.0, gross_profit_e4(costed_amount, cost_e4)].map(|e4| costs.show(e4))
 }
 
 impl SalesTotals {
