@@ -1173,7 +1173,7 @@ impl<'r> ToResponse<'r> for Internal {
 fn database_unavailable_response() -> ResponseBuilder {
     error_response(
         ApiError::DatabaseUnavailable,
-        "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
+        "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit.",
     )
 }
 
@@ -1183,7 +1183,7 @@ pub(super) struct ExportUnavailable;
 impl<'r> ToResponse<'r> for ExportUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         let response = error_examples_response(
-            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
+            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
             [
                 (
                     "databaseUnavailable",
@@ -1208,7 +1208,7 @@ pub(super) struct StreamUnavailable;
 impl<'r> ToResponse<'r> for StreamUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         let response = error_examples_response(
-            "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
+            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
             [
                 (
                     "databaseUnavailable",
@@ -1350,9 +1350,31 @@ pub(super) fn constraint(error: &DbErr) -> Option<String> {
     raised_by_database(error)?.constraint().map(str::to_owned)
 }
 
+// No connection could be had, or the network or PostgreSQL ended it under a statement. SQLSTATE
+// class 08 is a connection exception, 57P01 to 57P03 are a shutdown, a crash or a start of the
+// server, and 25P03 is the idle-in-transaction timeout.
+fn database_unavailable(error: &DbErr) -> bool {
+    match error {
+        DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => true,
+        DbErr::Query(RuntimeErr::SqlxError(error)) | DbErr::Exec(RuntimeErr::SqlxError(error)) => {
+            match &**error {
+                sqlx::Error::Io(_) => true,
+                sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+                    code.starts_with("08")
+                        || matches!(&*code, "57P01" | "57P02" | "57P03" | "25P03")
+                }),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn database_error(error: DbErr) -> ApiError {
     match error {
-        DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => {
+        // A commit that lost its answer may be stored, so a client repeats a write with the same id
+        // (docs/contract/conventions.md, "Shared failures").
+        error if database_unavailable(&error) => {
             tracing::error!(%error, "database unavailable");
             ApiError::DatabaseUnavailable
         }
@@ -1422,10 +1444,16 @@ mod tests {
         }
     }
 
+    fn query(error: sqlx::Error) -> DbErr {
+        DbErr::Query(RuntimeErr::SqlxError(Arc::new(error)))
+    }
+
     fn raised(code: &'static str) -> DbErr {
-        DbErr::Query(RuntimeErr::SqlxError(Arc::new(sqlx::Error::Database(
-            Box::new(Raised(code)),
-        ))))
+        query(sqlx::Error::Database(Box::new(Raised(code))))
+    }
+
+    fn broken() -> sqlx::Error {
+        sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into())
     }
 
     #[test]
@@ -1438,5 +1466,25 @@ mod tests {
             database_error(raised("23505")),
             ApiError::Internal
         ));
+    }
+
+    #[test]
+    fn a_connection_that_broke_under_a_statement_is_the_unavailable_database() {
+        let errors = [
+            query(broken()),
+            DbErr::Exec(RuntimeErr::SqlxError(Arc::new(broken()))),
+            raised("08006"),
+            raised("57P01"),
+            raised("57P02"),
+            raised("57P03"),
+            raised("25P03"),
+        ];
+        for error in errors {
+            let shown = format!("{error:?}");
+            assert!(
+                matches!(database_error(error), ApiError::DatabaseUnavailable),
+                "{shown}"
+            );
+        }
     }
 }

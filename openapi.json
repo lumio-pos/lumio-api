@@ -8297,7 +8297,7 @@
             "$ref": "#/components/responses/Internal"
           },
           "503": {
-            "description": "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`). Nothing is stored.",
+            "description": "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`, and nothing is stored).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -17434,7 +17434,7 @@
             "$ref": "#/components/responses/Internal"
           },
           "503": {
-            "description": "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
+            "description": "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -18896,7 +18896,7 @@
             "$ref": "#/components/responses/Internal"
           },
           "503": {
-            "description": "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
+            "description": "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or another export holds the one export slot and it did not come free in 30 seconds (`E-600003`, with `Retry-After`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -46521,7 +46521,7 @@
         }
       },
       "DatabaseUnavailable": {
-        "description": "PostgreSQL could not be reached, no pooled connection was free in time, or a statement ran past its time limit.",
+        "description": "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit.",
         "headers": {
           "cache-control": {
             "$ref": "#/components/headers/CacheControl"
