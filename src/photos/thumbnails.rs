@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use image::{
-    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage,
+    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage, Rgba,
     codecs::jpeg::JpegEncoder, metadata::Orientation,
 };
 
@@ -165,7 +165,13 @@ pub(crate) fn make_thumbnails(
         return Err(MakeError::TooLarge);
     }
     let orientation = decoder.orientation()?;
-    let image = DynamicImage::from_decoder(decoder)?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    // Shrinking averages the colors without their alpha, so what is stored behind a transparent
+    // pixel, often black, would darken the edge of a cut-out.
+    if let DynamicImage::ImageRgba8(rgba) = &mut image {
+        rgba.pixels_mut()
+            .for_each(|pixel| *pixel = over_white(*pixel));
+    }
     let (width, height) = if swaps_sides(orientation) {
         (image.height(), image.width())
     } else {
@@ -206,22 +212,28 @@ fn encode_jpeg(image: &DynamicImage) -> Result<Vec<u8>, ImageError> {
 }
 
 // JPEG has no transparency, and a transparent pixel would otherwise come out black.
+fn over_white(source: Rgba<u8>) -> Rgba<u8> {
+    let alpha = u32::from(source[3]);
+    let blend = |channel: u8| {
+        let blended = u32::from(channel) * alpha + 255 * (255 - alpha);
+        ((blended + 127) / 255) as u8
+    };
+    Rgba([blend(source[0]), blend(source[1]), blend(source[2]), 255])
+}
+
 fn flatten_on_white(image: &DynamicImage) -> RgbImage {
     let rgba = image.to_rgba8();
     let mut rgb = RgbImage::new(rgba.width(), rgba.height());
     for (source, target) in rgba.pixels().zip(rgb.pixels_mut()) {
-        let alpha = u32::from(source[3]);
-        for channel in 0..3 {
-            let blended = u32::from(source[channel]) * alpha + 255 * (255 - alpha);
-            target[channel] = ((blended + 127) / 255) as u8;
-        }
+        let [red, green, blue, _] = over_white(*source).0;
+        *target = Rgb([red, green, blue]);
     }
     rgb
 }
 
 #[cfg(test)]
 mod tests {
-    use image::{ImageEncoder, Rgb, Rgba, RgbaImage, codecs::png::PngEncoder};
+    use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 
     use super::*;
 
@@ -335,6 +347,22 @@ mod tests {
         let made = make_thumbnails(&png(&image, None), PhotoFormat::Png).unwrap();
         let pixel = *decoded(&made.files[0].jpeg).get_pixel(10, 10);
         assert!(pixel.0.iter().all(|channel| *channel > 245), "{pixel:?}");
+    }
+
+    #[test]
+    fn the_edge_of_a_white_cut_out_does_not_turn_grey() {
+        let image = RgbaImage::from_fn(640, 64, |x, _| {
+            Rgba(if x < 321 { [255; 4] } else { [0; 4] })
+        });
+        let made = make_thumbnails(
+            &png(&DynamicImage::ImageRgba8(image), None),
+            PhotoFormat::Png,
+        )
+        .unwrap();
+        let thumbnail = decoded(&made.files[0].jpeg);
+        for pixel in thumbnail.pixels() {
+            assert!(pixel.0.iter().all(|channel| *channel > 245), "{pixel:?}");
+        }
     }
 
     #[test]
