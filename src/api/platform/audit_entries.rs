@@ -186,7 +186,7 @@ impl TryFrom<Row> for PlatformAuditEntry {
     operation_id = "listPlatformAuditEntries",
     tag = crate::api::PLATFORM_TAG,
     summary = "List the log of Lumio staff",
-    description = "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. Each filter is an exact match, and the filters combine with and. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+    description = "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. Each filter is an exact match, and the filters combine with and. A failed sign-in, `staff.sign_in_failed`, is listed only for the Owner role: for any other role the page leaves it out, and is empty when `action` asks for it. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
     params(PlatformAuditEntryListQuery),
     security(("platformSession" = [])),
     responses(
@@ -221,6 +221,11 @@ pub(super) async fn list_platform_audit_entries(
     }
     if let Some(action) = text_param(query.action.as_deref(), "action")? {
         select = select.filter(platform_audit::Column::Action.eq(action));
+    }
+    // A sign-in with a guessed password and a wrong code always writes this entry when the guess is
+    // right, and not always when it is wrong. So the entry alone tells a colleague that it was right.
+    if !principal.session.is_owner {
+        select = select.filter(platform_audit::Column::Action.ne("staff.sign_in_failed"));
     }
     let select = paging.page(
         select,

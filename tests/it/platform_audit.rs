@@ -15,6 +15,7 @@ const PAYMENT: &str = "00000000-0000-4000-8000-000000000003";
 const PAYMENT_OF_OTHER_SHOP: &str = "00000000-0000-4000-8000-000000000004";
 const SIGN_IN: &str = "00000000-0000-4000-8000-000000000005";
 const SIGN_OUT: &str = "00000000-0000-4000-8000-000000000006";
+const SIGN_IN_FAILED: &str = "00000000-0000-4000-8000-000000000007";
 
 // One page of the log, with the ids of its entries.
 async fn page(p: &Platform, staff: &Staff, query: &str) -> (Vec<String>, Value) {
@@ -98,6 +99,42 @@ async fn the_log_is_newest_first_and_each_filter_is_exact() {
     ] {
         assert_eq!(page(&p, &owner, &query).await.0, expected, "{query}");
     }
+}
+
+// A guess at a password with a wrong code always leaves this entry when the password is right, and
+// not always when it is wrong. So whoever sees that there is an entry can test a guess.
+#[tokio::test]
+async fn a_failed_sign_in_is_in_the_log_for_an_owner_only() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    let reader = p.staff(&["invoices.view", "audit.view"]).await;
+    run(
+        &mut p.superuser,
+        &format!(
+            "insert into platform_audit (id, at, actor, staff_id, action)
+             values
+                 ('{SIGN_IN_FAILED}', '2027-01-18T00:00:00Z', 'Rina', '{0}',
+                     'staff.sign_in_failed'),
+                 ('{SIGN_IN}', '2027-01-19T00:00:00Z', 'Rina', '{0}', 'staff.sign_in')",
+            owner.id
+        ),
+    )
+    .await;
+
+    for (query, of_owner, of_reader) in [
+        ("", &[SIGN_IN, SIGN_IN_FAILED][..], &[SIGN_IN][..]),
+        (
+            "action=staff.sign_in_failed",
+            &[SIGN_IN_FAILED][..],
+            &[][..],
+        ),
+    ] {
+        assert_eq!(page(&p, &owner, query).await.0, of_owner, "{query}");
+        assert_eq!(page(&p, &reader, query).await.0, of_reader, "{query}");
+    }
+    // Only the failed sign-in is older than this page, and `meta` must not say that one follows.
+    let (_, body) = page(&p, &reader, "limit=1").await;
+    assert_eq!(body["meta"], json!({"hasMore": false}));
 }
 
 // The filter by person offers everybody who ever acted, each under one name.

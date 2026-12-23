@@ -446,8 +446,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `invoices.view` and `audit.view`.
 - Request: query `cursor`, `limit`, `actorStaffId` (uuid), `tenantId` (uuid), `action`.
 - Response: 200, `result` is an array of `PlatformAuditEntry`, cursor paging.
-- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. No operation changes or deletes an entry.
-- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape.
+- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. An entry with the action `staff.sign_in_failed` is listed only for a caller with the Owner role. For any other role the list is as if there were no such entry: `meta` does not show it, and `action=staff.sign_in_failed` gives an empty page and no refusal. No operation changes or deletes an entry.
+- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape, and on 24 December 2026 for the failed sign-ins.
 
 ### listPlatformAuditActors
 
@@ -486,7 +486,7 @@ The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed f
 | Action | Written by | `details` |
 |---|---|---|
 | `staff.sign_in` | `createPlatformSession` | `clientAddress`, `factor` (`totp` or `recovery_code`) |
-| `staff.sign_in_failed` | `createPlatformSession`, for an account that exists, has finished the set-up and is not locked | `clientAddress`, `factor` (`password`, `code` or `both`, the part that was wrong) |
+| `staff.sign_in_failed`, listed only for the Owner role | `createPlatformSession`, for an account that exists, has finished the set-up and is not locked | `clientAddress`, `factor` (`password`, `code` or `both`, the part that was wrong) |
 | `staff.sign_out` | `deletePlatformSession` | none |
 | `staff.set_up` | `completePlatformSetup` | `clientAddress` |
 | `staff.create` | `createPlatformStaff` | `staffId`, `name`, `email`, `roleId`, `roleName` |
@@ -543,9 +543,10 @@ The points below are the session's choices, so the owner can overturn them.
 
 ### Settled by the session on 24 December 2026
 
-The designer of the console asked for the point below. The owner can overturn it.
+The designer of the console asked for the first point below, and the review of the sign-in found the second. The owner can overturn both.
 
 - `listPlatformAuditActors` fills the filter of the log by person. The ids came only from `listPlatformStaff`, which only an Owner may call and which leaves out removed people. It gives no email and no role, because it is there to pick a person and not to manage one.
+- Only the Owner role sees the failed sign-ins in the log. With them, a staff member who may read the log could guess the password of a colleague. A sign-in with a guess and a wrong code always writes an entry when the guess is right, and writes none after five wrong ones in 15 minutes. To leave out only `factor` is not enough, because the entry itself is the answer. An Owner still sees them, because somebody has to learn that a password is known. `listPlatformAuditActors` leaves nobody out for it: an account that can fail a sign-in has finished the set-up, and that is an entry as well.
 
 ## Open questions
 
