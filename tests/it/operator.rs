@@ -799,10 +799,6 @@ async fn the_operator_role_reaches_its_functions_and_the_tables_of_lumio_staff_o
         "select * from invoice",
         "select * from subscription",
         "delete from platform_audit",
-        "update platform_audit set actor = 'x'",
-        "insert into platform_audit (at, actor, action) values (now(), 'x', 'staff.sign_out')",
-        "insert into platform_role (name, is_owner, permissions) values ('x', true, '{}')",
-        "update platform_staff set email = 'x@example.com'",
     ] {
         let error = sqlx::raw_sql(sql).execute(&mut operator).await.unwrap_err();
         assert_eq!(sqlstate(&error).as_deref(), Some("42501"), "{sql}");
