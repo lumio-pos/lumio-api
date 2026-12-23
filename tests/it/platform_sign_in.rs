@@ -1,11 +1,11 @@
 use axum::http::{StatusCode, header};
-use lumio_api::{AppParts, Console, ConsoleKey};
+use lumio_api::{AppParts, Console, ConsoleKey, PinIterations};
 use serde_json::{Value, json};
 
 use crate::common::{
     APP_SIGN_IN, EMAIL, NEW_PASSWORD, PASSWORD, Reply, SIGN_IN, SignedIn, WRONG_PASSWORD, app_of,
     app_parts, assert_error, assert_sign_in_refused,
-    fixture::{Fixture, ok},
+    fixture::{Fixture, id, ok},
     platform::{
         COMPLETE_SETUP, PLATFORM_SIGN_IN, Person, Platform, console, operator_database,
         post_on_console, read_session,
@@ -290,6 +290,45 @@ async fn five_failures_with_one_right_factor_lock_the_account_for_15_minutes() {
     assert_eq!(scalar::<i32>(&mut p.superuser, COUNT).await, 1);
     ok(&sign_in(&p, &person, PASSWORD, &right).await);
     assert_eq!(scalar::<i32>(&mut p.superuser, COUNT).await, 0);
+}
+
+// Refused without a password check, an email that nobody has would answer tens of milliseconds
+// sooner. Two PIN sets of a shop hold the permits that every check needs, for about half a second
+// each in a debug build.
+#[tokio::test]
+async fn an_email_that_nobody_has_costs_a_password_check_too() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let cashier = f.role_id("Cashier").await;
+    f.create_profile(&owner, 1, &cashier, &[]).await;
+    f.app = app_of(AppParts {
+        pin_iterations: PinIterations::new(50_000).unwrap(),
+        console: Some(console(operator_database(&f.db.url("lumio_operator")))),
+        ..app_parts(f.db.database())
+    });
+
+    let set_pins = async || {
+        let mut done = 0;
+        while done < 10 {
+            let pin = json!({"pin": "482916"});
+            let reply = f.put(&format!("/staff/{}/pin", id(1)), &owner, &pin).await;
+            done += i32::from(reply.status == StatusCode::OK);
+        }
+    };
+    let sign_in_until_busy = async {
+        let nobody = json!({"email": "nobody@lumio.test", "password": PASSWORD, "code": "123456"});
+        loop {
+            let reply = send(&f.app, post_on_console(PLATFORM_SIGN_IN, &nobody)).await;
+            if reply.status != StatusCode::UNAUTHORIZED {
+                break reply;
+            }
+        }
+    };
+    let reply = tokio::select! {
+        reply = sign_in_until_busy => reply,
+        _ = async { tokio::join!(set_pins(), set_pins()) } => panic!("no password was checked"),
+    };
+    assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-110009", "_root");
 }
 
 // The password is checked before the row is locked, so the row can change in between.
