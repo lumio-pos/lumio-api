@@ -1,25 +1,28 @@
-// The writes and checks of `refund_sale` that are one statement each. Each takes the open
-// transaction of the refund, which holds the lock on the sale.
+// The checks and writes of a refund. Each takes the open transaction of the refund, which holds
+// the lock on the sale.
 
 use axum::response::Response;
 use sea_orm::{
-    ConnectionTrait, DbBackend, EntityTrait, QuerySelect, Statement, prelude::Uuid,
-    sea_query::LockType,
+    ActiveValue::Set, ConnectionTrait, DbBackend, DbErr, EntityTrait, QuerySelect, Statement,
+    prelude::Uuid, sea_query::LockType,
 };
+use serde_json::{Value, json};
 
 use super::StockAction;
 use crate::{
     api::{
         error::{ApiError, database_error},
         fields::stored_name,
+        reports::rollup,
         shifts::ShiftStatus,
         stock,
         sync::shift::lock_shift,
         tenders::TenderKind,
     },
+    audit::{self, Actor},
     db::{
         TenantTx,
-        entity::{sale_line, shift},
+        entity::{refund, refund_line, sale_line, shift},
     },
 };
 
@@ -90,13 +93,117 @@ pub(super) async fn lock_open_shift(
     }
 }
 
+// Writes the parts of a refund after its header row: lines, stock, counters, status, cash, rollup
+// and audit. Returns the id of the cash movement, if one is written. The caller stamps that
+// movement for the pull, as its last write.
+pub(super) async fn store_parts(
+    tx: &TenantTx,
+    refund: &refund::Model,
+    planned: &[Planned<'_>],
+    stock: &stock::refunds::Plan,
+    actor: Actor,
+) -> Result<Option<Uuid>, DbErr> {
+    let clock = stock::Clock {
+        at: refund.created_at,
+        business_date: refund.business_date,
+    };
+    refund_line::Entity::insert_many(planned.iter().map(|line| refund_line::ActiveModel {
+        tenant_id: Set(tx.tenant_id()),
+        refund_id: Set(refund.id),
+        sale_id: Set(refund.sale_id),
+        sale_line_id: Set(line.row.id),
+        quantity: Set(line.quantity),
+        amount: Set(line.amount),
+        tax_amount: Set(line.tax),
+        stock_action: Set(line.action.name().to_owned()),
+        cost_e4: Set(stock.line_cost(line.row.id)),
+    }))
+    .exec_without_returning(tx)
+    .await?;
+    stock
+        .write(
+            tx,
+            &stock::refunds::Stamp {
+                outlet_id: refund.outlet_id,
+                sale_id: refund.sale_id,
+                refund_id: refund.id,
+                staff_id: refund.staff_id,
+            },
+            &clock,
+        )
+        .await?;
+    count_refunded(tx, refund.sale_id, planned).await?;
+    set_status(tx, refund.sale_id).await?;
+    let cash_movement_id = match refund.shift_id {
+        Some(shift_id) if refund.kind == TenderKind::Cash.name() && refund.total_amount > 0 => {
+            Some(pay_cash(tx, shift_id, refund.total_amount, refund.staff_id, &clock).await?)
+        }
+        _ => None,
+    };
+    // The refund counts on its own business date, which is the one of the clock and may be a later
+    // date than the sale's. A repeat of a refund never gets here.
+    rollup::add_refund(
+        tx,
+        refund.outlet_id,
+        refund.business_date,
+        refund.total_amount,
+        refund.tax_amount,
+    )
+    .await?;
+    audit::record(
+        tx,
+        actor,
+        "refund.create",
+        "refund",
+        refund.id,
+        None,
+        Some(audit_after(refund, planned, cash_movement_id)),
+    )
+    .await?;
+    Ok(cash_movement_id)
+}
+
+// What the audit entry keeps of a refund: no cost, and the cash movement only when one was
+// written.
+fn audit_after(
+    refund: &refund::Model,
+    planned: &[Planned<'_>],
+    cash_movement_id: Option<Uuid>,
+) -> Value {
+    let mut after = json!({
+        "saleId": refund.sale_id.to_string(),
+        "outletId": refund.outlet_id.to_string(),
+        "tenderId": refund.tender_id.to_string(),
+        "kind": refund.kind,
+        "shiftId": refund.shift_id.map(|id| id.to_string()),
+        "reason": refund.reason,
+        "note": refund.note,
+        "referenceNumber": refund.reference_number,
+        "totalAmount": refund.total_amount,
+        "taxAmount": refund.tax_amount,
+        "lines": planned
+            .iter()
+            .map(|line| json!({
+                "saleLineId": line.row.id.to_string(),
+                "quantity": line.quantity,
+                "amount": line.amount,
+                "stockAction": line.action.name(),
+            }))
+            .collect::<Vec<Value>>(),
+    });
+    if let Some(id) = cash_movement_id {
+        after["cashMovementId"] = json!(id.to_string());
+    }
+    after
+}
+
 // Adds the refund to the counters of its lines. A line that does not move means the sale changed
 // under the lock, which nothing can do.
-pub(super) async fn count_refunded(
+async fn count_refunded(
     tx: &TenantTx,
     sale_id: Uuid,
     planned: &[Planned<'_>],
-) -> Result<(), ApiError> {
+) -> Result<(), DbErr> {
     let result = tx
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -125,18 +232,18 @@ pub(super) async fn count_refunded(
                     .into(),
             ],
         ))
-        .await
-        .map_err(database_error)?;
+        .await?;
     if usize::try_from(result.rows_affected()).ok() != Some(planned.len()) {
-        tracing::error!(%sale_id, "a refund counted fewer lines than it names");
-        return Err(ApiError::Internal);
+        return Err(DbErr::Custom(format!(
+            "a refund of the sale {sale_id} counted fewer lines than it names"
+        )));
     }
     Ok(())
 }
 
 // The sale is `refunded` when no line has a quantity left, and `partially_refunded` until then. A
 // sale never goes back to `paid`.
-pub(super) async fn set_status(tx: &TenantTx, sale_id: Uuid) -> Result<(), ApiError> {
+async fn set_status(tx: &TenantTx, sale_id: Uuid) -> Result<(), DbErr> {
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update sale
@@ -148,20 +255,19 @@ pub(super) async fn set_status(tx: &TenantTx, sale_id: Uuid) -> Result<(), ApiEr
          where tenant_id = $1 and id = $2",
         [tx.tenant_id().into(), sale_id.into()],
     ))
-    .await
-    .map_err(database_error)?;
+    .await?;
     Ok(())
 }
 
 // The cash that leaves the drawer: a movement of the shift, and the sum of its refunds, which
 // lowers its expected cash. The shift row is locked already.
-pub(super) async fn pay_cash(
+async fn pay_cash(
     tx: &TenantTx,
     shift_id: Uuid,
     amount: i64,
     staff_id: Uuid,
     clock: &stock::Clock,
-) -> Result<Uuid, ApiError> {
+) -> Result<Uuid, DbErr> {
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -176,19 +282,18 @@ pub(super) async fn pay_cash(
                 clock.at.into(),
             ],
         ))
-        .await
-        .map_err(database_error)?
+        .await?
         .ok_or_else(|| {
-            tracing::error!(%shift_id, "the insert of a cash movement returned no row");
-            ApiError::Internal
+            DbErr::Custom(format!(
+                "the insert of a cash movement of the shift {shift_id} returned no row"
+            ))
         })?;
-    let id = row.try_get("", "id").map_err(database_error)?;
+    let id = row.try_get("", "id")?;
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "update shift set cash_refunds = cash_refunds + $3 where tenant_id = $1 and id = $2",
         [tx.tenant_id().into(), shift_id.into(), amount.into()],
     ))
-    .await
-    .map_err(database_error)?;
+    .await?;
     Ok(id)
 }

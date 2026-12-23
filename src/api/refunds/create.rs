@@ -35,7 +35,7 @@ use super::{
     amounts::{self, LineFacts},
     pin::{self, StaffProof},
     read::{self, RefundBody},
-    write::{Planned, count_refunded, lock_open_shift, pay_cash, refund_tender, set_status, sum},
+    write::{Planned, lock_open_shift, refund_tender, store_parts, sum},
 };
 use crate::{
     api::{
@@ -49,18 +49,17 @@ use crate::{
         json::ApiJson,
         rate_limit::RateLimiter,
         read_only::ensure_writable,
-        reports::rollup,
         stock::{
             self, Costs,
-            refunds::{self as stock_refunds, RefundedLine},
+            refunds::{self as stock_refunds, PlanError, RefundedLine},
         },
         sync::change::stamp_cash_refund,
         tenders::TenderKind,
     },
-    audit::{self, Actor},
+    audit::Actor,
     db::{
         Database, TenantTx,
-        entity::{refund, refund_line, sale, sale_line, staff},
+        entity::{refund, sale, sale_line, staff},
     },
     identity::{DeviceSession, Identity, Pin, Session},
     permission::Permission,
@@ -266,17 +265,24 @@ struct RequestLine {
 
 /// A refund as the body asked for it, checked for its shape and ready to run.
 pub(in crate::api) struct RefundRequest {
-    id: Uuid,
-    sale_id: Uuid,
+    values: RefundValues,
     // The staff member a device names and the PIN it typed. None from the back office.
     proof: Option<StaffProof>,
+}
+
+// What a refund asks for, and so what its hash covers, apart from the id.
+struct RefundValues {
+    id: Uuid,
+    sale_id: Uuid,
+    // Only for a device, so the hash of a refund of the back office is the one it had before
+    // devices refunded.
+    staff_id: Option<Uuid>,
     reason: RefundReason,
     note: Option<String>,
     lines: Vec<RequestLine>,
     tender_id: Uuid,
     reference_number: Option<String>,
     shift_id: Option<Uuid>,
-    hash: Vec<u8>,
 }
 
 impl RefundRequest {
@@ -327,27 +333,27 @@ impl RefundRequest {
             .shift_id
             .map(|raw| body_uuid(&raw, "shiftId"))
             .transpose()?;
-        let mut request = Self {
-            id,
-            sale_id,
+        Ok(Self {
+            values: RefundValues {
+                id,
+                sale_id,
+                staff_id: proof.as_ref().map(|proof| proof.staff_id),
+                reason: body.reason,
+                note,
+                lines,
+                tender_id,
+                reference_number,
+                shift_id,
+            },
             proof,
-            reason: body.reason,
-            note,
-            lines,
-            tender_id,
-            reference_number,
-            shift_id,
-            hash: Vec::new(),
-        };
-        request.hash = request.hash_of();
-        Ok(request)
+        })
     }
+}
 
-    // The values that the hash covers, with the lines in ascending order of sale line, so the order
-    // of the body does not make another refund. The staff member is in it only for a device, so the
-    // hash of a refund of the back office is the one it had before devices refunded. The PIN never
-    // is: it proves who asks and is not a value of the refund.
-    fn hash_of(&self) -> Vec<u8> {
+impl RefundValues {
+    // The lines go in ascending order of sale line, so the order of the body does not make another
+    // refund. The PIN is never here: it proves who asks and is not a value of the refund.
+    fn hash(&self) -> Vec<u8> {
         let mut lines: Vec<&RequestLine> = self.lines.iter().collect();
         lines.sort_by_key(|line| line.sale_line_id);
         let mut values = json!({
@@ -366,8 +372,8 @@ impl RefundRequest {
                 }))
                 .collect::<Vec<Value>>(),
         });
-        if let Some(proof) = &self.proof {
-            values["staffId"] = json!(proof.staff_id.to_string());
+        if let Some(staff_id) = self.staff_id {
+            values["staffId"] = json!(staff_id.to_string());
         }
         create::hash(&values)
     }
@@ -576,15 +582,17 @@ pub(in crate::api) async fn refund_sale(
     request: &RefundRequest,
 ) -> Result<Created<refund::Model>, Response> {
     ensure_writable(tx).await?;
+    let values = &request.values;
+    let hash = values.hash();
     // The lock serialises every refund of the sale, and so the twins of one id.
-    let sale = sale::Entity::find_by_id((tx.tenant_id(), request.sale_id))
+    let sale = sale::Entity::find_by_id((tx.tenant_id(), values.sale_id))
         .filter(scope)
         .lock(LockType::NoKeyUpdate)
         .one(tx)
         .await
         .map_err(database_error)?
         .ok_or(ApiError::SaleNotFound)?;
-    if let Some(stored) = create::find::<refund::Entity>(tx, request.id, &request.hash).await? {
+    if let Some(stored) = create::find::<refund::Entity>(tx, values.id, &hash).await? {
         return Ok(Created::Repeat(stored));
     }
 
@@ -596,13 +604,12 @@ pub(in crate::api) async fn refund_sale(
         .all(tx)
         .await
         .map_err(database_error)?;
-    let chosen = choose_lines(request, &sold)?;
-    let kind = refund_tender(tx, sale.outlet_id, request.tender_id).await?;
-    let is_cash = matches!(kind, TenderKind::Cash);
-    if is_cash && request.shift_id.is_none() {
+    let chosen = choose_lines(values, &sold)?;
+    let kind = refund_tender(tx, sale.outlet_id, values.tender_id).await?;
+    if matches!(kind, TenderKind::Cash) && values.shift_id.is_none() {
         return Err(ApiError::RefundShiftRequired.into());
     }
-    if let Some(shift_id) = request.shift_id {
+    if let Some(shift_id) = values.shift_id {
         lock_open_shift(tx, sale.outlet_id, shift_id, refunder.device_id).await?;
     }
     ensure_remaining(&chosen, &sold)?;
@@ -626,102 +633,43 @@ pub(in crate::api) async fn refund_sale(
             })
             .collect::<Vec<_>>(),
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        PlanError::TooBig => ApiError::Internal,
+        PlanError::Database(error) => database_error(error),
+    })?;
     let clock = stock::clock(tx, sale.outlet_id).await?;
 
     let header = refund::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
-        id: Set(request.id),
+        id: Set(values.id),
         sale_id: Set(sale.id),
         outlet_id: Set(sale.outlet_id),
         business_date: Set(clock.business_date),
         created_at: Set(clock.at),
-        reason: Set(request.reason.name().to_owned()),
-        note: Set(request.note.clone()),
-        tender_id: Set(request.tender_id),
+        reason: Set(values.reason.name().to_owned()),
+        note: Set(values.note.clone()),
+        tender_id: Set(values.tender_id),
         kind: Set(kind.name().to_owned()),
-        reference_number: Set(request.reference_number.clone()),
+        reference_number: Set(values.reference_number.clone()),
         total_amount: Set(total_amount),
         tax_amount: Set(tax_amount),
         staff_id: Set(refunder.staff_id),
         staff_name: Set(refunder.staff_name.clone()),
-        shift_id: Set(request.shift_id),
+        shift_id: Set(values.shift_id),
         device_id: Set(refunder.device_id),
-        create_hash: Set(request.hash.clone()),
+        create_hash: Set(hash.clone()),
     };
-    let stored =
-        match create::insert::<refund::Entity>(tx, request.id, header, &request.hash).await? {
-            Created::New(stored) => stored,
-            // Not reached today: the sale lock above has serialised the twins of one sale, and a twin
-            // on another sale has another hash. It stays because `insert` can answer it.
-            repeat @ Created::Repeat(_) => return Ok(repeat),
-        };
-
-    refund_line::Entity::insert_many(planned.iter().map(|line| refund_line::ActiveModel {
-        tenant_id: Set(tx.tenant_id()),
-        refund_id: Set(request.id),
-        sale_id: Set(sale.id),
-        sale_line_id: Set(line.row.id),
-        quantity: Set(line.quantity),
-        amount: Set(line.amount),
-        tax_amount: Set(line.tax),
-        stock_action: Set(line.action.name().to_owned()),
-        cost_e4: Set(stock.line_cost(line.row.id)),
-    }))
-    .exec_without_returning(tx)
-    .await
-    .map_err(database_error)?;
-    stock
-        .write(
-            tx,
-            &stock_refunds::Stamp {
-                outlet_id: sale.outlet_id,
-                sale_id: sale.id,
-                refund_id: request.id,
-                staff_id: refunder.staff_id,
-            },
-            &clock,
-        )
-        .await?;
-    count_refunded(tx, sale.id, &planned).await?;
-    set_status(tx, sale.id).await?;
-    let cash_movement_id = match request.shift_id {
-        Some(shift_id) if is_cash && total_amount > 0 => {
-            Some(pay_cash(tx, shift_id, total_amount, refunder.staff_id, &clock).await?)
-        }
-        _ => None,
+    let stored = match create::insert::<refund::Entity>(tx, values.id, header, &hash).await? {
+        Created::New(stored) => stored,
+        // Not reached today: the sale lock above has serialised the twins of one sale, and a twin
+        // on another sale has another hash. It stays because `insert` can answer it.
+        repeat @ Created::Repeat(_) => return Ok(repeat),
     };
-    // The refund counts on its own business date, which is the one of the clock and may be a later
-    // date than the sale's. A repeat of a refund returned before any write above.
-    rollup::add_refund(
-        tx,
-        sale.outlet_id,
-        clock.business_date,
-        total_amount,
-        tax_amount,
-    )
-    .await
-    .map_err(database_error)?;
 
-    let after = audit_after(
-        &sale,
-        request,
-        kind,
-        (total_amount, tax_amount),
-        &planned,
-        cash_movement_id,
-    );
-    audit::record(
-        tx,
-        refunder.actor(),
-        "refund.create",
-        "refund",
-        request.id,
-        None,
-        Some(after),
-    )
-    .await
-    .map_err(database_error)?;
+    let cash_movement_id = store_parts(tx, &stored, &planned, &stock, refunder.actor())
+        .await
+        .map_err(database_error)?;
     // The till that owns the shift learns the cash from its pull. The stamp takes the version of
     // the tenant and holds it to the commit, so nothing is written after it.
     if let Some(movement_id) = cash_movement_id {
@@ -735,10 +683,10 @@ pub(in crate::api) async fn refund_sale(
 // The line of the sale that each line of the body names, with its place in `sold`. A name that is
 // not on the sale is told by its position in the body.
 fn choose_lines<'a>(
-    request: &'a RefundRequest,
+    values: &'a RefundValues,
     sold: &[sale_line::Model],
 ) -> Result<Vec<(usize, &'a RequestLine)>, Response> {
-    request
+    values
         .lines
         .iter()
         .enumerate()
@@ -812,43 +760,6 @@ fn plan_lines<'a>(
         .collect()
 }
 
-// What the audit entry keeps of a refund: no cost, and the cash movement only when one was
-// written.
-fn audit_after(
-    sale: &sale::Model,
-    request: &RefundRequest,
-    kind: TenderKind,
-    (total_amount, tax_amount): (i64, i64),
-    planned: &[Planned<'_>],
-    cash_movement_id: Option<Uuid>,
-) -> Value {
-    let mut after = json!({
-        "saleId": sale.id.to_string(),
-        "outletId": sale.outlet_id.to_string(),
-        "tenderId": request.tender_id.to_string(),
-        "kind": kind.name(),
-        "shiftId": request.shift_id.map(|id| id.to_string()),
-        "reason": request.reason.name(),
-        "note": request.note,
-        "referenceNumber": request.reference_number,
-        "totalAmount": total_amount,
-        "taxAmount": tax_amount,
-        "lines": planned
-            .iter()
-            .map(|line| json!({
-                "saleLineId": line.row.id.to_string(),
-                "quantity": line.quantity,
-                "amount": line.amount,
-                "stockAction": line.action.name(),
-            }))
-            .collect::<Vec<Value>>(),
-    });
-    if let Some(id) = cash_movement_id {
-        after["cashMovementId"] = json!(id.to_string());
-    }
-    after
-}
-
 #[cfg(test)]
 mod tests {
     use utoipa::PartialSchema;
@@ -872,26 +783,62 @@ mod tests {
             quantity: 1,
             action: StockAction::Waste,
         };
-        let request = |lines| {
-            let mut request = RefundRequest {
+        let hash = |lines| {
+            RefundValues {
                 id: Uuid::from_u128(1),
                 sale_id: Uuid::from_u128(2),
-                proof: None,
+                staff_id: None,
                 reason: RefundReason::WrongItem,
                 note: None,
                 lines,
                 tender_id: Uuid::from_u128(3),
                 reference_number: None,
                 shift_id: None,
-                hash: Vec::new(),
-            };
-            request.hash = request.hash_of();
-            request.hash
+            }
+            .hash()
         };
         assert_eq!(
-            request(vec![line(10), line(11)]),
-            request(vec![line(11), line(10)])
+            hash(vec![line(10), line(11)]),
+            hash(vec![line(11), line(10)])
         );
-        assert_ne!(request(vec![line(10)]), request(vec![line(11)]));
+        assert_ne!(hash(vec![line(10)]), hash(vec![line(11)]));
+    }
+
+    // The hash is stored with a refund, so another one would answer a repeat of it with a conflict.
+    #[test]
+    fn the_hash_of_a_refund_is_the_one_stored_before() {
+        let line = |number: u128, quantity, action| RequestLine {
+            sale_line_id: Uuid::from_u128(number),
+            quantity,
+            action,
+        };
+        let hex = |staff_id| {
+            RefundValues {
+                id: Uuid::from_u128(1),
+                sale_id: Uuid::from_u128(2),
+                staff_id,
+                reason: RefundReason::Other,
+                note: Some("The cup was cracked".to_owned()),
+                lines: vec![
+                    line(11, 2, StockAction::Waste),
+                    line(10, 1, StockAction::ReturnToStock),
+                ],
+                tender_id: Uuid::from_u128(3),
+                reference_number: Some("TRF-1".to_owned()),
+                shift_id: Some(Uuid::from_u128(5)),
+            }
+            .hash()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+        };
+        assert_eq!(
+            hex(None),
+            "23826538556a750091d7c1269e53e648717520fad0679adc248587bb05669968"
+        );
+        assert_eq!(
+            hex(Some(Uuid::from_u128(4))),
+            "1aacb5a410b4edcc7d88a292e2f238e421ee7e54bb3495bb2244c9e21fcb550b"
+        );
     }
 }
