@@ -336,7 +336,11 @@ pub(in crate::api) async fn enrol_device(
                     tracing::error!(device_id = %earlier.id, "a device that was locked is not there after its update");
                     ApiError::Internal
                 })?;
-            (row, "device.reenrol", Some(earlier.outlet_id))
+            let before = json!({
+                "outletId": earlier.outlet_id.to_string(),
+                "deviceLetter": earlier.device_letter,
+            });
+            (row, "device.reenrol", Some(before))
         }
     };
 
@@ -360,7 +364,7 @@ pub(in crate::api) async fn enrol_device(
         action,
         "device",
         row.id,
-        before.map(|outlet_id: Uuid| json!({"outletId": outlet_id.to_string()})),
+        before,
         Some(json!({
             "outletId": target.outlet_id.to_string(),
             "deviceLetter": row.device_letter,

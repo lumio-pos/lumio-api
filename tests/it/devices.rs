@@ -343,6 +343,16 @@ async fn a_code_for_a_device_enrols_it_again_with_a_new_key_and_epoch() {
     let third = f.enrolled(&owner, 1, &KEY_B).await;
     assert_eq!(third.letter, "B");
 
+    // The audit entry of a move keeps the letter the device had.
+    let code = f.code(&owner, 1, Some(&held.device)).await;
+    created(&f.enrol(&code, &KEY_A, Some(&held.device)).await);
+    let (before, after) = f.audit_values("device.reenrol").await;
+    assert_eq!(
+        before,
+        Some(json!({"outletId": id(2), "deviceLetter": "A"}))
+    );
+    assert_eq!(after, Some(json!({"outletId": id(1), "deviceLetter": "C"})));
+
     // A revoked device is not enrolled again, and a code made before the revoke dies with it.
     let before_revoke = f.code(&owner, 1, Some(&first.device)).await;
     f.run(&format!(

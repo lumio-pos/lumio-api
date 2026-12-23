@@ -237,7 +237,7 @@ The actions this area writes. The entry shape is `AuditEvent` in `roles.md`. A d
 |---|---|---|
 | `enrolment_code.create` | `enrolment_code` | `createEnrolmentCode`, with the outlet, the device and the expiry only |
 | `device.enrol` | `device` | `enrolDevice` for a new device, with the outlet and the letter |
-| `device.reenrol` | `device` | `enrolDevice` for a device that enrols again, with the old and the new outlet |
+| `device.reenrol` | `device` | `enrolDevice` for a device that enrols again, with the old and the new outlet and letter |
 | `device.update` | `device` | `updateDevice` |
 | `device.revoke` | `device` | `revokeDevice`, the first call only |
 
