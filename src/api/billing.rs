@@ -541,17 +541,16 @@ async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscr
         .count(tx)
         .await
         .map_err(database_error)?;
-    subscription_of(row, billable_outlets, TimeDateTimeWithTimeZone::now_utc())
+    subscription_of(row, billable_outlets)
 }
 
-/// The subscription of a tenant at `now`, from its row and the number of its outlets that are not
+/// The subscription of a tenant now, from its row and the number of its outlets that are not
 /// archived. The console builds it here too, so it shows what the tenant reads.
 pub(super) fn subscription_of(
     row: SubscriptionRow,
     billable_outlets: u64,
-    now: TimeDateTimeWithTimeZone,
 ) -> Result<Subscription, ApiError> {
-    let status = subscription::status(&row, now);
+    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     Ok(Subscription {
         grace_ends_at: status.grace_ends_at(),
         deletion_scheduled_at: status.deletion_scheduled_at(),

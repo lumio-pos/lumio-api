@@ -18,11 +18,11 @@ use crate::{
         envelope::{Meta, array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn,
-            database_error, invalid_query, response_type,
+            database_error, response_type,
         },
         fields::{path_uuid, text_param},
         items::contains_pattern,
-        paging::Paging,
+        paging::{Paging, Sort},
         query::ApiQuery,
         subscription::{self, SubscriptionStatus, utc_text},
     },
@@ -286,26 +286,19 @@ pub(super) async fn list_platform_tenants(
 ) -> Result<Json<PlatformTenantListBody>, Response> {
     let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
-    let order_by = match query.sort.as_deref() {
-        None | Some("name") => "lower(name), subscription_tenant_id",
-        Some("-name") => "lower(name) desc, subscription_tenant_id",
-        Some("createdAt") => "created_at, subscription_tenant_id",
-        Some("-createdAt") => "created_at desc, subscription_tenant_id",
-        Some(_) => {
-            return Err(invalid_query(
-                "sort",
-                "`sort` is `name` or `createdAt`, with `-` in front for descending order."
-                    .to_owned(),
-            ));
-        }
-    };
+    let sort = Sort::parse(query.sort.as_deref())?;
     let pattern = text_param(query.search.as_deref(), "search")?
         .filter(|text| !text.is_empty())
         .map(contains_pattern);
 
     let tx = console.database.begin().await.map_err(database_error)?;
     let (rows, total) = paging
-        .fetch_sql::<ListedRow>(&tx, LISTED, order_by, vec![pattern.into()])
+        .fetch_sql::<ListedRow>(
+            &tx,
+            LISTED,
+            &sort.order_by("subscription_tenant_id"),
+            vec![pattern.into()],
+        )
         .await?;
     tx.commit().await.map_err(database_error)?;
     let tenants = rows.into_iter().map(PlatformTenant::from).collect();
@@ -372,11 +365,7 @@ pub(super) async fn get_platform_tenant(
             id: tenant_id.to_string(),
             name: tenant.name,
             created_at: utc_text(tenant.created_at),
-            subscription: billing::subscription_of(
-                tenant.subscription,
-                active as u64,
-                TimeDateTimeWithTimeZone::now_utc(),
-            )?,
+            subscription: billing::subscription_of(tenant.subscription, active as u64)?,
             outlets,
             owners,
         },

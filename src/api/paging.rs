@@ -181,6 +181,17 @@ impl Sort {
         };
         select.order_by(sort_key(column), order).order_by_asc(id)
     }
+
+    /// The order of `apply` for `Paging::fetch_sql`, over a statement with the columns `name` and
+    /// `created_at`.
+    pub(super) fn order_by(self, id: &str) -> String {
+        let column = match self.field {
+            SortField::Name => "lower(name)",
+            SortField::CreatedAt => "created_at",
+        };
+        let direction = if self.descending { "desc" } else { "asc" };
+        format!("{column} {direction}, {id}")
+    }
 }
 
 /// What a list orders by for `column`: a text in lowercase. The database compares text by its own
