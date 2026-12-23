@@ -119,7 +119,8 @@ pub(super) struct Subscription {
     billable_outlets: u64,
 }
 
-fn subscription_example() -> Value {
+/// The documented example of a `Subscription`, also embedded in the `PlatformTenantDetail` example.
+pub(super) fn subscription_example() -> Value {
     json!({
         "status": subscription::example(),
         "billingInterval": "monthly",
@@ -535,12 +536,22 @@ where
 // The subscription as the back office shows it, from its row and the outlet count of the
 // transaction.
 async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscription, ApiError> {
-    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     let billable_outlets = outlet::Entity::find()
         .filter(outlet::Column::ArchivedAt.is_null())
         .count(tx)
         .await
         .map_err(database_error)?;
+    subscription_of(row, billable_outlets, TimeDateTimeWithTimeZone::now_utc())
+}
+
+/// The subscription of a tenant at `now`, from its row and the number of its outlets that are not
+/// archived. The console builds it here too, so it shows what the tenant reads.
+pub(super) fn subscription_of(
+    row: SubscriptionRow,
+    billable_outlets: u64,
+    now: TimeDateTimeWithTimeZone,
+) -> Result<Subscription, ApiError> {
+    let status = subscription::status(&row, now);
     Ok(Subscription {
         grace_ends_at: status.grace_ends_at(),
         deletion_scheduled_at: status.deletion_scheduled_at(),
