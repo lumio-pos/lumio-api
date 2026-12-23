@@ -52,13 +52,13 @@ mod tenant;
 mod tenders;
 mod till_close;
 
-use std::any::Any;
+use std::{any::Any, time::Duration};
 
 use axum::{
     Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRef, MatchedPath, Request, State},
-    http::{HeaderName, HeaderValue, header},
+    http::{HeaderName, HeaderValue, StatusCode, header},
     middleware,
     response::{self, IntoResponse},
 };
@@ -66,9 +66,10 @@ use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
+    classify::ServerErrorsFailureClass,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     set_header::SetResponseHeaderLayer,
-    trace::{DefaultOnResponse, TraceLayer},
+    trace::{DefaultOnFailure, DefaultOnResponse, OnFailure, TraceLayer},
 };
 use tracing::{Level, Span};
 use utoipa::openapi::{
@@ -293,7 +294,8 @@ fn with_middleware(router: Router) -> Router {
             .layer(
                 TraceLayer::new_for_http()
                     .make_span_with(request_span)
-                    .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                    .on_response(DefaultOnResponse::new().level(Level::INFO))
+                    .on_failure(log_failure),
             )
             .layer(PropagateRequestIdLayer::x_request_id())
             .layer(middleware::map_request(copy_body_pieces))
@@ -933,6 +935,18 @@ async fn drop_unusable_request_id(mut request: Request) -> Request {
         request.headers_mut().remove(&X_REQUEST_ID);
     }
     request
+}
+
+// A 503 is an answer a client retries, such as a busy export slot, and an ERROR line raises an
+// incident. A 503 with a fault behind it logs that fault at ERROR where it is found.
+fn log_failure(class: ServerErrorsFailureClass, latency: Duration, span: &Span) {
+    let level = match class {
+        ServerErrorsFailureClass::StatusCode(StatusCode::SERVICE_UNAVAILABLE) => Level::WARN,
+        _ => Level::ERROR,
+    };
+    DefaultOnFailure::new()
+        .level(level)
+        .on_failure(class, latency, span);
 }
 
 fn request_span(request: &Request) -> Span {

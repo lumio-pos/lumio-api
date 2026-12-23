@@ -113,7 +113,7 @@ pub(in crate::api) async fn tender_totals(
              from paid p
              full join refunded f on f.tender_id = p.tender_id
              left join tender d on d.tenant_id = $1 and d.id = f.tender_id
-             order by tender_name, tender_id"
+             order by lower(coalesce(p.name, d.name::text)), tender_id"
         ),
         values,
     ))

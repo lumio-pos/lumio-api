@@ -44,6 +44,7 @@ Item 20 of `../open-questions.md` fixes offset paging for bounded lists and a cu
 - Offset lists take `page` (from 1) and `pageSize` (1 to 200, default 50) and return `meta.page`, `meta.pageSize` and `meta.total`.
 - Cursor lists take `cursor` and `limit` (1 to 200, default 50) and return `meta.nextCursor` and `meta.hasMore`. They return no total.
 - `result` is the array of rows. `sort` takes a camelCase field name, with `-` in front for descending order (C113).
+- A list that is ordered by a name ignores letter case, so "ayam" comes before "Zuppa" whatever locale the database has. Settled by the session on 23 December 2026 (LUM-123).
 - The sync pull is not a list. It keeps its own cursor in `result` (`sync.md`).
 
 ## Money, quantities, dates and names

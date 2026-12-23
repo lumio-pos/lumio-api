@@ -857,7 +857,7 @@ pub(super) async fn get_shift(
     let shift_id = path_uuid(&shift_id, "shiftId")?;
     let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin_snapshot(&database, session.tenant_id)
         .await
         .map_err(database_error)?;
     let row = find(&tx, session, shift_id, false).await?;

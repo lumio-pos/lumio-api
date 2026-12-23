@@ -1,5 +1,7 @@
 use axum::{Json, extract::State, response::Response};
-use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, EntityTrait, IntoActiveModel, QuerySelect, Set, sea_query::LockType,
+};
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
@@ -82,8 +84,12 @@ impl From<tenant::Model> for Tenant {
 }
 
 // The tenant of a live session always has its row, so none is a bug.
-async fn load(tx: &TenantTx) -> Result<tenant::Model, ApiError> {
-    tenant::Entity::find_by_id(tx.tenant_id())
+async fn load(tx: &TenantTx, lock: bool) -> Result<tenant::Model, ApiError> {
+    let mut select = tenant::Entity::find_by_id(tx.tenant_id());
+    if lock {
+        select = select.lock(LockType::NoKeyUpdate);
+    }
+    select
         .one(tx)
         .await
         .map_err(database_error)?
@@ -115,7 +121,7 @@ pub(super) async fn get_tenant(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = load(&tx).await?;
+    let row = load(&tx, false).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(TenantBody::new(row.into(), Meta::default())))
 }
@@ -156,7 +162,7 @@ pub(super) async fn update_tenant(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let row = load(&tx).await?;
+    let row = load(&tx, true).await?;
     let row = if row.name == name {
         row
     } else {

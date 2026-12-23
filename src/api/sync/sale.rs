@@ -196,7 +196,7 @@ pub(in crate::api) struct SaleLine {
     /// The tax rate that applied to the line, as a decimal text in percent with up to 2 whole digits and up to 2 decimals. Null or absent when the item carried no tax at the time of sale, and then the line has no tax.
     #[schema(pattern = "^[0-9]{1,2}(\\.[0-9]{1,2})?$", examples("10"))]
     tax_rate_percent: Option<String>,
-    /// The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
+    /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(42_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
@@ -612,7 +612,7 @@ impl SaleCreatePayload {
                     && line.net_amount >= 0
                     && line.total_amount >= 0
                     && line.discounts.iter().all(|discount| discount.amount >= 0)
-                    && wide(line.line_amount) == price * wide(line.quantity)
+                    && wide(line.line_amount) == price.max(0) * wide(line.quantity)
                     && wide(line.net_amount) == wide(line.line_amount) - line_discounts
                     && total_ok,
             );
@@ -1553,6 +1553,32 @@ mod tests {
 
     fn adds_up(payload: &Value) -> bool {
         read(payload).totals_match
+    }
+
+    #[test]
+    fn a_unit_price_below_0_counts_as_0() {
+        // An option that takes 5000 off a drink of 4000.
+        let free = changed(
+            sale(),
+            &[
+                ("/lines/0/listUnitPrice", json!(4_000)),
+                ("/lines/0/modifiers/0/priceDelta", json!(-5_000)),
+                ("/lines/0/lineAmount", json!(0)),
+                ("/lines/0/discounts", json!([])),
+                ("/lines/0/netAmount", json!(0)),
+                ("/lines/0/totalAmount", json!(0)),
+                ("/taxes", json!([])),
+                ("/itemsAmount", json!(0)),
+                ("/discountAmount", json!(0)),
+                ("/taxAmount", json!(0)),
+                ("/totalAmount", json!(0)),
+                ("/tenders", json!([])),
+                ("/changeAmount", json!(0)),
+            ],
+        );
+        assert!(adds_up(&free));
+        let below = changed(free, &[("/lines/0/lineAmount", json!(-1_000))]);
+        assert!(!adds_up(&below));
     }
 
     #[test]

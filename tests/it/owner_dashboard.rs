@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
 use crate::common::{
-    self, APP_SIGN_IN, EMAIL, PASSWORD, SignedIn, assert_not_signed_in, bearer, denied,
+    self, APP_SIGN_IN, EMAIL, PASSWORD, SignedIn, assert_not_signed_in, bearer, capture_logs,
+    denied,
     device::Till,
     fixture::{Fixture, ITEMS, created, id, item, ok},
     http_client, post_json, request, send, sign_up,
@@ -417,6 +418,7 @@ async fn a_stream_closes_when_its_token_expires() {
 
 #[tokio::test]
 async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() {
+    let (logs, _guard) = capture_logs();
     let s = Shop::start().await;
     let token = s.app_token(EMAIL).await;
     let served = s.serve().await;
@@ -433,6 +435,13 @@ async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() 
     assert_eq!(full.headers()["cache-control"], "no-store");
     let body: Value = full.json().await.unwrap();
     assert_eq!(body["errors"][0]["code"], "E-600004");
+    // A busy answer is logged, and not as the ERROR that raises an alert.
+    assert!(logs.text().contains("response failed"), "{}", logs.text());
+    assert!(
+        !logs.text().contains(r#""level":"ERROR""#),
+        "{}",
+        logs.text()
+    );
     // A caller with no token learns nothing of the places, and a cookie neither.
     let anonymous = served
         .client

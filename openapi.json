@@ -1748,7 +1748,7 @@
           "catalogue"
         ],
         "summary": "List the categories of the tenant",
-        "description": "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A cashier device does not call it: it gets the categories that are on in its pull.",
+        "description": "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device does not call it: it gets the categories that are on in its pull.",
         "operationId": "listCategories",
         "parameters": [
           {
@@ -14635,7 +14635,7 @@
           "stock"
         ],
         "summary": "Get a stock count with its lines",
-        "description": "Returns one count with what it found for each item, ordered by item name. It needs `stock.view`, and the outlet must be one the user works in. A count that does not exist, belongs to another tenant, or was made in another outlet answers 404 `E-220001` on `stockCountId`. The cost fields are null without `costs.view`. It works when the tenant is `read_only`.",
+        "description": "Returns one count with what it found for each item, ordered by item name without regard to letter case. It needs `stock.view`, and the outlet must be one the user works in. A count that does not exist, belongs to another tenant, or was made in another outlet answers 404 `E-220001` on `stockCountId`. The cost fields are null without `costs.view`. It works when the tenant is `read_only`.",
         "operationId": "getStockCount",
         "parameters": [
           {
@@ -17234,7 +17234,7 @@
           "owner-dashboard"
         ],
         "summary": "Get the sales of today at each outlet",
-        "description": "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
+        "description": "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
         "operationId": "getOwnerDashboard",
         "parameters": [
           {
@@ -24044,7 +24044,7 @@
           "stock"
         ],
         "summary": "List the items that are low or negative",
-        "description": "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+        "description": "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
         "operationId": "listStockAlerts",
         "parameters": [
           {
@@ -38893,7 +38893,7 @@
           "lineAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
             "examples": [
               42000
             ],
@@ -39098,7 +39098,7 @@
           "lineAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah.",
+            "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.",
             "examples": [
               42000
             ]

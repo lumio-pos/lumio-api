@@ -107,7 +107,7 @@ async fn devices(tx: &TenantTx, day: &BusinessDay) -> Result<Vec<DayCloseDevice>
                      where e.tenant_id = d.tenant_id and e.device_id = d.id) w
                where w.outlet_id = $2 and w.enrolled_at < $5
                  and (w.left_at is null or w.left_at > $4))
-         order by d.name, d.id",
+         order by lower(d.name), d.id",
         [
             tx.tenant_id().into(),
             day.outlet_id.into(),

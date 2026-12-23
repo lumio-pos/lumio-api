@@ -12,8 +12,8 @@ use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, assert_not_signed_in, bearer,
     denied,
     device::{KEY_A, KEY_B, Till, revoke_path},
-    fixture::{Fixture, ITEMS, column, created, id, item, ok},
-    out_of_scope, post_json, query_refused, send, sign_up,
+    fixture::{Fixture, ITEMS, column, commit_later, created, id, item, ok},
+    out_of_scope, post_json, query_refused, run, send, sign_up,
     sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
@@ -863,4 +863,42 @@ async fn a_sale_of_another_tenant_is_not_listed_or_found() {
         &s.f.get(&format!("{SALES}/not-an-id"), &s.owner).await,
         "saleId",
     );
+}
+
+#[tokio::test]
+async fn a_shift_and_a_sale_read_during_a_write_add_up() {
+    let mut s = shop().await;
+    let payload = s.bill(1, 1);
+    s.sell(0, payload).await;
+
+    // The read of the payments waits for this transaction, after the row above them is read.
+    let mut other = s.f.hold("lock table sale_tender").await;
+    run(
+        &mut other,
+        "update sale_tender set amount = amount + 25000;
+         update sale set total_amount = total_amount + 25000;
+         update shift set cash_sales = cash_sales + 25000",
+    )
+    .await;
+    let path = format!("/shifts/{}", id(1001));
+    let read = async { s.f.get(&path, &s.owner).await };
+    let (reply, ()) = tokio::join!(read, commit_later(&mut other));
+    let shift = ok(&reply);
+    assert_eq!(
+        shift["cashBreakdown"]["cashSales"],
+        shift["tenderTotals"][0]["paidAmount"]
+    );
+
+    let mut other = s.f.hold("lock table sale_tender").await;
+    run(
+        &mut other,
+        "update sale_tender set amount = amount + 25000;
+         update sale set total_amount = total_amount + 25000",
+    )
+    .await;
+    let path = sale_path(1);
+    let read = async { s.f.get(&path, &s.owner).await };
+    let (reply, ()) = tokio::join!(read, commit_later(&mut other));
+    let sale = ok(&reply);
+    assert_eq!(sale["totalAmount"], sale["tenders"][0]["amount"]);
 }

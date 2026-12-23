@@ -28,7 +28,7 @@ use crate::{
         },
         fields::{display_text, path_uuid},
         json::ApiJson,
-        paging::Paging,
+        paging::{Paging, sort_key},
         principal::Principal,
         query::ApiQuery,
         read_only::ensure_writable,
@@ -219,7 +219,7 @@ pub(in crate::api) async fn list_devices(
         select = select.filter(state.holds(now));
     }
     let select = select
-        .order_by(column, order)
+        .order_by(sort_key(column), order)
         .order_by_asc(device::Column::Id);
 
     let tx = TenantTx::begin(&database, session.tenant_id)

@@ -1012,3 +1012,39 @@ async fn an_update_refuses_null_for_a_field_that_cannot_be_cleared() {
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
     }
 }
+
+#[tokio::test]
+async fn outlets_sort_by_name_without_regard_to_case() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.run("alter table outlet alter column name type display_name collate pg_c_utf8")
+        .await;
+    for (number, name) in [(1, "Zuppa"), (2, "ayam geprek"), (3, "Air mineral")] {
+        f.add_outlet(&owner, number, name).await;
+    }
+    assert_eq!(
+        names(&f.get(OUTLETS, &owner).await),
+        ["Air mineral", "ayam geprek", "Zuppa"]
+    );
+}
+
+#[tokio::test]
+async fn a_rename_of_the_tenant_waits_for_a_write_in_flight_and_records_the_name_it_replaced() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut other = f.hold("update tenant set name = 'Warung Baru'").await;
+
+    let patch = async {
+        f.patch(TENANT, &owner, &json!({"name": "Warung Akhir"}))
+            .await
+    };
+    let (reply, ()) = tokio::join!(patch, commit_later(&mut other));
+    assert_eq!(ok(&reply)["name"], "Warung Akhir");
+    assert_eq!(
+        f.audit_values("tenant.update").await,
+        (
+            Some(json!({"name": "Warung Baru"})),
+            Some(json!({"name": "Warung Akhir"}))
+        )
+    );
+}

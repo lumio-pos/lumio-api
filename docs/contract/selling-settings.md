@@ -74,7 +74,7 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
-1. Line amount: item price as the tenant entered it, plus modifiers, times quantity (items area).
+1. Line amount: item price as the tenant entered it, plus modifiers, 0 when that is below 0, times quantity (items area).
 2. Discounts: line discounts, then order discounts (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine".
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.

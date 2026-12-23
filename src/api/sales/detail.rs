@@ -94,7 +94,7 @@ pub(in crate::api) struct SaleLineDetail {
         examples("10")
     )]
     tax_rate_percent: Option<String>,
-    /// The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah.
+    /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.
     #[schema(format = Int64, examples(42_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
@@ -551,7 +551,7 @@ pub(in crate::api) async fn get_sale(
     caller.require_view()?;
     let sale_id = path_uuid(&sale_id, "saleId")?;
 
-    let tx = TenantTx::begin(&database, caller.tenant_id())
+    let tx = TenantTx::begin_snapshot(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
     let row = sale::Entity::find_by_id((tx.tenant_id(), sale_id))
