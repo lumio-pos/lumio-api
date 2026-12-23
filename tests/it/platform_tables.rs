@@ -335,3 +335,16 @@ async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
     token_of(&owner_link(&test_db, EMAIL, "Budi").output().unwrap());
     assert_eq!(access(&mut superuser, EMAIL).await, ["link"]);
 }
+
+// A restore can go back to a point before the migration that makes these tables.
+#[tokio::test]
+async fn the_file_for_after_a_restore_works_on_a_database_without_these_tables() {
+    let test_db = TestDb::migrated_to(20261223000100).await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(&mut superuser, "insert into tenant (name) values ('A')").await;
+
+    run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
+
+    let counter: i64 = scalar(&mut superuser, "select v from tenant_change_seq").await;
+    assert_eq!(counter, 1_000_000);
+}

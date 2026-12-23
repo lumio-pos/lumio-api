@@ -9,11 +9,17 @@ set v = tenant_change_seq.v + 1000000, purged_through = tenant_change_seq.v + 10
 select setval('invoice_number_seq', nextval('invoice_number_seq') + 10000);
 -- A restore brings back the Lumio staff who were removed since, with everything that gave them
 -- access. The database cannot tell who they are, so nobody keeps access, and
--- `lumio-admin owner-link` starts again with one Owner. Last in the file: a database from before
--- these tables has none, and then the first of these fails with nothing left to end.
-delete from platform_session;
-delete from platform_setup_link;
-delete from platform_recovery_code;
-update platform_staff
-set password_hash = null, totp_seed = null, totp_last_step = null, failed_sign_ins = 0,
-    locked_until = null;
+-- `lumio-admin owner-link` starts again with one Owner. A database from before the migration that
+-- makes these tables has nothing to end.
+do $$
+begin
+    if to_regclass('public.platform_staff') is not null then
+        delete from platform_session;
+        delete from platform_setup_link;
+        delete from platform_recovery_code;
+        update platform_staff
+        set password_hash = null, totp_seed = null, totp_last_step = null, failed_sign_ins = 0,
+            locked_until = null;
+    end if;
+end
+$$;
