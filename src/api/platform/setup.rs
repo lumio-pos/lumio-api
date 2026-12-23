@@ -30,7 +30,6 @@ use crate::{
     identity::{Identity, IdentityError, Password, SetupToken},
     platform::{
         Console,
-        audit::{self, Actor},
         recovery::RecoveryCode,
         setup_link::{self, NewAccess, SetupLinkError},
         totp::{TotpCode, step_at},
@@ -288,31 +287,22 @@ pub(super) async fn complete_platform_setup(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| identity_error(error.into()))?;
 
-    let staff_id = link.staff_id;
     let access = NewAccess {
         password_hash,
         totp_step,
         recovery_hashes: recovery_codes
             .iter()
-            .map(|code| console.key.recovery_hash(staff_id, code))
+            .map(|code| console.key.recovery_hash(link.staff_id, code))
             .collect(),
     };
+    let client_address = client_key(peer.ip(), &headers);
     let tx = console.database.begin().await.map_err(database_error)?;
-    let name = setup_link::finish(&tx, &token, link, access)
+    if !setup_link::finish(&tx, &token, link, access, client_address)
         .await
         .map_err(database_error)?
-        .ok_or(ApiError::InvalidSetupLink)?;
-    audit::record(
-        &tx,
-        Actor {
-            name: &name,
-            staff_id: Some(staff_id),
-        },
-        "staff.set_up",
-        Some(json!({"clientAddress": client_key(peer.ip(), &headers)})),
-    )
-    .await
-    .map_err(database_error)?;
+    {
+        return Err(ApiError::InvalidSetupLink);
+    }
     tx.commit().await.map_err(database_error)?;
     Ok(Json(PlatformSetupResultBody::new(
         PlatformSetupResult {

@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use rand::{
     TryRng,
     rngs::{SysError, SysRng},
@@ -6,8 +8,10 @@ use sea_orm::{
     ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
+use serde_json::json;
 use thiserror::Error;
 
+use super::audit::{self, Actor};
 use crate::{config::WebOrigin, identity::SetupToken};
 
 const SETUP_LINK_HOURS: u32 = 24;
@@ -137,16 +141,17 @@ pub(crate) struct NewAccess {
     pub recovery_hashes: Vec<Vec<u8>>,
 }
 
-/// Uses the link up and stores the access, with the seed that the code was checked against and not
-/// the one a later opening wrote. Returns the name of the person for the log, or none when the link
-/// was used, replaced or ended since `link` was read. The lock on the staff row comes first, as in
-/// `replace`, so of a set-up and a new link at the same moment one waits for the other.
+/// Uses the link up, stores the access and records it. The seed is the one that the code was checked
+/// against and not the one a later opening wrote. False when the link was used, replaced or ended
+/// since `link` was read. The lock on the staff row comes first, as in `replace`, so of a set-up and
+/// a new link at the same moment one waits for the other.
 pub(crate) async fn finish(
     tx: &impl ConnectionTrait,
     token: &SetupToken,
     link: LiveLink,
     access: NewAccess,
-) -> Result<Option<String>, DbErr> {
+    client_address: IpAddr,
+) -> Result<bool, DbErr> {
     let Some(person) = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -155,7 +160,7 @@ pub(crate) async fn finish(
         ))
         .await?
     else {
-        return Ok(None);
+        return Ok(false);
     };
     let used_up = tx
         .execute_raw(Statement::from_sql_and_values(
@@ -166,7 +171,7 @@ pub(crate) async fn finish(
         ))
         .await?;
     if used_up.rows_affected() == 0 {
-        return Ok(None);
+        return Ok(false);
     }
 
     tx.execute_raw(Statement::from_sql_and_values(
@@ -187,7 +192,18 @@ pub(crate) async fn finish(
         [link.staff_id.into(), access.recovery_hashes.into()],
     ))
     .await?;
-    Ok(Some(person.try_get_by_index(0)?))
+    let name: String = person.try_get_by_index(0)?;
+    audit::record(
+        tx,
+        Actor {
+            name: &name,
+            staff_id: Some(link.staff_id),
+        },
+        "staff.set_up",
+        Some(json!({"clientAddress": client_address})),
+    )
+    .await?;
+    Ok(true)
 }
 
 /// `<origin>/setup#token=<token>`, built here and nowhere else. The token is in the fragment, which
