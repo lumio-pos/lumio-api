@@ -997,7 +997,7 @@
           "auth"
         ],
         "summary": "Sign out of the back office or the owner app",
-        "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+        "description": "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. An expired access token answers 401 `E-110006` and ends nothing, so the app refreshes first and then signs out. A tenant in `read_only` can sign out.",
         "operationId": "deleteSession",
         "parameters": [
           {
@@ -11297,7 +11297,7 @@
           "outlets"
         ],
         "summary": "Change an outlet",
-        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so the business date that starts at T1 runs until T2. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
         "operationId": "updateOutlet",
         "parameters": [
           {
@@ -30017,7 +30017,7 @@
           },
           "lockState": {
             "type": "string",
-            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` releases the one of the refund check.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
+            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` ends both, on a till at its next pull.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
             "enum": [
               "none",
               "hard"
@@ -41864,7 +41864,7 @@
           },
           "lockState": {
             "type": "string",
-            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` releases the one of the refund check.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
+            "description": "The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` ends both, on a till at its next pull.\n\n- `none`: not locked.\n- `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.",
             "enum": [
               "none",
               "hard"

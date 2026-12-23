@@ -102,7 +102,7 @@ fn changed_staff_outlets() -> Schema {
     )
 }
 
-/// The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` releases the one of the refund check.
+/// The lock the server holds on a staff profile. A timed lock of 15 minutes lives on the till and on the refund check only and is not shown here. `setStaffPin` ends both, on a till at its next pull.
 ///
 /// - `none`: not locked.
 /// - `hard`: ten wrong PINs in a row were counted. No till accepts the profile until a manager sets a new PIN.
