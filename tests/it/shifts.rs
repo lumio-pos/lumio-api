@@ -535,6 +535,165 @@ async fn an_id_held_with_other_values_is_a_clash_and_the_same_values_change_noth
     assert_eq!(s.f.count("sync_quarantine").await, 2);
 }
 
+// ---- Cash reasons --------------------------------------------------------------------------
+
+fn reasoned(movement: Value, reason: impl Into<Value>) -> Value {
+    with(movement, "cashMovementCreate", "reason", reason.into())
+}
+
+#[tokio::test]
+async fn a_movement_keeps_its_reason_and_the_drawer_counts_it_as_before() {
+    let mut s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000_000),
+            reasoned(
+                c.movement(2, 1, "pay_out", 200_000, "Toko Sinar"),
+                "stock_purchase",
+            ),
+            reasoned(c.movement(3, 1, "pay_out", 50_000, "Listrik"), "expense"),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    assert_eq!(flags(&reply), [[""; 0]; 3]);
+    assert_eq!(s.shift(1).await["shift"]["expectedCash"], 750_000);
+
+    let reasons = ["stock_purchase", "expense"];
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), reasons);
+    let report =
+        s.f.get(&format!("{}/report", shift_path(1001)), &s.owner)
+            .await;
+    assert_eq!(column(&ok(&report)["cashMovements"], "reason"), reasons);
+    let audited: String =
+        s.f.scalar(
+            "select string_agg(after->>'reason', ',' order by after->>'movementId')
+             from audit_event where action = 'cash_movement.create'",
+        )
+        .await;
+    assert_eq!(audited, "stock_purchase,expense");
+}
+
+#[tokio::test]
+async fn a_wrong_record_is_taken_back_by_the_opposite_one() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let expense = |sequence, kind, amount| {
+        reasoned(c.movement(sequence, 1, kind, amount, "Listrik"), "expense")
+    };
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000_000),
+            expense(2, "pay_out", 500_000),
+            expense(3, "pay_in", 500_000),
+            expense(4, "pay_out", 50_000),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 4]);
+    assert_eq!(flags(&reply), [[""; 0]; 4]);
+    let detail = s.shift(1).await;
+    assert_eq!(detail["cashBreakdown"]["payOuts"], 550_000);
+    assert_eq!(detail["cashBreakdown"]["payIns"], 500_000);
+    assert_eq!(detail["shift"]["expectedCash"], 950_000);
+    assert_eq!(detail["shift"]["flags"], json!([]));
+}
+
+#[tokio::test]
+async fn a_reason_the_server_does_not_know_is_stored_as_null_and_flagged() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000),
+            reasoned(c.movement(2, 1, "pay_out", 300, "Parkir"), "parking"),
+            reasoned(c.movement(3, 1, "pay_out", 200, "Parkir"), 5),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    let flagged = vec!["value_out_of_range"];
+    assert_eq!(flags(&reply), [vec![], flagged.clone(), flagged]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(ok(&movements)[0]["reason"], Value::Null);
+    assert_eq!(ok(&movements)[1]["reason"], Value::Null);
+    let shift = &s.shift(1).await["shift"];
+    assert_eq!(shift["expectedCash"], 500);
+    assert_eq!(shift["flags"], json!(["value_out_of_range"]));
+}
+
+#[tokio::test]
+async fn every_reason_of_the_list_is_stored() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reasons = [
+        "stock_purchase",
+        "expense",
+        "bank_deposit",
+        "owner_withdrawal",
+        "float_added",
+        "cash_withdrawal",
+        "other",
+    ];
+    let mut ops = vec![c.open(1, 1, 1_000)];
+    for (sequence, reason) in (2..).zip(reasons) {
+        ops.push(reasoned(
+            c.movement(sequence, 1, "pay_in", 100, "Kas"),
+            reason,
+        ));
+    }
+    let reply = s.push(&ops).await;
+    assert_eq!(statuses(&reply), ["applied"; 8]);
+    assert_eq!(flags(&reply), [[""; 0]; 8]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), reasons);
+}
+
+#[tokio::test]
+async fn a_till_that_sends_no_reason_works_as_before() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let reply = s
+        .push(&[
+            c.open(1, 1, 1_000),
+            c.movement(2, 1, "pay_out", 300, "Parkir"),
+            reasoned(c.movement(3, 1, "pay_out", 200, "Parkir"), Value::Null),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 3]);
+    assert_eq!(flags(&reply), [[""; 0]; 3]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(ok(&movements)[0]["reason"], Value::Null);
+    assert_eq!(ok(&movements)[1]["reason"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_repeat_with_another_reason_keeps_the_first() {
+    let mut s = shop().await;
+    let c = &s.ctx;
+    let again = |sequence| {
+        with(
+            c.movement(sequence, 1, "pay_out", 50_000, "Listrik"),
+            "cashMovementCreate",
+            "movementId",
+            json!(id(2002)),
+        )
+    };
+    let reply = s
+        .push(&[
+            c.open(1, 1, 100_000),
+            reasoned(again(2), "expense"),
+            reasoned(again(3), "other"),
+            again(4),
+        ])
+        .await;
+    assert_eq!(statuses(&reply), ["applied"; 4]);
+    assert_eq!(flags(&reply), [[""; 0]; 4]);
+    let movements = s.f.get(&movements_path(1001), &s.owner).await;
+    assert_eq!(column(ok(&movements), "reason"), ["expense"]);
+    assert_eq!(s.f.audit_entries("cash_movement.create").await, 1);
+    assert_eq!(s.shift(1).await["shift"]["expectedCash"], 50_000);
+}
+
 // ---- Reads and the force close -------------------------------------------------------------
 
 #[tokio::test]

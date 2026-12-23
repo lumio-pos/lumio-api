@@ -850,6 +850,7 @@ pub mod cash_movement {
         pub kind: String,
         pub amount: i64,
         pub note: Option<String>,
+        pub reason: Option<String>,
         pub created_by: Uuid,
         pub created_at: TimeDateTimeWithTimeZone,
         pub received_at: TimeDateTimeWithTimeZone,

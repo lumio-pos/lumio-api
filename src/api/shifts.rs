@@ -182,7 +182,7 @@ impl ShiftCloseSource {
 /// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.
 /// - `unknown_reference`: the operation names a shift or a staff member the server does not know.
-/// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.
+/// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("ops_after_close"))]
@@ -453,6 +453,67 @@ impl CashMovementKind {
     }
 }
 
+/// Why cash moved in or out of a drawer.
+///
+/// - `stock_purchase`: goods bought for the shop to sell. The name of the seller goes in the note.
+/// - `expense`: a cost of the shop, such as electricity. The only reason that lowers the net profit.
+/// - `bank_deposit`: cash taken to the bank of the shop.
+/// - `owner_withdrawal`: cash the owner took.
+/// - `float_added`: change money added to the drawer.
+/// - `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.
+/// - `other`: anything else.
+#[derive(Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("float_added"))]
+pub(in crate::api) enum CashMovementReason {
+    StockPurchase,
+    Expense,
+    BankDeposit,
+    OwnerWithdrawal,
+    FloatAdded,
+    CashWithdrawal,
+    Other,
+}
+
+impl CashMovementReason {
+    const ALL: [Self; 7] = [
+        Self::StockPurchase,
+        Self::Expense,
+        Self::BankDeposit,
+        Self::OwnerWithdrawal,
+        Self::FloatAdded,
+        Self::CashWithdrawal,
+        Self::Other,
+    ];
+
+    pub(in crate::api) fn name(self) -> &'static str {
+        match self {
+            Self::StockPurchase => "stock_purchase",
+            Self::Expense => "expense",
+            Self::BankDeposit => "bank_deposit",
+            Self::OwnerWithdrawal => "owner_withdrawal",
+            Self::FloatAdded => "float_added",
+            Self::CashWithdrawal => "cash_withdrawal",
+            Self::Other => "other",
+        }
+    }
+
+    pub(in crate::api) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.name() == name)
+    }
+}
+
+pub(in crate::api) fn movement_reason() -> Schema {
+    OneOfBuilder::new()
+        .item(ObjectBuilder::new().schema_type(Type::Null))
+        .item(Ref::from_schema_name("CashMovementReason"))
+        .description(Some(
+            "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
+        ))
+        .examples([json!("float_added")])
+        .into()
+}
+
 /// Cash put in or taken out of a drawer during a shift.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -476,9 +537,11 @@ pub(in crate::api) struct CashMovement {
     /// The amount in rupiah, positive when the till follows its rules. The kind gives the direction. A till that sent 0 or a negative number is flagged `value_out_of_range` on the shift, and the number stays.
     #[schema(format = Int64, examples(10_000))]
     amount: i64,
-    /// The reason the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.
+    /// The text the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.
     #[schema(required = true, examples("Change for the parking attendant"))]
     note: Option<String>,
+    #[schema(required = true, schema_with = movement_reason)]
+    reason: Option<CashMovementReason>,
     #[schema(schema_with = created_by)]
     created_by: StaffRef,
     /// The till clock when the movement was made. For a cash refund, the server clock.
@@ -498,12 +561,20 @@ impl CashMovement {
     ) -> Result<Self, ApiError> {
         let kind = CashMovementKind::from_name(&row.kind)
             .ok_or_else(|| internal("cash movement kind", &row.kind))?;
+        let reason = row
+            .reason
+            .map(|name| {
+                CashMovementReason::from_name(&name)
+                    .ok_or_else(|| internal("cash movement reason", &name))
+            })
+            .transpose()?;
         Ok(Self {
             id: row.id.to_string(),
             shift_id: row.shift_id.to_string(),
             kind,
             amount: row.amount,
             note: row.note,
+            reason,
             created_by: staff_ref(row.created_by, names),
             created_at: utc_text(row.created_at),
             received_at: utc_text(row.received_at),
@@ -518,6 +589,7 @@ fn movement_example() -> Value {
         "kind": "pay_in",
         "amount": 10_000,
         "note": "Change for the parking attendant",
+        "reason": "float_added",
         "createdBy": staff_ref_example(),
         "createdAt": "2026-12-20T10:15:00.000Z",
         "receivedAt": "2026-12-20T10:15:02.000Z",
