@@ -9,6 +9,7 @@ use super::{
     envelope::Meta,
     error::{ApiError, database_error, invalid_query},
 };
+use crate::db::TenantTx;
 
 pub(super) const DEFAULT_PAGE_SIZE: u64 = 50;
 pub(super) const MAX_PAGE_SIZE: u64 = 200;
@@ -67,7 +68,7 @@ impl Paging {
     /// The rows of the page and the number of rows in all pages.
     pub(super) async fn fetch<E>(
         self,
-        tx: &impl ConnectionTrait,
+        tx: &TenantTx,
         select: Select<E>,
     ) -> Result<(Vec<E::Model>, u64), ApiError>
     where
@@ -89,7 +90,7 @@ impl Paging {
     /// subquery survives the wrapper that a generic paginator puts around it.
     pub(super) async fn fetch_sql<M>(
         self,
-        tx: &impl ConnectionTrait,
+        tx: &TenantTx,
         from_where: &str,
         order_by: &str,
         mut values: Vec<Value>,
