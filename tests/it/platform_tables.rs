@@ -8,13 +8,12 @@ use lumio_api::Runner;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use crate::common::{TestDb, is_token, run, scalar, until_waiting};
+use crate::common::{TestDb, is_token, platform::CONSOLE_ORIGIN, run, scalar, until_waiting};
 
-const ORIGIN: &str = "https://console.lumio.test";
 const EMAIL: &str = "budi@lumio.test";
 const STAFF: &str = "Rina Operator";
 const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
-const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
+const ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
 
 // The command as it runs on the server, where `operator.env` holds both settings.
 fn owner_link(test_db: &TestDb, email: &str, name: &str) -> Command {
@@ -23,7 +22,7 @@ fn owner_link(test_db: &TestDb, email: &str, name: &str) -> Command {
         .args(["owner-link", "--email", email, "--name", name])
         .args(["--staff", STAFF])
         .env(OPERATOR_URL, test_db.url_text("lumio_operator"))
-        .env(CONSOLE_ORIGIN, ORIGIN)
+        .env(ORIGIN, CONSOLE_ORIGIN)
         .env_remove("LUMIO_ENV");
     command
 }
@@ -34,7 +33,7 @@ fn token_of(output: &Output) -> String {
     assert!(output.status.success(), "{errors}");
     let printed = String::from_utf8_lossy(&output.stdout);
     let token = printed
-        .strip_prefix(&format!("{ORIGIN}/setup#token="))
+        .strip_prefix(&format!("{CONSOLE_ORIGIN}/setup#token="))
         .and_then(|rest| rest.strip_suffix('\n'))
         .expect("one line with the link");
     assert!(is_token(token), "{printed}");
@@ -165,7 +164,7 @@ async fn a_wrong_value_or_setting_says_why_and_changes_nothing() {
         command
     };
     let mut without_origin = command();
-    without_origin.env_remove(CONSOLE_ORIGIN);
+    without_origin.env_remove(ORIGIN);
     let refused = [
         (
             owner_link(&test_db, "budi@lumio", "Budi"),
@@ -175,11 +174,11 @@ async fn a_wrong_value_or_setting_says_why_and_changes_nothing() {
         (without_origin, "LUMIO_CONSOLE_ORIGIN is not set"),
         // The link would lead to a page of its own, or carry the token over plain http.
         (
-            with(CONSOLE_ORIGIN, "https://console.lumio.test/page"),
+            with(ORIGIN, "https://console.lumio.test/page"),
             "LUMIO_CONSOLE_ORIGIN must be an origin",
         ),
         (
-            with(CONSOLE_ORIGIN, "http://console.lumio.test"),
+            with(ORIGIN, "http://console.lumio.test"),
             "LUMIO_CONSOLE_ORIGIN must use https in production",
         ),
         // This role could write every table. The pool tries for 5 s before it gives up.
@@ -201,7 +200,7 @@ async fn a_wrong_value_or_setting_says_why_and_changes_nothing() {
         "select (select count(*) from platform_staff) + (select count(*) from platform_audit)";
     assert_eq!(scalar::<i64>(&mut superuser, rows).await, 0);
 
-    let output = with(CONSOLE_ORIGIN, "http://localhost:5173")
+    let output = with(ORIGIN, "http://localhost:5173")
         .env("LUMIO_ENV", "development")
         .output()
         .unwrap();
