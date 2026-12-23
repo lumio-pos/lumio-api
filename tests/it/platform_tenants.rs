@@ -54,11 +54,6 @@ impl Desk {
     async fn detail(&self, tenant: &str) -> Value {
         ok(&self.get(&format!("{TENANTS}/{tenant}")).await).clone()
     }
-
-    async fn tenant_of(&mut self, email: &str) -> String {
-        let sql = format!("select tenant_id::text from account where email = '{email}'");
-        scalar(&mut self.p.superuser, &sql).await
-    }
 }
 
 // Two shops with one outlet each, and the owner of the first.
@@ -149,9 +144,9 @@ async fn each_sort_and_each_page_holds_every_shop_once() {
 
 #[tokio::test]
 async fn the_console_shows_the_state_that_the_shop_reads_itself_at_that_moment() {
-    let (f, owner) = two_shops().await;
+    let (mut f, owner) = two_shops().await;
+    let tenant = f.tenant().await;
     let mut desk = Desk::open(f).await;
-    let tenant = desk.tenant_of(EMAIL).await;
 
     for (state, dates) in [
         (
@@ -192,12 +187,12 @@ async fn the_console_shows_the_state_that_the_shop_reads_itself_at_that_moment()
 
 #[tokio::test]
 async fn an_archived_outlet_is_in_the_detail_and_not_in_the_count() {
-    let (f, owner) = two_shops().await;
+    let (mut f, owner) = two_shops().await;
     f.add_outlet(&owner, 2, "Cabang").await;
     f.add_outlet(&owner, 3, "Bazar").await;
     ok(&f.post(&archive_path(3), &owner, &json!({})).await);
-    let mut desk = Desk::open(f).await;
-    let tenant = desk.tenant_of(EMAIL).await;
+    let tenant = f.tenant().await;
+    let desk = Desk::open(f).await;
 
     let detail = desk.detail(&tenant).await;
 
@@ -230,8 +225,8 @@ async fn the_only_staff_on_the_console_are_the_active_owners_with_an_account() {
     let role = f.role_id("Owner").await;
     f.create_profile(&owner, 21, &role, &[]).await;
     add_shop(&mut f, OTHER_EMAIL, OTHER_BUSINESS).await;
-    let mut desk = Desk::open(f).await;
-    let tenant = desk.tenant_of(EMAIL).await;
+    let tenant = f.tenant().await;
+    let desk = Desk::open(f).await;
 
     assert_eq!(
         desk.detail(&tenant).await["owners"],
@@ -244,9 +239,9 @@ async fn the_only_staff_on_the_console_are_the_active_owners_with_an_account() {
 
 #[tokio::test]
 async fn a_deleted_shop_is_not_on_the_console() {
-    let (f, _) = two_shops().await;
+    let (mut f, _) = two_shops().await;
+    let tenant = f.tenant().await;
     let mut desk = Desk::open(f).await;
-    let tenant = desk.tenant_of(OTHER_EMAIL).await;
     desk.detail(&tenant).await;
 
     // Due for deletion 12 months and 168 hours after the end of its trial.
@@ -260,7 +255,7 @@ async fn a_deleted_shop_is_not_on_the_console() {
     let delete = format!("select identity_delete_tenant('{tenant}')");
     assert!(scalar::<bool>(superuser, &delete).await);
 
-    assert_eq!(desk.list("").await, [BUSINESS]);
+    assert_eq!(desk.list("").await, [OTHER_BUSINESS]);
     let reply = desk.get(&format!("{TENANTS}/{tenant}")).await;
     assert_error(&reply, StatusCode::NOT_FOUND, "E-700011", "_root");
 }
@@ -293,8 +288,8 @@ async fn no_role_sees_a_sale_an_amount_or_other_staff_of_a_shop() {
     issue_invoices(&mut f).await;
     assert_eq!(f.count("invoice").await, 1);
     f.add_staff("dewi@warungsiti.example", "Manager", &[]).await;
+    let tenant = f.tenant().await;
     let mut desk = Desk::open(f).await;
-    let tenant = desk.tenant_of(EMAIL).await;
 
     let row = desk.row(&tenant).await;
     let detail = desk.detail(&tenant).await;
