@@ -500,11 +500,20 @@ async fn without_photo_storage_an_upload_answers_503_and_a_delete_still_works() 
 
 #[tokio::test]
 async fn an_upload_the_storage_refuses_leaves_no_photo_and_its_cleanup_row_is_removed_later() {
+    let (logs, _guard) = capture_logs();
     let mut shop = Shop::open().await;
     shop.blob
         .fail(Method::PUT, Some(StatusCode::INTERNAL_SERVER_ERROR));
     let reply = shop.upload(201, "image/png", png(64, 64)).await;
     assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-210019", "_root");
+    // The cause raises the alert, although the answer itself is only a warning.
+    let cause = logs
+        .text()
+        .lines()
+        .find(|line| line.contains("the photo was not stored"))
+        .unwrap()
+        .to_owned();
+    assert!(cause.contains(r#""level":"ERROR""#), "{cause}");
     assert_eq!(shop.f.count("item_photo").await, 0);
     assert_eq!(shop.f.audit_entries("item_photo.upload").await, 0);
     assert_eq!(shop.item(201).await["photo"], Value::Null);

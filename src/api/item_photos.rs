@@ -445,7 +445,7 @@ pub(super) async fn upload_item_photo(
         )
         .await
         .map_err(|error| {
-            tracing::warn!(%error, %tenant_id, %item_id, %upload_id, "the photo was not stored");
+            tracing::error!(%error, %tenant_id, %item_id, %upload_id, "the photo was not stored");
             ApiError::PhotoStorageUnavailable
         })?;
     let row = publish_upload(

@@ -78,7 +78,7 @@ impl Hub {
         self.listening
             .get_or_try_init(|| async {
                 let listener = connect(database).await.map_err(|error| {
-                    tracing::warn!(%error, "cannot listen for owner dashboard changes");
+                    tracing::error!(%error, "cannot listen for owner dashboard changes");
                     ApiError::DatabaseUnavailable
                 })?;
                 tokio::spawn(relay(listener, database.clone(), self.signals.clone()));

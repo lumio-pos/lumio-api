@@ -1353,7 +1353,7 @@ pub(super) fn constraint(error: &DbErr) -> Option<String> {
 pub(super) fn database_error(error: DbErr) -> ApiError {
     match error {
         DbErr::ConnectionAcquire(_) | DbErr::Conn(_) => {
-            tracing::warn!(%error, "database unavailable");
+            tracing::error!(%error, "database unavailable");
             ApiError::DatabaseUnavailable
         }
         // A statement past its `statement_timeout` (SQLSTATE 57014), such as a report on a very
