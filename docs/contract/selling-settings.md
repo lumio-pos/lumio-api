@@ -1,6 +1,6 @@
 # Selling settings contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written.
+Release 1, built. Paths follow `conventions.md`, "Path prefix".
 
 ## Scope
 
@@ -116,7 +116,7 @@ Enum `DiscountScope` (Proposal, C11):
 
 Settled by the session on 20 December 2026 (LUM-51): the server keeps `percent` in hundredths of a percent and writes it back with no trailing zero, so `10.50` is read back as `10.5` and `100` as `100`. The pattern of `percent` is the pattern of a bill rate plus the one value `100`, so `100.0` and `100.00` do not match it. A discount whose `isActive` is false stays in the list of `listDiscounts`, and its name stays taken. A discount is never deleted, because a sale line names it.
 
-A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6): which staff, how much and how often are the manager's choice when creating it.
+A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6). The manager sets the value, the cashier picks the staff member, and nothing limits who or how often.
 
 A manual discount (an amount or percent the cashier types) is not a `Discount` record. It is a permission in the role (owner decision, 17 December 2026). The name `sales.manual-discount` is a proposal, and the roles PRD LUM-A-32 settles the list. It is recorded on the sale line by `sync.md`.
 

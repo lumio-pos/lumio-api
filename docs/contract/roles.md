@@ -1,6 +1,6 @@
 # Roles, permissions and audit contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It follows the PRD LUM-A-32 as corrected by `questions.md`, "PRD corrections", and gives the permission names that the other drafts leave to it. Error codes use block `13`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the PRD LUM-A-32 as corrected by `questions.md`, "PRD corrections", and gives the permission names that the other drafts leave to it. Error codes use block `13`.
 
 ## Scope
 

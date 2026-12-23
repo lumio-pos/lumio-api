@@ -1,6 +1,6 @@
 # Billing and subscription contract draft
 
-Release 1. Design draft for the owner to review. No code is written. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+Release 1, built. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
 
 ## Scope
 
@@ -26,7 +26,7 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `state` | string, enum `SubscriptionState` | required | see below | Where the tenant is in the subscription life. |
-| `sellingAllowed` | boolean | required | | The subscription's answer to "may a cashier start a sale". It covers the subscription only. A device can still be locked or revoked, which the sync area reports as `deviceSellingAllowed`. Clients read this flag and never derive it from `state`. |
+| `sellingAllowed` | boolean | required | | The subscription's answer to "may a cashier start a sale". It covers the subscription only. A device can still be locked or revoked, see `deviceSellingAllowed` (revoked) and `offlineLockAt` (locked) in `sync.md`, "SyncDeviceState". Clients read this flag and never derive it from `state`. |
 | `stateEndsAt` | string, date-time | nullable | | When the current state ends unless the tenant pays: end of trial, end of paid period or end of grace. `null` in `read_only`. |
 | `changedAt` | string, date-time | required | | When the state last changed. |
 
@@ -46,12 +46,12 @@ The tenant's subscription as the web back office shows it. Web only.
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
 | `status` | `SubscriptionStatus` | required | | The part every client sees. |
-| `billingInterval` | string, enum `BillingInterval` | nullable | `monthly`, `yearly` | `monthly`: billed each month. `yearly`: billed each year. `null` during a trial that no one has converted. |
+| `billingInterval` | string, enum `BillingInterval` | nullable | `monthly`, `yearly` | `monthly`: billed each month. `yearly`: billed each year. `null` until the tenant chooses or pays, in any state, and billed monthly until then. |
 | `trialEndsAt` | string, date-time | required | | End of the 30-day trial. Set at tenant creation by the sign-up area. |
 | `currentPeriodStart` | string, date-time | nullable | | Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`. `null` before the first payment. |
 | `currentPeriodEnd` | string, date-time | nullable | | End of the paid period. `null` before the first payment. |
 | `graceEndsAt` | string, date-time | nullable | | End of the grace period. `null` unless `state` is `grace`. |
-| `billableOutlets` | integer | required | minimum 0 | Outlets counted for the price of the current period. Proposal (C105): active outlets count, and an archived outlet is billed to the end of its period with no refund and no credit. An outlet added mid-period is billed pro rata on the next invoice and is not a separate state here. |
+| `billableOutlets` | integer | required | minimum 0 | Outlets that are not archived now. What a period is billed for is on its invoice. Proposal (C105): active outlets count, and an archived outlet is billed to the end of its period with no refund and no credit. An outlet added mid-period is billed pro rata on the next invoice and is not a separate state here. |
 | `deletionScheduledAt` | string, date-time | nullable | | When a lapsed tenant's data is deleted: 12 months after `read_only` starts, counted in UTC. `null` unless `state` is `read_only`. A payment before it moves the tenant out of `read_only` and removes it. See "Data retention". Proposal (Q4b). |
 
 ### PlanPrice
@@ -69,7 +69,7 @@ Proposal (C22): the plan stores both prices as data, and `questions.md`, C22, ho
 
 ### Invoice
 
-An invoice for one paid period. Created by a background job, never by a request. The job also amends an open invoice in place (see "Invoice status transitions"). Paid by bank transfer, then marked paid by Lumio staff (owner decision of 18 December 2026).
+An invoice for one paid period. Issued by an hourly job, or by `updateSubscriptionInterval`. The job also amends an open invoice in place (see "Invoice status transitions"). Paid by bank transfer, then marked paid by Lumio staff (owner decision of 18 December 2026).
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
@@ -109,7 +109,7 @@ Proposal (C102). `open` is the only state that changes.
 Invoice period rule (Proposal, C102):
 
 - An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
-- An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived or the interval changes before it is paid. Its lines and amount change. A transfer the tenant already made against the `number` still matches it.
+- An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived before the later of the start of its period and its issue, or when the interval changes before it is paid. Its lines and amount change. A later outlet change does not touch it. A transfer the tenant already made against the `number` still matches it.
 - Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the later of its old value and midnight in WIB of the payment date, and `periodEnd` follows. Settled by the session on 21 December 2026 (LUM-70).
 
 ### InvoiceTransfer
@@ -128,7 +128,7 @@ The amount to transfer is the invoice `total`.
 ### InvoiceLineKind (enum)
 
 - `outlet_period`: the outlets counted for the period the invoice covers.
-- `outlet_pro_rata`: one outlet added in the middle of an earlier period, for the whole days from `coveredFrom` to `coveredTo`. An outlet added during the trial has none. Owner decision of 18 December 2026.
+- `outlet_pro_rata`: one outlet added in the middle of an earlier period, for the whole days from `coveredFrom` to `coveredTo`. The days of the trial are never billed. Owner decision of 18 December 2026.
 
 ### InvoiceLine
 
@@ -223,7 +223,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 - No operation marks an invoice paid. Lumio staff do it outside this HTTP contract. A tenant can pay but cannot mark its own invoice paid.
 - No platform sign-in and no platform route exist in release 1.
-- No operation creates an invoice: a background job issues it (apalis, team item 6).
+- No operation is made to create an invoice. An hourly job issues and amends invoices (apalis, team item 6), so an outlet change can take an hour to show. `updateSubscriptionInterval` does both at once when the interval changes, so a client reads the invoices again after it.
 - No operation changes the subscription state by hand, for example a trial extension. The state changes only through billing (`client-needs.md`).
 - No add-on operation. Platform staff add-ons wait for phase 2, together with the platform credential and the support process.
 

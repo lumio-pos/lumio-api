@@ -106,7 +106,7 @@ pub(in crate::api) struct SyncPullRequest {
     /// The version of the app, such as `1.4.2`: 1 to 4 numbers of up to 9 digits, separated by dots.
     #[schema(min_length = 1, max_length = 39, examples("1.4.2"))]
     client_version: String,
-    /// The `nextCursor` of the last page applied. Null for the first sync. A cursor the server does not accept starts a full download, so a client never needs to read it.
+    /// The `nextCursor` of the last page stored. Null for the first sync. A cursor the server does not accept starts a full download, so a client never needs to read it.
     #[schema(max_length = 512, examples(json!(null)))]
     cursor: Option<String>,
     /// Most changes in one page.
@@ -357,7 +357,7 @@ impl SyncPullChange {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SyncPullResult {
-    /// True when the device must delete all its local reference data before it applies `changes`. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts every operation it still keeps back into its outbox, as `pushOperations` says.
+    /// True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts every operation it still keeps that it made under its current `deviceId` back into its outbox, as `pushOperations` says.
     #[schema(examples(false))]
     reset: bool,
     #[schema(schema_with = changes)]

@@ -1,6 +1,6 @@
 # Catalogue contract draft
 
-Design draft for the owner. Categories and items are built (LUM-53), and so are the modifier groups and recipes (LUM-54) and the item photos (LUM-55). Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
+Release 1, built. Paths, the envelope, shared failures, paging, money and name rules, record creation, permissions, outlet scope, the read-only tenant and caching are in [conventions.md](conventions.md). Error codes use block `21`.
 
 ## Scope
 
@@ -209,7 +209,7 @@ How the photo of an item is stored and made, as built in LUM-55. Each point is s
 Every operation below:
 
 - Tag `catalogue`. Caller: the web back office. The cashier device and the owner app do not call these routes.
-- Auth: back-office session, see conventions.md, "Credentials and permissions". Reads need `catalogue.view`, writes `catalogue.manage`, recipe writes `recipes.manage`. The Owner and Manager templates would hold them and the Cashier template would not. The list waits on the roles PRD (LUM-A-32).
+- Auth: back-office session, see conventions.md, "Credentials and permissions". Reads need `catalogue.view`, writes `catalogue.manage`, recipe writes `recipes.manage`. The Owner and Manager templates hold them and the Cashier template does not (`roles.md`).
 - Every write is refused with `tenant_read_only` in a read-only tenant (conventions.md, "Read-only tenant"). Reads still work.
 - Shared failures by name (conventions.md, "Shared failures"): a field shape error is `invalid_body` or `invalid_query`, a create repeated with another body is `id_conflict`.
 - Every write runs in one tenant transaction, writes an audit entry with before and after values in the same transaction, and stamps the changed rows with the next change counter value for the sync pull in that same transaction (the gap-free counter of `docs/research/sync.md`, assessment).

@@ -306,7 +306,7 @@ When a run is red, the log of "Install on the VM" holds the output of the VM. Fi
 - When the job timed out or was cancelled, the script on the VM goes on: Run Command cannot be cancelled from here and may run for 90 minutes. Wait until it has ended, then run the job again. It skips the install when `current` already is the release.
 - After a script that was killed, or a reboot in the middle, delete `/opt/lumio/releases/lumio-X.Y.Z` by hand if `current` does not point at it.
 - After a `rollback`, a run for the newer version says "already installed". Run `rollback` again instead. A run for an older version than the running one is refused.
-- A release that needs a changed unit or setting to start fails, and its `differs:` lines are never printed. Install that file by hand first, as below.
+- A release that needs a changed unit or setting to start fails, and its `differs:` lines are never printed. Install that file by hand first, as below, but from the new release: unpack its tarball under `/root` as in first-time step 5 and set `D=/root/lumio-X.Y.Z/deploy`, because `/opt/lumio/deploy` is still the old release.
 
 Each line `differs: <installed file> (deploy/<file>)` is a warning in the run. It says that a file of the release under `deploy/` is not what the VM has installed, or the VM has none. The run installs none of them, and a unit that a release removes stays installed and is not listed. Set `D=/opt/lumio/deploy`, run the install line of the step for the file (step 6, 7, 9 or 11 of first-time setup), then:
 
@@ -411,10 +411,10 @@ A new VM needs the role assignment of first-time step 16 again. With another nam
 After a restore:
 
 - The job `delete_lapsed_tenants` (LUM-71) deletes again any tenant that was due, because its subscription dates came back with the restore. A tenant that was deleted after the restore point is back with its rows, and its photo files in the `photos` container are gone. Tell the tenant.
-- Every revoke of a till, deactivation of a staff member, password change and photo replacement made after the restore point is undone. Tell the tenants to repeat them, the revokes first. A photo replaced more than two hours before the restore has lost its old files and must be uploaded again.
+- Everything entered online after the restore point is undone, and no till sends it again: refunds (also those made on a till), stock entries, catalogue, settings, staff, revokes, password changes and photos. Tell the tenants to repeat them, the revokes first, and the refunds once the tills have pushed again. A photo replaced more than two hours before the restore has lost its old files and must be uploaded again.
 - A till that refreshed its token after the restore point gets `E-170004` and can neither push nor pull. Tell the tenants: a manager makes a new code for that device (`createEnrolmentCode` with `deviceId`), the till enrols again, keeps its outbox and then pushes. After a restore to a point more than 15 minutes back, expect this for every till that was online.
 - A till sends the operations of the lost minutes again after its next pull (`docs/contract/sync.md`, "pullChanges", "Restore"). It keeps them for 14 days (`contract/questions.md`, row 12).
-- The operations of a till that enrolled, or enrolled again, after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that was new then needs a code for a new device.
+- The operations of a till that enrolled again after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that enrolled for the first time after it needs a code for a new device. What it had not sent is quarantined the same way, and what it had sent stays on the till only.
 - A payment entered after the restore point is undone, so the shop can be in `read_only` again. Look up each transfer on the bank statement as in "lumio-admin" and run `mark-invoice-paid` again for each invoice that is still `open`. When the number no longer exists, replace the `where` condition of the query with `i.buyer_name = '<shop name>'` and use the open invoice of that shop, which the hourly job issues again if it was lost. When the command then says that the transfer date is before the invoice was issued, pass its `issued_on`.
 - Run the smoke test.
 

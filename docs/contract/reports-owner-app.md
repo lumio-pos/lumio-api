@@ -1,6 +1,6 @@
 # Reports, owner app and client delivery contract draft
 
-Draft for the owner to review. No code. Error block `60`, so codes read `E-60nnnn`. Paths, the envelope, shared failures, paging, money and date formats, outlet scope and the read-only tenant rule are in [conventions.md](conventions.md) and are not repeated here.
+Release 1, built. Error block `60`, so codes read `E-60nnnn`. Paths, the envelope, shared failures, paging, money and date formats, outlet scope and the read-only tenant rule are in [conventions.md](conventions.md) and are not repeated here.
 
 ## Scope
 
@@ -171,7 +171,7 @@ Every operation is read as described in conventions.md: "Envelope, errors and re
 
 The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`.
 
-Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, so a report reaches back no further than that.
+Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
 ### getSalesSummaryReport
 

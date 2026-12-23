@@ -1,6 +1,6 @@
 # Stock records contract draft
 
-Draft for owner review. No code. Paths, envelope, errors, paging, money and quantity formats, record creation, credentials, outlet scope, the read-only tenant, cost fields and caching are in [conventions.md](conventions.md).
+Release 1, built. Paths, envelope, errors, paging, money and quantity formats, record creation, credentials, outlet scope, the read-only tenant, cost fields and caching are in [conventions.md](conventions.md).
 
 ## Scope
 

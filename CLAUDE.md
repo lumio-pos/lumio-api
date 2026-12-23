@@ -94,7 +94,7 @@ cargo test --locked
 
 ## Releases
 
-- The version is `package.version` in `Cargo.toml`, and `Cargo.lock` changes with it. It is `0.1.0` today, so a first release `v0.1.0` gets the empty release commit that `/release` describes.
+- The version is `package.version` in `Cargo.toml`. `Cargo.lock` and `openapi.json` change with it (`README.md`, "OpenAPI").
 - Tag `vX.Y.Z`, release name `vX.Y.Z`.
 - The GitHub Release carries `openapi.json`, `lumio-X.Y.Z.tar.gz` and `lumio-X.Y.Z.tar.gz.sha256`, which `/release` attaches. The last two are the artifact `lumio-X.Y.Z` of the CI run for the push of the merge commit to `main`. Find that run with `gh run list --workflow ci --event push --branch main --commit <merge commit>`, wait until it passes, and get them with `gh run download <run-id> --name lumio-X.Y.Z --dir <empty directory outside the repository>`.
 - Publishing the GitHub Release deploys it to the VM through `.github/workflows/deploy.yml` (`docs/runbook.md`, "Deploy"). The release is done when that run is green and its `differs:` warnings are handled.

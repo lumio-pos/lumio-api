@@ -1,6 +1,6 @@
 # Auth contract draft
 
-Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path prefix". No code is written. It replaces section 8.5 of the PRD LUM-A-29 and settles what the PRD left open. Error codes use block `11`.
+Release 1, built. Paths follow `conventions.md`, "Path prefix". It replaces section 8.5 of the PRD LUM-A-29 and settles what the PRD left open. Error codes use block `11`.
 
 ## Scope
 
@@ -160,7 +160,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: no body.
 - Response: 200, `result` is `null`, with the cookie cleared (`Max-Age=0`) for a cookie.
 - Errors: none besides the shared 401 and 403.
-- Rules: ends this session. With a bearer token it revokes the whole token family: the access token, the refresh token and every token issued from them. Other sessions of the account stay.
+- Rules: ends this session. With a bearer token it revokes the whole token family: the access token, the refresh token and every token issued from them. Other sessions of the account stay. An expired access token answers 401 `E-110006` and ends nothing, so the app refreshes first and then signs out.
 - Status: Decided in LUM-A-29 8.5. The bearer rule is a proposal (C81).
 
 ### requestPasswordReset

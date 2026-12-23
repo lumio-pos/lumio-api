@@ -1,6 +1,6 @@
 # Shifts and till close contract draft
 
-Design draft for the owner to review. Paths, the envelope, paging, money, dates and names follow `conventions.md`. Business dates are plain `YYYY-MM-DD` strings (`format: date`) derived on the server from the outlet's cut-off (team item 21). Instants are RFC 3339 UTC (`format: date-time`). Ids are UUIDs.
+Release 1, built. Paths, the envelope, paging, money, dates and names follow `conventions.md`. Business dates are plain `YYYY-MM-DD` strings (`format: date`) derived on the server from the outlet's cut-off (team item 21). Instants are RFC 3339 UTC (`format: date-time`). Ids are UUIDs.
 
 ## Scope
 
@@ -112,7 +112,7 @@ A tender with a refund and no payment in the scope has `paymentCount` 0 and `pai
 
 - `pay_in`: cash put in the drawer. Made on the device.
 - `pay_out`: cash taken out. Made on the device.
-- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
+- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
 
 ### CashMovement
 
@@ -238,7 +238,7 @@ The device sends `shift.open`, `shift.close` and `cash_movement.create` as opera
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| shiftId | string, uuid | required | unique per tenant | Id made on the device. Ingest upserts by it. |
+| shiftId | string, uuid | required | unique per tenant | Id made on the device. |
 | openedAt | string, date-time | required | device clock | When opened. |
 | openedByStaffId | string, uuid | required | | Staff member who opened. |
 | openingFloat | integer, int64 | required | -10000000000000 to 10000000000000 | Cash in the drawer. Below 0 is kept and flagged `value_out_of_range`. |

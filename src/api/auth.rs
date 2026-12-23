@@ -246,7 +246,7 @@ pub(super) async fn get_session(
     operation_id = "deleteSession",
     tag = super::AUTH_TAG,
     summary = "Sign out of the back office or the owner app",
-    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. A tenant in `read_only` can sign out.",
+    description = "Ends the session of the cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. With a bearer token it ends the whole token family instead: the access token, the refresh token and every token issued from them, which then answer `E-110006` and `E-110012`, and it sets no cookie. Other sessions of the account stay. An expired access token answers 401 `E-110006` and ends nothing, so the app refreshes first and then signs out. A tenant in `read_only` can sign out.",
     security(("session" = [], "csrf" = []), ("bearer" = [])),
     responses(
         (
