@@ -14,6 +14,7 @@ use utoipa::{
 use super::principal::PlatformPrincipal;
 use crate::{
     api::{
+        audit_events::json_of,
         cursor::{Cursor, CursorPaging},
         envelope::{array_result, success_body},
         error::{
@@ -158,14 +159,6 @@ impl TryFrom<Row> for PlatformAuditEntry {
     type Error = ApiError;
 
     fn try_from(row: Row) -> Result<Self, ApiError> {
-        let details = row
-            .details
-            .map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(|error| {
-                tracing::error!(%error, "a platform audit entry holds JSON that does not parse");
-                ApiError::Internal
-            })?;
         Ok(Self {
             id: row.id.to_string(),
             at: utc_text(row.at),
@@ -175,7 +168,7 @@ impl TryFrom<Row> for PlatformAuditEntry {
             tenant_id: row.tenant_id.map(|id| id.to_string()),
             tenant_name: row.tenant_name,
             invoice_number: row.invoice_number,
-            details,
+            details: json_of(row.details)?,
         })
     }
 }

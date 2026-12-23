@@ -173,7 +173,7 @@ struct Row {
     after: Option<String>,
 }
 
-fn json_of(text: Option<String>) -> Result<Option<Value>, ApiError> {
+pub(super) fn json_of(text: Option<String>) -> Result<Option<Value>, ApiError> {
     text.map(|text| {
         serde_json::from_str(&text).map_err(|error| {
             tracing::error!(%error, "an audit entry holds JSON that does not parse");
