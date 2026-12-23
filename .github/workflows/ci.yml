@@ -211,16 +211,18 @@ jobs:
           expect "Cloudflare peer, client inside the Cloudflare ranges" "$(forwarded "$cloudflare" 104.26.1.2)" 104.26.1.2
           expect "peer outside the Cloudflare ranges" "$(forwarded 192.0.2.10 203.0.113.9)" 192.0.2.10
 
-          reached=$(wc -l < "$UPSTREAM_LOG")
-          if request "$cloudflare" none --fail -o /dev/null "$site/health/ready"; then
-            echo "no client certificate: the request was served" >&2
-            exit 1
-          fi
-          if request "$cloudflare" other --fail -o /dev/null "$site/health/ready"; then
-            echo "client certificate of another CA: the request was served" >&2
-            exit 1
-          fi
-          expect "requests that reached the API after two refused handshakes" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          # Caddy has to refuse the handshake, so that nothing of the request reaches the API.
+          refused() {
+            local reached
+            reached=$(wc -l < "$UPSTREAM_LOG")
+            if request "$cloudflare" "$2" --fail -o /dev/null "$3/health/ready"; then
+              echo "$1: the request was served" >&2
+              exit 1
+            fi
+            expect "$1: requests that reached the API" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          }
+          refused "no client certificate" none "$site"
+          refused "client certificate of another CA" other "$site"
 
           code() { request "$cloudflare" pull -o /dev/null -w '%{http_code}' "$@"; }
           # Caddy proxies every path as it is, with no prefix cut and no 404 of its own.
@@ -253,17 +255,12 @@ jobs:
           expect "/openapi.json" "$(code "$site/openapi.json")" 200
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
 
-          # The other site gets the same from the two snippets. The API tells its hosts apart by Host.
+          # The other site gets the same from the two snippets, and the API gets the Host of that site.
           other=https://console.example.test:2443/api
           expect "other site: the Host the API got" \
             "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test:2443
           expect "other site: a forged X-Forwarded-For" "$(site=$other forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
-          reached=$(wc -l < "$UPSTREAM_LOG")
-          if request "$cloudflare" none --fail -o /dev/null "$other/health/ready"; then
-            echo "other site, no client certificate: the request was served" >&2
-            exit 1
-          fi
-          expect "requests that reached the API after the refused handshake" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          refused "other site, no client certificate" none "$other"
           expect "other site: a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$other/x")" 413
 
   restore-drill:
