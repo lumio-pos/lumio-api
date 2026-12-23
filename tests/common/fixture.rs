@@ -303,6 +303,22 @@ pub fn created(reply: &Reply) -> &Value {
     &reply.body["result"]
 }
 
+pub const PROFIT_FIELDS: [&str; 3] = ["costAmount", "grossProfitAmount", "uncostedAmount"];
+
+// The profit fields of the totals of a day. The item rows of the day must add up to them.
+pub fn profit(totals: &Value, items: &Value) -> Value {
+    let amount = |value: &Value| -> f64 {
+        let text = value.to_string();
+        text.trim_matches('"').parse().unwrap()
+    };
+    for field in PROFIT_FIELDS {
+        let rows = items.as_array().unwrap().iter();
+        let sum: f64 = rows.map(|row| amount(&row[field])).sum();
+        assert_eq!(sum, amount(&totals[field]), "{field}: {totals} {items}");
+    }
+    json!(PROFIT_FIELDS.map(|field| &totals[field]))
+}
+
 // The path of the operation that archives the outlet with the `id` number.
 pub fn archive_path(number: u32) -> String {
     format!("/outlets/{}/archive", id(number))

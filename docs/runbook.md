@@ -558,6 +558,7 @@ Inputs:
 - **Temporary values in `api.env`, to replace before launch**: `LUMIO_RESEND_API_KEY` (no email goes out, so nobody can finish a sign-up), the two plan prices, and the three bank values, which say `Belum diatur` and `0000000000`. `LUMIO_WEB_ORIGIN` is `https://app.lumiopos.com`, an assumption until the web host is set up, and `LUMIO_MAIL_FROM` is `no-reply@lumiopos.com`. After a change run `systemctl restart lumio-api`.
 - Open: Web Analytics of the zone still adds its script to `/docs` (step 12, "Settings"). The policy of the page blocks it, so the page works and the console shows one error.
 - Of step 14, the timers of the backup and of `check-cloudflare` run. Open: the timers of `check-backup` and `check-journal`, which need `heartbeats.env`.
+- Open (LUM-141): before the release that brings gross profit goes out, `sudo -u postgres psql -X -At --dbname=lumio -c 'select count(*) from sale'` prints 0. If it does not, decide on a backfill of `daily_sales_rollup` and `daily_item_sales_rollup` first.
 - The Resend key and a sender domain Resend verified. The Firebase key.
 - The plan prices (`LUMIO_PLAN_*`) and the bank details (`LUMIO_BANK_*`).
 - The Better Stack account, the monitor and the two heartbeats.

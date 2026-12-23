@@ -23,6 +23,7 @@ use super::{
     },
     principal::AppPrincipal,
     reports::{SalesTotals, Totals, sum_totals, totals_example},
+    stock::Costs,
     subscription::utc_text,
 };
 use crate::{
@@ -193,7 +194,9 @@ const OUTLETS: &str =
             coalesce(r.tax_amount, 0) as tax_amount, coalesce(r.total_amount, 0) as total_amount,
             coalesce(r.refund_amount, 0) as refund_amount,
             coalesce(r.refund_tax_amount, 0) as refund_tax_amount,
-            coalesce(r.pass_through_amount, 0) as pass_through_amount
+            coalesce(r.pass_through_amount, 0) as pass_through_amount,
+            coalesce(r.costed_amount, 0) as costed_amount,
+            coalesce(r.cost_e4, 0)::text as cost_e4
      from outlet o
      cross join lateral (select business_date(now(), o.id) as today) d
      left join daily_sales_rollup r
@@ -267,7 +270,8 @@ async fn figures(tx: &TenantTx, session: &Session) -> Result<OwnerDashboard, Api
     .await
     .map_err(database_error)?;
 
-    let all_outlets = SalesTotals::of(&sum_totals(rows.iter().map(|row| &row.totals))?)?;
+    let costs = Costs::of(session);
+    let all_outlets = SalesTotals::of(&sum_totals(rows.iter().map(|row| &row.totals))?, costs)?;
     let outlets = rows
         .into_iter()
         .map(|row| {
@@ -275,7 +279,7 @@ async fn figures(tx: &TenantTx, session: &Session) -> Result<OwnerDashboard, Api
                 outlet_id: row.outlet_id.to_string(),
                 outlet_name: row.outlet_name,
                 business_date: row.business_date.to_string(),
-                totals: SalesTotals::of(&row.totals)?,
+                totals: SalesTotals::of(&row.totals, costs)?,
             })
         })
         .collect::<Result<_, ApiError>>()?;
@@ -292,7 +296,7 @@ async fn figures(tx: &TenantTx, session: &Session) -> Result<OwnerDashboard, Api
     operation_id = "getOwnerDashboard",
     tag = crate::api::OWNER_DASHBOARD_TAG,
     summary = "Get the sales of today at each outlet",
-    description = "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale, without the money of a service that came back, which lowers `passThroughAmount`. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
+    description = "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale, without the money of a service that came back, which lowers `passThroughAmount`. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
     security(("bearer" = [])),
     responses(
         (status = OK, description = "The sales of today at each outlet.", body = OwnerDashboardBody),

@@ -12,7 +12,7 @@
 use sea_orm::prelude::Uuid;
 
 /// What a sale line holds that a refund needs.
-pub(super) struct LineFacts {
+pub(in crate::api) struct LineFacts {
     pub(super) id: Uuid,
     pub(super) position: i32,
     /// Units sold. A line of 0 or less has nothing to refund, so a caller never asks for its share.
@@ -103,7 +103,11 @@ pub(super) fn cost_share(cost_e4: i64, sold: i32, refunded: i32, counted: i32) -
 /// leftover rupiah go one each to the largest fractions, ties to the lowest position and then the
 /// lowest id. The tax of a line is never negative and never above its total, whatever a flagged sale
 /// holds.
-pub(super) fn line_taxes(lines: &[LineFacts], is_tax_inclusive: bool, sale_tax: i64) -> Vec<i64> {
+pub(in crate::api) fn line_taxes(
+    lines: &[LineFacts],
+    is_tax_inclusive: bool,
+    sale_tax: i64,
+) -> Vec<i64> {
     let mut taxes = if is_tax_inclusive {
         split_by_net(lines, sale_tax.max(0))
     } else {

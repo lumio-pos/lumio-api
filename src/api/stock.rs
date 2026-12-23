@@ -186,6 +186,11 @@ impl Costs {
     pub(super) fn show(self, e4: i128) -> Option<String> {
         self.0.then(|| cost_text(e4))
     }
+
+    /// An amount in rupiah that gives a cost or a profit away, or none without `costs.view`.
+    pub(super) fn show_amount(self, amount: i64) -> Option<i64> {
+        self.0.then_some(amount)
+    }
 }
 
 /// The outlet of a stock write: one the user works in that is not archived. The row is locked

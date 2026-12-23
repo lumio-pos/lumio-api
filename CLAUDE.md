@@ -83,6 +83,7 @@ Decided on 23 December 2026:
 - Costs that were not paid from the drawer are entered in the web back office with a date, a kind and an amount. No accounts, debts or balances (LUM-129).
 - A refund may also be made on a till that is offline, only in the outlet of the sale. This replaces the online-only refunds of 10 and 18 December (LUM-129). Settled by the session (LUM-140): the till queues it, the server never refuses it for a business rule, and cash that left the drawer always counts in the shift.
 - There is no exchange tender and no change of a payment method. A till does both with a refund and a new sale (LUM-129).
+- Reports show gross profit: sales without PBJT, after refunds, less the cost of the goods. Sales whose cost is unknown are shown apart (LUM-129).
 
 ## Not decided
 

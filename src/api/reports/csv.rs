@@ -12,6 +12,8 @@ pub(super) enum Cell<'a> {
     Text(&'a str),
     /// A whole number, written as it is. A spreadsheet reads a leading `-` here as a sign.
     Number(i64),
+    /// A decimal number that the server made, written as it is, like `Number`.
+    Decimal(&'a str),
 }
 
 /// Writes one record and its CRLF.
@@ -23,6 +25,7 @@ pub(super) fn record(out: &mut String, cells: &[Cell<'_>]) {
         match cell {
             Cell::Text(text) => text_cell(out, text),
             Cell::Number(number) => out.push_str(&number.to_string()),
+            Cell::Decimal(text) => out.push_str(text),
         }
     }
     out.push_str("\r\n");
@@ -101,5 +104,6 @@ mod tests {
     #[test]
     fn a_number_is_never_guarded() {
         assert_eq!(written(&[Cell::Number(-1)]), "-1\r\n");
+        assert_eq!(written(&[Cell::Decimal("-700.5")]), "-700.5\r\n");
     }
 }

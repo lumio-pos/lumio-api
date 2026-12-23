@@ -3,7 +3,8 @@
 
 use axum::response::Response;
 use sea_orm::{
-    DbBackend, FromQueryResult, Statement, Value,
+    ColIdx, DbBackend, DbErr, FromQueryResult, QueryResult, Statement, TryGetError, TryGetable,
+    Value,
     prelude::{TimeDate, Uuid},
 };
 
@@ -16,6 +17,20 @@ use crate::{
     db::TenantTx,
 };
 
+/// A sum of costs in ten-thousandths of a rupiah. The column is `numeric`, and a statement selects it
+/// as text, because the driver reads no `numeric` without a decimal crate.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CostSum(pub(super) i128);
+
+impl TryGetable for CostSum {
+    fn try_get_by<I: ColIdx>(row: &QueryResult, index: I) -> Result<Self, TryGetError> {
+        let text = String::try_get_by(row, index)?;
+        text.parse()
+            .map(Self)
+            .map_err(|error| DbErr::Type(format!("a sum of costs, {text}: {error}")).into())
+    }
+}
+
 /// The amounts of a group of sales, as the rollup holds them.
 #[derive(Default, FromQueryResult)]
 pub(in crate::api) struct Totals {
@@ -27,6 +42,8 @@ pub(in crate::api) struct Totals {
     pub(super) refund_amount: i64,
     pub(super) refund_tax_amount: i64,
     pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) cost_e4: CostSum,
 }
 
 // A sum that no real range reaches, which is a fault of the data and not of the request.
@@ -40,6 +57,18 @@ impl Totals {
     pub(super) fn sales_excluding_tax(&self) -> Result<i64, ApiError> {
         self.total_amount
             .checked_sub(self.tax_amount)
+            .ok_or_else(past_range)
+    }
+
+    /// The sales less the refunds, both without PBJT, whose cost is unknown.
+    pub(super) fn uncosted(&self) -> Result<i64, ApiError> {
+        let refunds = self
+            .refund_amount
+            .checked_sub(self.refund_tax_amount)
+            .ok_or_else(past_range)?;
+        self.sales_excluding_tax()?
+            .checked_sub(refunds)
+            .and_then(|income| income.checked_sub(self.costed_amount))
             .ok_or_else(past_range)
     }
 
@@ -58,6 +87,8 @@ impl Totals {
             pass_through_amount: self
                 .pass_through_amount
                 .checked_add(other.pass_through_amount)?,
+            costed_amount: self.costed_amount.checked_add(other.costed_amount)?,
+            cost_e4: CostSum(self.cost_e4.0.checked_add(other.cost_e4.0)?),
         })
     }
 }
@@ -92,16 +123,20 @@ pub(super) struct ItemLine {
     pub(super) items_amount: i64,
     pub(super) discount_amount: i64,
     pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) uncosted_amount: i64,
+    pub(super) cost_e4: CostSum,
 }
 
 /// The columns of a summary line, which the report and the export read the same way.
 pub(super) const SUMMARY_COLUMNS: &str = "r.business_date, r.outlet_id, r.sales_count, \
      r.items_amount, r.discount_amount, r.tax_amount, r.total_amount, r.refund_amount, \
-     r.refund_tax_amount, r.pass_through_amount";
+     r.refund_tax_amount, r.pass_through_amount, r.costed_amount, r.cost_e4::text as cost_e4";
 
 /// The columns of an item line.
 pub(super) const ITEM_COLUMNS: &str = "r.business_date, r.outlet_id, r.item_id, r.item_name, \
-     r.quantity, r.items_amount, r.discount_amount, r.pass_through_amount";
+     r.quantity, r.items_amount, r.discount_amount, r.pass_through_amount, r.costed_amount, \
+     r.uncosted_amount, r.cost_e4::text as cost_e4";
 
 /// The filter of every report read: the tenant, the dates, and the outlets of the caller, which
 /// are the outlet asked for or all those the caller works in. Takes `$1` to `$4`.
