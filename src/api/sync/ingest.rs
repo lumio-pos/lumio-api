@@ -9,12 +9,12 @@
 // the only way the server drops one (`docs/research/sync.md`, "Safe-build checklist", rule 2): a
 // device that is refused for good would hold its outbox forever. Three things quarantine an
 // operation: an unsupported type or version, a payload that does not fit its type, and an id or a
-// sequence that is already held with other content, which for a sale, a shift or a cash movement
-// is the id of the sale, of the shift or of the movement. An operation from an epoch that is no
-// enrolment of the device has no place in any sequence, so it is quarantined and not acknowledged.
+// sequence that is already held with other content, which for a sale, a shift, a cash movement or a
+// refund is the id of that record. An operation from an epoch that is no enrolment of the device
+// has no place in any sequence, so it is quarantined and not acknowledged.
 //
-// A request stops at the first sale that would take its stock movements past
-// `budget::MAX_BATCH_MOVEMENTS`, and that sale and every later operation are `not_processed`, as
+// A request stops at the first sale or refund that would take its stock movements past
+// `budget::MAX_BATCH_MOVEMENTS`, and that one and every later operation are `not_processed`, as
 // they are after a gap. The device sends them again, and the transaction that held the stock lock
 // of the outlet ends sooner.
 
@@ -29,6 +29,7 @@ use super::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationFlag, SyncOperationResult,
         SyncOperationStatus, SyncOperationType,
     },
+    refund::{self, PushedRefund, RefundCreatePayload},
     sale::{self, SaleCreate, SaleCreatePayload},
     shift::{
         self, CLOSE_FIELD, CashMovementCreate, CashMovementCreatePayload, MOVEMENT_FIELD,
@@ -45,8 +46,9 @@ use crate::{
 const SUPPORTED_VERSION: i64 = 1;
 // The payload fields of the operation types the contract lists, so a field filled for another type
 // is told from a field the server does not know.
-const PAYLOAD_FIELDS: [&str; 5] = [
+const PAYLOAD_FIELDS: [&str; 6] = [
     sale::FIELD,
+    refund::FIELD,
     OPEN_FIELD,
     CLOSE_FIELD,
     MOVEMENT_FIELD,
@@ -63,10 +65,10 @@ pub(super) struct Ingested {
     pub(super) locked_staff: BTreeSet<Uuid>,
 }
 
-/// Processes the operations in the order of the request. The first gap, or the first sale that
-/// would pass the movement budget of the request, stops the processing, and that operation and
-/// every later one is `not_processed`. A database error that no operation caused
-/// is returned and ends the batch, so nothing of it is stored.
+/// Processes the operations in the order of the request. The first gap, or the first sale or refund
+/// that would pass the movement budget of the request, stops the processing, and that operation and
+/// every later one is `not_processed`. A database error that no operation caused is returned and
+/// ends the batch, so nothing of it is stored.
 pub(super) async fn run(
     tx: &TenantTx,
     device_id: Uuid,
@@ -129,7 +131,7 @@ struct Ingest<'a> {
     // None for an epoch that is no enrolment of the device.
     epochs: HashMap<Uuid, Option<Epoch>>,
     locked_staff: BTreeSet<Uuid>,
-    // The stock movements that the sales of this request have written.
+    // The stock movements that the sales and refunds of this request have written.
     movements: usize,
 }
 
@@ -265,9 +267,9 @@ impl Ingest<'_> {
     // Applies the operation and stores it as applied, in a savepoint of its own so that what it
     // wrote goes with it when it fails. A failure of the data of the operation, which the database
     // says with an error of class 22 (data), 23 (constraint) or 54000 (too big to index), is a
-    // refusal and the batch goes on, and so is an id of a sale, a shift or a movement that is held
-    // with other values. Any other failure, such as a lost connection or a statement that ran too
-    // long, is no fault of the operation: it is returned and ends the batch.
+    // refusal and the batch goes on, and so is an id of a sale, a shift, a movement or a refund
+    // that is held with other values. Any other failure, such as a lost connection or a statement
+    // that ran too long, is no fault of the operation: it is returned and ends the batch.
     async fn apply(
         &mut self,
         op: &PushedOp,
@@ -332,6 +334,17 @@ impl Ingest<'_> {
                     epoch.outlet_id,
                     &op.hash,
                     sale,
+                    &mut self.movements,
+                )
+                .await
+            }
+            Action::RefundCreate(refund) => {
+                refund::apply(
+                    self.tx,
+                    self.device_id,
+                    epoch.outlet_id,
+                    op.id,
+                    refund,
                     &mut self.movements,
                 )
                 .await
@@ -500,6 +513,7 @@ fn clean_text(value: &Value) -> Option<String> {
 enum Action {
     // Boxed because it holds the rows of a whole sale.
     SaleCreate(Box<SaleCreate>),
+    RefundCreate(PushedRefund),
     StaffLockReport(StaffLockReport),
     ShiftOpen(ShiftOpen),
     ShiftClose(ShiftClose),
@@ -509,14 +523,15 @@ enum Action {
 // What the effect of an operation wrote.
 pub(super) enum Effect {
     Applied {
-        // What the operation raised on a sale or a shift.
+        // What the operation raised on a sale, a refund or a shift.
         flags: Vec<SyncOperationFlag>,
         // The staff profile it locked, which the caller stamps after everything else.
         locked: Option<Uuid>,
     },
-    // The id of a sale, a shift or a movement is held with other values.
+    // The id of a sale, a shift, a movement or a refund is held with other values.
     Clash,
-    // A sale that would take the request past its movement budget, left for the next request.
+    // A sale or a refund that would take the request past its movement budget, left for the next
+    // request.
     Deferred,
 }
 
@@ -554,6 +569,9 @@ fn read(op: &PushedOp) -> Result<Action, Refusal> {
         SyncOperationType::SaleCreate => (sale::FIELD, |op| {
             SaleCreatePayload::parse(&op.operation.sale_create)
                 .map(|sale| Action::SaleCreate(Box::new(sale)))
+        }),
+        SyncOperationType::RefundCreate => (refund::FIELD, |op| {
+            RefundCreatePayload::parse(&op.operation.refund_create).map(Action::RefundCreate)
         }),
         SyncOperationType::StaffLockReport => (PAYLOAD_FIELD, |op| {
             StaffLockReportPayload::parse(&op.operation.staff_lock_report)

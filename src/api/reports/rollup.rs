@@ -1,7 +1,7 @@
 // The writes of the rollups that the sales reports read (`docs/contract/reports-owner-app.md`). A
-// sale adds itself when the server stores it, and a refund when it is made, in the transaction
-// that holds them, so a rollback takes the rollup back with the sale, and a sale or refund that is
-// seen twice is counted once because the callers reach this only for a new row.
+// sale and a refund add themselves when the server stores them, in the transaction that holds them,
+// so a rollback takes the rollup back with the sale, and a sale or refund that is seen twice is
+// counted once because the callers reach this only for a new row.
 //
 // Every write takes the stock lock of the outlet first. The stock writers take it too, and a
 // transaction that holds it is the only one of its outlet that touches a rollup row, so the rows
@@ -69,12 +69,13 @@ const ADD_ITEMS: &str = "insert into daily_item_sales_rollup as r
          pass_through_amount = r.pass_through_amount + excluded.pass_through_amount";
 
 // `came_back` is the money of a service that came back to the shop. It was no sale, so it is no
-// refund of one. `waste` says that the money is gone, and the shop bears it. An item row that is
-// there keeps its name.
+// refund of one. `waste` says that the money is gone, and the shop bears it, as it bears what a
+// till paid back above the rule. An item row that is there keeps its name.
 const ADD_REFUND: &str = "with refunded as (
          select l.item_id, l.item_name, l.position, l.id,
                 case when l.is_pass_through and rl.stock_action = 'return_to_stock'
-                     then rl.amount else 0 end as came_back
+                     then least(rl.amount, coalesce(rl.counted_amount, rl.amount))
+                     else 0 end as came_back
          from refund_line rl
          join sale_line l on l.tenant_id = rl.tenant_id and l.sale_id = rl.sale_id
              and l.id = rl.sale_line_id

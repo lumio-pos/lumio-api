@@ -178,10 +178,10 @@ impl ShiftCloseSource {
 /// A fact about a shift that the server accepted and that the owner should look at.
 ///
 /// - `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.
-/// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.
+/// - `ops_after_close`: a close, a cash movement, a sale or a pushed refund arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale or a refund still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.
 /// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.
-/// - `unknown_reference`: the operation names a shift or a staff member the server does not know.
+/// - `unknown_reference`: the operation names a shift or a staff member the server does not know, or it is a refund that the server could not store because it does not know the sale, a line, the tender or the staff member. The cash of that refund still counts in `expectedCash`.
 /// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -518,7 +518,7 @@ pub(in crate::api) fn movement_reason() -> Schema {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct CashMovement {
-    /// Movement id, made on the till, or by the server for a cash refund.
+    /// Movement id, made on the till. A cash refund has the id of the refund.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -544,7 +544,7 @@ pub(in crate::api) struct CashMovement {
     reason: Option<CashMovementReason>,
     #[schema(schema_with = created_by)]
     created_by: StaffRef,
-    /// The till clock when the movement was made. For a cash refund, the server clock.
+    /// The till clock when the movement was made. For a cash refund of `createRefund`, the server clock.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
     /// The server clock when it received the movement.
@@ -1007,7 +1007,7 @@ pub(super) async fn list_shift_cash_movements(
     operation_id = "forceCloseShift",
     tag = crate::api::SHIFTS_TAG,
     summary = "Close a shift from the back office",
-    description = "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement or a sale that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
+    description = "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement, a sale or a refund that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
     params(("shiftId" = String, Path, format = "uuid", description = "The shift.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")),
     request_body(
         content = ShiftForceCloseRequest,

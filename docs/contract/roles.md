@@ -28,7 +28,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `sales.manual-discount` | Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`. | yes | yes | no |
 | `sales.manual-price` | Type the price of an item whose sale kind is `open_price`. Checked on the device. | yes | yes | no |
 | `sales.view` | List and read synced sales. | yes | yes | no |
-| `sales.refund` | Refund a sale, in the back office or on a device that is online. | yes | yes | no |
+| `sales.refund` | Refund a sale, in the back office or on a cashier device. | yes | yes | no |
 | `shifts.open` | Open a shift. Checked on the device. | yes | yes | yes |
 | `shifts.close` | Close a shift. Checked on the device. | yes | yes | yes |
 | `shifts.cash-movement` | Record a cash in or cash out inside a shift. Checked on the device. | yes | yes | yes |

@@ -486,7 +486,7 @@ pub(super) struct SaleCreate {
 }
 
 // A text the server stores: no NUL, which a text column cannot hold, and no more than it keeps.
-fn stored_up_to<'a>(
+pub(super) fn stored_up_to<'a>(
     reader: &Reader,
     text: &'a str,
     max: usize,
@@ -521,7 +521,12 @@ fn units(reader: &Reader, text: &str, format: decimal::Format, path: &str) -> Re
 }
 
 // An array that is past its cap is refused under the name of the array.
-fn within<T>(reader: &Reader, items: &[T], max: usize, path: &str) -> Result<(), Refusal> {
+pub(super) fn within<T>(
+    reader: &Reader,
+    items: &[T],
+    max: usize,
+    path: &str,
+) -> Result<(), Refusal> {
     if items.len() > max {
         Err(reader.refuse(Some(path)))
     } else {
@@ -1034,10 +1039,10 @@ const INSERT_TENDERS: &str = "insert into sale_tender
           as r (id uuid, position smallint, tender_id uuid, kind text, name text,
                 amount bigint, tendered_amount bigint, reference_number text)";
 
-// The shift a sale names, as far as the sale needs it.
-struct ShiftRow {
-    closed: bool,
-    opened_by: Uuid,
+// The shift a sale or a refund names, as far as they need it.
+pub(super) struct ShiftRow {
+    pub(super) closed: bool,
+    pub(super) opened_by: Uuid,
 }
 
 // What the sale names that the tenant may not hold, and whether the sale is held already.
@@ -1118,7 +1123,7 @@ pub(super) async fn apply(
     })
 }
 
-async fn read_shift(tx: &TenantTx, shift_id: Uuid) -> Result<Option<ShiftRow>, DbErr> {
+pub(super) async fn read_shift(tx: &TenantTx, shift_id: Uuid) -> Result<Option<ShiftRow>, DbErr> {
     tx.query_one_raw(statement(
         "select status, device_id from shift
          where tenant_id = $1 and id = $2 for no key update",

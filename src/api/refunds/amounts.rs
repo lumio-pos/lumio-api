@@ -1,5 +1,6 @@
-// What a refund pays back for a line of a sale, worked out from the quantity the client names and
-// never from an amount the client sends (`docs/contract/sales-refunds.md`, "RefundLineCreate").
+// What a refund pays back for a line of a sale, worked out from the quantity the client names
+// (`docs/contract/sales-refunds.md`, "RefundLineCreate"). An amount that a till paid back already
+// is kept as it is, and only compared with the rule.
 //
 // The amount of a line is a running total: after `k` of `Q` units are refunded the line has paid
 // back `A(k)`, which is the line total times `k / Q` rounded half up, and a refund of `q` units pays
@@ -68,6 +69,23 @@ pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i3
         amount: after - before,
         tax: tax_in(after, line_tax, total) - tax_in(before, line_tax, total),
     }
+}
+
+/// Whether what a till paid back for `quantity` units is off the rule. A till that did not know of
+/// another refund starts from 0 and not from the units refunded before, and that rounds up to a
+/// rupiah apart.
+pub(in crate::api) fn is_off_the_rule(
+    paid: i64,
+    total_amount: i64,
+    sold: i32,
+    quantity: i32,
+) -> bool {
+    let ruled = if sold > 0 {
+        paid_back(total_amount, sold, quantity)
+    } else {
+        0
+    };
+    paid.abs_diff(ruled) > 1
 }
 
 /// The share of the cost of a line that the next `counted` units take back, with `refunded` units
@@ -319,6 +337,18 @@ mod tests {
             }
             prop_assert_eq!(shares.iter().map(|share| share.amount).sum::<i64>(), total);
             prop_assert_eq!(shares.iter().map(|share| share.tax).sum::<i64>(), tax);
+        }
+
+        #[test]
+        fn a_share_is_within_a_rupiah_of_the_share_from_zero(
+            total in 0_i64..=10_000_000_000_000,
+            sold in 1_i32..=200,
+            picks in proptest::collection::vec(any::<u32>(), 1..8),
+        ) {
+            let parts = partition(sold, &picks);
+            for (share, quantity) in run(total, sold, 0, &parts).iter().zip(&parts) {
+                prop_assert!(!is_off_the_rule(share.amount, total, sold, *quantity));
+            }
         }
 
         #[test]

@@ -7,10 +7,13 @@ use serde_json::{Value, json};
 
 use crate::common::{
     Reply, SignedIn, assert_error, bad_body, bearer, denied,
-    device::{KEY_B, Till},
+    device::KEY_B,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope, query_refused, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
+    sync::{
+        COFFEE, Counter, Ctx, bill, cash_and_qris, changed, free_line, free_sale, shift_path,
+        statuses, till_shop,
+    },
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -39,23 +42,12 @@ fn refund_path(n: u32) -> String {
     format!("{REFUNDS}/{}", id(8000 + n))
 }
 
-fn shift_path(n: u32) -> String {
-    format!("/shifts/{}", id(1000 + n))
-}
-
 fn not_found_sale(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-400001", "_root");
 }
 
 fn not_found_refund(reply: &Reply) {
     assert_error(reply, StatusCode::NOT_FOUND, "E-400002", "_root");
-}
-
-// One till with the context of its operations and the sequence of the next one.
-struct Counter {
-    till: Till,
-    ctx: Ctx,
-    next: i64,
 }
 
 struct Shop {
@@ -761,10 +753,8 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
     assert_eq!(after["totalAmount"], 22_000);
     assert_eq!(after["shiftId"], id(1001));
     assert_eq!(after["lines"][0]["amount"], 22_000);
-    let movement_id: String =
-        s.f.scalar("select id::text from cash_movement where kind = 'cash_refund'")
-            .await;
-    assert_eq!(after["cashMovementId"], movement_id);
+    assert_eq!(after["cashMovementId"], id(8001));
+    assert_eq!(after["flags"], json!([]));
     assert!(!after.to_string().contains("cost"), "{after}");
 
     // Cash with no shift writes nothing.
@@ -809,6 +799,22 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
     assert_eq!(s.shift(1).await["shift"]["expectedCash"], 66_000);
     // A shift with no cash refund reads 0 for them.
     assert_eq!(s.shift(2).await["cashBreakdown"]["cashRefunds"], 0);
+}
+
+#[tokio::test]
+async fn a_cash_refund_never_takes_the_id_of_another_movement() {
+    let mut s = shop().await;
+    s.bill(1).await;
+    let counter = &mut s.counters[0];
+    let pay_in = counter
+        .ctx
+        .movement(counter.next, 1, "pay_in", 22_000, "Change");
+    let mut body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    body["id"] = pay_in["cashMovementCreate"]["movementId"].clone();
+    ok(&s.f.push(&s.counters[0].till, &[pay_in], 0).await);
+    id_conflict(&s.refund(1, &body).await);
+    assert_eq!(s.count("refund").await, 0);
+    assert_eq!(s.sale(1).await["status"], "paid");
 }
 
 #[tokio::test]

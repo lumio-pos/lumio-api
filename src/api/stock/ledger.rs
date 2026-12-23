@@ -220,6 +220,26 @@ pub(in crate::api) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Cloc
     })
 }
 
+/// The time that a till gave, and the business day of the outlet that holds it.
+pub(in crate::api) async fn clock_at(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    at: &str,
+) -> Result<Clock, DbErr> {
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select $1::timestamptz as at, business_date($1::timestamptz, $2) as business_date",
+            [at.into(), outlet_id.into()],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the business date of a till clock".to_owned()))?;
+    Ok(Clock {
+        at: row.try_get("", "at")?,
+        business_date: row.try_get("", "business_date")?,
+    })
+}
+
 /// What a stock write needs of a catalogue item.
 pub(super) struct ItemInfo {
     pub(super) name: String,

@@ -118,7 +118,7 @@ pub(in crate::api) struct SaleLineDetail {
     /// The quantity refunded so far, a whole number.
     #[schema(format = Int32, minimum = 0, examples(0))]
     refunded_quantity: i32,
-    /// The amount refunded so far, in rupiah.
+    /// The amount refunded so far, in rupiah, as `createRefund` works it out for `refundedQuantity`. A refund that a till pushed can have paid back another amount, and is then flagged.
     #[schema(format = Int64, minimum = 0, examples(0))]
     refunded_amount: i64,
 }

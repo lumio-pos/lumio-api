@@ -102,7 +102,7 @@ pub(in crate::api) struct DayCloseTenderPayment {
     /// The reference number the cashier typed, as the till sent it. Null when there is none.
     #[schema(required = true, max_length = 1000, examples("QR-20261220-0042"))]
     reference_number: Option<String>,
-    /// When it was paid: the till clock for a payment, and the server clock for a refund.
+    /// When it was paid: the till clock for a payment and for a refund that a till pushed, and the server clock for a refund of `createRefund`.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     paid_at: String,
 }

@@ -42,6 +42,8 @@ Enum `TenderKind`:
 - `static_qris`: the merchant's printed static QRIS code that the cashier confirms.
 - `bank_transfer`: bank transfer that the cashier confirms.
 
+There is no kind for an exchange (owner decision of 23 December 2026, LUM-129).
+
 The reference number is not a tender field. It belongs to the payment on the sale (`sync.md`, `SaleTender`) and is always optional.
 
 ### OutletTenderSelection (request body)

@@ -951,7 +951,7 @@ async fn fifty_sales_apply_in_one_push() {
 // ---- The contract ----------------------------------------------------------------------------
 
 #[test]
-fn the_document_gives_the_result_flags_one_enum_of_eight_values() {
+fn the_document_gives_the_result_flags_one_enum_of_nine_values() {
     let document: Value = serde_json::from_str(include_str!("../../openapi.json")).unwrap();
     let schemas = &document["components"]["schemas"];
     assert_eq!(
@@ -968,7 +968,8 @@ fn the_document_gives_the_result_flags_one_enum_of_eight_values() {
             "unknown_reference",
             "value_out_of_range",
             "receipt_number_reused",
-            "totals_mismatch"
+            "totals_mismatch",
+            "quantity_exceeded"
         ])
     );
     assert_eq!(

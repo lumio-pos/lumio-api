@@ -18,7 +18,7 @@ async fn the_alert_names_the_operation_and_never_holds_its_payload() {
     let till = f.till(&owner, 1, &KEY_A).await;
     let epoch = till.device.epoch.clone();
     let mut operation = op(&epoch, 1, 1);
-    operation["type"] = json!("refund.create");
+    operation["type"] = json!("refund.update");
     operation["saleCreate"] = json!({"note": "SECRET-MARKER"});
     ok(&f.push(&till, &[operation], 0).await);
     // An id applied twice goes through the savepoint and raises a database error that quotes the key.
@@ -33,7 +33,7 @@ async fn the_alert_names_the_operation_and_never_holds_its_payload() {
     assert_eq!(alerts.len(), 2, "{alerts:?}");
     assert!(alerts[0].contains(r#""code":"E-200002""#));
     assert!(alerts[0].contains(&format!(r#""op_id":"{}""#, id(1))));
-    assert!(alerts[0].contains(r#""op_type":"refund.create""#));
+    assert!(alerts[0].contains(r#""op_type":"refund.update""#));
     assert!(alerts[1].contains(r#""code":"E-200004""#));
     assert!(alerts[1].contains(r#""sqlstate":"23505""#));
     assert!(

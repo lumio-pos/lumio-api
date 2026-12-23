@@ -1,6 +1,7 @@
 // The operations `shift.open`, `shift.close` and `cash_movement.create`: a till opens a shift, takes
 // cash in and out of the drawer and closes it (`docs/contract/shifts-till-close.md`, "Sync
-// operations and payloads").
+// operations and payloads"). Also what a `refund.create` does to its shift when the server cannot
+// store the refund.
 //
 // These are facts that already happened, so an operation is never quarantined for a payload
 // problem the server can still store: it is applied, and the shift gets a flag. Only an operation
@@ -19,11 +20,16 @@ use utoipa::ToSchema;
 use super::{
     ingest::Effect,
     push::{Reader, Refusal, SyncOperationFlag},
+    refund::PushedRefund,
 };
 use crate::{
-    api::shifts::{
-        CashMovementReason, MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus,
-        movement_reason,
+    api::{
+        refunds::write::pay_cash,
+        shifts::{
+            CashMovementReason, MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus,
+            movement_reason,
+        },
+        stock,
     },
     audit::{self, Actor},
     db::TenantTx,
@@ -504,7 +510,8 @@ async fn raise(tx: &TenantTx, shift_id: Uuid, raised: &Raised) -> Result<(), DbE
     Ok(())
 }
 
-// The operation as the server read it, for a close or a movement that names no known shift.
+// The operation as the server read it, for a close, a movement or a refund that names no known
+// shift, and for a refund that cannot be stored.
 async fn keep_orphan(
     tx: &TenantTx,
     device_id: Uuid,
@@ -599,6 +606,8 @@ pub(super) async fn open(
         .query_one_raw(statement(
             "select coalesce(sum(amount) filter (where kind = 'pay_in'), 0)::bigint as pay_ins,
                     coalesce(sum(amount) filter (where kind = 'pay_out'), 0)::bigint as pay_outs,
+                    coalesce(sum(amount) filter (where kind = 'cash_refund'), 0)::bigint
+                        as cash_refunds,
                     coalesce(bool_or(amount < 1
                                      or char_length(note) not between 1 and $3
                                      or note ~ $4)
@@ -630,9 +639,9 @@ pub(super) async fn open(
         .execute_raw(statement(
             "insert into shift
                  (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-                  opening_float, pay_ins, pay_outs, cash_sales, flags, flag_reasons)
+                  opening_float, pay_ins, pay_outs, cash_refunds, cash_sales, flags, flag_reasons)
              values ($1, $2, $3, $4, business_date($5::timestamptz, $3), $5::timestamptz, $6, $7,
-                     $8, $9, $10, $11::text[], $12::text[])
+                     $8, $9, $10, $11, $12::text[], $13::text[])
              on conflict (tenant_id, id) do nothing",
             [
                 tx.tenant_id().into(),
@@ -644,6 +653,7 @@ pub(super) async fn open(
                 open.opening_float.into(),
                 earlier.try_get::<i64>("", "pay_ins")?.into(),
                 earlier.try_get::<i64>("", "pay_outs")?.into(),
+                earlier.try_get::<i64>("", "cash_refunds")?.into(),
                 earlier.try_get::<i64>("", "cash_sales")?.into(),
                 raised.flag_names().into(),
                 raised.reason_codes().into(),
@@ -918,6 +928,129 @@ pub(super) async fn movement(
     )
     .await?;
     Ok(applied(raised))
+}
+
+/// Applies a `refund.create` that the server cannot store as a refund, because it does not know the
+/// sale, a line, the tender or the staff member. The cash counts in the shift, and the operation is
+/// kept. The till sends the refund again, and one that is kept already with the same values changes
+/// nothing.
+pub(super) async fn refund_cash(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    closed: bool,
+    clock: &stock::Clock,
+) -> Result<Effect, DbErr> {
+    let mut raised = Raised::default();
+    raised.flag(ShiftFlag::UnknownReference);
+    let mut payload = refund.payload();
+    match kept_refund(tx, refund, &payload).await? {
+        Some(true) => return Ok(applied(raised)),
+        Some(false) => return Ok(Effect::Clash),
+        None => {}
+    }
+    let refund_id = refund.values.id;
+    let cash = refund.cash();
+    if cash > 0 && !pay_cash(tx, refund_id, refund.shift_id, cash, refund.staff_id, clock).await? {
+        return Ok(Effect::Clash);
+    }
+    let known = check(
+        tx,
+        refund.staff_id,
+        Permission::SalesRefund,
+        &refund.refunded_at,
+        &mut raised,
+    )
+    .await?;
+    if closed {
+        raised.flag(ShiftFlag::OpsAfterClose);
+    }
+    raise(tx, refund.shift_id, &raised).await?;
+    keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
+    payload["applied"] = json!(false);
+    audit::record(
+        tx,
+        actor(known, refund.staff_id, device_id),
+        "refund.create",
+        "refund",
+        refund_id,
+        None,
+        Some(raised.audited(payload)),
+    )
+    .await?;
+    Ok(applied(raised))
+}
+
+/// What a refund that was stored leaves on its shift. `closed` is none for a shift the server does
+/// not know, and then the operation is kept, once for each refund.
+pub(super) async fn mark_refund(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    closed: Option<bool>,
+) -> Result<(), DbErr> {
+    match closed {
+        Some(true) => {
+            let mut raised = Raised::default();
+            raised.flag(ShiftFlag::OpsAfterClose);
+            raise(tx, refund.shift_id, &raised).await
+        }
+        Some(false) => Ok(()),
+        None => {
+            let payload = refund.payload();
+            if kept_refund(tx, refund, &payload).await?.is_none() {
+                keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+// Whether an operation of this refund is kept already, and with the same payload.
+async fn kept_refund(
+    tx: &TenantTx,
+    refund: &PushedRefund,
+    payload: &Value,
+) -> Result<Option<bool>, DbErr> {
+    tx.query_one_raw(statement(
+        "select payload = $4::text::jsonb as same from shift_orphan_op
+         where tenant_id = $1 and shift_id = $2 and op_type = 'refund.create'
+           and payload->>'id' = $3
+         limit 1",
+        [
+            tx.tenant_id().into(),
+            refund.shift_id.into(),
+            refund.values.id.to_string().into(),
+            payload.to_string().into(),
+        ],
+    ))
+    .await?
+    .map(|row| row.try_get("", "same"))
+    .transpose()
+}
+
+async fn keep_refund(
+    tx: &TenantTx,
+    device_id: Uuid,
+    outlet_id: Uuid,
+    op_id: Uuid,
+    refund: &PushedRefund,
+    payload: &Value,
+) -> Result<(), DbErr> {
+    keep_orphan(
+        tx,
+        device_id,
+        outlet_id,
+        op_id,
+        refund.shift_id,
+        "refund.create",
+        payload,
+    )
+    .await
 }
 
 #[cfg(test)]

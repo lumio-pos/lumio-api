@@ -4,7 +4,7 @@ Release 1, built. Paths, the envelope, shared failures, paging, money and name r
 
 ## Scope
 
-- Catalogue edits are online-only, made in the web back office. The cashier device never calls these routes. It gets the catalogue through the sync pull. Basis: owner decision 10 December 2026 (refunds, catalogue edits and staff management are online-only).
+- Catalogue edits are online-only, made in the web back office. The cashier device never calls these routes. It gets the catalogue through the sync pull. Basis: owner decision 10 December 2026 (catalogue edits and staff management are online-only).
 - Retail items have one unit, one barcode and one price. No variants, multiple units, price levels or customer debt. Basis: owner decision 11 December 2026 (Q22).
 - Weighed items (a decimal sale quantity, scale barcodes) are not in release 1. Proposal (C19).
 - PBJT is set per item with the flag `isTaxed`, on by default and off for a service (`ItemSaleKind`). Basis: owner decision of 18 December 2026 (C107).

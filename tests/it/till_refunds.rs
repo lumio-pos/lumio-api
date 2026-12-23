@@ -11,8 +11,8 @@ use crate::common::{
     fixture::{Fixture, ITEMS, created, id, item, ok},
     id_conflict, post_json, send,
     sync::{
-        COFFEE, Ctx, bill, cash_and_qris, first_cursor, outlet_changes, statuses, sync_post,
-        till_shop,
+        COFFEE, Counter, Ctx, bill, cash_and_qris, first_cursor, outlet_changes, pushed_refund,
+        shift_path, statuses, sync_post, till_shop,
     },
 };
 
@@ -31,19 +31,8 @@ fn refunds_path(n: u32) -> String {
     format!("/sales/{}/refunds", sale_id(n))
 }
 
-fn shift_path(n: u32) -> String {
-    format!("/shifts/{}", id(1000 + n))
-}
-
 fn pin_path(staff: &str) -> String {
     format!("/staff/{staff}/pin")
-}
-
-// One till with the context of its operations and the sequence of the next one.
-struct Counter {
-    till: Till,
-    ctx: Ctx,
-    next: i64,
 }
 
 struct Shop {
@@ -652,9 +641,7 @@ async fn a_cash_refund_reaches_the_till_that_owns_the_shift_and_no_other() {
 
     created(&s.cash_refund(FIRST, 1, 1, PIN).await);
     assert_eq!(s.expected_cash(1).await, 66_000);
-    let movement: String =
-        s.f.scalar("select id::text from cash_movement where kind = 'cash_refund'")
-            .await;
+    let movement = id(8001);
 
     // The till that made the refund learns the movement from its pull, once.
     let (changes, next) = outlet_changes(&s.f, &s.tills[FIRST].till, &cursors[FIRST]).await;
@@ -671,6 +658,13 @@ async fn a_cash_refund_reaches_the_till_that_owns_the_shift_and_no_other() {
     assert_eq!(body.get("reason"), Some(&Value::Null));
     assert_eq!(body["createdBy"]["id"], s.staff);
     assert_eq!(pulled[0]["staffProfile"], Value::Null);
+    // The till queues the same refund, which moves and stamps nothing.
+    let c = &mut s.tills[FIRST];
+    let payload = pushed_refund(&c.ctx, 1, 1, &[(5001, 1, 22_000)], &s.cash, "cash");
+    let queued = c.ctx.refund(c.next, payload);
+    c.next += 1;
+    let reply = s.f.push(&s.tills[FIRST].till, &[queued], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
     let (again, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &next).await;
     assert!(cash_refunds(&again).is_empty());
 

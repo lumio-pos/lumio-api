@@ -7,12 +7,13 @@ Release 1, built. Shared rules (path prefix, envelope, shared failures, paging, 
 - Back office and owner app list and read sales that cashier devices pushed. Sales are created only by sync, so this area has no create, edit or delete of a sale. Basis: sync decision of 11 December 2026 (Q15), sales are immutable facts (`research/sync.md`).
 - List filters: outlet, business date range, shift, staff member, tender, order number, receipt number, device and status. Proposal (O1.SAL).
 - Sale detail returns the sale with its line snapshots, its tenders and its refunds. Basis: `client-needs.md` "Sale line snapshots". Field names are those of the sync push (`sync.md`), plus the server fields listed below.
-- Refunds are online-only, linked to the original sale, pay back one tender, move cash in an open shift when the tender is cash, and either return stock or book waste. Basis: Q13 (10 December 2026) and `client-needs.md` "Refunds". The rest of the refund design is a proposal.
-- A refund is made in the web back office, and also in the cashier app while the device is online, by a staff member whose role has the refund permission. Both callers use the one operation `createRefund`. Basis: owner decision of 18 December 2026 (C25).
-- A device refunds only when it is online and enrolled, and only a sale of its own outlet. Proposal (C17): a cash refund on a device also needs an open shift on that device, and the cash leaves that shift.
+- Refunds are linked to the original sale, pay back one tender, move cash in an open shift when the tender is cash, and either return stock or book waste. Basis: Q13 (10 December 2026) and `client-needs.md` "Refunds". The rest of the refund design is a proposal.
+- A refund is made in the web back office, and also in the cashier app, by a staff member whose role has the refund permission. Both callers use `createRefund` while online. A till may also refund while it is offline, and queues every refund it made as `refund.create` with the same id (`sync.md`, "How a till refunds"). Basis: owner decisions of 18 December 2026 (C25) and 23 December 2026 (LUM-129).
+- A device refunds only a sale of its own outlet. Proposal (C17): a cash refund on a device also needs an open shift on that device, and the cash leaves that shift.
 - A sale that arrives with a problem is listed and flagged (`SaleFlag`), never hidden. Only a quarantined op, which holds no sale, is not listed. Proposal (C10, C67, C68).
 - Who may refund is a role permission. No supervisor approval exists: a role without the permission is refused. Basis: decided on 17 December 2026. Proposal (O1.ROL): `sales.view` and `sales.refund`.
 - Proposal (O1.SAL): there is no void operation. A sale is created only after payment, so a cart cancelled before payment never reaches the server. A void after payment is a refund with a reason. Basis: `research/fnb-and-retail-logic.md` "When stock is deducted, voids and negative stock" (assessment), Q20.
+- A swap of goods and a wrong payment method are each a refund and a new sale ("Swap of goods" and "Wrong payment method").
 - Out of scope: sync push and pull, stock endpoints, shifts and till close, reports and export, tender configuration.
 
 ## Resources
@@ -39,7 +40,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 | `wrong_item` | The wrong item was sold or served. |
 | `quality_issue` | The item or drink was spoiled or defective. |
 | `cashier_error` | The sale was keyed wrongly. |
-| `other` | Any other reason. `note` is then required. |
+| `other` | Any other reason. `createRefund` then requires `note`. |
 
 `SaleFlag`. Proposal (C10, C67, C68). Server field. A flag marks a sale that the server accepted and the owner should look at. Each reason code is a block 40 code below, or the shifts area code `E-150010`.
 
@@ -50,6 +51,16 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 | `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or its stock deduction or the cost of a line is beyond what the ledger holds, reason code `E-400014` (stock.md, "Sale deduction at payment"). |
 | `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when the server received it, so a role changed since can cause the flag (C10). No reason code. |
 | `clock_out_of_range` | `soldAt` is in the future or older than the 7-day lock (C68). No reason code. |
+
+`RefundFlag`. Server field. A flag marks a pushed refund that the server stored and the owner should look at. It has no reason code. Settled by the session on 23 December 2026 (LUM-140).
+
+| Value | Meaning |
+|---|---|
+| `quantity_exceeded` | More units were refunded than were left on a line. The money counts in full, the units, the tax, the cost and the stock only once. |
+| `totals_mismatch` | An amount is more than 1 rupiah from the rule of `RefundLineCreate`, or the stock is beyond what the ledger holds. |
+| `unknown_reference` | The shift is unknown, or another till opened it. |
+| `staff_lacked_permission` | The role of the staff member lacked `sales.refund` when the server received the refund, so a role changed since can cause the flag. |
+| `clock_out_of_range` | `refundedAt` is more than 5 minutes after the time the server received the refund, or more than 7 days before. |
 
 `StockAction`. Proposal (C28): the staff member picks it per refund line.
 
@@ -80,7 +91,7 @@ Server fields on each line of `Sale`:
 |---|---|---|---|
 | `costAmount` | string, decimal | nullable | Cost of the whole line when the server stored the sale: the average cost, or the typed cost before goods were received. Null when it is unknown (stock.md, "Cost of a unit") and on a line with `isPassThrough` true. Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
-| `refundedAmount` | integer, int64 | required | Amount refunded so far. |
+| `refundedAmount` | integer, int64 | required | Amount refunded so far, by the rule of `RefundLineCreate` for `refundedQuantity`. A pushed refund can have paid back another amount, and is then flagged. |
 
 `SaleSummary` is one row of the sale list. It carries the sync fields `id`, `shiftId`, `staffId`, `soldAt`, `orderNumber`, `receiptNumber`, `discountAmount`, `taxAmount`, `totalAmount` and `tenders` (as `SaleTenderSummary`), and the server fields `outletId`, `deviceId`, `businessDate`, `status` and `flags`.
 
@@ -94,12 +105,13 @@ Server fields on each line of `Sale`:
 | `saleId` | string, uuid | required | | Sale refunded. |
 | `outletId` | string, uuid | required | | Outlet of the sale. |
 | `businessDate` | string, date | required | | Business date of the refund, not of the sale. |
-| `createdAt` | string, date-time | required | with offset | Server time of the refund. |
+| `createdAt` | string, date-time | required | with offset | When the refund was made: the server clock for `createRefund`, and the till clock for one that a till pushed. |
 | `reason` | `RefundReason` | required | | Reason. |
 | `kind` | `TenderKind` | required | | Kind of tender paid back. |
 | `totalAmount` | integer, int64 | required | >= 0 | Amount paid back. 0 when the refund holds only free lines. It holds the money that passed through, which `refundAmount` of the reports leaves out when it came back. |
 | `taxAmount` | integer, int64 | required | >= 0 | PBJT inside `totalAmount`. The server takes it from the tax of the refunded lines in the same proportion as their amounts (C97). |
 | `staffId` | string, uuid | required | | Staff member who refunded. |
+| `flags` | array of `RefundFlag` | required | | Problems the server flagged on a pushed refund, in alphabetical order. Empty when none, and always for `createRefund`. |
 
 ### Refund
 
@@ -110,7 +122,7 @@ Everything in `RefundSummary`, plus:
 | `shiftId` | string, uuid | nullable | | Shift whose cash or totals the refund moved. Null for a non-cash refund without a shift. |
 | `deviceId` | string, uuid | nullable | | Cashier device that made the refund. Null when the back office did. |
 | `staffName` | string | required | | Name of the staff member at the refund. |
-| `note` | string | nullable | max 500 chars | Free text. Required when `reason` is `other`. |
+| `note` | string | nullable | max 500 chars | Free text. `createRefund` requires it when `reason` is `other`. |
 | `tenderId` | string, uuid | required | | Tender record paid back. |
 | `tenderName` | string | required | | Tender name now. |
 | `referenceNumber` | string | nullable | max 64 chars | Reference of the pay-back, for matching. |
@@ -122,8 +134,8 @@ Everything in `RefundSummary`, plus:
 |---|---|---|---|---|
 | `saleLineId` | string, uuid | required | | Line of the sale. |
 | `itemName` | string | required | | Item name copied from the sale line. |
-| `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. |
-| `amount` | integer, int64 | required | >= 0 | Amount refunded for this quantity. 0 for a free line. |
+| `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. As the till sent it, so a refund flagged `quantity_exceeded` can name more units than were left. |
+| `amount` | integer, int64 | required | >= 0 | Amount refunded for this quantity. 0 for a free line. For a refund that a till pushed, the amount as the till sent it. |
 | `stockAction` | `StockAction` | required | | Stock effect. |
 | `costAmount` | string, decimal | nullable | | The share of the cost of the sale line, so the refunds of a line add up to it (`stock.md`, "Cost of a unit"). Null when the sale line has no known cost. Cost field rule as on the sale line. |
 
@@ -159,7 +171,7 @@ The client sends quantities, never amounts. Proposal (C27): the server computes 
 
 ## Operations
 
-Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Paging and sorting", "Outlet scope", "Read-only tenant", "Cost fields" and "Credentials and permissions" once for every operation below. Tags: `listSales` and `getSale` use `sales`, the others use `refunds`. Every read needs `sales.view` (Proposal, O1.ROL), is limited to the outlets in the caller's scope, and is allowed in every subscription state, because a read-only tenant keeps reports and export (`CLAUDE.md`, "Fixed"). `createRefund` needs `sales.refund`. `createRefund` is called by the back office and by the cashier device while it is online (owner decision of 18 December 2026, C25). A device credential also reads `listSales` and `getSale`, and only the sales of its own outlet (C106). The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. `listRefunds` and `getRefund` are for the back office and the owner app. The owner app is read-only (`CLAUDE.md`, "Fixed"), so it never calls `createRefund`.
+Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Paging and sorting", "Outlet scope", "Read-only tenant", "Cost fields" and "Credentials and permissions" once for every operation below. Tags: `listSales` and `getSale` use `sales`, the others use `refunds`. Every read needs `sales.view` (Proposal, O1.ROL), is limited to the outlets in the caller's scope, and is allowed in every subscription state, because a read-only tenant keeps reports and export (`CLAUDE.md`, "Fixed"). `createRefund` needs `sales.refund`. `createRefund` is called by the back office and by the cashier device while it is online (owner decision of 18 December 2026, C25). A till that is offline pushes the refund instead (`sync.md`, "How a till refunds"). A device credential also reads `listSales` and `getSale`, and only the sales of its own outlet (C106). The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. `listRefunds` and `getRefund` are for the back office and the owner app. The owner app is read-only (`CLAUDE.md`, "Fixed"), so it never calls `createRefund`.
 
 ### listSales
 
@@ -222,16 +234,16 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - 403 `E-160005` wrong PIN, 403 `E-160006` profile locked, 403 `E-160007` profile no longer active in the outlet after a right PIN (a profile that was not active there is `E-160005`), 403 `E-110011` role without `sales.refund` (`staff.md`, "Wrong PINs and locks").
   - 409 `E-400004`: a quantity is above what remains refundable on its line. `field` is `lines.<n>.quantity`.
   - 409 `E-400007`: `shiftId` is not an open shift at the sale's outlet, or, for a device caller, not an open shift on that device.
-  - 409 `id_conflict`: `id` was used before with a different body.
-  - 403 `tenant_read_only`: Proposal (C1): a refund is a write, so a read-only tenant is refused, in the back office and in the cashier app.
+  - 409 `id_conflict`: `id` was used before with a different body, or is the id of another cash movement.
+  - 403 `tenant_read_only`: Proposal (C1): a refund is a write, so a read-only tenant is refused, in the back office and in the cashier app. A refund that a till pushes is stored.
   - 403 `E-160007`: the staff member stopped being active in the outlet of the device between the PIN check and the refund.
   - 403 `E-170005`: the device is revoked.
   - 429 `E-100007`: the device used its 30 PIN checks in 10 minutes. 429 `E-110009`: too many hashes at once. Nothing is counted (`staff.md`, "Wrong PINs and locks").
 - Rules:
   - A device caller proves the staff member first: the server checks `staffPin` against the PIN verifier of `staffId` after the body shape, the device state and the read-only check, and before every other rule. The role of the verified staff member must hold `sales.refund`. The PIN is never logged or stored. A refund pays cash out, and a stated `staffId` alone could be forged by anyone holding the device token (C99).
   - One transaction: lock the sale row, check refundable quantities, compute amounts, write the refund and its lines, update the sale `status`, write the audit entry, write the stock ledger rows, write the cash movement. Any failure writes nothing.
-  - Online-only (Q13): there is no op for it in the sync push, so a device cannot queue a refund offline. A device pushes its outbox before it calls, so the sale and its shift are on the server.
-  - A refund made on a device takes its cash from the open shift of that device. The device writes no refund of its own: the server writes the cash movement, and the device learns it at its next pull as a `cash_refund` entity (C106).
+  - Online: a device pushes its outbox before it calls, so the sale and its shift are on the server. After the answer it queues `refund.create` with the same id and values, which changes nothing here, and which it can send again after a database restore. The same refund by both ways, in any order, is stored once. Settled by the session on 23 December 2026 (LUM-140).
+  - A refund made on a device takes its cash from the open shift of that device. The server writes the cash movement with the id of the refund, and the device gets it at its next pull as a `cash_refund` entity (C106, LUM-140).
   - Partial and full (Proposal, C27): a refund may name any quantity of any lines, as often as needed, until every quantity is refunded. A full refund lists every line with its whole remaining quantity. Sale `status` moves to `partially_refunded` or `refunded`. No time limit after the sale.
   - Amount: computed by the server as described under `RefundLineCreate`.
   - Refund tender: one tender per refund. Proposal (C26): it need not be the tender of the sale.
@@ -244,26 +256,26 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - Settled by the session on 21 December 2026 (LUM-63), as the following points:
     - `tenderId` is a tender record (C26), on and enabled at the outlet of the sale, and need not be a tender the sale was paid with. The kind of the refund is the kind of that tender. An unknown, off or not enabled tender is `E-400005` on `tenderId`.
     - The shift: `shiftId` is required for cash (`E-400006`). When it is given, for any kind, it must be an open shift of the sale's outlet, from any till, else 409 `E-400007` on `shiftId`, an unknown id included. The shift of the sale itself, its status and its till play no part. A refund by another tender that names a shift stores it and changes no cash.
-    - A cash refund of more than 0 writes one cash movement of the kind `cash_refund` in the shift and adds the amount to the cash refunds of the shift, in the same transaction, so the expected cash falls. The cashier device learns the movement at its next pull (`sync.md`, `cash_refund`). A till slip that differs until then is accepted (`shifts-till-close.md`).
+    - A cash refund of more than 0 writes one cash movement of the kind `cash_refund` in the shift and adds the amount to the cash refunds of the shift, in the same transaction, so the expected cash falls. The movement has the id of the refund (LUM-140). The cashier device learns it at its next pull (`sync.md`, `cash_refund`). A till slip that differs until then is accepted (`shifts-till-close.md`).
     - A sale of an archived outlet can be refunded: the money for a sale that happened is still owed. The tender must still be enabled at the outlet.
-    - Locks, in this order: the sale, the shift (the lock on its id, then its row), the stock lock of the outlet and the levels. Refunds of one sale run one after another, so two refunds of the last unit give one 201 and one 409 `E-400004`. A push of a till takes the shift and the levels in the same order, so in normal use a refund and a push never wait on each other in a cycle. The exception is a till with a second open shift (flag `second_open_on_device`): a push that holds the stock lock for a sale of one shift and then takes the other shift can meet a refund that names that shift, and PostgreSQL stops one of the two. The push is retried and the refund answers 500. A repeat of an `id` is answered with 200 and the stored refund. A tenant in `read_only` gets 403 `E-100010` first, a repeat included, as for every stock write. The same `id` on another sale is `id_conflict`.
+    - Locks, in this order: the sale, the shift (the lock on its id, then its row), the stock lock of the outlet and the levels. Refunds of one sale run one after another, so two refunds of the last unit give one 201 and one 409 `E-400004`. A push of a till takes the sale, the shift and the levels in the same order for one refund, but it can hold the shift and the stock from an earlier op when it waits. So two cases can wait on each other in a cycle: a push that meets another refund of the same sale at the same moment, and a till with a second open shift (flag `second_open_on_device`) whose push takes that shift against a refund that names it. PostgreSQL stops one of the two. The push is sent again, and `createRefund` answers 500 and is safe to repeat (LUM-140). A repeat of an `id` is answered with 200 and the stored refund. A tenant in `read_only` gets 403 `E-100010` first, a repeat included, as for every stock write. The same `id` on another sale is `id_conflict`.
     - The order of the lines in the body does not change the refund, nor its hash.
     - The sale `status` is `refunded` once no line has a quantity left, and `partially_refunded` before. It never returns to `paid`.
     - A refund of the largest sale writes as many stock rows in one request as the sale did, and holds the stock lock of the outlet for that time.
   - Settled by the session on 21 December 2026 (LUM-74), as the following points. The route takes the session cookie with the CSRF token and the device credential, and still refuses the owner-app token, as 401 `E-110006`.
     - The body of a device holds `staffId` and `staffPin`, and a user's holds neither. A device call missing one, a user call holding one, and a `staffPin` that is not 6 ASCII digits are `invalid_body` on the field, in the order `staffId`, `staffPin`. Every rule that the body alone decides (`invalid_body`, `E-400003` for a line named twice, `E-400008`) is checked before any transaction, so a request that can never refund never counts a PIN.
     - A device call runs in this order: the body, the device state (`E-170005`), the read-only state of the tenant (`E-100010`), the PIN (`staff.md`, "Wrong PINs and locks"), then the role (`E-110011`, and `E-160007` after a change in between), then the sale and the rules of the refund. A device refunds a sale of its own outlet only: the sale of another outlet is 404 `E-400001`, after the PIN. The profile must be active, work in the outlet of the device and hold `sales.refund` by its role, the Owner role holding every permission. The first two are part of the PIN check: a profile that is deactivated or works in another outlet answers `E-160005` and counts nothing, whatever the PIN (Settled by the session on 21 December 2026 (LUM-74)).
-    - The shift of a device call: any `shiftId` it names, for any tender, must be an open shift of that device, else 409 `E-400007` on `shiftId`, an unknown id included. Any open shift of the device qualifies, so a till flagged `second_open_on_device` may name either. A non-cash refund may name none. The server never picks the shift: one rule for both callers. The shift is read under the same locks as the close of a push, so a refund never lands on a shift that closes under it, and no flag `ops_after_close` is raised by a refund.
+    - The shift of a device call: any `shiftId` it names, for any tender, must be an open shift of that device, else 409 `E-400007` on `shiftId`, an unknown id included. Any open shift of the device qualifies, so a till flagged `second_open_on_device` may name either. A non-cash refund may name none. The server never picks the shift: one rule for both callers. The shift is read under the same locks as the close of a push, so a refund never lands on a shift that closes under it, and no flag `ops_after_close` is raised by `createRefund`.
     - The refund stores the device in `deviceId` and the verified staff member in `staffId`. The audit entry names both. A cash movement is created by the verified staff member. A device sees no cost.
     - The hash of an `id` covers `staffId` for a device only, and never the PIN, so a back-office refund keeps the hash it had. A repeat from a device runs the whole check again: it needs the right PIN, counts a wrong one, and gets its 200 with the stored refund only if the profile is still active in the outlet and its role still holds the permission, as a repeat from the back office needs the permission. Another `staffId` for a used `id` is 409 `E-100009`, after its PIN check. Assessment: a repeat without a PIN would let a device token read the refunds of its outlet without a staff member.
-    - The answer to a device carries no cash for the till to apply. The till applies the cash of the refund from its pull, once, by the id of the movement (`sync.md`), so a refund is never counted twice.
-- Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that refunds are online-only (Q13, 10 December 2026). Proposal for the rest.
+    - The till counts the cash of the refund once: its own record and the change of its pull have the id of the refund (`sync.md`, "How a till refunds"). Settled by the session on 23 December 2026 (LUM-140).
+- Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that a till may refund offline too, only in the outlet of the sale, with `refund.create` (owner decision of 23 December 2026, LUM-129). Proposal for the rest.
 
 #### Refund of a service
 
 The refund of a service (`sync.md`, "Money that only passes through") names the amount line, the fee line or both. Settled by the session on 23 December 2026 (LUM-139):
 
-- Amount line, `return_to_stock`: the money came back to the shop, as for a top-up that failed. For a cash withdrawal (tarik tunai) the customer gave the cash back, and the till then always sends a `pay_in` of the amount too.
+- Amount line, `return_to_stock`: the money came back to the shop, as for a top-up that failed. For a cash withdrawal (tarik tunai) that the customer takes back, the customer hands the cash over, and the till then always sends a `pay_in` of the amount too. The refund of "Wrong payment method" has no `pay_in`, because the cash stays with the customer.
 - Amount line, `waste`: the money is gone, as for a top-up to a wrong number that the shop pays back, or a transfer for a cash withdrawal that never arrived. There is no `pay_in`.
 - Fee line: `return_to_stock` when the supplier charged nothing, so the admin cost comes off again. `waste` when the supplier did charge.
 - A service that failed has the reason `other` with the note `Top-up gagal`, and a wrong number has `cashier_error`.
@@ -297,6 +309,39 @@ A top-up of 100000 with a fee of 2500 paid in cash, and a cash withdrawal of 100
 - Response: 200, `result` is `Refund`.
 - Errors: 404 `E-400002` when the refund does not exist or is outside the caller's scope.
 - Status: Proposal (O1.SAL).
+
+### Swap of goods
+
+There is no exchange tender (owner decision of 23 December 2026, LUM-129). A swap is a refund and a sale, recorded in one local transaction and queued in this order. Settled by the session on 23 December 2026 (LUM-140):
+
+1. The refund of the returned lines by the cash tender, also when the sale was paid by another one, with the open shift.
+2. `sale.create` with the new goods. The value of the returned goods is cash that the customer hands over, so it is part of `tenderedAmount`.
+
+Returned goods of 60,000:
+
+| New goods | Payments of the new sale | `tenderedAmount` | `changeAmount` | Drawer |
+|---|---|---|---|---|
+| 45,000 | cash 45,000 | 60,000 | 15,000 | -15,000 |
+| 60,000 | cash 60,000 | 60,000 | 0 | 0 |
+| 80,000, the rest in cash | cash 80,000 | 80,000 | 0 | +20,000 |
+| 80,000, the rest by QRIS | cash 60,000 and QRIS 20,000 | 60,000 | 0 | 0 |
+
+The tender totals show the swapped value as cash refunded and as cash paid. The net and the drawer are right. No field links the two: the till writes the old receipt number into `orderNote`, such as `Tukar barang, struk A-000412`. The staff member needs `sales.refund` and `sales.sell`.
+
+### Wrong payment method
+
+A stored sale never changes (owner decision of 23 December 2026, LUM-129). The till records two facts in one local transaction, as one button. Settled by the session on 23 December 2026 (LUM-140):
+
+1. A refund of every line in full by the wrong tender, the one the sale names, with `cashier_error`, `return_to_stock`, the open shift and the `referenceNumber` of the payment.
+2. `sale.create` with the same lines, prices, discounts and taxes, new ids, a new receipt number, `soldAt` now and the right tender.
+
+Example: 44,000 was rung as cash and paid by QRIS. Cash gets +44,000 and -44,000, QRIS gets +44,000, and the goods go back and out again.
+
+- The till fills in the tender of the refund, and the cashier picks only the right one. The other way round doubles the error.
+- The till offers the button only while the shift of the sale is open on this till. After the close, the difference of that shift shows the mistake. A correction in a later shift would show -44,000 in the first shift and +44,000 in the second, which add up to 0.
+- It offers it only for a sale with one payment and no refund, because a refund has one tender.
+- `salesCount` is one higher, and `quantity` and `itemsAmount` of the item sales are doubled, because no refund is taken off them. Sales less refunds, PBJT and stock are those of one sale.
+- For a cash withdrawal the till sends neither a `pay_in` nor a second `pay_out`, because the cash stays with the customer. The staff member needs `sales.refund` and `sales.sell`.
 
 ### Error codes of block 40
 

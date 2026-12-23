@@ -14,7 +14,7 @@ use crate::common::{
     device::{KEY_A, KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, column, commit_later, created, id, item, ok},
     out_of_scope, post_json, query_refused, run, send, sign_up,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
+    sync::{COFFEE, Counter, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -46,13 +46,6 @@ fn ids(reply: &Reply) -> Vec<&str> {
 
 fn sale_ids(numbers: &[u32]) -> Vec<String> {
     numbers.iter().map(|n| sale_id(*n)).collect()
-}
-
-// One till with the context of its operations and the sequence of the next one.
-struct Counter {
-    till: Till,
-    ctx: Ctx,
-    next: i64,
 }
 
 struct Shop {
