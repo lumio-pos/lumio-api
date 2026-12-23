@@ -198,7 +198,7 @@ const OUTLETS: &str =
      left join daily_sales_rollup r
          on r.tenant_id = o.tenant_id and r.outlet_id = o.id and r.business_date = d.today
      where o.id = any($1) and (o.archived_at is null or r.outlet_id is not null)
-     order by o.name, o.id";
+     order by lower(o.name), o.id";
 
 // One snapshot, so the clock and the rows agree. The default statement limit of 5 seconds is
 // enough: the reads are keyed lookups on a few rows. It needs no `ensure_writable`, because a
@@ -291,7 +291,7 @@ async fn figures(tx: &TenantTx, session: &Session) -> Result<OwnerDashboard, Api
     operation_id = "getOwnerDashboard",
     tag = crate::api::OWNER_DASHBOARD_TAG,
     summary = "Get the sales of today at each outlet",
-    description = "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
+    description = "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
     security(("bearer" = [])),
     responses(
         (status = OK, description = "The sales of today at each outlet.", body = OwnerDashboardBody),

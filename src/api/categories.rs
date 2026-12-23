@@ -231,7 +231,7 @@ fn sort_order_field(value: i32) -> Result<i32, Response> {
     operation_id = "listCategories",
     tag = super::CATALOGUE_TAG,
     summary = "List the categories of the tenant",
-    description = "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A cashier device does not call it: it gets the categories that are on in its pull.",
+    description = "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device does not call it: it gets the categories that are on in its pull.",
     params(CategoryListQuery),
     security(("session" = [])),
     responses(

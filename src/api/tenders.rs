@@ -32,7 +32,7 @@ use super::{
         OutletMissing, OutletReadRefused, OutletSettingWriteRefused, UpdateOutletConflict,
         find_in_scope,
     },
-    paging::Paging,
+    paging::{Paging, sort_key},
     principal::Principal,
     query::ApiQuery,
     read_only::ensure_writable,
@@ -531,7 +531,7 @@ pub(super) async fn list_tenders(
         select = select.filter(tender::Column::Kind.eq(kind.name()));
     }
     let select = select
-        .order_by(column, order)
+        .order_by(sort_key(column), order)
         .order_by_asc(tender::Column::Id);
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)

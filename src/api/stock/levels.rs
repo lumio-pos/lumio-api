@@ -362,8 +362,8 @@ pub(in crate::api) async fn list_stock_levels(
     let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
     let order = match query.sort.as_deref() {
-        None | Some("itemName") => "i.name asc",
-        Some("-itemName") => "i.name desc",
+        None | Some("itemName") => "lower(i.name) asc",
+        Some("-itemName") => "lower(i.name) desc",
         Some("onHand") => "l.on_hand_milli asc",
         Some("-onHand") => "l.on_hand_milli desc",
         Some(_) => {
@@ -553,7 +553,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
     operation_id = "listStockAlerts",
     tag = crate::api::STOCK_TAG,
     summary = "List the items that are low or negative",
-    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
     params(StockAlertListQuery),
     security(("session" = []), ("bearer" = [])),
     responses(
@@ -606,7 +606,12 @@ pub(in crate::api) async fn list_stock_alerts(
         find_in_scope(&tx, session, outlet_id, false).await?;
     }
     let (rows, total) = paging
-        .fetch_sql::<LevelRow>(&tx, &sql, "o.name, i.name, l.outlet_id, l.item_id", values)
+        .fetch_sql::<LevelRow>(
+            &tx,
+            &sql,
+            "lower(o.name), lower(i.name), l.outlet_id, l.item_id",
+            values,
+        )
         .await?;
     tx.commit().await.map_err(database_error)?;
     let alerts = rows.iter().map(LevelRow::alert).collect();

@@ -1165,3 +1165,28 @@ async fn the_catalogue_operations_check_permission_scope_and_the_subscription() 
     assert_eq!(f.count("category").await, 2);
     assert_eq!(f.count("item").await, 2);
 }
+
+#[tokio::test]
+async fn a_name_sorts_without_regard_to_case_where_the_database_compares_by_code_point() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // How a database of the locale `C.UTF-8` compares, which the test server does not use.
+    for table in ["item", "category"] {
+        f.run(&format!(
+            "alter table {table} alter column name type display_name collate pg_c_utf8"
+        ))
+        .await;
+    }
+    for (number, name) in [(1, "Zuppa"), (2, "ayam geprek"), (3, "Air mineral")] {
+        add_item(&f, &owner, &item(200 + number, name)).await;
+        add_category(&f, &owner, 100 + number, name).await;
+    }
+    let sorted = ["Air mineral", "ayam geprek", "Zuppa"];
+    for path in [ITEMS, CATEGORIES, "/categories?sort=name"] {
+        assert_eq!(names(&f.get(path, &owner).await), sorted, "{path}");
+    }
+    let second = f.get("/items?pageSize=1&page=2", &owner).await;
+    assert_eq!(names(&second), ["ayam geprek"]);
+    let reversed = f.get("/items?sort=-name", &owner).await;
+    assert_eq!(names(&reversed), ["Zuppa", "ayam geprek", "Air mineral"]);
+}

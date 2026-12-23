@@ -41,6 +41,7 @@ use crate::{
         fields::{body_uuid, display_text, path_uuid},
         json::ApiJson,
         outlets::{OutletMissing, find_in_scope},
+        paging::sort_key,
         principal::Principal,
         query::ApiQuery,
         read_only::ensure_writable,
@@ -368,7 +369,7 @@ impl Stored {
     async fn read(tx: &TenantTx, header: stock_count::Model) -> Result<Self, ApiError> {
         let lines = stock_count_line::Entity::find()
             .filter(stock_count_line::Column::StockCountId.eq(header.id))
-            .order_by_asc(stock_count_line::Column::ItemName)
+            .order_by_asc(sort_key(stock_count_line::Column::ItemName))
             .order_by_asc(stock_count_line::Column::ItemId)
             .all(tx)
             .await
@@ -799,7 +800,7 @@ pub(in crate::api) async fn list_stock_counts(
     operation_id = "getStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Get a stock count with its lines",
-    description = "Returns one count with what it found for each item, ordered by item name. It needs `stock.view`, and the outlet must be one the user works in. A count that does not exist, belongs to another tenant, or was made in another outlet answers 404 `E-220001` on `stockCountId`. The cost fields are null without `costs.view`. It works when the tenant is `read_only`.",
+    description = "Returns one count with what it found for each item, ordered by item name without regard to letter case. It needs `stock.view`, and the outlet must be one the user works in. A count that does not exist, belongs to another tenant, or was made in another outlet answers 404 `E-220001` on `stockCountId`. The cost fields are null without `costs.view`. It works when the tenant is `read_only`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("stockCountId" = String, Path, format = "uuid", description = "The count.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"),

@@ -1,7 +1,8 @@
 use axum::response::Response;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Order, PaginatorTrait,
-    QueryOrder, Select, Statement, Value,
+    ColumnTrait, ColumnType, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult,
+    IntoSimpleExpr, Order, PaginatorTrait, QueryOrder, Select, Statement, Value,
+    sea_query::{Expr, Func},
 };
 
 use super::{
@@ -178,7 +179,17 @@ impl Sort {
         } else {
             Order::Asc
         };
-        select.order_by(column, order).order_by_asc(id)
+        select.order_by(sort_key(column), order).order_by_asc(id)
+    }
+}
+
+/// What a list orders by for `column`: a text in lowercase. The database compares text by its own
+/// locale, and under `C.UTF-8` every name in lowercase comes after "Z".
+pub(super) fn sort_key<C: ColumnTrait>(column: C) -> Expr {
+    if matches!(column.def().get_column_type(), ColumnType::String(_)) {
+        Func::lower(column.into_expr()).into()
+    } else {
+        column.into_simple_expr()
     }
 }
 
@@ -235,9 +246,9 @@ impl<C: ColumnTrait> SortBy<C> {
         } else {
             Order::Asc
         };
-        then.iter()
-            .fold(select.order_by(self.column, order), |select, column| {
-                select.order_by_asc(*column)
-            })
+        then.iter().fold(
+            select.order_by(sort_key(self.column), order),
+            |select, column| select.order_by_asc(sort_key(*column)),
+        )
     }
 }

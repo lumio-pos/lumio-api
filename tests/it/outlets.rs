@@ -1012,3 +1012,18 @@ async fn an_update_refuses_null_for_a_field_that_cannot_be_cleared() {
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-100005", field);
     }
 }
+
+#[tokio::test]
+async fn outlets_sort_by_name_without_regard_to_case() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.run("alter table outlet alter column name type display_name collate pg_c_utf8")
+        .await;
+    for (number, name) in [(1, "Zuppa"), (2, "ayam geprek"), (3, "Air mineral")] {
+        f.add_outlet(&owner, number, name).await;
+    }
+    assert_eq!(
+        names(&f.get(OUTLETS, &owner).await),
+        ["Air mineral", "ayam geprek", "Zuppa"]
+    );
+}
