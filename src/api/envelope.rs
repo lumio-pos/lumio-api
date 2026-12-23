@@ -3,7 +3,7 @@ use utoipa::{
     ToSchema,
     openapi::{
         ObjectBuilder, Ref, Schema, Type,
-        schema::{AllOfBuilder, ArrayBuilder},
+        schema::{AllOfBuilder, ArrayBuilder, SchemaType},
     },
 };
 
@@ -241,7 +241,7 @@ pub(super) fn no_errors() -> Schema {
 
 pub(super) fn no_result() -> Schema {
     ObjectBuilder::new()
-        .schema_type(Type::Null)
+        .schema_type(SchemaType::from_iter([Type::Object, Type::Null]))
         .description(Some("Always `null`: this response returns no data."))
         .examples([serde_json::Value::Null])
         .into()

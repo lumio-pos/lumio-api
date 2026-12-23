@@ -40,7 +40,7 @@ The business that holds the subscription. One per account in release 1 (`auth.md
 |---|---|---|---|---|
 | `id` | string, uuid | required | read-only | Outlet id. |
 | `name` | string | required | 1 to 100 characters, no blank at either end, no control character | Name shown in every client. Not unique. |
-| `address` | string | nullable | 1 to 300 characters, as `name` | Street address for the receipt and the back office. `null` means none. |
+| `address` | string | nullable | 1 to 300 characters, as `name` | Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. `null` means none. |
 | `phone` | string | nullable | 1 to 32 characters, as `name` | Phone number as typed. `null` means none. |
 | `legalEntityId` | string, uuid | nullable | an existing legal entity of the tenant | The legal entity the outlet belongs to. `null` means none. |
 | `timeZone` | string, enum `OutletTimeZone` | required | | Zone that business dates are worked out in. |

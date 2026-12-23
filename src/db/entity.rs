@@ -702,7 +702,7 @@ pub mod staff {
         pub updated_at: TimeDateTimeWithTimeZone,
     }
 
-    /// The lock the server holds on a profile. A timed lock lives on the till only.
+    /// The lock the server holds on a profile. The timed lock of the refund check is `pin_locked_until`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
     #[sea_orm(rs_type = "String", db_type = "Text")]
     pub enum LockState {

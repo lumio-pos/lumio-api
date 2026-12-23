@@ -105,7 +105,7 @@ pub(super) struct Subscription {
     /// End of the 30-day trial.
     #[schema(format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
     trial_ends_at: String,
-    /// Start of the paid period. Null before the first payment.
+    /// Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`, so the two can be several intervals apart. The dates of one period are on its invoice. Null before the first payment.
     #[schema(required = true, format = DateTime, examples("2027-01-18T09:00:00.000Z"))]
     current_period_start: Option<String>,
     /// End of the paid period. Null before the first payment.

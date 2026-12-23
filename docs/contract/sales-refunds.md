@@ -48,7 +48,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 | `unknown_reference` | The sale names an item, tender, staff member or shift that the server does not know. Reason codes `E-400009`, `E-400010`, `E-400011` and `E-150010`. |
 | `receipt_number_reused` | Another sale of this device already uses the receipt number. Reason code `E-400012`. |
 | `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or its stock deduction is beyond what the ledger holds, reason code `E-400014` (stock.md, "Sale deduction at payment"). |
-| `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when it was made (C10). No reason code. |
+| `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when the server received it, so a role changed since can cause the flag (C10). No reason code. |
 | `clock_out_of_range` | `soldAt` is in the future or older than the 7-day lock (C68). No reason code. |
 
 `StockAction`. Proposal (C28): the staff member picks it per refund line.

@@ -110,14 +110,14 @@ pub(in crate::api) struct SaleCreatePayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
-    /// The till clock when the sale was paid, in UTC. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.
+    /// The till clock when the sale was paid, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation. The server works out the business date from it. A time more than 5 minutes after the server received the sale, or more than 7 days before, flags the sale `clock_out_of_range`.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
     /// The short daily order number, such as `A-017`. The till sends 1 to 16 characters, and up to 1000 characters are kept as sent. It is for display and is not unique.
     #[schema(max_length = 1000, examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
-    #[schema(max_length = 64, examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart. The till sends 1 to 32 characters, and up to 64 characters are kept as sent. A number that another sale of the same till has flags the sale `receipt_number_reused`.
+    #[schema(max_length = 64, examples("A-000412"))]
     receipt_number: String,
     /// Free text for the whole order. The till sends up to 500 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("No ice"))]
@@ -197,7 +197,7 @@ pub(in crate::api) struct SaleLine {
     #[schema(pattern = "^[0-9]{1,2}(\\.[0-9]{1,2})?$", examples("10"))]
     tax_rate_percent: Option<String>,
     /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.
-    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(42_000))]
+    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(44_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
     discounts: Vec<SaleLineDiscount>,
@@ -267,8 +267,8 @@ pub(in crate::api) struct SaleLineDiscount {
     /// The percent when `kind` is `percent`, as a decimal text with up to 3 whole digits and up to 2 decimals. Null or absent otherwise.
     #[schema(pattern = "^[0-9]{1,3}(\\.[0-9]{1,2})?$", examples("5"))]
     pub(in crate::api) percent: Option<String>,
-    /// The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. A discount has no ceiling. A negative value is kept as sent and flags the sale `totals_mismatch`.
-    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(2_000))]
+    /// The rupiah that this line carries of the discount, from -10000000000000 to 10000000000000. It is what the discount really takes off, never more than what is left of the line: a voucher of 10000 on a line of 8000 sends 8000. A negative value is kept as sent and flags the sale `totals_mismatch`.
+    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(4_000))]
     pub(in crate::api) amount: i64,
     /// The reason the cashier gave. The till sends up to 200 characters, and up to 1000 characters are kept as sent. Null or absent when there is none.
     #[schema(max_length = 1000, examples("Loyal customer"))]
@@ -348,11 +348,28 @@ fn lines_schema() -> Schema {
             "recipeVersionId": null,
             "quantity": 2,
             "listUnitPrice": 20_000,
-            "modifiers": [],
+            "modifiers": [{
+                "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
+                "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",
+                "name": "Large",
+                "priceDelta": 2_000,
+                "ingredientDeltas": [],
+            }],
             "note": null,
             "taxRatePercent": "10",
-            "lineAmount": 40_000,
-            "discounts": [],
+            "lineAmount": 44_000,
+            "discounts": [{
+                "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
+                "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                "name": "Member",
+                "kind": "amount",
+                "scope": "line",
+                "origin": "preset",
+                "percent": null,
+                "amount": 4_000,
+                "reason": null,
+                "beneficiaryStaffId": null,
+            }],
             "netAmount": 40_000,
             "totalAmount": 44_000,
         }])])
@@ -412,12 +429,12 @@ pub(in crate::api) fn discounts_schema() -> Schema {
         json!([{
             "applicationId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9c01",
             "discountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
-            "name": "Member 5%",
-            "kind": "percent",
+            "name": "Member",
+            "kind": "amount",
             "scope": "line",
             "origin": "preset",
-            "percent": "5",
-            "amount": 2_000,
+            "percent": null,
+            "amount": 4_000,
             "reason": null,
             "beneficiaryStaffId": null,
         }]),
@@ -1956,6 +1973,26 @@ mod tests {
         // The elements of lines and tenders carry ids, and a repeated id is its own refusal.
         assert_eq!(refused(&many("lines", 2)), "saleCreate.lines.1.id");
         assert_eq!(refused(&many("tenders", 2)), "saleCreate.tenders.1.id");
+    }
+
+    #[test]
+    fn the_documented_example_of_a_sale_adds_up() {
+        let schema = serde_json::to_value(SaleCreatePayload::schema()).unwrap();
+        let mut payload = sale();
+        for name in [
+            "lines",
+            "isTaxInclusive",
+            "taxes",
+            "itemsAmount",
+            "discountAmount",
+            "taxAmount",
+            "totalAmount",
+            "tenders",
+            "changeAmount",
+        ] {
+            payload[name] = schema["properties"][name]["examples"][0].clone();
+        }
+        assert!(adds_up(&payload));
     }
 
     #[test]

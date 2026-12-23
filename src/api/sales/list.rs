@@ -100,8 +100,8 @@ pub(in crate::api) struct SaleSummary {
     /// The short daily order number, such as `A-017`. It is for display and is not unique.
     #[schema(examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till.
-    #[schema(examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.
+    #[schema(examples("A-000412"))]
     receipt_number: String,
     /// The sum of the discounts of every line, in rupiah.
     #[schema(format = Int64, examples(4_000))]
@@ -144,7 +144,7 @@ fn summary_example() -> Value {
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
-        "receiptNumber": "A01-000412",
+        "receiptNumber": "A-000412",
         "discountAmount": 4_000,
         "taxAmount": 4_000,
         "totalAmount": 44_000,
@@ -210,7 +210,7 @@ pub(in crate::api) struct SaleListQuery {
     #[param(example = "A-017")]
     order_number: Option<String>,
     /// Only the sales with this receipt number, matched whole. Needs `outletId`, or `businessDateFrom` and `businessDateTo`.
-    #[param(example = "A01-000412")]
+    #[param(example = "A-000412")]
     receipt_number: Option<String>,
     /// Only the sales in this refund state.
     #[param(inline, example = "paid")]

@@ -80,7 +80,7 @@ pub(in crate::api) struct ShiftOpenPayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
     )]
     shift_id: String,
-    /// The till clock when the shift was opened, in UTC.
+    /// The till clock when the shift was opened, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     opened_at: String,
     /// The staff member who opened the shift.
@@ -106,7 +106,7 @@ pub(in crate::api) struct ShiftClosePayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
     )]
     shift_id: String,
-    /// The till clock when the shift was closed, in UTC.
+    /// The till clock when the shift was closed, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T17:00:00.000Z"))]
     closed_at: String,
     /// The staff member who closed the shift.
@@ -147,7 +147,7 @@ pub(in crate::api) struct CashMovementCreatePayload {
     /// The reason the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.
     #[schema(max_length = 1000, examples("Change for the parking attendant"))]
     note: String,
-    /// The till clock when the movement was made, in UTC.
+    /// The till clock when the movement was made, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
     /// The staff member who was signed in.

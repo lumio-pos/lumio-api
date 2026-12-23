@@ -52,7 +52,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `staff.manage` | Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office. | yes | yes | no |
 | `devices.view` | Read devices. | yes | yes | no |
 | `devices.manage` | Create enrolment codes, rename and revoke devices. | yes | yes | no |
-| `outlets.view` | Read outlets, legal entities and the tenant. | yes | yes | no |
+| `outlets.view` | Read outlets and legal entities. | yes | yes | no |
 | `outlets.manage` | Create, edit and archive outlets and legal entities, rename the tenant. | yes | no | no |
 | `roles.view` | Read permissions and roles. | yes | yes | no |
 | `roles.manage` | Create, edit and delete roles. Held by the Owner role only. | yes | no | no |
@@ -117,11 +117,11 @@ One entry of the audit log. The log is written, never edited or deleted. Every w
 | `at` | string, date-time | required | read-only | When the write happened, UTC. |
 | `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call. |
 | `actorDeviceId` | string, uuid | nullable | read-only | The device the call came from. At least one of the two actor fields is set. |
-| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`. Each area names its actions with its operations. |
+| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. Each area names its actions with its operations. |
 | `entityType` | string | required | read-only | Kind of record, snake_case, such as `role` or `staff`. |
 | `entityId` | string, uuid | required | read-only | The record. |
-| `before` | object | nullable | read-only | The changed fields before the write. Null for a create. |
-| `after` | object | nullable | read-only | The changed fields after the write. Null for a delete. |
+| `before` | object | nullable | read-only | The changed fields before the write. Null when the entry holds no earlier values, as for a create. |
+| `after` | object | nullable | read-only | The changed fields after the write. Null when the entry holds no new values, as for a delete. |
 
 An entry never holds a password, a PIN, a verifier, a token or a hash. A price change holds the old and the new price (`catalogue.md`).
 

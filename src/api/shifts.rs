@@ -116,7 +116,7 @@ fn close_source() -> Schema {
 fn created_by() -> Schema {
     object_result(
         "StaffRef",
-        "The staff member who was signed in on the till.",
+        "The staff member who was signed in on the till. For a cash refund, the one who made the refund, also from the back office.",
         staff_ref_example(),
     )
 }
@@ -179,7 +179,7 @@ impl ShiftCloseSource {
 ///
 /// - `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.
 /// - `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.
-/// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept.
+/// - `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.
 /// - `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.
 /// - `unknown_reference`: the operation names a shift or a staff member the server does not know.
 /// - `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.
@@ -481,7 +481,7 @@ pub(in crate::api) struct CashMovement {
     note: Option<String>,
     #[schema(schema_with = created_by)]
     created_by: StaffRef,
-    /// The till clock when the movement was made.
+    /// The till clock when the movement was made. For a cash refund, the server clock.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
     /// The server clock when it received the movement.

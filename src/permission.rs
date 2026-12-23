@@ -173,7 +173,7 @@ impl Permission {
             }
             Self::DevicesView => "Read devices.",
             Self::DevicesManage => "Create enrolment codes, rename and revoke devices.",
-            Self::OutletsView => "Read outlets, legal entities and the tenant.",
+            Self::OutletsView => "Read outlets and legal entities.",
             Self::OutletsManage => {
                 "Create, edit and archive outlets and legal entities, rename the tenant."
             }

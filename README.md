@@ -60,7 +60,7 @@ LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0
 The command needs the five `LUMIO_PLAN_*` and `LUMIO_BANK_*` variables of the table below as well.
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
-It gives a JSON body 30 seconds to arrive and sets no other timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
+It gives a JSON body 30 seconds to arrive, except the body of a push, and sets no other timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
 to cut slow clients. Do not expose it directly.
 
 ```

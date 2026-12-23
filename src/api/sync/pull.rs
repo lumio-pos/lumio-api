@@ -18,10 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
     ToSchema,
-    openapi::{
-        Ref, Schema, Type,
-        schema::{AllOfBuilder, SchemaType},
-    },
+    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
 };
 
 use super::{
@@ -247,9 +244,9 @@ fn changes() -> Schema {
 
 // A body is a reference or null, and a reference cannot carry a description of its own.
 pub(super) fn nullable_body(name: &str, description: &str) -> Schema {
-    AllOfBuilder::new()
+    OneOfBuilder::new()
+        .item(ObjectBuilder::new().schema_type(Type::Null))
         .item(Ref::from_schema_name(name))
-        .schema_type(SchemaType::Array(vec![Type::Object, Type::Null]))
         .description(Some(description))
         .examples([serde_json::Value::Null])
         .into()

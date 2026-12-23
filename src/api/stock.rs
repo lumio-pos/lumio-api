@@ -52,7 +52,7 @@ const COST_PLACES: u32 = 4;
 /// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.
 /// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
 /// - `adjustment`: a manual correction. The change is positive or negative.
-/// - `waste`: stock was lost. The change is negative and there is always a reason.
+/// - `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.
 /// - `count`: the difference a stock count found. The change is positive or negative.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -264,14 +264,14 @@ pub(super) struct StockMovement {
         examples("1.5")
     )]
     wasted_quantity: Option<String>,
-    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid, for the other rows the average cost when the row was written. Null without `costs.view`.
+    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
         examples("1100")
     )]
     unit_cost_amount: Option<String>,
-    /// `quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
+    /// `quantityDelta` times `unitCostAmount` in rupiah, signed and rounded to 4 decimals, so a loss is negative. On the waste row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
@@ -306,7 +306,7 @@ pub(super) struct StockMovement {
         examples("INV-2026-0412")
     )]
     reference: Option<String>,
-    /// The goods receipt that wrote the row. Null on a row that no receipt wrote.
+    /// The goods receipt or stock count that wrote the row. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",
@@ -314,7 +314,7 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01")
     )]
     document_id: Option<String>,
-    /// The sale that wrote the row. Null on a row that no sale wrote.
+    /// The sale of a `sale` row, or the refunded sale on the rows of a refund. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",
@@ -322,7 +322,7 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b02")
     )]
     sale_id: Option<String>,
-    /// The sale line that wrote the row. Null on a row that no sale line wrote.
+    /// The sale line of a `sale` row, or the refunded line on the rows of a refund. Null on every other row.
     #[schema(
         required = true,
         format = "uuid",

@@ -95,7 +95,7 @@ pub(in crate::api) struct SaleLineDetail {
     )]
     tax_rate_percent: Option<String>,
     /// The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.
-    #[schema(format = Int64, examples(42_000))]
+    #[schema(format = Int64, examples(44_000))]
     line_amount: i64,
     #[schema(schema_with = discounts_schema)]
     discounts: Vec<SaleLineDiscount>,
@@ -182,8 +182,8 @@ pub(in crate::api) struct Sale {
     /// The short daily order number, such as `A-017`. It is for display and is not unique.
     #[schema(examples("A-017"))]
     order_number: String,
-    /// The receipt number, made of the till code and a counter of the till.
-    #[schema(examples("A01-000412"))]
+    /// The receipt number, made of the `deviceLetter` of the till and a counter of the till that a new enrolment does not restart.
+    #[schema(examples("A-000412"))]
     receipt_number: String,
     /// Free text for the whole order. Null when there is none.
     #[schema(required = true, examples("No ice"))]
@@ -247,7 +247,7 @@ fn sale_example() -> Value {
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
-        "receiptNumber": "A01-000412",
+        "receiptNumber": "A-000412",
         "orderNote": null,
         "lines": [line_example()],
         "isTaxInclusive": false,

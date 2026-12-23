@@ -9,7 +9,7 @@ Draft for owner review. Release 1 only. Paths follow `conventions.md`, "Path pre
 - The till makes an EC P-256 key pair in its key store, sends the public key with the code, and gets a device credential: an access token of 15 minutes and a rotating refresh token of 30 days. Basis: C81. The key type is a proposal (assessment, `docs/research/staff-pin-and-device-auth.md`).
 - The till keeps its tokens fresh by a refresh signed with the device key. A stolen refresh token alone is useless. The proof format is stated exactly under "The device proof". Basis: LUM-A-33 story 15, `docs/research/staff-pin-and-device-auth.md`. The format is a proposal (C123).
 - A device is listed, renamed and revoked in the back office. Basis: PRD LUM-A-33 stories 9 and 11, C90.
-- A revoked device loses access to every route except `pushOperations` at once, and may push until its outbox is empty or 7 days pass. Basis: C69, C109. Only `revoked` is stored (C60). A device that is enrolled again loses its old credentials at once, and keeps its unsent operations (C115).
+- A revoked device loses access to every route except `pushOperations` and `refreshDeviceToken` at once, and may push until its outbox is empty or 7 days pass. Basis: C69, C109. Only `revoked` is stored (C60). A device that is enrolled again loses its old credentials at once, and keeps its unsent operations (C115).
 - Not in this draft: Android key attestation (the device key alone binds the credential, assessment), a sign-out of the till apart from revoke (PRD LUM-A-33 story 11, assessment: smallest slice), a list or cancel of enrolment codes, a platform field, the printer records of a device (`selling-settings.md`) and the device-silent alert (`reports-owner-app.md`).
 
 ## Resources
@@ -32,7 +32,7 @@ Worked out on every read, from the stored `revokedAt` and the last contact. Basi
 
 - `active`: the device may sync and sell.
 - `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and the next contact makes it `active`. No HTTP code belongs to this state (`sync.md`, `offlineLockAt`). A device that was silent for more than 30 days is also behind the tombstones the server keeps, so its next `pullChanges` answers `reset: true` and downloads everything again (`sync.md`, "pullChanges"). Settled by the session on 20 December 2026 (LUM-48).
-- `revoked`: a manager revoked it, or it was enrolled again. A revoked device is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.
+- `revoked`: a manager revoked it. A revoked device is accepted by `pushOperations` and `refreshDeviceToken` only, and gets 403 `E-170005` on every other route.
 
 ### Device
 
@@ -172,7 +172,7 @@ Rules for every operation below, unless the operation says otherwise:
   - For a new device: the device row in the outlet of the code, `deviceLetter` the first letter `A` to `Z` that no device that is not revoked holds in that outlet, the name `Till <letter>`, a new `deviceEpoch`, `lastContactAt` equal to `enrolledAt`, and the credential.
   - For the device named by the code: a new key, a new `deviceEpoch`, the outlet of the code, `enrolledAt` and `lastContactAt` set to now, the credential, and the old credential deleted. The old access token and refresh token stop working at once. Its name stays. It keeps its letter when the outlet is the same, and takes the first free letter of the new outlet otherwise. The history of the old epoch, with its outlet, is kept, so the operations the till queued under it are still booked to that outlet (`sync.md`, C115).
   - The audit entry.
-- The route is limited per source address, ahead of the code check (`auth.md`, "Rate limit"). A lost response leaves a device that nobody holds: the manager makes a new code and revokes the unused device.
+- The route is limited per source address, ahead of the code check (`auth.md`, "Rate limit"). After a lost response the manager makes a new code. For a new till the manager also revokes the unused device. A till that was enrolled again is not revoked: the new code names the same `deviceId`, so it keeps its unsent operations.
 - Status: Decided that enrolment is by code for one outlet and that a PIN works only on an enrolled device (11 December 2026). Proposal for the rest (C80, C81, C115, C122).
 
 ### refreshDeviceToken
@@ -226,7 +226,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `deviceId`. No body.
 - Response: 200, `result` is `Device` with `state` `revoked`.
 - Errors: 404 `E-170001`.
-- Rules: it sets `revokedAt` in one transaction with its audit entry. From the next request, every route except `pushOperations` answers 403 `E-170005` for this device, and a code made for it cannot enrol it, because the live codes of the device end in the same transaction (settled by the session on 20 December 2026, LUM-46). The credential is kept, so the device can push its unsent operations and then wipe itself (`sync.md`, C69). A repeat returns the same record with the first `revokedAt` and writes no second entry. It frees the letter of the device for a later enrolment in the outlet, and the outlet can be archived (`outlets.md`).
+- Rules: it sets `revokedAt` in one transaction with its audit entry. From the next request, every route except `pushOperations` and `refreshDeviceToken` answers 403 `E-170005` for this device, and a code made for it cannot enrol it, because the live codes of the device end in the same transaction (settled by the session on 20 December 2026, LUM-46). The credential is kept, so the device can push its unsent operations and then wipe itself (`sync.md`, C69). A repeat returns the same record with the first `revokedAt` and writes no second entry. It frees the letter of the device for a later enrolment in the outlet, and the outlet can be archived (`outlets.md`).
 - Status: Decided that a lost till can be revoked and that a revoked till may still push (`CLAUDE.md` "Fixed", offline selling, C69). Proposal for the rest (C90, C109).
 
 ### Audit actions

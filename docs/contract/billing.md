@@ -48,7 +48,7 @@ The tenant's subscription as the web back office shows it. Web only.
 | `status` | `SubscriptionStatus` | required | | The part every client sees. |
 | `billingInterval` | string, enum `BillingInterval` | nullable | `monthly`, `yearly` | `monthly`: billed each month. `yearly`: billed each year. `null` during a trial that no one has converted. |
 | `trialEndsAt` | string, date-time | required | | End of the 30-day trial. Set at tenant creation by the sign-up area. |
-| `currentPeriodStart` | string, date-time | nullable | | Start of the paid period. `null` before the first payment. |
+| `currentPeriodStart` | string, date-time | nullable | | Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`. `null` before the first payment. |
 | `currentPeriodEnd` | string, date-time | nullable | | End of the paid period. `null` before the first payment. |
 | `graceEndsAt` | string, date-time | nullable | | End of the grace period. `null` unless `state` is `grace`. |
 | `billableOutlets` | integer | required | minimum 0 | Outlets counted for the price of the current period. Proposal (C105): active outlets count, and an archived outlet is billed to the end of its period with no refund and no credit. An outlet added mid-period is billed pro rata on the next invoice and is not a separate state here. |
@@ -60,8 +60,8 @@ Prices of the one plan. Web only, never sent to a bearer-token caller.
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| `monthlyPerOutlet` | integer, int64 | required | minimum 0 | Rupiah per outlet for one month. |
-| `yearlyPerOutlet` | integer, int64 | required | minimum 0 | Rupiah per outlet for one year. |
+| `monthlyPerOutlet` | integer, int64 | required | minimum 1 | Rupiah per outlet for one month. |
+| `yearlyPerOutlet` | integer, int64 | required | minimum 1 | Rupiah per outlet for one year. |
 | `taxMode` | string, enum `InvoiceTaxMode` | required | `none`, `ppn` | `none`: prices carry no PPN. `ppn`: PPN is added on top. Always `none` until Lumio is PKP. |
 | `taxRatePercent` | string, decimal | nullable | pattern above | PPN rate as a percent. `null` when `taxMode` is `none`. |
 

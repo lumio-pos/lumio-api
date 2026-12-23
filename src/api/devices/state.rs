@@ -17,7 +17,7 @@ pub(in crate::api) const DRAIN_WINDOW: Duration = Duration::from_secs(7 * 24 * 6
 ///
 /// - `active`: the device may sync and sell.
 /// - `locked`: the last contact was more than 7 days ago. The device still syncs and pushes, and its next contact makes it `active`.
-/// - `revoked`: a manager revoked it, or it was enrolled again. It is accepted by `pushOperations` only, and gets 403 `E-170005` on every other route.
+/// - `revoked`: a manager revoked it. It is accepted by `pushOperations` and `refreshDeviceToken` only, and gets 403 `E-170005` on every other route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("active"))]

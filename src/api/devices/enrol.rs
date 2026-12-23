@@ -17,8 +17,8 @@ use crate::{
     api::{
         envelope::{Meta, object_result, success_body},
         error::{
-            ApiError, DatabaseUnavailable, Internal, PayloadTooLarge, RateLimited, database_error,
-            identity_error, response_examples,
+            ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, PayloadTooLarge,
+            RateLimited, database_error, identity_error, response_examples,
         },
         fields::body_uuid,
         json::ApiJson,
@@ -203,7 +203,7 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
     operation_id = "enrolDevice",
     tag = crate::api::DEVICES_TAG,
     summary = "Enrol a till with an enrolment code",
-    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. There is no replay: when the answer is lost, a repeat answers `E-170002` and the enrolment stays, so the manager makes a new code. For a till that enrols again, the code names the same `deviceId` and nobody revokes the till, because its unsent operations would be lost. For a new till, the manager revokes the unused one, which otherwise keeps the day close incomplete. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
     request_body(
         content = DeviceEnrol,
         description = "The code, the public key of the till and the proof.",
@@ -216,6 +216,7 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
     responses(
         (status = CREATED, description = "The till is enrolled.", body = DeviceEnrolmentBody),
         (status = BAD_REQUEST, response = inline(EnrolDeviceInvalid)),
+        (status = FORBIDDEN, response = CrossSiteRequest),
         (status = CONFLICT, response = inline(EnrolDeviceConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),

@@ -12,8 +12,8 @@ use super::{
     auth::InvalidStartRequest,
     envelope::EmptySuccessBody,
     error::{
-        ApiError, CrossSiteRequest, DatabaseUnavailable, NotSignedIn, PayloadTooLarge, RateLimited,
-        RateLimitedOrBusy, identity_error, response_type,
+        ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
+        RateLimited, RateLimitedOrBusy, identity_error, response_type,
     },
     json::ApiJson,
     principal::Principal,
@@ -64,7 +64,7 @@ pub(super) struct PasswordChange {
     operation_id = "requestPasswordReset",
     tag = super::AUTH_TAG,
     summary = "Ask for a password reset link by email",
-    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account. An address gets at most 3 requests in 15 minutes: the next ones answer the same 200 and change nothing, so the link already sent stays valid. A client address gets at most 20 requests an hour on this route, `confirmPasswordReset` and `changePassword` together, and the next ones answer 429 `E-100007`.",
+    description = "When the address has an account, stores a single-use token that lives 30 minutes, drops the unused tokens of that account and emails a link built from the configured web origin, never from the `Host` header. An account with a link made less than 2 minutes ago keeps that link and gets no new link and no email. The email goes out after the answer. The answer is the same for an address without an account, an account that is locked and an account that cannot sign in, so it does not tell which addresses have an account. An address gets at most 3 requests in 15 minutes: the next ones answer the same 200 and change nothing, so the link already sent stays valid. A client address gets at most 20 requests an hour on this route, `confirmPasswordReset`, `changePassword` and `acceptInvitation` together, and the next ones answer 429 `E-100007`.",
     request_body(
         content = PasswordResetRequest,
         description = "The address of the account.",
@@ -76,6 +76,7 @@ pub(super) struct PasswordChange {
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -123,6 +124,7 @@ pub(super) async fn request_password_reset(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
@@ -159,6 +161,7 @@ pub(super) async fn confirm_password_reset(
         (status = FORBIDDEN, response = CrossSiteRequest),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]

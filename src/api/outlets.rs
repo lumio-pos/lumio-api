@@ -68,7 +68,7 @@ pub(super) struct Outlet {
     /// Name shown in every client. Not unique.
     #[schema(min_length = 1, max_length = 100, examples("Kedai Pusat"))]
     name: String,
-    /// Street address for the receipt and the back office. Null means none.
+    /// Street address, shown in the back office. A receipt prints `headerText` of the receipt settings, not this. Null means none.
     #[schema(
         required = true,
         min_length = 1,
