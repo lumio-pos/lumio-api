@@ -24,13 +24,13 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 use utoipa::{
     PartialSchema, ToSchema,
-    openapi::{
-        KnownFormat, ObjectBuilder, OneOfBuilder, Ref, RefOr, Schema, Type, schema::SchemaFormat,
-    },
+    openapi::{KnownFormat, ObjectBuilder, RefOr, Schema, Type, schema::SchemaFormat},
 };
 
 use super::{
-    envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
+    envelope::{
+        EmptySuccessBody, Meta, array_result, nullable_result, object_result, success_body,
+    },
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
         TenantSettingWriteRefused, database_error, invalid_body, response_examples, response_type,
@@ -183,14 +183,11 @@ fn photo_example() -> serde_json::Value {
 
 /// The `photo` of an `Item`: the photo, or null.
 pub(super) fn photo_schema() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(ItemPhoto::name()))
-        .description(Some(
-            "The photo of the item and how far its thumbnails are. Null when the item has none, and also when the API has no photo storage set up.",
-        ))
-        .examples([photo_example()])
-        .into()
+    nullable_result(
+        ItemPhoto::name(),
+        "The photo of the item and how far its thumbnails are. Null when the item has none, and also when the API has no photo storage set up.",
+        photo_example(),
+    )
 }
 
 success_body!(

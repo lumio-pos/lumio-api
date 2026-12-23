@@ -1073,10 +1073,7 @@ async fn a_role_without_the_permission_of_the_screen_gets_no_alert() {
     w.f.add_staff(MANAGER, "Manager", &[]).await;
     w.phone(MANAGER, MANAGER_PHONE).await;
     // The manager role loses `stock.view`, which the stock alert needs.
-    w.f.run(
-        "update role set permissions = array_remove(permissions, 'stock.view') where name = 'Manager'",
-    )
-    .await;
+    w.f.take_from_managers("stock.view").await;
 
     w.open_shift(1).await;
     w.close_shift(1, 0).await;

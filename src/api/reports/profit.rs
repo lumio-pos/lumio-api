@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
-    ReportBadRange, ReportQuery, ReportRefused, outlets_of,
+    ReportBadRange, ReportQuery, ReportRefused,
+    cash::RECORDS,
+    outlets_of,
     query::{
         RANGE_FILTER, SummaryLine, Totals, gross_profit_e4, past_range, range_values, sum_totals,
         summary_lines,
@@ -160,10 +162,8 @@ async fn cost_lines(tx: &TenantTx, values: Vec<SqlValue>) -> Result<Vec<CostLine
              from (select r.business_date,
                           case m.kind when 'pay_out' then m.amount else -m.amount end as drawer,
                           0 as entered
-                   from shift r
-                   join cash_movement m on m.tenant_id = r.tenant_id and m.shift_id = r.id
-                   where {RANGE_FILTER} and m.kind in ('pay_in', 'pay_out')
-                     and m.reason = 'expense'
+                   {RECORDS}
+                   where {RANGE_FILTER} and m.reason = 'expense'
                    union all
                    select r.business_date, 0, r.amount
                    from expense r
@@ -252,7 +252,7 @@ fn profit_report(
     operation_id = "getProfitReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Get the net profit of a range of business dates",
-    description = "Returns the gross profit, the costs of the shop and the net profit as one row for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, with the outlets added up, and the sum of all the rows. It needs `reports.view` and `costs.view`, and a user who lacks one of them gets 403 `E-110011`. It takes the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The net profit is the gross profit less the cash records with the reason `expense` and the costs entered with `createExpense`. No other cash record lowers it: goods bought for the shop count through the cost of the goods sold, and a bank deposit, the money of the owner, change money and a cash withdrawal are not costs. Sales, refunds and `grossProfitAmount` are those of `getSalesSummaryReport` for the same query. A sale whose cost is unknown is in `uncostedAmount` and in no profit, so above 0 the real profit is not known in full. A cost paid from the drawer counts on the business date and at the outlet of its shift, as in `getCashSummaryReport`, and one of a shift the server does not hold is left out until the shift arrives. An entered cost counts in full on its `businessDate`, so a date with the rent shows a loss: read a month and not a day. A cost of the whole business counts only without `outletId` and for a user who works in all outlets. It is never divided, so the net profits of the outlets add up to more than that of the business by these costs. A cost that is entered or deleted later changes the report of its date. A sale or a cash record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns the gross profit, the costs of the shop and the net profit as one row for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, with the outlets added up, and the sum of all the rows. It needs `reports.view`, `costs.view` and `expenses.manage`, and a user who lacks one of them gets 403 `E-110011`. It takes the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The net profit is the gross profit less the cash records with the reason `expense` and the costs entered with `createExpense`. No other cash record lowers it: goods bought for the shop count through the cost of the goods sold, and a bank deposit, the money of the owner, change money and a cash withdrawal are not costs. Sales, refunds and `grossProfitAmount` are those of `getSalesSummaryReport` for the same query. A sale whose cost is unknown is in `uncostedAmount` and in no profit, so above 0 the real profit is not known in full. A cost paid from the drawer counts on the business date and at the outlet of its shift, as in `getCashSummaryReport`, and one of a shift the server does not hold is left out until the shift arrives. An entered cost counts in full on its `businessDate`, so a date with the rent shows a loss: read a month and not a day. A cost of the whole business counts only without `outletId` and for a user who works in all outlets. It is never divided, so the net profits of the outlets add up to more than that of the business by these costs. A cost that is entered or deleted later changes the report of its date. A sale or a cash record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(ReportQuery),
     security(("session" = [])),
     responses(
@@ -271,6 +271,8 @@ pub(in crate::api) async fn get_profit_report(
 ) -> Result<Json<ProfitReportBody>, Response> {
     principal.require(Permission::ReportsView)?;
     principal.require(Permission::CostsView)?;
+    // The report shows the entered costs, wages included.
+    principal.require(Permission::ExpensesManage)?;
     let ApiQuery(query) = query?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;

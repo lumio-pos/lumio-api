@@ -226,11 +226,13 @@ async fn only_a_price_under_the_cost_is_below_it() {
     let rows = json!([
         {"name": "Teh", "price": 2800, "costAmount": "2800"},
         {"name": "Kopi", "price": 2800, "costAmount": "2800.0001"},
+        {"name": "Sayur campur", "saleKind": "open_price", "price": 0, "costAmount": "2800"},
+        {"name": "Telur curah", "saleKind": "open_price", "price": 2000, "costAmount": "2800"},
     ]);
     let reply = import(&f, &owner, &rows).await;
-    let rows = &ok(&reply)["rows"];
-    assert_eq!(rows[0]["isBelowCost"], false);
-    assert_eq!(rows[1]["isBelowCost"], true);
+    let rows = ok(&reply)["rows"].as_array().unwrap();
+    let below: Vec<&Value> = rows.iter().map(|row| &row["isBelowCost"]).collect();
+    assert_eq!(below, [false, true, false, true]);
 }
 
 #[tokio::test]
@@ -374,6 +376,45 @@ async fn an_ingredient_gets_its_cost_by_name() {
 }
 
 #[tokio::test]
+async fn a_row_with_a_price_leaves_an_ingredient_alone() {
+    let (f, owner) = shop().await;
+    let mut sugar = ingredient(203, "Gula Pasir");
+    sugar["costAmount"] = json!("17.5");
+    created(&f.post(ITEMS, &owner, &sugar).await);
+    let before = ok(&f.get(&item_path(203), &owner).await).clone();
+    let rows = json!([
+        {"name": "Gula Pasir", "price": 15_000, "costAmount": "14000", "unit": "kg"},
+    ]);
+    let reply = import(&f, &owner, &rows).await;
+    assert_eq!(statuses(&reply), ["skipped"]);
+    let error = &ok(&reply)["rows"][0]["error"];
+    assert_eq!(error["code"], "E-100005");
+    assert_eq!(error["field"], "price");
+    assert_eq!(ok(&f.get(&item_path(203), &owner).await), &before);
+}
+
+#[tokio::test]
+async fn a_service_that_becomes_goods_is_taxed_like_a_new_item() {
+    let (f, owner) = shop().await;
+    let row = |kind: &str| json!([{"name": "Keripik", "saleKind": kind, "price": 10_000}]);
+    let reply = import(&f, &owner, &row("pass_through")).await;
+    assert_eq!(statuses(&reply), ["created"]);
+    let item_id = ok(&reply)["rows"][0]["itemId"].as_str().unwrap();
+    let path = format!("{ITEMS}/{item_id}");
+    assert_eq!(
+        statuses(&import(&f, &owner, &row("goods")).await),
+        ["updated"]
+    );
+    let keripik = ok(&f.get(&path, &owner).await).clone();
+    assert_eq!(keripik["saleKind"], "goods");
+    assert_eq!(keripik["isTaxed"], true);
+
+    // Goods keep the answer of the shop.
+    let rows = json!([{"name": "Indomie Goreng", "barcode": INDOMIE, "saleKind": "goods"}]);
+    assert_eq!(statuses(&import(&f, &owner, &rows).await), ["unchanged"]);
+}
+
+#[tokio::test]
 async fn two_imports_at_once_make_each_item_once() {
     let (mut f, owner) = shop().await;
     let rows = six_rows();
@@ -411,11 +452,7 @@ async fn a_barcode_taken_meanwhile_stores_nothing() {
 #[tokio::test]
 async fn who_may_import() {
     let (mut f, owner) = shop().await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let cashier = f.add_staff("agus@warungsiti.example", "Cashier", &[]).await;
     let manager = f.add_staff("dewi@warungsiti.example", "Manager", &[]).await;
     let scoped = f

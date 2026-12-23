@@ -13,31 +13,34 @@ use serde_json::{Value, json};
 use utoipa::{
     ToSchema,
     openapi::{
-        ObjectBuilder, Ref, Schema, Type,
-        schema::{ArrayBuilder, OneOfBuilder, SchemaType},
+        ObjectBuilder, Schema, Type,
+        schema::{ArrayBuilder, SchemaType},
     },
 };
 
 use super::{
-    ColumnChanges, Fields, ItemSaleKind, NAME_MAX, UNIT_MAX, barcode_field, column_changes,
-    is_sellable, new_row, service_flag, typed_cost_field, write_error,
+    Fields, ItemSaleKind, NAME_MAX, UNIT_MAX, barcode_field, column_changes, is_sellable, new_row,
+    service_flag, typed_cost_field, write_error,
 };
 use crate::{
     api::{
         categories, create,
-        envelope::{Meta, array_result, capped_array_result, object_result, success_body},
+        envelope::{
+            Meta, array_result, capped_array_result, nullable_result, object_result, success_body,
+        },
         error::{
             ApiError, DatabaseUnavailable, ErrorDetail, Internal, InvalidBodyRequest, NotSignedIn,
             PayloadTooLarge, TenantSettingWriteRefused, database_error, invalid_field,
             response_examples,
         },
-        fields::{display_text, stored_name},
+        fields::{display_text, optional_text, stored_name},
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
+        stock::Costs,
         sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
     },
-    audit::{self, Actor},
+    audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
         entity::{category, item},
@@ -111,7 +114,7 @@ pub(in crate::api) struct ItemImportRow {
     unit: Option<String>,
     #[schema(schema_with = import_sale_kind)]
     sale_kind: Option<ItemSaleKind>,
-    /// Whether PBJT applies to the item. A new item gets true by default, and false when it is a service.
+    /// Whether PBJT applies to the item. A new item gets true by default, and false when it is a service. A service that a row turns into goods gets true by default too.
     #[schema(examples(true))]
     is_taxed: Option<bool>,
     /// Whether the item keeps its own stock level. A new item gets false by default.
@@ -130,7 +133,7 @@ fn import_sale_kind() -> Schema {
                 .chain([Value::Null]),
         ))
         .description(Some(
-            "How a till sells the item, with the values of `saleKind` in `Item`. A new item gets `goods` by default.",
+            "How a till sells the item: `goods` at its `price`, `open_price` at a price typed at the sale, `pass_through` as a service that hands money on, `cash_withdrawal` as a service that pays cash out of the drawer. A new item gets `goods` by default.",
         ))
         .examples(["goods"])
         .into()
@@ -169,7 +172,7 @@ pub(in crate::api) struct ItemImportRowOutcome {
     /// The price of the item before the import, in whole rupiah. Null for a new item, a skipped row and an ingredient without a price.
     #[schema(required = true, format = Int64, minimum = 0, examples(7500))]
     previous_price: Option<i64>,
-    /// True when the price after the import is below the typed cost of the item. It is a warning, and the row is stored. Null for a skipped row and without `costs.view`.
+    /// True when the price after the import is below the typed cost of the item. It is a warning, and the row is stored. False for an `open_price` item with a price of 0, which has no suggested price. Null for a skipped row and without `costs.view`.
     #[schema(required = true, examples(false))]
     is_below_cost: Option<bool>,
     #[schema(required = true, schema_with = row_error)]
@@ -177,14 +180,11 @@ pub(in crate::api) struct ItemImportRowOutcome {
 }
 
 fn row_error() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(ErrorDetail::name()))
-        .description(Some(
-            "Why the row was skipped. `field` names a field of the row or of the item it found. Null for every other status.",
-        ))
-        .examples([json!(ApiError::InvalidBody.detail("price", NO_PRICE))])
-        .into()
+    nullable_result(
+        ErrorDetail::name(),
+        "Why the row was skipped. `field` names a field of the row or of the item it found. Null for every other status.",
+        json!(ApiError::InvalidBody.detail("price", NO_PRICE)),
+    )
 }
 
 /// What `importItems` did with a file, or would do in a dry run.
@@ -280,10 +280,11 @@ impl ItemImportRow {
             .barcode
             .map(|raw| barcode_field(raw, path("barcode")))
             .transpose()?;
-        let category_name = self
-            .category_name
-            .map(|raw| display_text(raw, path("categoryName"), categories::NAME_MAX))
-            .transpose()?;
+        let category_name = optional_text(
+            self.category_name,
+            path("categoryName"),
+            categories::NAME_MAX,
+        )?;
         if self.price.is_some_and(|price| price < 0) {
             return Err(invalid_field(
                 path("price"),
@@ -294,10 +295,7 @@ impl ItemImportRow {
             .cost_amount
             .map(|raw| typed_cost_field(raw, path("costAmount")))
             .transpose()?;
-        let unit = self
-            .unit
-            .map(|raw| display_text(raw, path("unit"), UNIT_MAX))
-            .transpose()?;
+        let unit = optional_text(self.unit, path("unit"), UNIT_MAX)?;
         Ok(Row {
             name,
             barcode,
@@ -472,11 +470,14 @@ fn merged(
     category_id: Option<Uuid>,
     found: Option<&item::Model>,
 ) -> Result<Fields, ApiError> {
-    let sale_kind = match (row.sale_kind, found) {
-        (Some(kind), _) => kind,
-        (None, Some(found)) => stored_name("sale kind", &found.sale_kind)?,
-        (None, None) => ItemSaleKind::Goods,
-    };
+    let stored_kind: Option<ItemSaleKind> = found
+        .map(|found| stored_name("sale kind", &found.sale_kind))
+        .transpose()?;
+    let sale_kind = row.sale_kind.or(stored_kind).unwrap_or(ItemSaleKind::Goods);
+    // A service is never taxed, so its `false` says nothing about the goods it becomes.
+    let stored_tax = found
+        .filter(|_| !stored_kind.is_some_and(ItemSaleKind::is_service))
+        .map(|found| found.is_taxed);
     Ok(Fields {
         name: row.name,
         category_id: category_id.or(found.and_then(|found| found.category_id)),
@@ -494,7 +495,7 @@ fn merged(
         is_ingredient: found.is_some_and(|found| found.is_ingredient),
         is_taxed: row
             .is_taxed
-            .or(found.map(|found| found.is_taxed))
+            .or(stored_tax)
             .unwrap_or(!sale_kind.is_service()),
         is_active: true,
         sale_kind,
@@ -505,7 +506,12 @@ fn merged(
 }
 
 // Why a row cannot be stored, the first reason that fits.
-fn clash(is_ambiguous: bool, fields: &Fields, is_category_archived: bool) -> Option<ErrorDetail> {
+fn clash(
+    is_ambiguous: bool,
+    fields: &Fields,
+    found: Option<&item::Model>,
+    is_category_archived: bool,
+) -> Option<ErrorDetail> {
     if is_ambiguous {
         return Some(ApiError::InvalidBody.detail(
             "name",
@@ -514,6 +520,12 @@ fn clash(is_ambiguous: bool, fields: &Fields, is_category_archived: bool) -> Opt
     }
     if fields.price.is_none() && !fields.is_ingredient {
         return Some(ApiError::InvalidBody.detail("price", NO_PRICE));
+    }
+    if found.is_some_and(|found| found.is_ingredient && fields.price != found.price) {
+        return Some(ApiError::InvalidBody.detail(
+            "price",
+            "The item is an ingredient, and an import gives it no other price.",
+        ));
     }
     if let Some(field) = service_flag(fields) {
         return Some(ApiError::InvalidBody.detail(
@@ -528,6 +540,8 @@ fn clash(is_ambiguous: bool, fields: &Fields, is_category_archived: bool) -> Opt
 
 fn is_below_cost(fields: &Fields) -> bool {
     match (fields.price, fields.cost_e4) {
+        // 0 is no suggestion, and the cashier types the price.
+        (Some(0), _) if matches!(fields.sale_kind, ItemSaleKind::OpenPrice) => false,
         (Some(price), Some(cost_e4)) => i128::from(price) * 10_000 < i128::from(cost_e4),
         _ => false,
     }
@@ -538,7 +552,7 @@ fn is_below_cost(fields: &Fields) -> bool {
 struct Plan {
     categories: Vec<(Uuid, String)>,
     creates: Vec<(Uuid, Fields)>,
-    updates: Vec<ColumnChanges>,
+    updates: Vec<(Changes, item::ActiveModel)>,
 }
 
 impl Plan {
@@ -546,7 +560,7 @@ impl Plan {
         tx: &TenantTx,
         rows: Vec<Row>,
         is_dry_run: bool,
-        sees_costs: bool,
+        costs: Costs,
     ) -> Result<(Self, Vec<ItemImportRowOutcome>), Response> {
         let keys = keys_of(tx, &rows).await?;
         // The category before the item, as in `updateItem`.
@@ -563,7 +577,7 @@ impl Plan {
             let (category_id, is_active) = stored.unwrap_or((key.category_id, true));
             let category_id = category_name.is_some().then_some(category_id);
             let fields = merged(row, category_id, found.as_ref())?;
-            if let Some(error) = clash(is_ambiguous, &fields, !is_active) {
+            if let Some(error) = clash(is_ambiguous, &fields, found.as_ref(), !is_active) {
                 outcomes.push(ItemImportRowOutcome {
                     status: ItemImportStatus::Skipped,
                     item_id: None,
@@ -579,7 +593,7 @@ impl Plan {
                 categories.insert(key.category_name, (key.category_id, true));
                 plan.categories.push((key.category_id, name));
             }
-            let is_below_cost = sees_costs.then(|| is_below_cost(&fields));
+            let is_below_cost = costs.show_amount(is_below_cost(&fields));
             let previous_price = found.as_ref().and_then(|found| found.price);
             let (status, item_id) = match found {
                 None => {
@@ -588,11 +602,11 @@ impl Plan {
                     (ItemImportStatus::Created, item_id)
                 }
                 Some(found) => {
-                    let columns = column_changes(&found, &fields);
-                    if columns.changes.is_empty() {
+                    let (changes, active) = column_changes(&found, &fields);
+                    if changes.is_empty() {
                         (ItemImportStatus::Unchanged, Some(found.id))
                     } else {
-                        plan.updates.push(columns);
+                        plan.updates.push((changes, active));
                         (ItemImportStatus::Updated, Some(found.id))
                     }
                 }
@@ -635,7 +649,7 @@ impl Plan {
         item::Entity::insert_many(
             self.creates
                 .iter()
-                .map(|(id, fields)| new_row(tx, *id, fields, fields.create_hash())),
+                .map(|(id, fields)| new_row(tx, *id, fields)),
         )
         .exec_without_returning(tx)
         .await
@@ -648,14 +662,15 @@ impl Plan {
             stamps.push((SyncEntityType::Item, *id, SyncChangeAction::Upsert));
         }
 
-        for columns in self.updates {
-            let updated = columns.active.update(tx).await.map_err(database_error)?;
-            columns
-                .changes
+        for (changes, active) in self.updates {
+            let updated = active.update(tx).await.map_err(database_error)?;
+            // No till holds the cost.
+            let reaches_till = !changes.is_only("isCostChanged");
+            changes
                 .write(tx, actor, "item.update", "item", updated.id)
                 .await
                 .map_err(database_error)?;
-            if columns.reaches_till && is_sellable(&updated) {
+            if reaches_till && is_sellable(&updated) {
                 stamps.push((SyncEntityType::Item, updated.id, SyncChangeAction::Upsert));
             }
         }
@@ -672,7 +687,7 @@ impl Plan {
     operation_id = "importItems",
     tag = crate::api::CATALOGUE_TAG,
     summary = "Create and update items from the rows of a file",
-    description = "Creates and updates up to 500 items in one call. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `costAmount` that is not null, 0 included, needs `costs.view` too, and answers 403 `E-110011` without it. A row with a `barcode` finds the active item with exactly that barcode. A row without one finds the active item that has no barcode and the same name, ignoring letter case. A row that finds no item creates one, which is active, is no ingredient, has no modifier group and is sold in every outlet. An archived item is never found. A field that is absent or null keeps the value of the item that is found. With `isDryRun` true the answer says what would happen, and nothing is stored. A malformed value refuses the whole request with 400 `E-100005`, and `field` names the row, counted from 0, such as `rows.3.barcode`. So does a row that repeats the barcode, or the name without a barcode, of an earlier row. A row that clashes with the catalogue is skipped and the others are stored, and its `error` has the first that fits: `E-100005` on `name` when more than one active item without a barcode has this name, `E-100005` on `price` when a new item has none, `E-100005` on `isTaxed`, `isStocked` or `isIngredient` when it is true for a service, and `E-210005` on `categoryName` when the category is archived. A barcode or a category name that another person takes while the import runs answers 409 `E-210006` or `E-210003`, and nothing is stored. The same request can be sent again after any failure, because it finds the items of the first one. The imports of a tenant run one after another, and one that waits over 5 seconds answers 503 `E-100004`. A new or changed item that is on sale reaches the tills at their next pull, and a change of the cost alone reaches none. The writes are recorded as `category.create`, `item.create` and `item.update`, one entry for each record.",
+    description = "Creates and updates up to 500 items in one call. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `costAmount` that is not null, 0 included, needs `costs.view` too, and answers 403 `E-110011` without it. A row with a `barcode` finds the active item with exactly that barcode. A row without one finds the active item that has no barcode and the same name, ignoring letter case. A row that finds no item creates one, which is active, is no ingredient, has no modifier group and is sold in every outlet. An archived item is never found. An ingredient is found like any item, so its cost can be imported, but a row that gives it another price is skipped. A field that is absent or null keeps the value of the item that is found. With `isDryRun` true the answer says what would happen, and nothing is stored. A malformed value refuses the whole request with 400 `E-100005`, and `field` names the row, counted from 0, such as `rows.3.barcode`. So does a row that repeats the barcode, or the name without a barcode, of an earlier row. A row that clashes with the catalogue is skipped and the others are stored, and its `error` has the first that fits: `E-100005` on `name` when more than one active item without a barcode has this name, `E-100005` on `price` when a new item has none or the item found is an ingredient and the row gives it another price, `E-100005` on `isTaxed`, `isStocked` or `isIngredient` when it is true for a service, and `E-210005` on `categoryName` when the category is archived. A barcode or a category name that another person takes while the import runs answers 409 `E-210006` or `E-210003`, and nothing is stored. The same request can be sent again after any failure, because it finds the items of the first one. The imports of a tenant run one after another, and one that waits over 5 seconds answers 503 `E-100004`. A new or changed item that is on sale reaches the tills at their next pull, and a change of the cost alone reaches none. The writes are recorded as `category.create`, `item.create` and `item.update`, one entry for each record.",
     request_body(
         content = ItemImport,
         description = "The rows of the file.",
@@ -702,7 +717,7 @@ pub(in crate::api) async fn import_items(
     }
     let rows = read_rows(rows)?;
     principal.require_all_outlets()?;
-    let sees_costs = principal.require(Permission::CostsView).is_ok();
+    let costs = Costs::of(&principal.session);
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
@@ -717,7 +732,7 @@ pub(in crate::api) async fn import_items(
     ))
     .await
     .map_err(database_error)?;
-    let (plan, rows) = Plan::of(&tx, rows, is_dry_run, sees_costs).await?;
+    let (plan, rows) = Plan::of(&tx, rows, is_dry_run, costs).await?;
     let new_categories = plan
         .categories
         .iter()

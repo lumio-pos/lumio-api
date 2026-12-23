@@ -13,14 +13,14 @@ use sea_orm::prelude::Uuid;
 
 /// What a sale line holds that a refund needs.
 pub(in crate::api) struct LineFacts {
-    pub(super) id: Uuid,
-    pub(super) position: i32,
-    /// Units sold. A line of 0 or less has nothing to refund, so a caller never asks for its share.
-    pub(super) quantity: i32,
+    pub(in crate::api) id: Uuid,
+    pub(in crate::api) position: i32,
+    /// Units sold.
+    pub(in crate::api) quantity: i32,
     /// False when the item carried no tax at the time of sale.
-    pub(super) is_taxed: bool,
-    pub(super) net_amount: i64,
-    pub(super) total_amount: i64,
+    pub(in crate::api) is_taxed: bool,
+    pub(in crate::api) net_amount: i64,
+    pub(in crate::api) total_amount: i64,
 }
 
 /// What a refund pays back for one line, and the tax inside it.
@@ -36,9 +36,13 @@ pub(in crate::api) fn half_up(n: i128, k: i128, d: i128) -> i128 {
     (2 * n * k + d) / (2 * d)
 }
 
-/// What a line has paid back after `refunded` of its `quantity` units. A line that took a negative
-/// amount counts as free, because a refund never takes money from the customer.
+/// What a line has paid back after `refunded` of its `quantity` units. A line of 0 units or less sold
+/// nothing, so it pays nothing back. A line that took a negative amount counts as free, because a
+/// refund never takes money from the customer.
 fn paid_back(total_amount: i64, quantity: i32, refunded: i32) -> i64 {
+    if quantity <= 0 {
+        return 0;
+    }
     let amount = half_up(
         i128::from(total_amount.max(0)),
         i128::from(refunded),
@@ -59,8 +63,8 @@ fn tax_in(paid: i64, line_tax: i64, total: i64) -> i64 {
 }
 
 /// The share of a line that the next `quantity` units pay back, with `refunded` units refunded
-/// before. `line_tax` is the tax inside the line total. The line sold 1 unit or more, and
-/// `refunded + quantity` is at most that.
+/// before. `line_tax` is the tax inside the line total. `refunded + quantity` is at most the units
+/// sold.
 pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i32) -> Share {
     let before = paid_back(line.total_amount, line.quantity, refunded);
     let after = paid_back(line.total_amount, line.quantity, refunded + quantity);
@@ -80,12 +84,7 @@ pub(in crate::api) fn is_off_the_rule(
     sold: i32,
     quantity: i32,
 ) -> bool {
-    let ruled = if sold > 0 {
-        paid_back(total_amount, sold, quantity)
-    } else {
-        0
-    };
-    paid.abs_diff(ruled) > 1
+    paid.abs_diff(paid_back(total_amount, sold, quantity)) > 1
 }
 
 /// The share of the cost of a line that the next `counted` units take back, with `refunded` units

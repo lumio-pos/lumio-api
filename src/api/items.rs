@@ -189,7 +189,7 @@ fn new_sale_kind() -> Schema {
         .schema_type(Type::String)
         .enum_values(Some(ItemSaleKind::ALL.map(ItemSaleKind::name)))
         .description(Some(
-            "How a till sells the item, with the values of `saleKind` in `Item`. Absent means `goods`.",
+            "How a till sells the item: `goods` at its `price`, `open_price` at a price typed at the sale, `pass_through` as a service that hands money on, `cash_withdrawal` as a service that pays cash out of the drawer. Absent means `goods`.",
         ))
         .examples(["goods"])
         .into()
@@ -807,7 +807,7 @@ impl Fields {
     }
 }
 
-fn new_row(tx: &TenantTx, id: Uuid, fields: &Fields, create_hash: Vec<u8>) -> item::ActiveModel {
+fn new_row(tx: &TenantTx, id: Uuid, fields: &Fields) -> item::ActiveModel {
     item::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         id: Set(id),
@@ -822,20 +822,13 @@ fn new_row(tx: &TenantTx, id: Uuid, fields: &Fields, create_hash: Vec<u8>) -> it
         is_taxed: Set(fields.is_taxed),
         is_active: Set(fields.is_active),
         sale_kind: Set(fields.sale_kind.name().to_owned()),
-        create_hash: Set(create_hash),
+        create_hash: Set(fields.create_hash()),
         ..Default::default()
     }
 }
 
 /// What an update of an item changes in its own columns.
-struct ColumnChanges {
-    changes: Changes,
-    active: item::ActiveModel,
-    // False when only the cost changed, which no till holds.
-    reaches_till: bool,
-}
-
-fn column_changes(row: &item::Model, fields: &Fields) -> ColumnChanges {
+fn column_changes(row: &item::Model, fields: &Fields) -> (Changes, item::ActiveModel) {
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
     if fields.name != row.name {
@@ -883,16 +876,11 @@ fn column_changes(row: &item::Model, fields: &Fields) -> ColumnChanges {
         changes.record("saleKind", row.sale_kind.clone(), sale_kind);
         active.sale_kind = Set(sale_kind.to_owned());
     }
-    let reaches_till = !changes.is_empty();
     if fields.cost_e4 != row.cost_e4 {
         changes.record("isCostChanged", false, true);
         active.cost_e4 = Set(fields.cost_e4);
     }
-    ColumnChanges {
-        changes,
-        active,
-        reaches_till,
-    }
+    (changes, active)
 }
 
 fn texts(ids: &[Uuid]) -> Vec<String> {
@@ -1249,7 +1237,7 @@ pub(super) async fn create_item(
             check_category(&tx, fields.category_id, fields.is_active).await?;
             check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
             check_groups(&tx, &fields.modifier_group_ids).await?;
-            let row = new_row(&tx, id, &fields, hash.clone());
+            let row = new_row(&tx, id, &fields);
             match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
                 Created::New(row) => {
                     add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
@@ -1403,18 +1391,13 @@ pub(super) async fn update_item(
     if principal.require(Permission::CostsView).is_err() {
         fields.cost_e4 = row.cost_e4;
     }
-    let ColumnChanges {
-        mut changes,
-        active,
-        mut reaches_till,
-    } = column_changes(&row, &fields);
+    let (mut changes, active) = column_changes(&row, &fields);
     if fields.modifier_group_ids != before_groups {
         changes.record(
             "modifierGroupIds",
             texts(&before_groups),
             texts(&fields.modifier_group_ids),
         );
-        reaches_till = true;
     }
     if fields.unavailable_outlet_ids != before_outlets {
         changes.record(
@@ -1422,8 +1405,9 @@ pub(super) async fn update_item(
             texts(&before_outlets),
             texts(&fields.unavailable_outlet_ids),
         );
-        reaches_till = true;
     }
+    // No till holds the cost.
+    let reaches_till = !changes.is_only("isCostChanged");
 
     let item = if changes.is_empty() {
         row
@@ -1473,7 +1457,7 @@ pub(super) async fn update_item(
             .await
             .map_err(database_error)?;
         // An item that was not on sale and stays off, such as an ingredient that stays one, is in
-        // no copy of a device, and no till holds the cost. The stamp is the last statement.
+        // no copy of a device. The stamp is the last statement.
         if reaches_till && (is_sellable(&row) || is_sellable(&updated)) {
             let action = if is_sellable(&updated) {
                 SyncChangeAction::Upsert

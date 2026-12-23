@@ -599,11 +599,7 @@ async fn the_dashboard_and_its_stream_hide_profit_without_costs_view() {
     s.f.type_cost(&s.owner, COFFEE, "8000").await;
     s.sell(1).await;
     s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-         where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let served = s.serve().await;
     for (email, shown) in [
         (EMAIL, [json!("16000"), json!("24000"), json!(0)]),

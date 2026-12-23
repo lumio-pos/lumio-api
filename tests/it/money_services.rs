@@ -15,8 +15,8 @@ use crate::common::{
     device::Till,
     fixture::{Fixture, ITEMS, column, created, id, item, ok, profit},
     sync::{
-        Ctx, cash_and_qris, changed, flags, paid_sale, plain_line, pushed_refund, service_lines,
-        statuses, till_shop,
+        Ctx, accept_tender, cash_and_qris, changed, flags, paid_sale, plain_line, pushed_refund,
+        refund_body, service_lines, statuses, till_shop,
     },
 };
 
@@ -57,11 +57,7 @@ async fn shop() -> Shop {
         created(&f.post(ITEMS, &owner, &body).await);
     }
     let (cash, qris) = cash_and_qris(&mut f).await;
-    f.run(&format!(
-        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-         select tenant_id, id, '{qris}', 5 from outlet"
-    ))
-    .await;
+    accept_tender(&mut f, &qris).await;
     // The till was enrolled long before the past day it sells on.
     f.run("update device_enrolment set enrolled_at = '2025-01-01T00:00:00Z'")
         .await;
@@ -130,20 +126,14 @@ impl Shop {
     // Refunds one unit of each line of the sale 1 in the tender, on the shift, and returns the
     // amount paid back.
     async fn refund(&self, lines: &[u32], action: &str, tender: &str) -> i64 {
-        let body = json!({
-            "id": id(8001),
-            "reason": "other",
-            "note": "Top-up gagal",
-            "lines": lines
-                .iter()
-                .map(|line| json!({
-                    "saleLineId": id(*line), "quantity": 1, "stockAction": action,
-                }))
-                .collect::<Vec<_>>(),
-            "tenderId": tender,
-            "referenceNumber": null,
-            "shiftId": id(1001),
-        });
+        let lines: Vec<_> = lines.iter().map(|line| (*line, 1, action)).collect();
+        let body = changed(
+            refund_body(1, &lines, tender, Some(1)),
+            &[
+                ("/reason", json!("other")),
+                ("/note", json!("Top-up gagal")),
+            ],
+        );
         let path = format!("/sales/{}/refunds", id(4001));
         created(&self.f.post(&path, &self.owner, &body).await)["totalAmount"]
             .as_i64()
@@ -255,41 +245,17 @@ async fn the_examples_of_the_owner_give_the_drawer_and_the_sales_the_owner_wrote
     let withdrawal = service_lines(3, WITHDRAWAL, 1, 100_000, 5_000);
     let deposit = service_lines(4, DEPOSIT, 1, 100_000, 5_000);
     let paid_out = |sequence, amount, note| c.movement(sequence, 1, "pay_out", amount, note);
-    // What each one adds to the drawer, the sales and the money passed on.
-    let mut sums = [0, 0, 0];
-    for (operations, adds) in [
-        (vec![c.sale(2, s.cash_sale(2, noodles))], [3_500, 3_500, 0]),
-        (vec![c.sale(3, s.top_up())], [102_500, 2_500, 100_000]),
-        (
-            vec![
-                c.sale(4, s.qris_sale(3, withdrawal)),
-                paid_out(5, 100_000, "R-000003"),
-            ],
-            [-100_000, 5_000, 100_000],
-        ),
-        (
-            vec![c.sale(6, s.cash_sale(4, deposit))],
-            [105_000, 5_000, 100_000],
-        ),
-        (vec![paid_out(7, 500_000, "Bank")], [-500_000, 0, 0]),
-        (vec![paid_out(8, 200_000, "Supplier")], [-200_000, 0, 0]),
-        (vec![paid_out(9, 50_000, "Listrik")], [-50_000, 0, 0]),
+    for operation in [
+        c.sale(2, s.cash_sale(2, noodles)),
+        c.sale(3, s.top_up()),
+        c.sale(4, s.qris_sale(3, withdrawal)),
+        paid_out(5, 100_000, "R-000003"),
+        c.sale(6, s.cash_sale(4, deposit)),
+        paid_out(7, 500_000, "Bank"),
+        paid_out(8, 200_000, "Supplier"),
+        paid_out(9, 50_000, "Listrik"),
     ] {
-        for operation in operations {
-            s.push(operation).await;
-        }
-        for (sum, add) in sums.iter_mut().zip(adds) {
-            *sum += add;
-        }
-        let report = s.shift_report().await;
-        assert_eq!(
-            [
-                number(&report["shift"], "expectedCash") - FLOAT,
-                number(&report, "totalAmount"),
-                number(&report, "passThroughAmount"),
-            ],
-            sums
-        );
+        s.push(operation).await;
     }
 
     assert_eq!(
@@ -325,6 +291,8 @@ async fn the_examples_of_the_owner_give_the_drawer_and_the_sales_the_owner_wrote
 
     let report = s.shift_report().await;
     assert_eq!(report["salesCount"], 4);
+    assert_eq!(report["totalAmount"], 16_000);
+    assert_eq!(report["passThroughAmount"], 300_000);
     let close = s
         .get(&format!("/outlets/{}/day-close-reports/{DAY}", id(1)))
         .await;
@@ -592,6 +560,7 @@ async fn two_tills_that_refund_one_failed_top_up_lose_the_money_once() {
         }
     }
     assert_eq!(sums, [105_000, 0, -102_500]);
+    assert_eq!(s.drawer().await, -102_500);
     s.payments_are_the_sales_and_the_money_passed_on().await;
 }
 

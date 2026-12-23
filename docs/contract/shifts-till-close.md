@@ -319,9 +319,9 @@ Area error codes:
 
 Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
 
-- `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`, and for a `shift.open` whose id such an op named earlier. Flag `unknown_reference`.
+- `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`, and for a `shift.open` whose id such an op or a `refund.create` named earlier. Flag `unknown_reference`.
 - `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1, a movement `note` that is empty, blank, over 200 characters or holds a control character, and a movement `reason` the server does not know. Flag `value_out_of_range`.
-- `E-150012`: the staff member is not in the tenant. Reported for any of the three ops. Flag `unknown_reference`. Settled by the session on 20 December 2026 (LUM-56).
+- `E-150012`: the staff member is not in the tenant. Reported for any of the three ops, and for a `refund.create` that the server cannot store. Flag `unknown_reference`. Settled by the session on 20 December 2026 (LUM-56).
 
 There is no daily rollup for the day close in release 1. Every figure of a day, closed and complete or not, is computed on each read from the shifts, sales, refunds and devices, because with no day lock a late sync or a refund changes a past day and a rollup would need invalidating on each. C57 does not apply to the day close. Settled by the session on 21 December 2026 (LUM-64).
 

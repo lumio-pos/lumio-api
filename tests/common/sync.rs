@@ -332,6 +332,27 @@ pub fn pushed_refund(
     })
 }
 
+// The refund `n` as `createRefund` takes it, with the id `id(8000 + n)`. Each line is (line id
+// number, quantity, stock action).
+pub fn refund_body(n: u32, lines: &[(u32, i32, &str)], tender: &str, shift: Option<u32>) -> Value {
+    json!({
+        "id": id(8000 + n),
+        "reason": "customer_returned",
+        "note": null,
+        "lines": lines
+            .iter()
+            .map(|(line, quantity, action)| json!({
+                "saleLineId": id(*line),
+                "quantity": quantity,
+                "stockAction": action,
+            }))
+            .collect::<Vec<_>>(),
+        "tenderId": tender,
+        "referenceNumber": null,
+        "shiftId": shift.map(|n| id(1000 + n)),
+    })
+}
+
 // The payload with the values at the JSON pointers replaced.
 pub fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
     for (pointer, value) in changes {
@@ -354,6 +375,16 @@ pub async fn cash_and_qris(f: &mut Fixture) -> (String, String) {
         )
         .await;
     (cash, qris)
+}
+
+// Makes the tender accepted at the first outlet.
+pub async fn accept_tender(f: &mut Fixture, tender: &str) {
+    f.run(&format!(
+        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
+         select tenant_id, id, '{tender}', 5 from outlet where id = '{}'",
+        id(1)
+    ))
+    .await;
 }
 
 // A clean bill of sale `n` on shift `shift`: two large coffees at 20000 with a Large of 2000 each,

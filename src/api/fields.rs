@@ -32,7 +32,7 @@ pub(super) fn display_text(
 /// `display_text`.
 pub(super) fn optional_text(
     raw: Option<String>,
-    field: &'static str,
+    field: impl Into<Cow<'static, str>>,
     max: usize,
 ) -> Result<Option<String>, Response> {
     raw.map(|text| display_text(text, field, max)).transpose()

@@ -622,11 +622,7 @@ async fn a_replace_needs_the_sale_kind() {
 async fn a_typed_cost_is_hidden_kept_and_cleared() {
     let mut f = Fixture::signed_up().await;
     let owner = f.sign_in(EMAIL).await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let mut tea = item(201, "Tea");
     tea["costAmount"] = json!("2800.50");

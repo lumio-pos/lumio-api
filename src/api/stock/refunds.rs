@@ -50,6 +50,8 @@ struct Deduction {
     // What the sale took, in thousandths of the unit. Above zero.
     taken_milli: i128,
     unit_cost_e4: i64,
+    // 0 when the item had no average.
+    average_at_sale_e4: i64,
     recipe_version_id: Option<Uuid>,
 }
 
@@ -59,6 +61,7 @@ struct Part {
     item_id: Uuid,
     share_milli: i64,
     unit_cost_e4: i64,
+    average_at_sale_e4: i64,
     recipe_version_id: Option<Uuid>,
     action: StockAction,
 }
@@ -162,7 +165,8 @@ async fn read_deductions(
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select sale_line_id, item_id, quantity_delta_milli, unit_cost_e4, recipe_version_id
+            "select sale_line_id, item_id, quantity_delta_milli, unit_cost_e4,
+                    average_cost_after_e4, recipe_version_id
              from stock_movement
              where tenant_id = $1 and sale_id = $2 and sale_line_id = any($3::uuid[])
                and type = 'sale'",
@@ -177,6 +181,7 @@ async fn read_deductions(
                 item_id: row.try_get("", "item_id")?,
                 taken_milli: -i128::from(delta),
                 unit_cost_e4: row.try_get("", "unit_cost_e4")?,
+                average_at_sale_e4: row.try_get("", "average_cost_after_e4")?,
                 recipe_version_id: row.try_get("", "recipe_version_id")?,
             })
         })
@@ -219,6 +224,7 @@ fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Pa
                 item_id: row.item_id,
                 share_milli,
                 unit_cost_e4: row.unit_cost_e4,
+                average_at_sale_e4: row.average_at_sale_e4,
                 recipe_version_id: row.recipe_version_id,
                 action: line.action,
             });
@@ -273,9 +279,10 @@ pub(in crate::api) async fn plan(
                 let after = ledger::on_hand_after(*on_hand, part.share_milli)
                     .ok_or_else(|| too_big("the quantity on hand", part.share_milli.into()))?;
                 // Below zero `average_after_receipt` would replace the average with the cost of the old sale.
-                // A return never gives an item its first average, and a unit cost of 0 was unknown
-                // at the sale and would pull the average down.
-                let average_after = if *on_hand < 0 || *average == 0 || part.unit_cost_e4 == 0 {
+                // A return never gives an item its first average, and a sale without an average had
+                // a typed or an unknown cost, which no goods were bought at.
+                let average_after = if *on_hand < 0 || *average == 0 || part.average_at_sale_e4 == 0
+                {
                     *average
                 } else {
                     ledger::average_after_receipt(

@@ -79,7 +79,7 @@ pub(in crate::api) struct SalesTotals {
     /// Rupiah of PBJT inside `refundAmount`.
     #[schema(format = Int64, minimum = 0, examples(4_000))]
     refund_tax_amount: i64,
-    /// Rupiah of these sales that the shop only hands on, such as the amount of a top-up, less what came back in the refunds of the group. It is in none of the other amounts. Negative when more came back than was handed on.
+    /// Rupiah of these sales that the shop only hands on, such as the amount of a top-up, less what came back in the refunds of the group. It is in none of the other amounts. Negative when more came back than was handed on. It adds up every service in both directions: a cash withdrawal counts with the same sign as a top-up, although its money comes in. So it matches no balance. To compare with one, read the rows per service of `listItemSalesReport`.
     #[schema(format = Int64, examples(300_000))]
     pass_through_amount: i64,
     /// Rupiah, up to 4 decimals: the cost of the goods sold, as it was at the time of each sale, less the cost of the goods that went back to stock in the refunds of the group. Goods that a refund wrote off as waste keep their cost. A sale line whose cost is unknown adds nothing. Negative when more cost came back than was sold. Null without `costs.view`.

@@ -11,8 +11,8 @@ use crate::common::{
     fixture::{Fixture, ITEMS, created, id, item, ok},
     id_conflict, post_json, send,
     sync::{
-        COFFEE, Counter, Ctx, bill, cash_and_qris, first_cursor, outlet_changes, pushed_refund,
-        shift_path, statuses, sync_post, till_shop,
+        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, first_cursor, outlet_changes,
+        pushed_refund, refund_body, shift_path, statuses, sync_post, till_shop,
     },
 };
 
@@ -91,25 +91,13 @@ async fn shop() -> Shop {
     shop
 }
 
-// A refund of sale lines, each as (line id number, quantity, stock action). The refund `n` has the
-// id `id(8000 + n)`.
+// `refund_body` of lines that go back to stock, each as (line id number, quantity).
 fn refund(n: u32, lines: &[(u32, i32)], tender: &str, shift: Option<u32>) -> Value {
-    json!({
-        "id": id(8000 + n),
-        "reason": "customer_returned",
-        "note": null,
-        "lines": lines
-            .iter()
-            .map(|(line, quantity)| json!({
-                "saleLineId": id(*line),
-                "quantity": quantity,
-                "stockAction": "return_to_stock",
-            }))
-            .collect::<Vec<_>>(),
-        "tenderId": tender,
-        "referenceNumber": null,
-        "shiftId": shift.map(|n| id(1000 + n)),
-    })
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|(line, quantity)| (*line, *quantity, "return_to_stock"))
+        .collect();
+    refund_body(n, &lines, tender, shift)
 }
 
 // The same refund for the staff member and the PIN a till sends.
@@ -200,18 +188,6 @@ impl Shop {
             .await;
         ok(&self.set_pin(&id(number), OTHER_PIN).await);
         id(number)
-    }
-
-    async fn enable_qris(&mut self) {
-        self.f
-            .run(&format!(
-                "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-                 select tenant_id, '{}', '{}', 5 from outlet where id = '{}'",
-                id(1),
-                self.qris,
-                id(1)
-            ))
-            .await;
     }
 }
 
@@ -588,16 +564,18 @@ async fn a_till_refunds_only_a_sale_of_its_outlet_and_a_shift_of_its_own() {
             "shiftId",
         );
     }
-    // A cash refund needs a shift. Another tender may name none, but not the shift of another till.
-    let body = by(refund(1, &line, &cash, None), &staff, PIN);
-    assert_error(
-        &s.till_refund(FIRST, 1, &body).await,
-        StatusCode::BAD_REQUEST,
-        "E-400006",
-        "shiftId",
-    );
-    s.enable_qris().await;
+    // A till names its shift for every tender, because its push needs one.
+    accept_tender(&mut s.f, &s.qris).await;
     let qris = s.qris.clone();
+    for tender in [&cash, &qris] {
+        let body = by(refund(1, &line, tender, None), &staff, PIN);
+        assert_error(
+            &s.till_refund(FIRST, 1, &body).await,
+            StatusCode::BAD_REQUEST,
+            "E-400006",
+            "shiftId",
+        );
+    }
     let body = by(refund(1, &line, &qris, Some(2)), &staff, PIN);
     assert_error(
         &s.till_refund(FIRST, 1, &body).await,
@@ -605,9 +583,9 @@ async fn a_till_refunds_only_a_sale_of_its_outlet_and_a_shift_of_its_own() {
         "E-400007",
         "shiftId",
     );
-    let body = by(refund(1, &line, &qris, None), &staff, PIN);
+    let body = by(refund(1, &line, &qris, Some(1)), &staff, PIN);
     let result = created(&s.till_refund(FIRST, 1, &body).await).clone();
-    assert_eq!(result["shiftId"], Value::Null);
+    assert_eq!(result["shiftId"], id(1001));
     assert_eq!(result["kind"], "edc_qris");
     // It moved no cash, so nothing is stamped for a till.
     assert_eq!(s.f.count("cash_movement").await, 0);

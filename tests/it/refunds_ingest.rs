@@ -12,8 +12,9 @@ use crate::common::{
     fixture::{Fixture, ITEMS, column, commit_later, created, id, item, ok},
     send,
     sync::{
-        COFFEE, Counter, Ctx, bill, cash_and_qris, changed, error, flags, paid_sale, plain_line,
-        pushed_refund, results, service_lines, shift_path, statuses, sync_post, till_shop,
+        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, changed, error, flags, flags_of,
+        paid_sale, plain_line, pushed_refund, refund_body, results, service_lines, shift_path,
+        statuses, sync_post, till_shop,
     },
 };
 
@@ -53,11 +54,7 @@ async fn shop() -> Shop {
     let path = format!("/outlets/{}/stock-receipts", id(1));
     created(&f.post(&path, &owner, &receipt).await);
     let (cash, qris) = cash_and_qris(&mut f).await;
-    f.run(&format!(
-        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-         select tenant_id, id, '{qris}', 5 from outlet"
-    ))
-    .await;
+    accept_tender(&mut f, &qris).await;
     let second = f.till(&owner, 1, &KEY_B).await;
     let second_ctx = Ctx {
         base: 500,
@@ -140,17 +137,7 @@ impl Shop {
 
     // `createRefund` of the back office by QRIS and without a shift.
     async fn office_refund(&self, n: u32, sale: u32, line: u32, quantity: i32) -> Reply {
-        let body = json!({
-            "id": id(8000 + n),
-            "reason": "customer_returned",
-            "note": null,
-            "lines": [{
-                "saleLineId": id(line), "quantity": quantity, "stockAction": "return_to_stock",
-            }],
-            "tenderId": self.qris,
-            "referenceNumber": null,
-            "shiftId": null,
-        });
+        let body = refund_body(n, &[(line, quantity, "return_to_stock")], &self.qris, None);
         let path = format!("/sales/{}/refunds", id(4000 + sale));
         self.f.post(&path, &self.owner, &body).await
     }
@@ -306,6 +293,25 @@ async fn the_reason_other_with_no_note_is_stored() {
 }
 
 #[tokio::test]
+async fn a_text_that_is_too_long_is_cut_and_the_refund_counts() {
+    let mut s = sold().await;
+    let refund = changed(
+        s.in_cash(1, 1, &[(5001, 1, 22_000)]),
+        &[
+            ("/note", json!("x".repeat(501))),
+            ("/referenceNumber", json!("y".repeat(70))),
+        ],
+    );
+    for _ in 0..2 {
+        assert_eq!(s.refund(0, &refund).await, NONE);
+        assert_eq!(s.expected_cash(1).await, 122_000);
+    }
+    let stored = s.stored(1).await;
+    assert_eq!(stored["note"], "x".repeat(500));
+    assert_eq!(stored["referenceNumber"], "y".repeat(64));
+}
+
+#[tokio::test]
 async fn an_amount_off_the_rule_is_kept_and_flagged() {
     let mut s = sold().await;
     let refund = s.in_cash(1, 1, &[(5001, 1, 20_000)]);
@@ -368,7 +374,6 @@ async fn a_payload_the_server_cannot_read_is_quarantined_with_the_field() {
             json!(10_000_000_000_001_i64),
             "refundCreate.lines.0.amount",
         ),
-        ("/note", json!("x".repeat(501)), "refundCreate.note"),
         ("/note", json!("a\u{0}b"), "refundCreate.note"),
         ("/lines", lines(0), "refundCreate.lines"),
         ("/lines", lines(201), "refundCreate.lines"),
@@ -415,17 +420,13 @@ async fn the_same_refund_online_and_in_the_push_counts_once() {
     let path = format!("/staff/{staff}/pin");
     ok(&s.f.put(&path, &s.owner, &json!({"pin": PIN})).await);
     let online = |s: &Shop, n: u32| {
-        let body = json!({
-            "id": id(8000 + n),
-            "staffId": staff,
-            "staffPin": PIN,
-            "reason": "customer_returned",
-            "lines": [{
-                "saleLineId": id(5000 + n), "quantity": 1, "stockAction": "return_to_stock",
-            }],
-            "tenderId": s.cash,
-            "shiftId": id(1001),
-        });
+        let mut body = refund_body(n, &[(5000 + n, 1, "return_to_stock")], &s.cash, Some(1));
+        body["staffId"] = json!(staff);
+        body["staffPin"] = json!(PIN);
+        // The two that a till may leave out.
+        for field in ["note", "referenceNumber"] {
+            body.as_object_mut().unwrap().remove(field);
+        }
         let path = format!("/sales/{}/refunds", id(4000 + n));
         sync_post(&path, &s.tills[0].till.access, None, body.to_string())
     };
@@ -499,32 +500,6 @@ async fn units_refunded_elsewhere_are_paid_in_full_and_counted_once() {
         .await;
     assert_eq!(rows, 0);
     assert_eq!(numbers(&s.totals().await, paid_back), [88_000, 4_000]);
-}
-
-#[tokio::test]
-async fn a_top_up_refunded_by_two_tills_comes_back_once() {
-    let mut s = shop().await;
-    s.f.type_cost(&s.owner, TOP_UP, "0").await;
-    let lines = service_lines(1, TOP_UP, 1, 100_000, 2_500);
-    s.sell(paid_sale(&s.tills[0].ctx, 1, lines, &s.cash, "cash"))
-        .await;
-    let first = s.in_cash(1, 1, &[(5001, 1, 100_000), (5501, 1, 2_500)]);
-    assert_eq!(s.refund(0, &first).await, NONE);
-    let second = changed(
-        first,
-        &[("/id", json!(id(8002))), ("/shiftId", json!(id(1002)))],
-    );
-    assert_eq!(s.refund(1, &second).await, ["quantity_exceeded"]);
-    assert_eq!(
-        numbers(
-            &s.totals().await,
-            ["totalAmount", "passThroughAmount", "refundAmount"]
-        ),
-        [2_500, 0, 105_000]
-    );
-    // The net of the cash tender is 2500 of sales less 105000, with no money passed on.
-    let drawers = s.expected_cash(1).await + s.expected_cash(2).await;
-    assert_eq!(drawers - 2 * FLOAT, -102_500);
 }
 
 #[tokio::test]
@@ -738,11 +713,23 @@ async fn a_refund_before_its_sale_gives_the_right_figures_when_it_comes_again() 
             assert_eq!(s.f.count("shift_orphan_op").await, 1);
             assert_eq!(s.f.audit_entries("refund.create").await, 1);
         }
-        // The refund that is kept holds other values.
-        let other = changed(refund.clone(), &[("/lines/0/amount", json!(20_000))]);
-        let operation = s.op(0, |ctx, sequence| ctx.refund(sequence, other.clone()));
-        let reply = s.send(0, &[operation]).await;
-        assert_eq!(error(&results(&reply)[0]), ("E-200004", "_root"));
+        // Only the cash that was taken is compared.
+        let kind = if in_cash { "edc_qris" } else { "cash" };
+        for (pointer, value, is_other_cash) in [
+            ("/lines/0/amount", json!(20_000), in_cash),
+            ("/kind", json!(kind), true),
+        ] {
+            let other = changed(refund.clone(), &[(pointer, value)]);
+            let operation = s.op(0, |ctx, sequence| ctx.refund(sequence, other.clone()));
+            let reply = s.send(0, &[operation]).await;
+            let result = &results(&reply)[0];
+            if is_other_cash {
+                assert_eq!(error(result), ("E-200004", "_root"), "{pointer}");
+            } else {
+                assert_eq!(flags_of(result), ["unknown_reference"], "{pointer}");
+            }
+            assert_eq!(s.expected_cash(1).await, FLOAT - out, "{pointer}");
+        }
         s.bill(1).await;
         assert_eq!(s.expected_cash(1).await, 144_000 - out);
 
@@ -769,6 +756,32 @@ async fn a_refund_before_its_sale_gives_the_right_figures_when_it_comes_again() 
         let listed: &[String] = if in_cash { &[] } else { &[id(8001)] };
         assert_eq!(column(&payments, "paymentId"), listed);
     }
+}
+
+#[tokio::test]
+async fn a_kept_refund_that_is_written_another_way_is_the_same_refund() {
+    let mut s = shop().await;
+    let refund = s.in_cash(1, 1, &[(5001, 1, 22_000), (5002, 1, 10_000)]);
+    let at = s.tills[0].ctx.at.replace('Z', "000Z");
+    let again = changed(
+        s.in_cash(1, 1, &[(5002, 1, 10_000), (5001, 1, 22_000)]),
+        &[("/refundedAt", json!(at))],
+    );
+    for payload in [&refund, &again] {
+        assert_eq!(s.refund(0, payload).await, ["unknown_reference"]);
+        assert_eq!(s.expected_cash(1).await, 68_000);
+        assert_eq!(s.f.count("shift_orphan_op").await, 1);
+    }
+    let lines = vec![
+        plain_line(5001, 1, BREAD, 1, 22_000),
+        plain_line(5002, 2, BREAD, 1, 10_000),
+    ];
+    s.sell(paid_sale(&s.tills[0].ctx, 1, lines, &s.cash, "cash"))
+        .await;
+    assert_eq!(s.refund(0, &again).await, NONE);
+    assert_eq!(s.expected_cash(1).await, FLOAT);
+    assert_eq!(s.stored(1).await["totalAmount"], 32_000);
+    assert_eq!(s.sale(1).await["status"], "refunded");
 }
 
 #[tokio::test]

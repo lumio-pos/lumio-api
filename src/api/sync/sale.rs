@@ -36,6 +36,7 @@ use crate::{
         discounts::{DiscountKind, DiscountScope},
         envelope::capped_array_result,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
+        refunds::amounts::{LineFacts, line_taxes},
         reports::rollup,
         sales::SaleFlag,
         shifts::ShiftStatus,
@@ -470,8 +471,11 @@ pub(super) struct SaleCreate {
     tax_amount: i64,
     total_amount: i64,
     change_amount: i64,
-    lines: Vec<Value>,
-    // What stock reads of each line, in the order of `lines`.
+    // Each row with the id of its line.
+    lines: Vec<(Uuid, Value)>,
+    // What the split of the tax reads of each line.
+    facts: Vec<LineFacts>,
+    // What stock reads of the lines that sell something.
     sold_lines: Vec<SoldLine>,
     modifiers: Vec<Value>,
     discounts: Vec<Value>,
@@ -486,7 +490,7 @@ pub(super) struct SaleCreate {
 }
 
 // A text the server stores: no NUL, which a text column cannot hold, and no more than it keeps.
-pub(super) fn stored_up_to<'a>(
+fn stored_up_to<'a>(
     reader: &Reader,
     text: &'a str,
     max: usize,
@@ -576,6 +580,7 @@ impl SaleCreatePayload {
             total_amount: capped(&reader, payload.total_amount, "totalAmount")?,
             change_amount: capped(&reader, payload.change_amount, "changeAmount")?,
             lines: Vec::new(),
+            facts: Vec::new(),
             sold_lines: Vec::new(),
             modifiers: Vec::new(),
             discounts: Vec::new(),
@@ -743,16 +748,27 @@ impl SaleCreate {
         }
         let is_pass_through = line.is_pass_through.unwrap_or(false);
         self.item_ids.push(item_id.to_string());
-        self.sold_lines.push(SoldLine {
+        // Money that is only handed on moves no stock and has no cost: its item is the one of the
+        // fee line.
+        if !is_pass_through {
+            self.sold_lines.push(SoldLine {
+                id,
+                position: line.position,
+                item_id,
+                quantity: line.quantity,
+                recipe_version_id,
+                deltas,
+            });
+        }
+        self.facts.push(LineFacts {
             id,
             position: line.position,
-            item_id,
             quantity: line.quantity,
-            recipe_version_id,
-            deltas,
-            is_pass_through,
+            is_taxed: tax_rate_bp.is_some(),
+            net_amount,
+            total_amount,
         });
-        self.lines.push(json!({
+        let row = json!({
             "id": id.to_string(),
             "position": line.position,
             "item_id": item_id.to_string(),
@@ -767,7 +783,8 @@ impl SaleCreate {
             "net_amount": net_amount,
             "total_amount": total_amount,
             "is_pass_through": is_pass_through,
-        }));
+        });
+        self.lines.push((id, row));
         Ok(())
     }
 
@@ -1093,9 +1110,12 @@ pub(super) async fn apply(
         raised.flag_for(SaleFlag::TotalsMismatch, FlagReason::StockOutOfRange);
         save_flags(tx, sale.id, &raised).await?;
     }
+    // The tax inside a price is stored on the sale only, so it is split by the rule that a refund
+    // uses, and a sale and its refunds agree.
+    let taxes = line_taxes(&sale.facts, sale.is_tax_inclusive, sale.tax_amount);
     // After the movement budget and the stock, so a sale that is deferred counts nowhere, and
     // inside the savepoint of the operation, so a sale that is refused later takes it back.
-    rollup::add_sale(tx, outlet_id, sale.id).await?;
+    rollup::add_sale(tx, outlet_id, sale.id, &sale.facts, taxes).await?;
     if let Some(shift) = &shift {
         add_cash(tx, sale, shift.closed).await?;
     }
@@ -1305,14 +1325,12 @@ async fn save_flags(tx: &TenantTx, sale_id: Uuid, raised: &Raised) -> Result<(),
 }
 
 async fn insert_parts(tx: &TenantTx, sale: &SaleCreate, stock: &Plan) -> Result<(), DbErr> {
-    // The rows of the lines and the sold lines are in one order, so a row finds its cost beside it.
     let lines: Vec<Value> = sale
         .lines
         .iter()
-        .zip(&sale.sold_lines)
-        .map(|(row, sold)| {
+        .map(|(id, row)| {
             let mut row = row.clone();
-            row["cost_e4"] = json!(stock.line_cost(sold.id));
+            row["cost_e4"] = json!(stock.line_cost(*id));
             row
         })
         .collect();
@@ -1679,7 +1697,7 @@ mod tests {
             parsed.modifiers[0]["ingredient_deltas"],
             json!([{"ingredientId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f11", "quantity": "-1.5"}])
         );
-        assert_eq!(parsed.lines[0]["tax_rate_bp"], 1000);
+        assert_eq!(parsed.lines[0].1["tax_rate_bp"], 1000);
         assert_eq!(parsed.taxes[0]["rate_bp"], 1000);
         let mut extra = sale();
         extra["extra"] = json!("x");
@@ -1693,16 +1711,17 @@ mod tests {
 
     #[test]
     fn the_mark_is_false_when_it_is_null_or_absent() {
+        // Stock reads a line only when it is not marked.
         let marked = |payload: &Value| -> Vec<bool> {
             let parsed = read(payload);
             assert!(parsed.totals_match);
             parsed
                 .lines
                 .iter()
-                .zip(&parsed.sold_lines)
-                .map(|(row, sold)| {
-                    assert_eq!(row["is_pass_through"], sold.is_pass_through);
-                    sold.is_pass_through
+                .map(|(id, row)| {
+                    let is_sold = parsed.sold_lines.iter().any(|sold| sold.id == *id);
+                    assert_eq!(row["is_pass_through"], !is_sold);
+                    !is_sold
                 })
                 .collect()
         };

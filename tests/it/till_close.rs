@@ -12,7 +12,10 @@ use crate::common::{
     device::{KEY_A, Till},
     fixture::{Fixture, ITEMS, column, created, id, item, ok},
     out_of_scope, query_refused, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, till_shop},
+    sync::{
+        COFFEE, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale, statuses,
+        till_shop,
+    },
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -50,12 +53,7 @@ async fn shop() -> Shop {
     let (mut f, owner, till, mut ctx) = till_shop(&["Kedai 1", "Kedai 2"]).await;
     created(&f.post(ITEMS, &owner, &item(COFFEE, "Es kopi susu")).await);
     let (cash, qris) = cash_and_qris(&mut f).await;
-    f.run(&format!(
-        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-         select tenant_id, id, '{qris}', 5 from outlet where id = '{}'",
-        id(1)
-    ))
-    .await;
+    accept_tender(&mut f, &qris).await;
     // The till was enrolled long before the past day that the tests read.
     f.run("update device_enrolment set enrolled_at = '2025-01-01T00:00:00Z'")
         .await;

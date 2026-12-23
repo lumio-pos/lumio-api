@@ -127,6 +127,8 @@ Every field but `name` is optional. Absent or `null` means that the file does no
 
 A `costAmount` of 0 is read as `null`, because another app can write 0 where nobody entered a cost, and a cost of 0 would count the whole price as profit. A cost that really is 0, as for a service, is typed in the item.
 
+A row that turns a service into goods and does not say `isTaxed` gets the default of a new item, `true`. Settled by the session on 23 December 2026 (LUM-155).
+
 A new item is active, is no ingredient, has no modifier group and is sold in every outlet.
 
 ### ItemImportOutcome
@@ -139,7 +141,7 @@ A new item is active, is no ingredient, has no modifier group and is sold in eve
 | `status` | `string`, enum `ItemImportStatus` | required | `created`, `updated`, `unchanged` or `skipped`. In a dry run it is what would happen. |
 | `itemId` | `uuid` | nullable | `null` for a skipped row, and for `created` in a dry run. |
 | `previousPrice` | `integer`, `int64` | nullable | The price before the import. `null` for a new item, a skipped row and an ingredient without a price. |
-| `isBelowCost` | `boolean` | nullable | `true` when the price after the import is below the typed cost. It is only a warning. `null` for a skipped row and without `costs.view`. |
+| `isBelowCost` | `boolean` | nullable | `true` when the price after the import is below the typed cost. It is only a warning. `false` for an `open_price` item with a price of 0, which has no suggested price. `null` for a skipped row and without `costs.view`. |
 | `error` | `ErrorDetail` | nullable | Why the row was skipped. |
 
 The client adds up the counts.
@@ -366,23 +368,22 @@ Every operation below:
   1. With a `barcode`: the active item with exactly that barcode.
   2. Without one: the active item that has no barcode and the same name, ignoring letter case.
   3. None found: a new item.
-- An ingredient is found like any item, so its cost can be imported. An archived item is never found and never turned on. A row with a barcode does not find an item of the same name without one. It makes a second item, which the dry run shows as `created`.
+- An ingredient is found like any item, so its cost can be imported, but a row that gives it another price is skipped. Settled by the session on 23 December 2026 (LUM-155). An archived item is never found and never turned on. A row with a barcode does not find an item of the same name without one, and a row without a barcode does not find an item that has one, such as an item that got its barcode in Lumio after an earlier import. The row makes a second item, which the dry run shows as `created`.
 - A clash with what is stored skips that row and leaves the others. The first that fits:
 
 | Code | Field | When |
 |---|---|---|
 | `E-100005` | `name` | More than one active item without a barcode has this name. |
-| `E-100005` | `price` | A new item has no price. |
+| `E-100005` | `price` | A new item has no price, or the item found is an ingredient and the row gives it another price. |
 | `E-100005` | `isTaxed`, `isStocked` or `isIngredient` | The row makes a service of an item that has the flag, or sends the flag for a service. |
 | `E-210005` | `categoryName` | The category is archived. |
 
 - Rules: a category that does not exist is made with `sortOrder` 0, and a skipped row makes none. All writes of a call are one transaction, with one audit entry for each record (`category.create`, `item.create`, `item.update`), as if each was written by its own operation. The change log is stamped once, the new categories before the items. An ingredient and a change of the cost alone are not stamped. The imports of a tenant run one after another, so a request that is sent again after a timeout makes nothing twice. One that waits over 5 seconds is `503` `E-100004`. Rows full of long names in other letters than ASCII can pass the 256 KiB of a body (`E-100006`), and the client then sends fewer rows.
 - For the client:
   - The client sends one call after another, up to 500 rows each. A call does not see the rows of the others, so the client checks the whole file for repeated barcodes and names first.
-  - It runs all calls as a dry run first and shows the skipped rows, the new categories, the old and the new price and the rows below their cost. This is the guard against a wrong column.
-  - Before an import it offers the present items as a file with the same columns, made from `listItems`. That file is the way back for prices and for costs that were known. A cost that was unknown before is cleared in the item, and items that a wrong import made are archived, both by hand.
+  - It runs all calls as a dry run first and shows the skipped rows, the new categories, the old and the new price and the rows below their cost. This is the guard against a wrong column. It marks each `created` row whose name a present item already has, so that the user adds the barcode to the file or leaves the row out. Settled by the session on 23 December 2026 (LUM-155).
+  - Before an import it offers the present items as a file with the same columns, made from `listItems`. That file is the way back for every value it holds. An empty value and a cost of 0 say nothing, so what a wrong import put there stays. The rest is done by hand, from a list that the client shows: such a cost or category is put back in the item, and the items and then the categories that the wrong import made are archived. Settled by the session on 23 December 2026 (LUM-155).
   - It asks whether PBJT applies to the goods of the file, because `isTaxed` is `true` for a new item when the row does not say.
-- The import is made in the web back office only. A till never edits the catalogue.
 - Status: Built (LUM-138). Settled by the session on 23 December 2026 (LUM-138).
 
 ### uploadItemPhoto

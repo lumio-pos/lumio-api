@@ -929,11 +929,7 @@ async fn lines_in_opposite_orders_lock_in_one_order_and_never_deadlock() {
 #[tokio::test]
 async fn every_cost_field_is_null_without_the_cost_permission() {
     let (mut f, owner) = shop().await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
 
     let mut replies = vec![
@@ -2575,11 +2571,7 @@ async fn one_count_is_read_with_its_lines_only_in_its_own_outlet() {
 async fn the_cost_fields_of_a_count_are_null_without_the_cost_permission() {
     let (mut f, owner) = shop().await;
     stocked(&f, &owner).await;
-    f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    f.take_from_managers("costs.view").await;
     let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let body = count(COUNT_1, &[(SUGAR, "8"), (MILK, "4")]);
     let replies = [

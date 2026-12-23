@@ -343,23 +343,21 @@ The VM keeps three releases. An older one is still on its GitHub Release.
 
 ## Rollback
 
-`sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it works depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, a change under `fail2ban/` needs `systemctl restart fail2ban`, and a change to the Caddyfile needs `systemctl reload caddy`. The page of `/docs` goes back with the release, so without the older Caddyfile it can stay blank.
+`sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it starts depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, a change under `fail2ban/` needs `systemctl restart fail2ban`, and a change to the Caddyfile needs `systemctl reload caddy`. The page of `/docs` goes back with the release, so without the older Caddyfile it can stay blank.
 
-A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` (added by LUM-133), run:
+Never roll back to `v0.1.0` once a shop sells with the release after it (`select count(*) from sale` is above 0). Fix forward with a patch release. `v0.1.0` starts on the newer schema, but the tills then send and expect what it does not know: it parks a pushed `refund.create` for good (`E-200002`), gives the `cash_refund` of a refund an id of its own, so the till counts that cash twice, sends every item again without `saleKind`, and counts the amount of a top-up as sales. Settled by the session on 23 December 2026 (LUM-155).
 
-```
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_remove(permissions, 'sales.manual-price'), version = version + 1 where not is_owner and 'sales.manual-price' = any (permissions)"
-```
-
-Before you go forward again, run the `update role` statement of `migrations/20261223000030_add_item_sale_kind.sql` by hand as `postgres`. The migration counts as applied and does not run again.
-
-After a rollback to a release without `expenses.manage` (added by LUM-136), run:
+A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` and `expenses.manage` (added by LUM-133 and LUM-136), run this and keep the list that it prints, each role with the names it had:
 
 ```
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_remove(permissions, 'expenses.manage'), version = version + 1 where not is_owner and 'expenses.manage' = any (permissions)"
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_remove(array_remove(permissions, 'sales.manual-price'), 'expenses.manage'), version = version + 1 where not is_owner and permissions && array['sales.manual-price', 'expenses.manage'] returning tenant_id, id, old.permissions"
 ```
 
-After you go forward again, the owner of a tenant gives it back to those roles in the web back office.
+Before you go forward again, give each name back to the roles of the list that had it, and to no other. The migrations count as applied and do not run again:
+
+```
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_append(permissions, '<name>'), version = version + 1 where (tenant_id, id) in (('<tenant_id>', '<id>'))"
+```
 
 ## Backup
 
@@ -427,7 +425,7 @@ A new VM needs the role assignment of first-time step 16 again. With another nam
 After a restore:
 
 - The job `delete_lapsed_tenants` (LUM-71) deletes again any tenant that was due, because its subscription dates came back with the restore. A tenant that was deleted after the restore point is back with its rows, and its photo files in the `photos` container are gone. Tell the tenant.
-- Everything entered online after the restore point is undone, and no till sends it again: refunds made in the back office, stock entries, catalogue, settings, staff, revokes, password changes and photos. Tell the tenants to repeat them, the revokes first, and the refunds once the tills have pushed again. A till sends its own refunds again. One that arrives before the sale of another till counts only in its shift until the till sends it again, once a day, so read the sales reports of the lost minutes a day after all tills have pushed. A photo replaced more than two hours before the restore has lost its old files and must be uploaded again.
+- Everything entered online after the restore point is undone, and no till sends it again: refunds made in the back office, stock entries, the costs of the shop, catalogue, settings, staff, revokes, password changes and photos. Tell the tenants to repeat them, the revokes first, and the refunds once the tills have pushed again. A till sends its own refunds again. One that arrives before the sale of another till counts only in its shift until the till sends it again, once a day, so read the sales reports of the lost minutes a day after all tills have pushed. A photo replaced more than two hours before the restore has lost its old files and must be uploaded again.
 - A till that refreshed its token after the restore point gets `E-170004` and can neither push nor pull. Tell the tenants: a manager makes a new code for that device (`createEnrolmentCode` with `deviceId`), the till enrols again, keeps its outbox and then pushes. After a restore to a point more than 15 minutes back, expect this for every till that was online.
 - A till sends the operations of the lost minutes again after its next pull (`docs/contract/sync.md`, "pullChanges", "Restore"). It keeps them for 14 days (`contract/questions.md`, row 12).
 - The operations of a till that enrolled again after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that enrolled for the first time after it needs a code for a new device. What it had not sent is quarantined the same way, and what it had sent stays on the till only.

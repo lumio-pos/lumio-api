@@ -212,7 +212,7 @@ The "Constraints" columns above say what a till is meant to send. The server enf
 
 ### RefundCreatePayload
 
-A refund that the till made. Version 1. Settled by the session on 23 December 2026 (LUM-140).
+A refund that the till made. Version 1. Settled by the session on 23 December 2026 (LUM-140). A text that is too long is cut, because it must not cost the refund. Settled by the session on 23 December 2026 (LUM-155).
 
 | Field | Type | Required | Quarantined when | Meaning |
 |---|---|---|---|---|
@@ -220,9 +220,9 @@ A refund that the till made. Version 1. Settled by the session on 23 December 20
 | `saleId`, `shiftId`, `staffId`, `tenderId` | uuid | required | as `id` | The sale, the open shift of the till, who refunded, the tender paid back by. |
 | `refundedAt` | date-time | required | not a UTC instant with a final `Z`, or in year 9999 | The till clock when the money was paid back. |
 | `reason` | `RefundReason` | required | unknown value | Reason. `other` needs no note here. |
-| `note` | string | nullable | over 500 characters, or a NUL | An empty text is read as null. |
-| `kind` | `TenderKind` | required | unknown value | The kind the till knew. It alone decides whether cash left the drawer. |
-| `referenceNumber` | string | nullable | over 64 characters, or a NUL | An empty text is read as null. |
+| `note` | string | nullable | a NUL | An empty text is read as null. Over 500 characters it is cut. |
+| `kind` | `TenderKind` | required | unknown value | The kind the till knew. It alone decides whether cash left the drawer. The till copies it from the tender. The server does not compare the two, as for a payment of a sale, and the tender totals go by `tenderId`. |
+| `referenceNumber` | string | nullable | a NUL | An empty text is read as null. Over 64 characters it is cut. |
 | `lines` | array of `RefundCreatePayloadLine` | required | empty, or over 200 | Lines refunded. The sum of their amounts is the total. |
 
 `RefundCreatePayloadLine`:
@@ -238,17 +238,17 @@ Quarantined is `E-200003` with the field, such as `refundCreate.lines.0.amount`.
 
 #### How a till refunds
 
-Settled by the session on 23 December 2026 (LUM-140):
+Settled by the session on 23 December 2026 (LUM-140 and LUM-155):
 
 1. The till asks for the PIN of a staff member whose pulled role holds `sales.refund`, and checks it itself. The PIN is never in the operation.
-2. Online it pushes its outbox, so the sale and the shift are on the server, and then calls `createRefund`. An answer from 400 to 499 is a no: nothing is paid and nothing is queued. After a 429 it tries again.
+2. Online it pushes its outbox, so the sale and the shift are on the server. When that push gets no answer or a 5xx, the till goes on as offline, with step 4. Then it stores the refund id, the values and the amounts by the rule of step 6, and calls `createRefund`. An answer from 400 to 499 is a no: nothing is paid and nothing is queued. Two are not: after a 429 it waits, after a 401 it refreshes its token, and it sends the same call again. When the app stops before it has stored the answer, that counts as no answer: after the restart it goes on with step 3 for the stored refund, before it starts another.
 3. After a 200 or 201, and when no answer or a 5xx came, it pays, records the refund and queues `refund.create`, in one local transaction, with the same refund id and the same values. After a 200 or 201 the operation changes nothing on the server, but the till has it to send again after a database restore.
 4. Offline it skips step 2, only for a sale of its own outlet whose lines it holds, and only up to what is left by its own record.
 5. It names its open shift in both calls, whatever the tender.
 6. The amounts are those in the answer of `createRefund`. Without an answer it works them out by the rule of `RefundLineCreate` ([sales-refunds.md](sales-refunds.md)).
 7. It counts the cash once: its own record and the `cash_refund` change of a pull have the same id, the id of the refund. When the amounts differ, the pulled one is right.
 8. Refunds lock with selling: not past `offlineLockAt`, and not while `deviceSellingAllowed` is false.
-9. A `refund.create` that answers `unknown_reference` is queued again once a day as a new op: a new op `id`, the same `createdEpoch` with its next `sequence`, the same refund id and values. This stops when an answer has no `unknown_reference`, or when the 14 days for which a till keeps an op end. A repeat counts nothing twice. The refund can arrive before its sale, for example after a restore when the sale is on another till.
+9. A `refund.create` that answers `unknown_reference` is queued again once a day as a new op: a new op `id`, the same `createdEpoch` with its next `sequence`, the same refund id and values. A `duplicate` has no flags and says nothing about the reference, so the refund is queued again after it too. This stops when an `applied` answer has no `unknown_reference`, or when the 14 days for which a till keeps an op end. A repeat counts nothing twice. The refund can arrive before its sale, for example after a restore when the sale is on another till.
 
 #### How the server takes a refund
 
@@ -261,7 +261,7 @@ The customer has the money already, so a readable refund is never refused for a 
 | Amount off the rule | yes, with the amount of the till | minus that amount | by units | `totals_mismatch` |
 | Sale unknown or of another outlet, a line that does not fit, tender or staff member unknown | no | minus the amount | nothing | `unknown_reference` |
 | The same again, still not storable | no | nothing again | nothing | `unknown_reference` |
-| The same again, storable now | yes | nothing again | follow | none |
+| The same again, storable now | yes | nothing again | follow | none, and a closed shift gets `ops_after_close` |
 | Shift unknown | yes | the movement is kept, and `shift.open` starts with it | follow | `unknown_reference` |
 | Shift of another till | yes | minus, in the shift named | follow | `unknown_reference` |
 | Shift closed, also by `forceCloseShift` | yes | minus | follow | none, the shift gets `ops_after_close` |
@@ -273,9 +273,9 @@ The customer has the money already, so a readable refund is never refused for a 
 | Total 0 | yes | no movement | follow | none |
 
 - A tender that is not cash never moves cash.
-- Repeat: a refund id the server holds with the same values is `applied` with no flags and writes nothing. Other values are `E-200004`. The values are those of the hash of `createRefund` from a device, so `amount`, `kind` and `refundedAt` are not compared.
+- Repeat: a refund id the server holds with the same values is `applied` with no flags and writes nothing. Other values are `E-200004`. The values are those of the hash of `createRefund` from a device, so `amount`, `kind` and `refundedAt` are not compared. While the server cannot store the refund, only its cash is compared: another cash amount, or the same cash in another shift, is `E-200004`. Settled by the session on 23 December 2026 (LUM-155).
 - A line does not fit when it is not on the sale, is named twice or has a `quantity` below 1.
-- Units: `left` is what is left on the line and `counted` the smaller of `quantity` and `left`. The sale line, the stock, the tax and the cost take `counted`, at the amount that `RefundLineCreate` gives for it. The refund keeps the `quantity` and `amount` of the till. The tax of a line is never above its amount.
+- Units: `left` is what is left on the line and `counted` the smaller of `quantity` and `left`. The sale line, the stock, the tax and the cost take `counted`, at the amount that `RefundLineCreate` gives for it. The refund keeps the `quantity` and `amount` of the till. The tax of a line is never above its amount. A stored refund always moves the status of the sale, also when no unit was left to take back.
 - `totals_mismatch` is set when an `amount` differs by more than 1 rupiah from the line total times `quantity` over the units sold, rounded half up. A till that did not know of another refund is at most 1 rupiah off, so it is not flagged. It is also set when the stock is beyond what the ledger holds, and then the refund moves no stock.
 - Only the cash counts when the refund cannot be stored: the movement is written, the operation is kept, and the shift gets `unknown_reference`, with `ops_after_close`, `staff_lacked_permission` and `clock_out_of_range` when they apply. The result lists the same flags. An unknown staff member has the reason `E-150012`.
 - The business date is that of `refundedAt`, so a late refund changes a past day, as a late sale does.
@@ -317,7 +317,7 @@ On a `hard_lock` the server locks the profile under the conditions of `staff.md`
 | `id` | uuid | required | | Op id echoed. |
 | `sequence` | integer int64 | required | | Sequence echoed. |
 | `status` | `SyncOperationStatus` | required | | See the enum. On `applied` and `duplicate` the device takes the op out of its outbox and keeps a copy for 14 days. It parks a `quarantined` op the same way and keeps it at least as long. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. Settled by the session on 23 December 2026 (LUM-126). It keeps a `not_processed` op in the outbox and sends it again. See "Restore" in "pullChanges". |
-| `flags` | array of `SyncOperationFlag` | required | one string enum of 9 values (C117). Empty when none | Flags the server set on the stored record. The op is `applied`. The reason code behind a flag stays on the server record. Proposal (C117). It is `[]` for `staff_lock.report`, for an op that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result. Settled by the session on 20 and 21 December 2026 (LUM-49, LUM-56 and LUM-59). |
+| `flags` | array of `SyncOperationFlag` | required | one string enum of 9 values (C117). Empty when none | Flags the server set on the stored record. The op is `applied`. The reason code behind a flag stays on the server record. Proposal (C117). It is `[]` for `staff_lock.report`, for an op that changed nothing, except a `refund.create` that the server still cannot store, and for a `duplicate`, a `quarantined` and a `not_processed` result. Settled by the session on 20 and 21 December 2026 (LUM-49, LUM-56 and LUM-59). |
 | `errors` | array of `SyncOperationError` | required | empty unless `quarantined` or `not_processed` | Why the op was not applied. |
 
 ### SyncOperationError
@@ -481,7 +481,7 @@ Both operations are tagged `sync`, are called by a cashier device with its devic
   - A below-minimum client gets `updateRequired: true` and the pull works as usual. The server never withholds changes for an old version in release 1 (settled by the session on 20 December 2026, LUM-48). A later body that an old app cannot read is a reason to refuse then, not now.
   - A pull counts as contact, so a locked device that pulls learns it is unlocked and a lapsed tenant learns it paid. The server writes `lastContactAt` with one conditional update in the transaction of the pull, at most once a minute per device, and `offlineLockAt` is the value after it. `getSubscriptionStatus` writes no contact. `deviceState.subscription` is read in the same transaction and equals the body of `getSubscriptionStatus` for the tenant. A tenant in `read_only` can pull. `deviceSellingAllowed` is false for a revoked device or when `subscription.sellingAllowed` is false, and `updateRequired` never changes it. A revoked device gets 403 `E-170005` on the pull, so `deviceState.status` is `active` in a pull answer, and `revoked` appears in the answer of `pushOperations` only. (Settled by the session on 20 December 2026, LUM-48.)
   - Sales are pushed only. A device does not receive another device's sales in release 1.
-  - Cash refunds (Settled by the session on 21 December 2026, LUM-74): the entity `cash_refund` is one `cash_movement` of the kind `cash_refund`, stamped `upsert` in the transaction of the refund, after its audit entry, with the outlet of the sale as scope. It is never a delete, because a movement is never removed. A till gets the change only when the movement is in a shift that this device opened. For any other till the loader finds no body, the change is left out of the page, and the cursor still moves past it. A full download holds the cash refunds of the open shifts of the device, so a till that was wiped learns the cash it must count. A refund that `createRefund` made reaches the till this way, whoever called it. A pushed refund stamps no change. The id of the movement is the id of the refund, so the till counts its own refund once ("How a till refunds"). Settled by the session on 23 December 2026 (LUM-140). A page may hold fewer changes than `limit`, and none at all while `hasMore` is true, when changes of other tills were left out of it. The client keeps pulling until `hasMore` is false and never takes an empty page for the end. The cursor prefix is `v6` for this entity: a `v5` cursor gets `reset: true`, which re-reads the reference data once, because a till that held a `v5` cursor was never stamped for the refunds before it.
+  - Cash refunds (Settled by the session on 21 December 2026, LUM-74): the entity `cash_refund` is one `cash_movement` of the kind `cash_refund`, stamped `upsert` in the transaction of the refund, after its audit entry, with the outlet of the sale as scope. It is never a delete, because a movement is never removed. A till gets the change only when the movement is in a shift that this device opened. For any other till the loader finds no body, the change is left out of the page, and the cursor still moves past it. A full download holds the cash refunds of the open shifts of the device, so a till that was wiped learns the cash it must count. A refund that `createRefund` made reaches the till this way, whoever called it. A pushed refund stamps no change. One that names the shift of another till lowers the cash of that shift, and that till learns it only from a full download while the shift is open. The id of the movement is the id of the refund, so the till counts its own refund once ("How a till refunds"). Settled by the session on 23 December 2026 (LUM-140). A page may hold fewer changes than `limit`, and none at all while `hasMore` is true, when changes of other tills were left out of it. The client keeps pulling until `hasMore` is false and never takes an empty page for the end. The cursor prefix is `v6` for this entity: a `v5` cursor gets `reset: true`, which re-reads the reference data once, because a till that held a `v5` cursor was never stamped for the refunds before it.
   - A device does not pull refunds. The one effect it needs is cash out of its own shift, which arrives as a `cash_refund` change (Proposal, C106), so a refund made in the back office reaches the device at its next pull and its expected cash and printed close slip include it.
 - Status: Proposal (O1.SYN). Cursor design, tombstones and reset are assessments of `docs/research/sync.md`.
 
