@@ -64,7 +64,10 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
     let refused = send(&p.app, sign_in(&used)).await;
     assert_error(&refused, StatusCode::UNAUTHORIZED, "E-700001", "_root");
 
-    let reply = send(&p.app, sign_in(&phone.code(1))).await;
+    // An app shows the digits in two groups, and a copy can take the gap along.
+    let next = phone.code(1);
+    let pasted = format!("{}\u{a0}{}", &next[..3], &next[3..]);
+    let reply = send(&p.app, sign_in(&pasted)).await;
     let session = ok(&reply);
     assert_eq!(session["staffId"], invited.id.to_string());
     assert_eq!(session["role"]["isOwner"], true);

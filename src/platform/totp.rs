@@ -18,7 +18,7 @@ pub(crate) struct TotpCode(u32);
 impl TotpCode {
     /// 6 digits. An app shows them in two groups, so spaces do not matter.
     pub(crate) fn parse(typed: &str) -> Option<Self> {
-        let digits: String = typed.chars().filter(|&c| c != ' ').collect();
+        let digits: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
         // Checked first, because `u32::from_str` also takes a sign.
         if digits.len() != DIGITS || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
