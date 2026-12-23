@@ -1767,6 +1767,7 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          from sale",
         "update sale_line set quantity = 9",
         "update sale_line set cost_e4 = 1",
+        "update sale_line set is_pass_through = true",
         "delete from sale_line",
         "truncate sale_line",
         "update sale_line_modifier set price_delta = 1",

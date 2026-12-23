@@ -79,7 +79,7 @@ pub(in crate::api) struct SaleLineDetail {
     /// Units sold, a whole number.
     #[schema(format = Int32, examples(2))]
     quantity: i32,
-    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item.
+    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. On a line with `isPassThrough` true, the amount the customer named.
     #[schema(format = Int64, examples(20_000))]
     list_unit_price: i64,
     #[schema(schema_with = modifiers_schema)]
@@ -105,7 +105,10 @@ pub(in crate::api) struct SaleLineDetail {
     /// What the line was charged, in rupiah: the net amount, plus the share of the tax when the tax was added on top.
     #[schema(format = Int64, examples(44_000))]
     total_amount: i64,
-    /// The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, without `costs.view`, and always for a cashier device.
+    /// True for money that the shop only handed on, such as the amount of a top-up. The sales reports show it apart.
+    #[schema(examples(false))]
+    is_pass_through: bool,
+    /// The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, on a line with `isPassThrough` true (its cost is on the fee line), without `costs.view`, and always for a cashier device.
     #[schema(
         required = true,
         pattern = "^[0-9]+(\\.[0-9]{1,4})?$",
@@ -145,6 +148,7 @@ fn line_example() -> Value {
         "discounts": [],
         "netAmount": 40_000,
         "totalAmount": 44_000,
+        "isPassThrough": false,
         "costAmount": "1250.5",
         "refundedQuantity": 0,
         "refundedAmount": 0,
@@ -451,6 +455,7 @@ fn line_of(
         discounts,
         net_amount: row.net_amount,
         total_amount: row.total_amount,
+        is_pass_through: row.is_pass_through,
         cost_amount: row.cost_e4.and_then(|e4| costs.show(e4.into())),
         refunded_quantity: row.refunded_quantity,
         refunded_amount: row.refunded_amount,

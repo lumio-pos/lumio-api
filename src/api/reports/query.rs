@@ -26,6 +26,7 @@ pub(in crate::api) struct Totals {
     pub(super) total_amount: i64,
     pub(super) refund_amount: i64,
     pub(super) refund_tax_amount: i64,
+    pub(super) pass_through_amount: i64,
 }
 
 // A sum that no real range reaches, which is a fault of the data and not of the request.
@@ -54,6 +55,9 @@ impl Totals {
             refund_tax_amount: self
                 .refund_tax_amount
                 .checked_add(other.refund_tax_amount)?,
+            pass_through_amount: self
+                .pass_through_amount
+                .checked_add(other.pass_through_amount)?,
         })
     }
 }
@@ -87,16 +91,17 @@ pub(super) struct ItemLine {
     pub(super) quantity: i64,
     pub(super) items_amount: i64,
     pub(super) discount_amount: i64,
+    pub(super) pass_through_amount: i64,
 }
 
 /// The columns of a summary line, which the report and the export read the same way.
 pub(super) const SUMMARY_COLUMNS: &str = "r.business_date, r.outlet_id, r.sales_count, \
      r.items_amount, r.discount_amount, r.tax_amount, r.total_amount, r.refund_amount, \
-     r.refund_tax_amount";
+     r.refund_tax_amount, r.pass_through_amount";
 
 /// The columns of an item line.
 pub(super) const ITEM_COLUMNS: &str = "r.business_date, r.outlet_id, r.item_id, r.item_name, \
-     r.quantity, r.items_amount, r.discount_amount";
+     r.quantity, r.items_amount, r.discount_amount, r.pass_through_amount";
 
 /// The filter of every report read: the tenant, the dates, and the outlets of the caller, which
 /// are the outlet asked for or all those the caller works in. Takes `$1` to `$4`.
@@ -164,10 +169,11 @@ pub(super) fn item_order(sort: Option<&str>) -> Result<String, Response> {
         "businessDate" => ("r.business_date", "r.outlet_id, r.item_id"),
         "quantity" => ("r.quantity", TIES),
         "itemsAmount" => ("r.items_amount", TIES),
+        "passThroughAmount" => ("r.pass_through_amount", TIES),
         _ => {
             return Err(invalid_query(
                 "sort",
-                "`sort` is `businessDate`, `quantity` or `itemsAmount`, with `-` in front for descending order."
+                "`sort` is `businessDate`, `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order."
                     .to_owned(),
             ));
         }
@@ -196,6 +202,10 @@ mod tests {
         assert_eq!(
             order(Some("-businessDate")).as_deref(),
             Some("r.business_date desc, r.outlet_id, r.item_id")
+        );
+        assert_eq!(
+            order(Some("-passThroughAmount")).as_deref(),
+            Some("r.pass_through_amount desc, r.business_date, r.outlet_id, r.item_id")
         );
     }
 

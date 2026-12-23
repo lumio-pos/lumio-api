@@ -30,6 +30,8 @@ pub(in crate::api) struct SoldLine {
     pub(in crate::api) recipe_version_id: Option<Uuid>,
     /// The ingredient and the change of one unit of the line, in thousandths. It may be negative.
     pub(in crate::api) deltas: Vec<(Uuid, i64)>,
+    /// True for money that the shop only hands on.
+    pub(in crate::api) is_pass_through: bool,
 }
 
 struct Recipe {
@@ -129,11 +131,12 @@ struct Taken {
 fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
     // A line of 0 or below is stored and flagged by the sale, and takes nothing out: a negative
     // quantity times a negative change would put stock back. A line whose item the tenant does not
-    // hold is flagged too, and its options take nothing out with it.
+    // hold is flagged too, and its options take nothing out with it. A line of money that is only
+    // handed on names the item of its fee line, so the goods or the cost would count twice.
     let Some(sold) = catalogue
         .items
         .get(&line.item_id)
-        .filter(|_| line.quantity > 0)
+        .filter(|_| line.quantity > 0 && !line.is_pass_through)
     else {
         return Taken {
             version: None,
@@ -426,6 +429,7 @@ mod tests {
             quantity,
             recipe_version_id: version,
             deltas: deltas.to_vec(),
+            is_pass_through: false,
         }
     }
 
@@ -514,6 +518,17 @@ mod tests {
         assert_eq!(take(&unknown, &catalogue).own_cost_e4, None);
         // An ingredient the tenant does not hold is skipped.
         assert_eq!(amounts(&line(1, None, &[(Uuid::from_u128(77), 5_000)])), []);
+    }
+
+    #[test]
+    fn a_line_that_only_passes_money_through_takes_nothing_out() {
+        let marked = SoldLine {
+            is_pass_through: true,
+            ..line(1, Some(VERSION), &[(SUGAR, 5_000)])
+        };
+        let taken = take(&marked, &catalogue());
+        assert!(taken.amounts.is_empty());
+        assert_eq!(taken.own_cost_e4, None);
     }
 
     #[test]

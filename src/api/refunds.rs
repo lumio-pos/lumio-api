@@ -82,6 +82,8 @@ impl RefundReason {
 ///
 /// - `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.
 /// - `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.
+///
+/// On a sale line with `isPassThrough` true, `return_to_stock` means that the money came back to the shop, and `waste` that it is gone.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("return_to_stock"))]

@@ -8,10 +8,7 @@
 // can be taken in any order without two pushes waiting on each other in a cycle. The lock comes
 // after the device, the shift and the sale, and before the rollup rows, as everywhere else.
 
-use sea_orm::{
-    ConnectionTrait, DbBackend, DbErr, Statement,
-    prelude::{TimeDate, Uuid},
-};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 
 use crate::{api::stock::lock_outlet, db::TenantTx};
 
@@ -25,19 +22,26 @@ pub(in crate::api) const CHANNEL: &str = "owner_dashboard";
 // when the transaction commits and drops it when the transaction or the savepoint rolls back, so a
 // sale that is refused, deferred or lost to a failed push never reaches a stream, and a stream that
 // reads after the notification sees the row. The payload is the tenant and nothing else.
+//
+// The money that the shop only hands on leaves the items and the total alike, so the items less the
+// discount plus the tax still give the total, also when a flagged sale taxes or discounts it.
 const ADD_SALE: &str = "insert into daily_sales_rollup as r
          (tenant_id, business_date, outlet_id, sales_count, items_amount, discount_amount,
-          tax_amount, total_amount)
-     select tenant_id, business_date, outlet_id, 1, items_amount, discount_amount, tax_amount,
-            total_amount
-     from sale
-     where tenant_id = $1 and id = $2
+          tax_amount, total_amount, pass_through_amount)
+     select s.tenant_id, s.business_date, s.outlet_id, 1, s.items_amount - p.amount,
+            s.discount_amount, s.tax_amount, s.total_amount - p.amount, p.amount
+     from sale s
+     cross join lateral (
+         select coalesce(sum(l.total_amount), 0)::bigint as amount from sale_line l
+         where l.tenant_id = s.tenant_id and l.sale_id = s.id and l.is_pass_through) p
+     where s.tenant_id = $1 and s.id = $2
      on conflict (tenant_id, business_date, outlet_id) do update set
          sales_count = r.sales_count + excluded.sales_count,
          items_amount = r.items_amount + excluded.items_amount,
          discount_amount = r.discount_amount + excluded.discount_amount,
          tax_amount = r.tax_amount + excluded.tax_amount,
-         total_amount = r.total_amount + excluded.total_amount
+         total_amount = r.total_amount + excluded.total_amount,
+         pass_through_amount = r.pass_through_amount + excluded.pass_through_amount
      returning pg_notify($3, r.tenant_id::text)";
 
 // One row for each item, so two lines of one item in a sale reach the upsert as one row: a
@@ -46,10 +50,13 @@ const ADD_SALE: &str = "insert into daily_sales_rollup as r
 // included. The name is the one of the latest line of the sale.
 const ADD_ITEMS: &str = "insert into daily_item_sales_rollup as r
          (tenant_id, business_date, outlet_id, item_id, item_name, quantity, items_amount,
-          discount_amount)
+          discount_amount, pass_through_amount)
      select s.tenant_id, s.business_date, s.outlet_id, l.item_id,
             (array_agg(l.item_name order by l.position desc, l.id desc))[1],
-            sum(l.quantity), sum(l.line_amount), sum(l.line_amount - l.net_amount)
+            coalesce(sum(l.quantity) filter (where not l.is_pass_through), 0),
+            coalesce(sum(l.line_amount) filter (where not l.is_pass_through), 0),
+            coalesce(sum(l.line_amount - l.net_amount) filter (where not l.is_pass_through), 0),
+            coalesce(sum(l.total_amount) filter (where l.is_pass_through), 0)
      from sale s
      join sale_line l on l.tenant_id = s.tenant_id and l.sale_id = s.id
      where s.tenant_id = $1 and s.id = $2
@@ -58,15 +65,45 @@ const ADD_ITEMS: &str = "insert into daily_item_sales_rollup as r
          item_name = excluded.item_name,
          quantity = r.quantity + excluded.quantity,
          items_amount = r.items_amount + excluded.items_amount,
-         discount_amount = r.discount_amount + excluded.discount_amount";
+         discount_amount = r.discount_amount + excluded.discount_amount,
+         pass_through_amount = r.pass_through_amount + excluded.pass_through_amount";
 
-const ADD_REFUND: &str = "insert into daily_sales_rollup as r
-         (tenant_id, business_date, outlet_id, refund_amount, refund_tax_amount)
-     values ($1, $2, $3, $4, $5)
+// `came_back` is the money of a service that came back to the shop. It was no sale, so it is no
+// refund of one. `waste` says that the money is gone, and the shop bears it. An item row that is
+// there keeps its name.
+const ADD_REFUND: &str = "with refunded as (
+         select l.item_id, l.item_name, l.position, l.id,
+                case when l.is_pass_through and rl.stock_action = 'return_to_stock'
+                     then rl.amount else 0 end as came_back
+         from refund_line rl
+         join sale_line l on l.tenant_id = rl.tenant_id and l.sale_id = rl.sale_id
+             and l.id = rl.sale_line_id
+         where rl.tenant_id = $1 and rl.refund_id = $2
+     ), item_rows as (
+         insert into daily_item_sales_rollup as r
+             (tenant_id, business_date, outlet_id, item_id, item_name, pass_through_amount)
+         select f.tenant_id, f.business_date, f.outlet_id, d.item_id,
+                (array_agg(d.item_name order by d.position desc, d.id desc))[1], -sum(d.came_back)
+         from refund f cross join refunded d
+         where f.tenant_id = $1 and f.id = $2
+         group by f.tenant_id, f.business_date, f.outlet_id, d.item_id
+         having sum(d.came_back) > 0
+         on conflict (tenant_id, business_date, outlet_id, item_id) do update set
+             pass_through_amount = r.pass_through_amount + excluded.pass_through_amount
+     )
+     insert into daily_sales_rollup as r
+         (tenant_id, business_date, outlet_id, refund_amount, refund_tax_amount,
+          pass_through_amount)
+     select f.tenant_id, f.business_date, f.outlet_id, f.total_amount - b.amount, f.tax_amount,
+            -b.amount
+     from refund f
+     cross join (select coalesce(sum(came_back), 0)::bigint as amount from refunded) b
+     where f.tenant_id = $1 and f.id = $2 and f.total_amount > 0
      on conflict (tenant_id, business_date, outlet_id) do update set
          refund_amount = r.refund_amount + excluded.refund_amount,
-         refund_tax_amount = r.refund_tax_amount + excluded.refund_tax_amount
-     returning pg_notify($6, r.tenant_id::text)";
+         refund_tax_amount = r.refund_tax_amount + excluded.refund_tax_amount,
+         pass_through_amount = r.pass_through_amount + excluded.pass_through_amount
+     returning pg_notify($3, r.tenant_id::text)";
 
 /// Adds a sale that was just stored, with its lines, to the rollups of its outlet and business
 /// date. The caller reaches it only for a sale that is new, after the lines are stored, so a sale
@@ -92,31 +129,19 @@ pub(in crate::api) async fn add_sale(
     Ok(())
 }
 
-/// Adds a refund that was just stored to the rollup of the outlet on the business date of the
-/// refund, which is not the date of its sale. A refund of 0 changes nothing and adds no row. The
-/// caller reaches it only for a refund that is new.
+/// Adds a refund that was just stored, with its lines, to the rollups of the outlet on the business
+/// date of the refund, which is not the date of its sale. A refund of 0 changes nothing and adds no
+/// row. The caller reaches it only for a refund that is new.
 pub(in crate::api) async fn add_refund(
     tx: &TenantTx,
     outlet_id: Uuid,
-    business_date: TimeDate,
-    total_amount: i64,
-    tax_amount: i64,
+    refund_id: Uuid,
 ) -> Result<(), DbErr> {
-    if total_amount == 0 && tax_amount == 0 {
-        return Ok(());
-    }
     lock_outlet(tx, outlet_id).await?;
     tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         ADD_REFUND,
-        [
-            tx.tenant_id().into(),
-            business_date.into(),
-            outlet_id.into(),
-            total_amount.into(),
-            tax_amount.into(),
-            CHANNEL.into(),
-        ],
+        [tx.tenant_id().into(), refund_id.into(), CHANNEL.into()],
     ))
     .await?;
     Ok(())

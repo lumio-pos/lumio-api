@@ -55,9 +55,12 @@ pub(in crate::api) struct ShiftReport {
     /// How many sales the shift has, refunded ones included.
     #[schema(minimum = 0, examples(42))]
     sales_count: i64,
-    /// The sum of the totals of those sales, which are after discount and tax, in rupiah. A till can send a negative amount, so it has no minimum.
+    /// The sum of the totals of those sales, which are after discount and tax, in rupiah. Without the money of `passThroughAmount`. A till can send a negative amount, so it has no minimum.
     #[schema(format = Int64, examples(1_250_000))]
     total_amount: i64,
+    /// The money of those sales that the shop only hands on, in rupiah, before refunds. `totalAmount` leaves it out, and the two add up to the payments of the shift. A till can send a negative amount, so it has no minimum.
+    #[schema(format = Int64, examples(100_000))]
+    pass_through_amount: i64,
     /// The sum of the discounts of those sales, in rupiah. A till can send a negative amount, so it has no minimum.
     #[schema(format = Int64, examples(40_000))]
     discount_amount: i64,
@@ -85,6 +88,7 @@ fn report_example() -> Value {
     example["timeZone"] = json!("Asia/Makassar");
     example["salesCount"] = json!(42);
     example["totalAmount"] = json!(1_250_000);
+    example["passThroughAmount"] = json!(100_000);
     example["discountAmount"] = json!(40_000);
     example["taxAmount"] = json!(113_636);
     example["cashMovements"] = json!([movement_example()]);
@@ -113,6 +117,7 @@ response_type!(
 struct SaleSums {
     sales_count: i64,
     total_amount: i64,
+    pass_through_amount: i64,
     discount_amount: i64,
     tax_amount: i64,
 }
@@ -161,11 +166,16 @@ pub(in crate::api) async fn get_shift_report(
     let sums = SaleSums::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "select count(*) as sales_count,
-                coalesce(sum(total_amount), 0)::bigint as total_amount,
-                coalesce(sum(discount_amount), 0)::bigint as discount_amount,
-                coalesce(sum(tax_amount), 0)::bigint as tax_amount
-         from sale
-         where tenant_id = $1 and shift_id = $2",
+                (coalesce(sum(s.total_amount), 0) - coalesce(sum(p.amount), 0))::bigint
+                    as total_amount,
+                coalesce(sum(p.amount), 0)::bigint as pass_through_amount,
+                coalesce(sum(s.discount_amount), 0)::bigint as discount_amount,
+                coalesce(sum(s.tax_amount), 0)::bigint as tax_amount
+         from sale s
+         cross join lateral (
+             select sum(l.total_amount) as amount from sale_line l
+             where l.tenant_id = s.tenant_id and l.sale_id = s.id and l.is_pass_through) p
+         where s.tenant_id = $1 and s.shift_id = $2",
         [tx.tenant_id().into(), shift_id.into()],
     ))
     .one(&tx)
@@ -194,6 +204,7 @@ pub(in crate::api) async fn get_shift_report(
         time_zone,
         sales_count: sums.sales_count,
         total_amount: sums.total_amount,
+        pass_through_amount: sums.pass_through_amount,
         discount_amount: sums.discount_amount,
         tax_amount: sums.tax_amount,
         cash_movements,

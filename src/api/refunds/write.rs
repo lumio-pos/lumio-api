@@ -149,14 +149,7 @@ pub(super) async fn store_parts(
     };
     // The refund counts on its own business date, which is the one of the clock and may be a later
     // date than the sale's. A repeat of a refund never gets here.
-    rollup::add_refund(
-        tx,
-        refund.outlet_id,
-        refund.business_date,
-        refund.total_amount,
-        refund.tax_amount,
-    )
-    .await?;
+    rollup::add_refund(tx, refund.outlet_id, refund.id).await?;
     audit::record(
         tx,
         actor,
