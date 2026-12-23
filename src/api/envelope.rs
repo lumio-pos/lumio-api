@@ -3,7 +3,7 @@ use utoipa::{
     ToSchema,
     openapi::{
         ObjectBuilder, Ref, Schema, Type,
-        schema::{AllOfBuilder, ArrayBuilder, SchemaType},
+        schema::{AllOfBuilder, ArrayBuilder, OneOfBuilder, SchemaType},
     },
 };
 
@@ -196,6 +196,20 @@ pub(super) fn object_result(
     AllOfBuilder::new()
         .item(Ref::from_schema_name(name))
         .schema_type(Type::Object)
+        .description(Some(description))
+        .examples([example])
+        .into()
+}
+
+/// A field that holds a value of the schema `name` or null.
+pub(super) fn nullable_result(
+    name: impl Into<String>,
+    description: &str,
+    example: serde_json::Value,
+) -> Schema {
+    OneOfBuilder::new()
+        .item(ObjectBuilder::new().schema_type(Type::Null))
+        .item(Ref::from_schema_name(name))
         .description(Some(description))
         .examples([example])
         .into()

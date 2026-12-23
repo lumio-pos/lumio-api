@@ -16,10 +16,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::{
-    ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
-};
+use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
     body::{
@@ -36,7 +33,7 @@ use crate::{
         categories::Category,
         devices::principal::DevicePrincipal,
         discounts::Discount,
-        envelope::{Meta, array_result, object_result, success_body},
+        envelope::{Meta, array_result, nullable_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, database_error,
             invalid_field, response_examples, response_type,
@@ -244,12 +241,7 @@ fn changes() -> Schema {
 
 // A body is a reference or null, and a reference cannot carry a description of its own.
 pub(super) fn nullable_body(name: &str, description: &str) -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(name))
-        .description(Some(description))
-        .examples([serde_json::Value::Null])
-        .into()
+    nullable_result(name, description, serde_json::Value::Null)
 }
 
 fn outlet_body() -> Schema {

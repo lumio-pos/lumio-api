@@ -76,6 +76,11 @@ impl Changes {
         self.after.is_empty()
     }
 
+    /// Whether nothing but `field` changed.
+    pub fn is_only(&self, field: &str) -> bool {
+        self.after.keys().all(|key| key == field)
+    }
+
     /// Writes the audit entry of an update that made these changes.
     pub async fn write(
         self,

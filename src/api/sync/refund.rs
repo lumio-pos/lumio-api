@@ -9,8 +9,8 @@
 // same id first, so a refund that is stored already changes nothing here.
 //
 // The locks are those of `createRefund`, in the same order: the sale, the shift, the stock of the
-// outlet. `refunds/create.rs` says which cycles remain. A refund stamps no change, because its till
-// knows it already.
+// outlet. `refunds/create.rs` says which cycles remain. A refund stamps no change: a till names
+// its own shift, so it knows the cash already.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -26,7 +26,7 @@ use super::{
     budget::movements_fit,
     ingest::Effect,
     push::{Reader, Refusal},
-    sale::{ShiftRow, read_shift, stored_up_to, within},
+    sale::{ShiftRow, read_shift, within},
     shift::{applied_or_clash, lock_shift, mark_refund, read_staff, refund_cash, statement},
 };
 use crate::{
@@ -59,7 +59,7 @@ pub(super) const FIELD: &str = "refundCreate";
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct RefundCreatePayload {
-    /// Refund id made on the till, the one that `createRefund` was called with. A refund that the server holds already with the same values changes nothing. The `amount` of a line, `kind` and `refundedAt` are not compared, and the stored refund stays. Other values are quarantined with `E-200004`.
+    /// Refund id made on the till, the one that `createRefund` was called with. A refund that the server holds already with the same values changes nothing. The `amount` of a line, `kind` and `refundedAt` are not compared, and the stored refund stays. Other values are quarantined with `E-200004`. While the server cannot store the refund, it compares only the cash and its shift.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -92,10 +92,10 @@ pub(in crate::api) struct RefundCreatePayload {
     refunded_at: String,
     #[schema(inline)]
     reason: RefundReason,
-    /// Free text. An empty text is read as null.
+    /// Free text. An empty text is read as null. Over 500 characters it is cut.
     #[schema(max_length = 500, examples("The cup was cracked"))]
     note: Option<String>,
-    /// The tender paid back by. One that is off now, or that the outlet no longer accepts, is fine.
+    /// The tender paid back by. One that is off now, or that the outlet no longer accepts, is fine. The till copies `kind` from it. The server does not compare the two, `kind` alone decides whether cash left the drawer, and the tender totals go by this id.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -105,7 +105,7 @@ pub(in crate::api) struct RefundCreatePayload {
     // The kind the till wrote at the refund, never the kind the tender has now.
     #[schema(inline)]
     kind: TenderKind,
-    /// The reference of the pay-back. An empty text is read as null.
+    /// The reference of the pay-back. An empty text is read as null. Over 64 characters it is cut.
     #[schema(max_length = 64, examples("TRF-20261220-0042"))]
     reference_number: Option<String>,
     #[schema(schema_with = lines_schema)]
@@ -213,6 +213,7 @@ impl RefundCreatePayload {
     }
 }
 
+// A text that is too long is cut, because it must not cost the refund.
 fn text(
     reader: &Reader,
     text: Option<String>,
@@ -222,8 +223,10 @@ fn text(
     let Some(text) = text.filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
-    stored_up_to(reader, &text, max, field)?;
-    Ok(Some(text))
+    if text.contains('\0') {
+        return Err(reader.refuse(Some(field)));
+    }
+    Ok(Some(text.chars().take(max).collect()))
 }
 
 impl PushedRefund {

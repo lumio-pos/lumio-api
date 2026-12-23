@@ -18,14 +18,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{
     IntoParams, ToSchema,
-    openapi::{
-        ArrayBuilder, ObjectBuilder, Ref, Schema, Type,
-        schema::{AllOfBuilder, OneOfBuilder},
-    },
+    openapi::{ArrayBuilder, Ref, Schema, Type, schema::AllOfBuilder},
 };
 
 use super::{
-    envelope::{Meta, array_result, object_result, success_body},
+    envelope::{Meta, array_result, nullable_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyRequest, InvalidQueryRequest,
         NotSignedIn, PayloadTooLarge, database_error, response_examples, response_type,
@@ -418,14 +415,11 @@ fn interval() -> Schema {
 }
 
 fn nullable_interval() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("BillingInterval"))
-        .description(Some(
-            "The interval the tenant chose. Null while it has not chosen, which bills monthly.",
-        ))
-        .examples([json!("monthly")])
-        .into()
+    nullable_result(
+        "BillingInterval",
+        "The interval the tenant chose. Null while it has not chosen, which bills monthly.",
+        json!("monthly"),
+    )
 }
 
 fn lines_schema() -> Schema {
@@ -438,14 +432,11 @@ fn lines_schema() -> Schema {
 }
 
 fn transfer() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name(InvoiceTransfer::name()))
-        .description(Some(
-            "What to transfer and where. Null unless the invoice is open.",
-        ))
-        .examples([transfer_example()])
-        .into()
+    nullable_result(
+        InvoiceTransfer::name(),
+        "What to transfer and where. Null unless the invoice is open.",
+        transfer_example(),
+    )
 }
 
 response_examples!(

@@ -177,7 +177,7 @@ impl Permission {
             Self::ReceiptSettingsManage => "Edit receipt and order ticket settings.",
             Self::PrintersManage => "Create, edit and delete printer records of a device.",
             Self::ReportsView => {
-                "Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` too."
+                "Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` and `expenses.manage` too."
             }
             Self::ReportsExport => "Export a report.",
             Self::ExpensesManage => {

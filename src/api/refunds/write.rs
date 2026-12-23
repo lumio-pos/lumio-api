@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     StockAction,
-    amounts::{self, LineFacts, Share, cost_share},
+    amounts::{self, LineFacts, cost_share},
     create::RequestLine,
 };
 use crate::{
@@ -72,8 +72,7 @@ impl From<&sale_line::Model> for LineFacts {
 }
 
 // What each chosen line pays back and the tax inside it. It reads no row, and the tax of a line
-// follows from every line of the sale. A line with no unit left has no share, because a line that
-// sold nothing cannot be divided.
+// follows from every line of the sale.
 pub(in crate::api) fn plan_lines<'a>(
     sale: &sale::Model,
     sold: &'a [sale_line::Model],
@@ -88,11 +87,7 @@ pub(in crate::api) fn plan_lines<'a>(
             let counted = line
                 .quantity
                 .min(row.quantity.max(0) - row.refunded_quantity);
-            let share = if counted > 0 {
-                amounts::share(&facts[*at], taxes[*at], row.refunded_quantity, counted)
-            } else {
-                Share { amount: 0, tax: 0 }
-            };
+            let share = amounts::share(&facts[*at], taxes[*at], row.refunded_quantity, counted);
             let amount = line.paid.unwrap_or(share.amount);
             Planned {
                 row,
@@ -216,16 +211,12 @@ pub(in crate::api) async fn store_parts(
         tax_amount: Set(line.tax),
         stock_action: Set(line.action.name().to_owned()),
         cost_e4: Set(line.row.cost_e4.map(|cost| {
-            if line.counted > 0 {
-                cost_share(
-                    cost,
-                    line.row.quantity,
-                    line.row.refunded_quantity,
-                    line.counted,
-                )
-            } else {
-                0
-            }
+            cost_share(
+                cost,
+                line.row.quantity,
+                line.row.refunded_quantity,
+                line.counted,
+            )
         })),
         counted_amount: Set(Some(line.counted_amount)),
     }))

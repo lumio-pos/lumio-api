@@ -10,13 +10,7 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{
-    IntoParams, ToSchema,
-    openapi::{
-        Ref,
-        schema::{ObjectBuilder, OneOfBuilder, Schema, Type},
-    },
-};
+use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
     OUTLET_EXAMPLE, ReportBadRange, ReportQuery, ReportRefused, outlets_of,
@@ -25,12 +19,11 @@ use super::{
 };
 use crate::{
     api::{
-        envelope::{Meta, array_result, object_result, success_body},
+        envelope::{Meta, array_result, nullable_result, object_result, success_body},
         error::{
-            ApiError, DatabaseUnavailable, Internal, NotSignedIn, database_error, internal,
-            invalid_query,
+            ApiError, DatabaseUnavailable, Internal, NotSignedIn, database_error, invalid_query,
         },
-        fields::uuid_param,
+        fields::{stored_name, uuid_param},
         paging::Paging,
         principal::Principal,
         query::ApiQuery,
@@ -43,7 +36,7 @@ use crate::{
 };
 
 // A cash refund is in the sales reports, so it is in neither read.
-const RECORDS: &str = "from shift r
+pub(super) const RECORDS: &str = "from shift r
      join cash_movement m on m.tenant_id = r.tenant_id and m.shift_id = r.id
          and m.kind in ('pay_in', 'pay_out')";
 
@@ -71,14 +64,11 @@ pub(in crate::api) struct CashSummaryRow {
 }
 
 fn row_reason() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("CashMovementReason"))
-        .description(Some(
-            "The reason of the records. Null for the records without a reason.",
-        ))
-        .examples([json!("expense")])
-        .into()
+    nullable_result(
+        "CashMovementReason",
+        "The reason of the records. Null for the records without a reason.",
+        json!("expense"),
+    )
 }
 
 fn row_example() -> Value {
@@ -224,10 +214,7 @@ struct RecordLine {
 fn summary_row(line: ReasonLine) -> Result<CashSummaryRow, ApiError> {
     let reason = line
         .reason
-        .map(|name| {
-            CashMovementReason::from_name(&name)
-                .ok_or_else(|| internal("cash movement reason", &name))
-        })
+        .map(|name| stored_name("cash movement reason", &name))
         .transpose()?;
     Ok(CashSummaryRow {
         reason,

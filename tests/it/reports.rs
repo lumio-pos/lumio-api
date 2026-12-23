@@ -23,8 +23,8 @@ use crate::common::{
     },
     invalid_query, out_of_scope, query_refused, send, sign_up,
     sync::{
-        COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, paid_sale, plain_line,
-        service_lines, statuses, sync_post, till_shop,
+        COFFEE, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale, paid_sale,
+        plain_line, refund_body, service_lines, statuses, sync_post, till_shop,
     },
 };
 use crate::shifts::reasoned;
@@ -69,12 +69,7 @@ async fn shop() -> Shop {
         created(&f.post(ITEMS, &owner, &body).await);
     }
     let (cash, qris) = cash_and_qris(&mut f).await;
-    f.run(&format!(
-        "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-         select tenant_id, id, '{qris}', 5 from outlet where id = '{}'",
-        id(1)
-    ))
-    .await;
+    accept_tender(&mut f, &qris).await;
     // The till was enrolled long before the past days that the tests sell on.
     f.run("update device_enrolment set enrolled_at = '2025-01-01T00:00:00Z'")
         .await;
@@ -869,19 +864,7 @@ async fn a_cash_refund_and_a_record_of_an_unknown_shift_are_in_no_cash_report() 
         ],
     )
     .await;
-    let refund = json!({
-        "id": id(8001),
-        "reason": "customer_returned",
-        "note": null,
-        "lines": [{
-            "saleLineId": id(5001),
-            "quantity": 1,
-            "stockAction": "return_to_stock",
-        }],
-        "tenderId": s.cash,
-        "referenceNumber": null,
-        "shiftId": id(1001),
-    });
+    let refund = refund_body(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
     let path = format!("/sales/{}/refunds", id(4001));
     created(&s.f.post(&path, &s.owner, &refund).await);
 
@@ -1041,11 +1024,7 @@ async fn a_reader_without_costs_view_sees_no_cost_and_no_profit() {
     .await;
     assert_eq!(s.profit(DAY1).await, json!(["16000", "24000", 40_000]));
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-         where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let day = one_day(DAY1);
     let hidden = |mut row: Value| {
         for field in PROFIT_FIELDS {
@@ -1344,13 +1323,7 @@ async fn the_gross_profit_equals_the_sales_summary() {
         "businessDateFrom={yesterday}&businessDateTo={}",
         s.today().await
     );
-    let gross = |totals: &Value| {
-        json!([
-            totals["costAmount"],
-            totals["grossProfitAmount"],
-            totals["uncostedAmount"],
-        ])
-    };
+    let gross = |totals: &Value| json!(PROFIT_FIELDS.map(|field| &totals[field]));
     let summary = s.get(&summary_path(&days)).await;
     let report = s.profit_report(&days, &s.owner).await;
     // Three cups that cost 2800.5 were sold for 20000 each without the tax, after the refund of
@@ -1361,17 +1334,13 @@ async fn the_gross_profit_equals_the_sales_summary() {
 }
 
 #[tokio::test]
-async fn the_profit_report_needs_both_permissions() {
+async fn the_profit_report_needs_its_three_permissions() {
     let mut s = shop().await;
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let path = profit_path(&one_day(DAY1));
-    for permission in ["reports.view", "costs.view"] {
+    for permission in ["reports.view", "costs.view", "expenses.manage"] {
         ok(&s.f.get(&path, &manager).await);
-        s.f.run(&format!(
-            "update role set permissions = array_remove(permissions, '{permission}')
-             where name = 'Manager'"
-        ))
-        .await;
+        s.f.take_from_managers(permission).await;
         denied(&s.f.get(&path, &manager).await);
         s.f.run(&format!(
             "update role set permissions = array_append(permissions, '{permission}')
@@ -2469,11 +2438,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     denied(&s.f.get(&export_path("nope", &day), &cashier).await);
 
     // A role that may read the reports and not export them.
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'reports.export')
-         where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("reports.export").await;
     ok(&s.f.get(&paths[0], &manager).await);
     ok(&s.f.get(&paths[1], &manager).await);
     ok(&s.f.get(&paths[5], &manager).await);
@@ -2481,11 +2446,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     denied(&s.f.get(&paths[2], &manager).await);
     denied(&s.f.get(&paths[3], &manager).await);
     denied(&s.f.get(&paths[4], &manager).await);
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'reports.view')
-         where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("reports.view").await;
     denied(&s.f.get(&paths[0], &manager).await);
     denied(&s.f.get(&paths[1], &manager).await);
     denied(&s.f.get(&paths[5], &manager).await);

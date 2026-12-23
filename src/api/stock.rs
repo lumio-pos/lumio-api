@@ -18,16 +18,13 @@ use axum::response::Response;
 use sea_orm::prelude::Uuid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{
-    ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
-};
+use utoipa::{ToSchema, openapi::Schema};
 
 use self::ledger::ItemInfo;
 pub(super) use self::ledger::{Clock, clock, clock_at, lock_outlet};
 use super::{
     decimal,
-    envelope::{array_result, object_result, success_body},
+    envelope::{array_result, nullable_result, object_result, success_body},
     error::{ApiError, internal, invalid_field, response_examples},
     outlets::find_shared_in_scope,
     principal,
@@ -49,7 +46,7 @@ const COST_PLACES: u32 = 4;
 /// Why stock moved.
 ///
 /// - `sale`: a paid sale took stock out. The change is negative.
-/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the sale took the goods out at a unit cost of 0.
+/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.
 /// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
 /// - `adjustment`: a manual correction. The change is positive or negative.
 /// - `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.
@@ -188,9 +185,9 @@ impl Costs {
         self.0.then(|| cost_text(e4))
     }
 
-    /// An amount in rupiah that gives a cost or a profit away, or none without `costs.view`.
-    pub(super) fn show_amount(self, amount: i64) -> Option<i64> {
-        self.0.then_some(amount)
+    /// A value that gives a cost or a profit away, or none without `costs.view`.
+    pub(super) fn show_amount<T>(self, value: T) -> Option<T> {
+        self.0.then_some(value)
     }
 }
 
@@ -372,14 +369,11 @@ pub(super) struct StockMovement {
 }
 
 fn reason_schema() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("StockReason"))
-        .description(Some(
-            "Why the entry was made. Set on a waste row and an adjustment row, and null on every other row.",
-        ))
-        .examples([json!("expired")])
-        .into()
+    nullable_result(
+        "StockReason",
+        "Why the entry was made. Set on a waste row and an adjustment row, and null on every other row.",
+        json!("expired"),
+    )
 }
 
 fn movement_example() -> Value {

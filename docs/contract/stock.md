@@ -56,10 +56,10 @@ The cost of a sale line is worked out when the server stores the sale and never 
 - A sale below zero stock uses the same unit cost and does not change the average.
 - Goods receipt: the unit cost of the level is the old average that is mixed with the price paid. So stock on hand from an opening balance or a count keeps its typed cost: 8 on hand at a typed cost of 2,800 and 5 received at 3,000 give an average of 2,876.9231. When the unit cost is unknown, or on hand is 0 or below, the price paid becomes the average.
 - Refund line: its cost is its share of the cost of the sale line, for both stock actions and also when no stock row is written. With `C` the cost of the sale line, the refunds of the line so far plus this one have `floor((2 * C * k + Q) / (2 * Q))` for `k` of `Q` units, and this refund has the difference, so the refunds of a line add up to its cost. It is null when the cost of the sale line is null. A pushed refund moves stock only for the units that were left, at the time of the till (LUM-140).
-- Return to stock: the average stays as it is when on hand is below 0, because the cost of the old sale would replace it (LUM-124), when the average is 0, because a return never gives an item its first average, and when the unit cost of the `sale` row is 0, because it was unknown and would pull the average down. Else it is mixed in as goods received are.
+- Return to stock: the average stays as it is when on hand is below 0, because the cost of the old sale would replace it (LUM-124), when the average is 0, because a return never gives an item its first average, and when the item had no average at the sale (`averageCostAfterAmount` of the `sale` row is 0), because its cost was typed or unknown and not the price of goods received. Else it is mixed in as goods received are.
 - Goods sold before they were received keep the cost known at the sale. With a typed cost of 2,800, 5 sold from an empty shelf cost 14,000. When 10 then come in at 3,000, the 5 on hand are worth 15,000, and 1,000 of the 30,000 paid is in no profit figure.
 
-Basis: owner decision of 23 December 2026 (LUM-129). The points on an average of 0, the receipt, the refund and the return are settled by the session on 23 December 2026 (LUM-135).
+Basis: owner decision of 23 December 2026 (LUM-129). The points on an average of 0, the receipt, the refund and the return are settled by the session on 23 December 2026 (LUM-135), and the return of goods sold without an average on 23 December 2026 (LUM-155).
 
 ## Sale deduction at payment (server effect, no operation)
 
@@ -93,7 +93,7 @@ Stock deltas that sync carries come from the sale and refund, never from a stock
 
 ### StockLevel
 
-Stock of one item in one outlet. A row exists once the item has had a movement or a threshold.
+Stock of one item in one outlet. A row exists once the item has had a movement, a count or a threshold.
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
 |---|---|---|---|---|
@@ -226,7 +226,7 @@ A stored count. It is final once created.
 | `countedAt` | string, date-time | required | | When the server applied it. |
 | `businessDate` | string, date | required | | Business day of `countedAt`. |
 | `totalDifferenceCostAmount` | string, decimal | nullable | | Sum of `differenceCostAmount` of the lines, rupiah, signed. |
-| `pendingDeviceCount` | integer, int32 | required | min 0 | Devices of the outlet that may still have held unsynced ops when the count was applied: from the `pendingOperationCount` of their last push (sync.md), or an open shift and no sync for 30 minutes. A sale made on such a device before the count and synced after it is deducted after the count, so the count may be off by it. The back office can warn. Proposal. |
+| `pendingDeviceCount` | integer, int32 | required | min 0 | Devices of the outlet that may still have held unsynced ops when the count was applied: from the `pendingOperationCount` of their last push (sync.md), or an open shift and no sync for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count may be off by it. The back office can warn. Proposal. |
 | `lines` | array of StockCountLine | required | | Result per item. Empty in the list operation, full in the get and create operations. |
 
 ### StockCountLine
@@ -237,7 +237,7 @@ A stored count. It is final once created.
 | `itemName` | string | required | | Name when counted. |
 | `expectedQuantity` | string, decimal | required | | On-hand at the moment the count was applied. |
 | `countedQuantity` | string, decimal | required | | Quantity entered. |
-| `difference` | string, decimal | required | | `countedQuantity` minus `expectedQuantity`. Fixed at apply time. A sale that syncs later does not change it. |
+| `difference` | string, decimal | required | | `countedQuantity` minus `expectedQuantity`. Fixed at apply time. A sale or a refund that syncs later does not change it. |
 | `differenceCostAmount` | string, decimal | nullable | | `difference` times the unit cost then, `"0"` when it is unknown, rupiah, signed. |
 | `movementId` | string, uuid | nullable | | The `count` movement. Null when `difference` is zero (no movement is written). |
 
@@ -358,7 +358,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Request: path `outletId`. Body `StockCountCreate`.
 - Response: 201, `result` is the `StockCount` with its lines. 200 on a repeat.
 - Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003`, 400 `E-220006`.
-- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. The recorded difference is fixed: sales that sync late deduct afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale made before the count and synced after it is deducted after it.
+- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. The recorded difference is fixed: sales and refunds that sync late change the stock afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale or a refund made before the count and synced after it counts after it.
 - Status: Proposal (O1.STK, C71).
 
 ### listStockCounts

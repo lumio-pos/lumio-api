@@ -17,22 +17,19 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{
-    IntoParams, ToSchema,
-    openapi::{ObjectBuilder, Ref, Schema, Type, schema::OneOfBuilder},
-};
+use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
     business_dates::filter_range,
     cursor::{Cursor, CursorPaging, order_of},
-    envelope::{Meta, array_result, object_result, success_body},
+    envelope::{Meta, array_result, nullable_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest,
         InvalidQueryOrCursorRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
         PermissionRefused, WriteRefused, database_error, internal, invalid_field,
         response_examples, response_type,
     },
-    fields::{display_text, path_uuid, uuid_param},
+    fields::{display_text, path_uuid, stored_name, uuid_param},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::{AnyPrincipal, Principal},
@@ -92,25 +89,19 @@ fn opened_by() -> Schema {
 }
 
 fn closed_by() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("StaffRef"))
-        .description(Some(
-            "Who closed the shift: the staff member signed in on the till, or the manager who closed it from the back office. Null while the shift is open.",
-        ))
-        .examples([staff_ref_example()])
-        .into()
+    nullable_result(
+        "StaffRef",
+        "Who closed the shift: the staff member signed in on the till, or the manager who closed it from the back office. Null while the shift is open.",
+        staff_ref_example(),
+    )
 }
 
 fn close_source() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("ShiftCloseSource"))
-        .description(Some(
-            "Where the close came from. Null while the shift is open.",
-        ))
-        .examples([json!("device")])
-        .into()
+    nullable_result(
+        "ShiftCloseSource",
+        "Where the close came from. Null while the shift is open.",
+        json!("device"),
+    )
 }
 
 fn created_by() -> Schema {
@@ -476,16 +467,6 @@ pub(in crate::api) enum CashMovementReason {
 }
 
 impl CashMovementReason {
-    const ALL: [Self; 7] = [
-        Self::StockPurchase,
-        Self::Expense,
-        Self::BankDeposit,
-        Self::OwnerWithdrawal,
-        Self::FloatAdded,
-        Self::CashWithdrawal,
-        Self::Other,
-    ];
-
     pub(in crate::api) fn name(self) -> &'static str {
         match self {
             Self::StockPurchase => "stock_purchase",
@@ -497,21 +478,14 @@ impl CashMovementReason {
             Self::Other => "other",
         }
     }
-
-    pub(in crate::api) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|reason| reason.name() == name)
-    }
 }
 
 pub(in crate::api) fn movement_reason() -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .item(Ref::from_schema_name("CashMovementReason"))
-        .description(Some(
-            "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
-        ))
-        .examples([json!("float_added")])
-        .into()
+    nullable_result(
+        "CashMovementReason",
+        "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
+        json!("float_added"),
+    )
 }
 
 /// Cash put in or taken out of a drawer during a shift.
@@ -563,10 +537,7 @@ impl CashMovement {
             .ok_or_else(|| internal("cash movement kind", &row.kind))?;
         let reason = row
             .reason
-            .map(|name| {
-                CashMovementReason::from_name(&name)
-                    .ok_or_else(|| internal("cash movement reason", &name))
-            })
+            .map(|name| stored_name("cash movement reason", &name))
             .transpose()?;
         Ok(Self {
             id: row.id.to_string(),

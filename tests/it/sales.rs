@@ -398,11 +398,7 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
     let mut s = shop().await;
     let payload = s.two_lines(1, 1);
     s.sell(0, payload).await;
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let f = &s.f;
 

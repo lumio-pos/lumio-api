@@ -11,8 +11,8 @@ use crate::common::{
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope, query_refused, send,
     sync::{
-        COFFEE, Counter, Ctx, bill, cash_and_qris, changed, free_line, free_sale, shift_path,
-        statuses, till_shop,
+        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale,
+        refund_body as refund, shift_path, statuses, till_shop,
     },
 };
 
@@ -120,27 +120,6 @@ async fn shop() -> Shop {
     shop
 }
 
-// A refund of sale lines, each as (line id number, quantity, stock action). The refund `n` has
-// the id `id(8000 + n)`.
-fn refund(n: u32, lines: &[(u32, i32, &str)], tender: &str, shift: Option<u32>) -> Value {
-    json!({
-        "id": id(8000 + n),
-        "reason": "customer_returned",
-        "note": null,
-        "lines": lines
-            .iter()
-            .map(|(line, quantity, action)| json!({
-                "saleLineId": id(*line),
-                "quantity": quantity,
-                "stockAction": action,
-            }))
-            .collect::<Vec<_>>(),
-        "tenderId": tender,
-        "referenceNumber": null,
-        "shiftId": shift.map(|n| id(1000 + n)),
-    })
-}
-
 impl Shop {
     // Pushes the sale as the next operation of a till and checks that it was applied.
     async fn sell(&mut self, which: usize, payload: Value) {
@@ -161,19 +140,6 @@ impl Shop {
     async fn free(&mut self, n: u32, lines: Vec<Value>) {
         let payload = free_sale(&self.counters[0].ctx, n, lines);
         self.sell(0, payload).await;
-    }
-
-    // The tender of the QRIS, made accepted at the first outlet.
-    async fn enable_qris(&mut self) {
-        self.f
-            .run(&format!(
-                "insert into outlet_tender (tenant_id, outlet_id, tender_id, position)
-                 select tenant_id, '{}', '{}', 5 from outlet where id = '{}'",
-                id(1),
-                self.qris,
-                id(1)
-            ))
-            .await;
     }
 
     // A stocked item with this typed cost and an opening balance of 10.
@@ -443,6 +409,31 @@ async fn a_return_of_goods_with_no_known_cost_keeps_the_average() {
     assert_eq!(created(&reply)["lines"][0]["costAmount"], Value::Null);
     assert_eq!(s.on_hand(TEA).await, "20000");
     assert_eq!(s.average(TEA).await, "30000000");
+}
+
+#[tokio::test]
+async fn a_return_of_goods_sold_at_a_typed_cost_keeps_the_average() {
+    let mut s = shop().await;
+    s.tea(json!("28000")).await;
+    let ten = |n: u32| vec![free_line(5000 + n, 1, TEA, 10, None, &[])];
+    s.free(1, ten(1)).await;
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(TEA), "quantity": "10", "unitCostAmount": "2800"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+    s.free(2, ten(2)).await;
+    assert_eq!(s.on_hand(TEA).await, "0");
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(TEA).await, "1000");
+    assert_eq!(s.average(TEA).await, "28000000");
+    s.free(3, vec![free_line(5003, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(3).await["lines"][0]["costAmount"], "2800");
 }
 
 #[tokio::test]
@@ -786,7 +777,7 @@ async fn a_cash_refund_takes_the_cash_out_of_the_shift() {
         );
     }
     // A tender that is not cash needs no shift, and with one it changes no cash.
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let body = refund(2, &[(5002, 1, "return_to_stock")], &qris, Some(1));
     let reply = s.refund(2, &body).await;
     assert_eq!(created(&reply)["shiftId"], id(1001));
@@ -834,7 +825,7 @@ async fn the_tender_is_one_the_outlet_accepts() {
             "tenderId",
         );
     }
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let mut with_reference = body.clone();
     with_reference["referenceNumber"] = json!("TRF-20261221-0042");
     with_reference["note"] = json!("Wrong size");
@@ -1039,11 +1030,7 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
         )
         .await,
     );
-    s.f.run(
-        "update role set permissions = array_remove(permissions, 'costs.view')
-           where name = 'Manager'",
-    )
-    .await;
+    s.f.take_from_managers("costs.view").await;
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let f = &s.f;
     assert_eq!(
@@ -1064,7 +1051,7 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
 async fn a_refund_of_an_archived_outlet_is_made() {
     let mut s = shop().await;
     s.bill(1).await;
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let qris = s.qris.clone();
     s.f.run(&format!(
         "update outlet set archived_at = now() where id = '{}'",
@@ -1086,7 +1073,7 @@ async fn refunds_are_listed_with_filters_and_a_cursor_that_survives_equal_times(
     s.bill(2).await;
     let second = bill(&s.counters[1].ctx, &s.cash, 3, 2);
     s.sell(1, second).await;
-    s.enable_qris().await;
+    accept_tender(&mut s.f, &s.qris).await;
     let (cash, qris) = (s.cash.clone(), s.qris.clone());
     let body = |n, line, quantity, tender: &str, shift, reason: &str| {
         let mut body = refund(n, &[(line, quantity, "return_to_stock")], tender, shift);

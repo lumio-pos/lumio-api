@@ -8,7 +8,7 @@ use sea_orm::{
     sea_query::{Alias, Expr, SimpleExpr},
 };
 
-use super::error::{ApiError, invalid_field, invalid_query};
+use super::error::{invalid_field, invalid_query};
 
 /// The most days one list or report call covers between `businessDateFrom` and `businessDateTo`,
 /// both included.
@@ -25,36 +25,27 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-// The day number of a date that is written `YYYY-MM-DD` and is a day that exists, or what is wrong
-// with it. The check is in the code, not the database, so each bound names itself.
-fn parse_date(text: &str, field: &str) -> Result<i64, String> {
+// The date that is written `YYYY-MM-DD` and is a day that exists, or what is wrong with it. The check
+// is in the code, not the database, so each bound names itself and a range that is refused costs no
+// round trip.
+fn parse_date(text: &str, field: &str) -> Result<TimeDate, String> {
     if !is_date(text) {
         return Err(format!(
             "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
         ));
     }
-    day_number(text).ok_or_else(|| format!("`{field}` is a day that exists, such as `2026-12-20`."))
+    calendar_date(text)
+        .ok_or_else(|| format!("`{field}` is a day that exists, such as `2026-12-20`."))
 }
 
-/// A date parameter that is written `YYYY-MM-DD` and is a day that exists. Returns the day number
-/// of `day_number`.
-pub(super) fn check_date(text: &str, field: &'static str) -> Result<i64, Response> {
+/// A date parameter that is written `YYYY-MM-DD` and is a day that exists.
+pub(super) fn check_date(text: &str, field: &'static str) -> Result<TimeDate, Response> {
     parse_date(text, field).map_err(|message| invalid_query(field, message))
 }
 
-// The Julian day of 0000-03-01, where `day_number` starts.
-const DAY_ZERO_JULIAN: i64 = 1_721_120;
-
-/// `check_date` for a date in a body, which returns the date itself.
+/// `check_date` for a date in a body.
 pub(super) fn body_date(text: &str, field: &'static str) -> Result<TimeDate, Response> {
-    let days = parse_date(text, field).map_err(|message| invalid_field(field, message))?;
-    i32::try_from(days + DAY_ZERO_JULIAN)
-        .ok()
-        .and_then(|julian| TimeDate::from_julian_day(julian).ok())
-        .ok_or_else(|| {
-            tracing::error!(text, "a date that exists has no Julian day");
-            ApiError::Internal.into()
-        })
+    parse_date(text, field).map_err(|message| invalid_field(field, message))
 }
 
 /// A `from` after the `to`. Two dates in the contract shape compare as text.
@@ -68,35 +59,12 @@ pub(super) fn check_order(from: &str, to: &str) -> Result<(), Response> {
     Ok(())
 }
 
-// The number of days from 0000-03-01 to a date written `YYYY-MM-DD`, or none when no such day
-// exists. Dates are compared and counted in the code, so a range that is refused costs no round
-// trip. PostgreSQL has no year 0, so year 0 is no day either. It is written out because `time`,
-// which has this, is not a direct dependency of the crate. It matches PostgreSQL for every
-// four-digit year, so it must grow with `is_date` if that ever takes more digits.
-fn day_number(text: &str) -> Option<i64> {
-    let year: i64 = text.get(0..4)?.parse().ok()?;
-    let month: i64 = text.get(5..7)?.parse().ok()?;
-    let day: i64 = text.get(8..10)?.parse().ok()?;
-    if year == 0 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    // The year starts in March, so the leap day is the last day of the year.
-    let shifted_year = if month <= 2 { year - 1 } else { year };
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    Some(
-        shifted_year * 365 + shifted_year / 4 - shifted_year / 100
-            + shifted_year / 400
-            + day_of_year,
-    )
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
+// PostgreSQL has no year 0, so year 0 is no day either.
+fn calendar_date(text: &str) -> Option<TimeDate> {
+    let year: i32 = text.get(0..4)?.parse().ok().filter(|year| *year != 0)?;
+    let month: u8 = text.get(5..7)?.parse().ok()?;
+    let day = text.get(8..10)?.parse().ok()?;
+    TimeDate::from_calendar_date(year, month.try_into().ok()?, day).ok()
 }
 
 /// The date of a query parameter as SQL.
@@ -179,7 +147,7 @@ mod tests {
             ("0001-01-01", "0001-01-02"),
         ] {
             assert_eq!(
-                day_number(later).unwrap() - day_number(earlier).unwrap(),
+                (calendar_date(later).unwrap() - calendar_date(earlier).unwrap()).whole_days(),
                 1,
                 "{earlier} {later}"
             );
@@ -198,10 +166,10 @@ mod tests {
             "0000-01-01",
             "2100-02-29",
         ] {
-            assert_eq!(day_number(text), None, "{text}");
+            assert_eq!(calendar_date(text), None, "{text}");
         }
-        assert!(day_number("2028-02-29").is_some());
-        assert!(day_number("2000-02-29").is_some());
+        assert!(calendar_date("2028-02-29").is_some());
+        assert!(calendar_date("2000-02-29").is_some());
     }
 
     #[tokio::test]

@@ -2,9 +2,9 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::common::{
-    EMAIL, Reply, SignedIn, assert_error, assert_not_signed_in, bearer, denied,
+    EMAIL, Reply, SignedIn, assert_error, assert_not_signed_in, bad_body, bearer, denied,
     fixture::{Fixture, archive_path, column, created, id, ok},
-    out_of_scope, send,
+    id_conflict, out_of_scope, query_refused, send,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -77,10 +77,8 @@ async fn a_cost_is_entered_listed_and_deleted_with_its_audit() {
     assert_eq!(f.audit_values("expense.delete").await, (Some(values), None));
     assert_eq!(listed(&f, &owner, "").await, [""; 0]);
     not_found(&f.delete(&expense_path(101), &owner).await);
-    assert_error(
+    query_refused(
         &f.delete(&format!("{EXPENSES}/101"), &owner).await,
-        StatusCode::BAD_REQUEST,
-        "E-100008",
         "expenseId",
     );
 }
@@ -95,12 +93,7 @@ async fn a_repeat_answers_the_stored_cost_and_other_values_are_refused() {
     assert_eq!(ok(&f.post(EXPENSES, &owner, &body).await), stored);
     let mut other = body.clone();
     other["amount"] = json!(2_500_000);
-    assert_error(
-        &f.post(EXPENSES, &owner, &other).await,
-        StatusCode::CONFLICT,
-        "E-100009",
-        "_root",
-    );
+    id_conflict(&f.post(EXPENSES, &owner, &other).await);
     assert_eq!(f.count("expense").await, 1);
     assert_eq!(f.audit_entries("expense.create").await, 1);
 }
@@ -154,12 +147,7 @@ async fn a_bad_cost_is_refused_and_names_the_field() {
         (with("kind", json!("other")), "note"),
         (with("note", json!("a".repeat(201))), "note"),
     ] {
-        assert_error(
-            &f.post(EXPENSES, &owner, &body).await,
-            StatusCode::BAD_REQUEST,
-            "E-100005",
-            field,
-        );
+        bad_body(&f.post(EXPENSES, &owner, &body).await, field);
     }
     assert_eq!(f.count("expense").await, 0);
 
@@ -278,12 +266,7 @@ async fn the_list_filters_by_date_and_outlet_and_pages() {
         ),
         ("sort=amount", "sort"),
     ] {
-        assert_error(
-            &f.get(&format!("{EXPENSES}?{query}"), &owner).await,
-            StatusCode::BAD_REQUEST,
-            "E-100008",
-            field,
-        );
+        query_refused(&f.get(&format!("{EXPENSES}?{query}"), &owner).await, field);
     }
     out_of_scope(
         &f.get(&format!("{EXPENSES}?outletId={}", id(9)), &owner)

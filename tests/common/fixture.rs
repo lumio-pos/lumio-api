@@ -274,6 +274,15 @@ impl Fixture {
         (parse(before), parse(after))
     }
 
+    // Takes the permission from the Manager role.
+    pub async fn take_from_managers(&mut self, permission: &str) {
+        self.run(&format!(
+            "update role set permissions = array_remove(permissions, '{permission}')
+             where name = 'Manager'"
+        ))
+        .await;
+    }
+
     // The id of a role of the first tenant, by name.
     pub async fn role_id(&mut self, name: &str) -> String {
         self.scalar(&format!("select id::text from role where name = '{name}'"))

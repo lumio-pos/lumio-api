@@ -275,8 +275,8 @@ impl CashMovementCreatePayload {
         let reason = payload
             .reason
             .as_ref()
-            .and_then(Value::as_str)
-            .and_then(CashMovementReason::from_name);
+            .filter(|reason| reason.is_string())
+            .and_then(|reason| CashMovementReason::deserialize(reason).ok());
         Ok(CashMovementCreate {
             movement_id,
             shift_id,
@@ -932,7 +932,7 @@ pub(super) async fn movement(
 
 /// Applies a `refund.create` that the server cannot store as a refund, because it does not know the
 /// sale, a line, the tender or the staff member. The cash counts in the shift, and the operation is
-/// kept. The till sends the refund again, and one that is kept already with the same values changes
+/// kept. The till sends the refund again, and one that is kept already with the same cash changes
 /// nothing.
 pub(super) async fn refund_cash(
     tx: &TenantTx,
@@ -945,8 +945,7 @@ pub(super) async fn refund_cash(
 ) -> Result<Effect, DbErr> {
     let mut raised = Raised::default();
     raised.flag(ShiftFlag::UnknownReference);
-    let mut payload = refund.payload();
-    match kept_refund(tx, refund, &payload).await? {
+    match kept_refund(tx, refund).await? {
         Some(true) => return Ok(applied(raised)),
         Some(false) => return Ok(Effect::Clash),
         None => {}
@@ -968,6 +967,7 @@ pub(super) async fn refund_cash(
         raised.flag(ShiftFlag::OpsAfterClose);
     }
     raise(tx, refund.shift_id, &raised).await?;
+    let mut payload = refund.payload();
     keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
     payload["applied"] = json!(false);
     audit::record(
@@ -1001,8 +1001,8 @@ pub(super) async fn mark_refund(
         }
         Some(false) => Ok(()),
         None => {
-            let payload = refund.payload();
-            if kept_refund(tx, refund, &payload).await?.is_none() {
+            if kept_refund(tx, refund).await?.is_none() {
+                let payload = refund.payload();
                 keep_refund(tx, device_id, outlet_id, op_id, refund, &payload).await?;
             }
             Ok(())
@@ -1010,22 +1010,21 @@ pub(super) async fn mark_refund(
     }
 }
 
-// Whether an operation of this refund is kept already, and with the same payload.
-async fn kept_refund(
-    tx: &TenantTx,
-    refund: &PushedRefund,
-    payload: &Value,
-) -> Result<Option<bool>, DbErr> {
+// Whether an operation of this refund is kept already, and with the same cash. Its other values
+// count nowhere until the refund is stored, and the operation that stores it brings its own.
+async fn kept_refund(tx: &TenantTx, refund: &PushedRefund) -> Result<Option<bool>, DbErr> {
     tx.query_one_raw(statement(
-        "select payload = $4::text::jsonb as same from shift_orphan_op
+        "select coalesce((select amount from cash_movement where tenant_id = $1 and id = $3), 0)
+                    = $4 as same
+         from shift_orphan_op
          where tenant_id = $1 and shift_id = $2 and op_type = 'refund.create'
-           and payload->>'id' = $3
+           and payload->>'id' = $3::text
          limit 1",
         [
             tx.tenant_id().into(),
             refund.shift_id.into(),
-            refund.values.id.to_string().into(),
-            payload.to_string().into(),
+            refund.values.id.into(),
+            refund.cash().into(),
         ],
     ))
     .await?

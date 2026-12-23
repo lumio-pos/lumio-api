@@ -135,7 +135,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.
 /// - `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.
 /// - `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.
-/// - `E-400006`: status 400, field `shiftId`. The tender is cash and the refund names no shift.
+/// - `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.
 /// - `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.
 /// - `E-400008`: status 400, field `note`. The reason is `other` and there is no note.
 /// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
@@ -707,7 +707,7 @@ impl ApiError {
             ),
             Self::RefundShiftRequired => (
                 StatusCode::BAD_REQUEST,
-                "A cash refund needs the shift the cash leaves from.",
+                "A cash refund and a refund from a device need a shift.",
             ),
             Self::RefundShiftNotOpen => (
                 StatusCode::CONFLICT,

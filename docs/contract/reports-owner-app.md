@@ -32,7 +32,7 @@ Sales totals of a group of orders. Proposal (Q21): no cash rounding in release 1
 | salesExcludingTaxAmount | integer, int64 | required | | `totalAmount` minus `taxAmount`: sales without PBJT, the same meaning in both price modes. |
 | refundAmount | integer, int64 | required | minimum 0 | Rupiah paid back in refunds whose own business date falls in the group. Without the money of `passThroughAmount`. |
 | refundTaxAmount | integer, int64 | required | minimum 0 | Rupiah of PBJT inside `refundAmount`, from taxed lines only. |
-| passThroughAmount | integer, int64 | required | | Rupiah of these sales that the shop only hands on (`sync.md`, "Money that only passes through"), less what came back in the refunds of the group. It is in none of the other amounts. No minimum: a date that only got money back is below 0. |
+| passThroughAmount | integer, int64 | required | | Rupiah of these sales that the shop only hands on (`sync.md`, "Money that only passes through"), less what came back in the refunds of the group. It is in none of the other amounts. No minimum: a date that only got money back is below 0. It adds up every service in both directions: a cash withdrawal counts with the same sign as a top-up, although its money comes in. So it matches no balance. To compare with one, read the rows per service of `listItemSalesReport`. |
 | costAmount | string, decimal | required, nullable | pattern `^-?[0-9]+(\.[0-9]{1,4})?$` | Rupiah, the cost of the goods sold, less the cost of the goods that went back to stock (see "Gross profit"). A decimal text, because a cost has 4 decimals and the rows must add up exactly to the sum. Null without `costs.view`. |
 | grossProfitAmount | string, decimal | required, nullable | pattern as `costAmount` | Rupiah, the gross profit (see "Gross profit"). Below 0 is a loss. Null without `costs.view`. |
 | uncostedAmount | integer, int64 | required, nullable | | Rupiah of the sales, without PBJT and after refunds, whose cost is unknown (see "Gross profit"). It is in no profit figure. Null without `costs.view`. |
@@ -70,7 +70,7 @@ So money that is gone is a loss in full: a top-up that is paid back after it wen
 
 What the profit does not show:
 
-- Goods sold before they were received keep the cost known at the sale, and the difference to the price paid later is in no profit figure. Example: typed cost 2,800, 5 sold from an empty shelf, then 10 received at 3,000. The sales hold 14,000 and the 5 left hold 15,000 of the 30,000 paid, so 1,000 is in no figure.
+- Goods sold before they were received keep the cost known at the sale, so the difference to the price paid later is in no profit figure (example in `stock.md`, "Cost of a unit").
 - Stock written off as waste or found missing in a count is in no profit figure.
 - A sale stored before these fields existed, or by an older release after a rollback, counts as uncosted for the day and is in none of the three figures of an item. A refund of such a sale made later is costed, so its date shows a loss that did not happen.
 - A refund that an older release stores after a rollback counts as uncosted for the day, so it lowers neither the profit nor the cost of its sale. It is in none of the three figures of an item.
@@ -103,7 +103,7 @@ Only the reason `expense` lowers the profit. Buying stock counts through the cos
 |---|---|---|---|---|
 | businessDateFrom | string, date | required | | First business date asked. |
 | businessDateTo | string, date | required | | Last business date asked, inclusive. |
-| rows | SalesSummaryRow[] | required | sorted by businessDate, then outletId | One row per outlet and business date that has a sale or a refund. A date with a refund and no sale has a row with a `salesCount` of 0. A date with neither has no row. (Settled by the session on 21 December 2026 (LUM-65)) |
+| rows | SalesSummaryRow[] | required | sorted by businessDate, then outletId | One row per outlet and business date that has a sale or a refund. A date with a refund and no sale has a row with a `salesCount` of 0. A date with neither has no row, and neither has one with only a refund that changes no figure, such as a free item without a cost. (Settled by the session on 21 December 2026 (LUM-65)) |
 | grandTotals | SalesTotals | required | | Sum of all rows. |
 | dataAsOf | string, date-time | required | | When the rows were read: the time taken just before the snapshot of the read. The rollups are written in the transaction that stores a sale or a refund, so the rows are current at that instant. Sales still on an offline device are not in the rows. Proposal (C15): other reports show only this field. The day-close report lists each device's last sync and flags stale ones. Settled by the session on 21 December 2026 (LUM-65). |
 
@@ -375,7 +375,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 
 - Method and path: `GET /reports/profit`
 - Caller: web back office.
-- Permission: `reports.view` and `costs.view`. Without `costs.view` every profit figure would be null, so the report is refused.
+- Permission: `reports.view`, `costs.view` and `expenses.manage`. Without `costs.view` every profit figure would be null, so the report is refused. `expenses.manage` is needed because the report shows the entered costs, wages included. Settled by the session on 23 December 2026 (LUM-155).
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above.
 - Response: 200, `result` is `ProfitReport`.
 - Errors: as `getSalesSummaryReport`.
