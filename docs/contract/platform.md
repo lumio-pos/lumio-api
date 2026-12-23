@@ -389,7 +389,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: none besides the sign-in.
 - Request: query `search`, `page`, `pageSize`, `sort` (`name`, `-name`, `createdAt`, `-createdAt`, default `name`).
 - Response: 200, `result` is an array of `PlatformTenant`, offset paging.
-- Rules: `search` is a part of the name of the shop or of the number of one of its invoices, in any letter case, and `%` and `_` mean themselves. An empty `search` is no filter. A staff member without `invoices.view` can search by an invoice number too, because they typed the number and the row shows no invoice (assessment). A deleted tenant is not listed.
+- Rules: `search` is a part of the name of the shop or of the number of one of its invoices, in any letter case, and `%` and `_` mean themselves. An empty `search` is no filter. A staff member without `invoices.view` can search by an invoice number too. It tells them which shop has the number and nothing else of the invoice: no amount, no date, no state. The numbers come from one sequence, so an exact match would hide nothing more (assessment). A deleted tenant is not listed.
 - Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape.
 
 ### getPlatformTenant
