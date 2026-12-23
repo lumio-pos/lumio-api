@@ -49,7 +49,7 @@ const COST_PLACES: u32 = 4;
 /// Why stock moved.
 ///
 /// - `sale`: a paid sale took stock out. The change is negative.
-/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.
+/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the sale took the goods out at a unit cost of 0.
 /// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
 /// - `adjustment`: a manual correction. The change is positive or negative.
 /// - `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.
@@ -212,7 +212,7 @@ fn cost_text(e4: i128) -> String {
 }
 
 /// The ten-thousandths of a cost text at `path` in a body, or `E-100005` on that path.
-fn cost_field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
+pub(super) fn cost_field(raw: &str, path: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
     let path = path.into();
     decimal::parse(raw, decimal::COST).ok_or_else(|| {
         let message = format!(
@@ -264,7 +264,7 @@ pub(super) struct StockMovement {
         examples("1.5")
     )]
     wasted_quantity: Option<String>,
-    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written. Null without `costs.view`.
+    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",

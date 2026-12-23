@@ -413,7 +413,8 @@ async fn a_cost_shows_only_to_a_user_with_the_cost_permission() {
     let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
     let f = &s.f;
 
-    // Two coffees at 625.25 cost 1250.5. The bread moved no stock, so it has no cost.
+    // Two coffees at 625.25 cost 1250.5. The bread is not stocked and has no typed cost, so its cost
+    // is unknown.
     let costs = |reply: &Reply| -> Vec<Value> {
         ok(reply)["lines"]
             .as_array()

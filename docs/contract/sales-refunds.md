@@ -47,7 +47,7 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 |---|---|
 | `unknown_reference` | The sale names an item, tender, staff member or shift that the server does not know. Reason codes `E-400009`, `E-400010`, `E-400011` and `E-150010`. |
 | `receipt_number_reused` | Another sale of this device already uses the receipt number. Reason code `E-400012`. |
-| `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or its stock deduction is beyond what the ledger holds, reason code `E-400014` (stock.md, "Sale deduction at payment"). |
+| `totals_mismatch` | The totals of the sale do not add up, reason code `E-400013`. Or its stock deduction or the cost of a line is beyond what the ledger holds, reason code `E-400014` (stock.md, "Sale deduction at payment"). |
 | `staff_lacked_permission` | The role of the staff member lacked a permission the sale needed, such as a manual discount, when the server received it, so a role changed since can cause the flag (C10). No reason code. |
 | `clock_out_of_range` | `soldAt` is in the future or older than the 7-day lock (C68). No reason code. |
 
@@ -55,8 +55,8 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 
 | Value | Meaning |
 |---|---|
-| `return_to_stock` | The goods go back on the shelf or the ingredients are reusable. The stock ledger reverses the deduction of the refunded quantity at the cost stored on the line (C61). |
-| `waste` | The goods or the made drink are lost. Stock stays deducted. One `waste` movement with the reason `refund` and a quantity delta of 0 records the quantity in `wastedQuantity` and its cost at the line cost (C87, C116). |
+| `return_to_stock` | The goods go back on the shelf or the ingredients are reusable. The stock ledger reverses the deduction of the refunded quantity at the unit cost of the `sale` row (C61). |
+| `waste` | The goods or the made drink are lost. Stock stays deducted. One `waste` movement with the reason `refund` and a quantity delta of 0 records the quantity in `wastedQuantity` and its cost at the unit cost of the `sale` row (C87, C116). |
 
 ### Sale and SaleSummary
 
@@ -78,7 +78,7 @@ Server fields on each line of `Sale`:
 
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
-| `costAmount` | string, decimal | nullable | Moving-average cost of the whole line, stamped when the stock ledger is written. Null when the line moved no stock (stock.md, "Sale deduction at payment"). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
+| `costAmount` | string, decimal | nullable | Cost of the whole line when the server stored the sale: the average cost, or the typed cost before goods were received. Null when it is unknown (stock.md, "Cost of a unit"). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far. |
 
@@ -125,7 +125,7 @@ Everything in `RefundSummary`, plus:
 | `quantity` | integer, int32 | required | minimum 1 | Quantity refunded, a whole number. |
 | `amount` | integer, int64 | required | >= 0 | Amount refunded for this quantity. 0 for a free line. |
 | `stockAction` | `StockAction` | required | | Stock effect. |
-| `costAmount` | string, decimal | nullable | | Cost of the refunded quantity: the sum of the stock rows the refund wrote for the line (`stock.md`, item 8). Null when the sale line moved no stock. Cost field rule as on the sale line. |
+| `costAmount` | string, decimal | nullable | | The share of the cost of the sale line, so the refunds of a line add up to it (`stock.md`, "Cost of a unit"). Null when the sale line has no known cost. Cost field rule as on the sale line. |
 
 ### RefundCreate
 
@@ -202,7 +202,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 - Response: 200, `result` is `Sale`.
 - Errors: 404 `E-400001`: no such sale for this tenant, or the sale is in an outlet outside the caller's scope. The two cases look the same.
 - Rules: returns the snapshots as pushed. A later catalogue, price, staff or tender rename never changes it. `lines[].refundedQuantity`, `refundedAmount` and `refunds` show the refund state.
-  - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and for a line that took no stock out. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` lists the refunds of the sale oldest first, for every caller, and `refundedQuantity` and `refundedAmount` of a line count them (LUM-63). `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
+  - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and when the cost is unknown. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` lists the refunds of the sale oldest first, for every caller, and `refundedQuantity` and `refundedAmount` of a line count them (LUM-63). `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
 - Status: Proposal (O1.SAL, O4, O6).
 
 ### createRefund
@@ -237,7 +237,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
   - Refund tender: one tender per refund. Proposal (C26): it need not be the tender of the sale.
   - Cash: a cash refund writes a cash-out movement of `totalAmount` in the shift, so expected cash falls. Proposal (C17): from a device the shift is that device's open shift. From the back office the shift is an open shift at the sale's outlet named by the manager, and with none open a cash refund from the back office is refused and the manager pays back with another tender. A non-cash refund writes no cash movement. If `shiftId` is given for a non-cash refund, the refund counts in that shift's tender totals.
   - Business date: Proposal (C2): the refund gets its own business date from the outlet time zone and cut-off at the time of the refund. Sales reports count it on that date, and the sale's own day is not changed. A refund that carries a `shiftId` counts in the day-close totals of the business date of that shift. A refund with no `shiftId` counts in the day close of the refund's own business date (C16).
-  - Stock: per line, `return_to_stock` reverses the deduction for the refunded quantity at the cost stored on the line, and `waste` keeps the deduction and books the cost as waste. Modifier ingredients follow the line.
+  - Stock: per line, `return_to_stock` reverses the deduction for the refunded quantity at the unit cost of the `sale` row, and `waste` keeps the deduction and books the cost as waste. Modifier ingredients follow the line.
   - Tenders with a reference number appear in the day-close list so the owner can match them by hand (team item 26).
   - The refund slip carries the original receipt number and no refund number of its own (C72).
   - A refund cannot be edited or deleted. A wrong refund is fixed by the owner outside the API until a later release.

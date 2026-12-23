@@ -133,7 +133,7 @@ pub(in crate::api) struct StockCountLine {
     /// `countedQuantity` minus `expectedQuantity`. It is fixed when the count is applied, and a sale that syncs later does not change it.
     #[schema(pattern = "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$", examples("-1.5"))]
     difference: String,
-    /// `difference` times the average cost of the item at that time, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
+    /// `difference` times the average cost of the item at that time, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
@@ -415,6 +415,7 @@ struct Found {
     counted_milli: i64,
     difference_milli: i64,
     average_cost_e4: i64,
+    unit_cost_e4: i64,
     difference_cost_e4: i64,
 }
 
@@ -480,11 +481,10 @@ fn work_out(
             .checked_sub(level.on_hand_milli)
             .filter(|difference| difference.abs() <= ledger::MOVEMENT_MAX)
             .ok_or_else(refused)?;
-        let difference_cost_e4 = i64::try_from(ledger::total_cost_e4(
-            difference_milli,
-            level.average_cost_e4,
-        ))
-        .map_err(|_| refused())?;
+        let unit_cost_e4 = level.unit_cost_e4().unwrap_or(0);
+        let difference_cost_e4 =
+            i64::try_from(ledger::total_cost_e4(difference_milli, unit_cost_e4))
+                .map_err(|_| refused())?;
         total += i128::from(difference_cost_e4);
         let item = items.get(&line.item_id).ok_or_else(|| {
             tracing::error!(item_id = %line.item_id, "the item of a count line is not there");
@@ -497,6 +497,7 @@ fn work_out(
             counted_milli: line.counted_milli,
             difference_milli,
             average_cost_e4: level.average_cost_e4,
+            unit_cost_e4,
             difference_cost_e4,
         });
     }
@@ -511,7 +512,7 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = StockCountCreate,
@@ -701,8 +702,7 @@ async fn write_movements(
             reason: Set(None),
             quantity_delta_milli: Set(line.difference_milli),
             wasted_quantity_milli: Set(None),
-            // A count costs the difference at the average, which it leaves as it is.
-            unit_cost_e4: Set(line.average_cost_e4),
+            unit_cost_e4: Set(line.unit_cost_e4),
             average_cost_after_e4: Set(line.average_cost_e4),
             is_negative_after: Set(false),
             document_id: Set(Some(count_id)),

@@ -82,7 +82,7 @@ pub(in crate::api) struct StockLevel {
     /// The quantity on hand in the unit of the item, with no trailing zero. Below 0 when more was sold or lost than was recorded as received.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("12.5"))]
     on_hand: String,
-    /// The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. Null without `costs.view`.
+    /// The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. While it is 0, the `costAmount` of the item counts. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",

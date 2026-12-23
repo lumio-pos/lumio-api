@@ -7220,7 +7220,7 @@
           "catalogue"
         ],
         "summary": "Create an item",
-        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
+        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
         "operationId": "createItem",
         "parameters": [
           {
@@ -7240,6 +7240,7 @@
                 "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
                 "barcode": "8991234567890",
                 "price": 8000,
+                "costAmount": "2800",
                 "unit": "glass",
                 "isStocked": false,
                 "isActive": true,
@@ -7672,7 +7673,7 @@
           "catalogue"
         ],
         "summary": "Replace an item or archive it",
-        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` and `saleKind` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item or turn a service into goods by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount, and reaches no till.",
         "operationId": "updateItem",
         "parameters": [
           {
@@ -7702,6 +7703,7 @@
                 "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
                 "barcode": "8991234567890",
                 "price": 9000,
+                "costAmount": "3000",
                 "unit": "glass",
                 "isStocked": false,
                 "isIngredient": false,
@@ -13663,7 +13665,7 @@
           "stock"
         ],
         "summary": "Correct the stock of an item in an outlet",
-        "description": "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, and the average cost does not change. An item that has no average cost yet costs 0. The reason is `opening_balance`, `correction` or `other`. Another listed reason, such as `expired` or `refund`, answers 400 `E-220005` on `reason`, and so does `other` with no `note`, on `note`. A value that is not a listed reason answers 400 `E-100005`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost.",
+        "description": "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, and the average cost does not change. With neither, the movement costs 0. The reason is `opening_balance`, `correction` or `other`. Another listed reason, such as `expired` or `refund`, answers 400 `E-220005` on `reason`, and so does `other` with no `note`, on `note`. A value that is not a listed reason answers 400 `E-100005`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost.",
         "operationId": "createStockAdjustment",
         "parameters": [
           {
@@ -14289,7 +14291,7 @@
           "stock"
         ],
         "summary": "Record a stock count of an outlet",
-        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
         "operationId": "createStockCount",
         "parameters": [
           {
@@ -15747,7 +15749,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the sale took the goods out at a unit cost of 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
               "enum": [
                 "sale",
                 "refund_return",
@@ -15990,7 +15992,7 @@
           "stock"
         ],
         "summary": "Record goods received in an outlet",
-        "description": "Records one delivery in one step: for each line the quantity on hand goes up and the average cost is worked out again, and one `goods_in` movement is written. It needs `stock.manage`, and the outlet must be one the user works in. The `id` is the id of the receipt, and every movement carries it as `documentId`. The server makes the ids of the movements. With a quantity on hand above 0, the new average cost is the weighted mean of the old average and the price paid, rounded half up to 4 decimals. With 0 or less on hand, it is the price paid. The `reference` and the `note` are kept on every movement. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A quantity of zero or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `lines.<n>.quantity`. A negative unit cost answers 400 `E-220004` on `lines.<n>.unitCostAmount`. Lines that are empty, more than 200, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, reference, note and lines answers 200 with the stored movements, in the order of this request, and changes nothing. The same `id` with other values answers 409 `E-100009`. Each movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_receipt.create`, with the quantities and without any cost.",
+        "description": "Records one delivery in one step: for each line the quantity on hand goes up and the average cost is worked out again, and one `goods_in` movement is written. It needs `stock.manage`, and the outlet must be one the user works in. The `id` is the id of the receipt, and every movement carries it as `documentId`. The server makes the ids of the movements. With a quantity on hand above 0, the new average cost is the weighted mean of the old average and the price paid, rounded half up to 4 decimals. While the average is 0, the `costAmount` of the item takes its place in that mean. With 0 or less on hand, or when neither is known, the new average is the price paid. The `reference` and the `note` are kept on every movement. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A quantity of zero or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `lines.<n>.quantity`. A negative unit cost answers 400 `E-220004` on `lines.<n>.unitCostAmount`. Lines that are empty, more than 200, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, reference, note and lines answers 200 with the stored movements, in the order of this request, and changes nothing. The same `id` with other values answers 409 `E-100009`. Each movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `stock_receipt.create`, with the quantities and without any cost.",
         "operationId": "createStockReceipt",
         "parameters": [
           {
@@ -16891,7 +16893,7 @@
           "stock"
         ],
         "summary": "Record stock lost as waste in an outlet",
-        "description": "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, so `totalCostAmount` is the value lost, and the average cost does not change. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only. A listed reason that does not fit a waste entry, `refund` included, answers 400 `E-220005` on `reason`, and `other` with no note answers it on `note`. A value that is not a listed reason answers 400 `E-100005`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost.",
+        "description": "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, so `totalCostAmount` is the value lost, and the average cost does not change. With neither, the movement costs 0. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only. A listed reason that does not fit a waste entry, `refund` included, answers 400 `E-220005` on `reason`, and `other` with no note answers it on `note`. A value that is not a listed reason answers 400 `E-100005`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a user with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost.",
         "operationId": "createWasteEntry",
         "parameters": [
           {
@@ -18101,7 +18103,7 @@
           "refunds"
         ],
         "summary": "Get a refund with its lines",
-        "description": "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and for a line that took no stock out when it was sold. It works when the tenant is `read_only`.",
+        "description": "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and when the cost of the sale line is unknown. It works when the tenant is `read_only`.",
         "operationId": "getRefund",
         "parameters": [
           {
@@ -20453,7 +20455,7 @@
           "sales"
         ],
         "summary": "Get a sale with its lines, taxes and payments",
-        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and for a line that moved no stock. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
         "operationId": "getSale",
         "parameters": [
           {
@@ -32567,6 +32569,7 @@
           "categoryId",
           "barcode",
           "price",
+          "costAmount",
           "unit",
           "isStocked",
           "isIngredient",
@@ -32605,6 +32608,17 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "costAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cost a person typed for one unit, in rupiah with up to 4 decimals and no trailing zero. It counts in an outlet until goods are received there, and then the moving average counts. For a service it is what the supplier charges for one. `0` is known to cost nothing. Null means it is unknown, or that the caller lacks `costs.view`.",
+            "examples": [
+              "2800"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
           },
           "createdAt": {
             "type": "string",
@@ -32883,6 +32897,7 @@
                 "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
                 "barcode": "8991234567890",
                 "price": 8000,
+                "costAmount": "2800",
                 "unit": "glass",
                 "isStocked": false,
                 "isIngredient": false,
@@ -32948,6 +32963,17 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "costAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Absent or null means it is unknown.",
+            "examples": [
+              "2800"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
           },
           "id": {
             "type": "string",
@@ -33077,6 +33103,7 @@
         "description": "Request body of `updateItem`. It replaces the item, so every field is needed.",
         "required": [
           "name",
+          "costAmount",
           "unit",
           "isStocked",
           "isIngredient",
@@ -33111,6 +33138,17 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "costAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Null means it is unknown. From a user without `costs.view`, who reads null, null keeps the stored cost.",
+            "examples": [
+              "3000"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
           },
           "isActive": {
             "type": "boolean",
@@ -33321,6 +33359,7 @@
                   "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
                   "barcode": "8991234567890",
                   "price": 8000,
+                  "costAmount": "2800",
                   "unit": "glass",
                   "isStocked": false,
                   "isIngredient": false,
@@ -35804,7 +35843,7 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
@@ -37473,7 +37512,7 @@
               "string",
               "null"
             ],
-            "description": "The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: the sum of the cost of the stock rows the refund wrote for the line. Null without `costs.view`, and for a line that took no stock out when it was sold.",
+            "description": "The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: its share of the cost of the sale line, so the refunds of a line add up to that cost. Null without `costs.view`, and when the cost of the sale line is unknown.",
             "examples": [
               "625.25"
             ],
@@ -38976,7 +39015,7 @@
       },
       "SaleFlag": {
         "type": "string",
-        "description": "A fact about a sale that the server accepted and that the owner should look at.\n\n- `unknown_reference`: the sale names an item, a tender, a staff member or a shift that the server does not know, or a shift of another till.\n- `receipt_number_reused`: another sale of the same till has this receipt number already.\n- `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out is more than the stock records can hold, and then the sale takes no stock out.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.",
+        "description": "A fact about a sale that the server accepted and that the owner should look at.\n\n- `unknown_reference`: the sale names an item, a tender, a staff member or a shift that the server does not know, or a shift of another till.\n- `receipt_number_reused`: another sale of the same till has this receipt number already.\n- `totals_mismatch`: the amounts of the sale do not add up. The server adds up what the till sent and never works out a price or a tax itself. It is also set when the stock the sale takes out, or the cost of a line, is more than the records can hold, and then the sale takes no stock out and has no costs.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the sale needed, such as selling or giving a manual discount. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for the sale is more than 5 minutes after the server received it, or more than 7 days before.",
         "enum": [
           "clock_out_of_range",
           "receipt_number_reused",
@@ -39216,7 +39255,7 @@
               "string",
               "null"
             ],
-            "description": "The moving-average cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, as it was when the sale took its stock out. Null without `costs.view`, always for a cashier device, and for a line that moved no stock.",
+            "description": "The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, without `costs.view`, and always for a cashier device.",
             "examples": [
               "1250.5"
             ],
@@ -43125,7 +43164,7 @@
               "string",
               "null"
             ],
-            "description": "`difference` times the average cost of the item at that time, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.",
+            "description": "`difference` times the average cost of the item at that time, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.",
             "examples": [
               "-1650"
             ],
@@ -43340,7 +43379,7 @@
               "string",
               "null"
             ],
-            "description": "The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. Null without `costs.view`.",
+            "description": "The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. While it is 0, the `costAmount` of the item counts. Null without `costs.view`.",
             "examples": [
               "1100"
             ],
@@ -43906,7 +43945,7 @@
           },
           "type": {
             "type": "string",
-            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the sale took the goods out at a unit cost of 0.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
             "enum": [
               "sale",
               "refund_return",
@@ -43924,7 +43963,7 @@
               "string",
               "null"
             ],
-            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written. Null without `costs.view`.",
+            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.",
             "examples": [
               "1100"
             ],
@@ -45017,7 +45056,7 @@
       },
       "SyncOperationFlag": {
         "type": "string",
-        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.",
+        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out, or the cost of a line, is more than the records can hold, and then it takes no stock out and has no costs.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",

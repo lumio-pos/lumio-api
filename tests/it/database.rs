@@ -2374,6 +2374,17 @@ async fn the_schema_holds_the_rules_of_categories_and_items() {
             "23514",
             "item_sale_kind_service_check",
         ),
+        // A cost is not negative and has 13 digits at most.
+        (
+            "update item set cost_e4 = -1 where tenant_id = $1",
+            "23514",
+            "item_cost_e4_check",
+        ),
+        (
+            "update item set cost_e4 = 10000000000000 where tenant_id = $1",
+            "23514",
+            "item_cost_e4_check",
+        ),
         // A barcode is 1 to 64 printable ASCII characters without a space.
         (
             "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
@@ -5678,4 +5689,82 @@ async fn the_price_permission_goes_to_the_roles_that_hold_the_discount_one() {
     )
     .await;
     assert!(forced);
+}
+
+#[tokio::test]
+async fn a_stored_cost_of_nothing_known_becomes_null() {
+    let test_db = TestDb::migrated_to(20261223000030).await;
+    let mut superuser = test_db.connect("postgres").await;
+    // Without the foreign keys no other row is needed. `seed` writes the newest schema, which this
+    // database does not have yet.
+    sqlx::query("set session_replication_role = replica")
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    // The line 2 took out one item at 0, the line 3 that item and one at 100, and the line 4 one at
+    // 1250. Each has a refund.
+    sqlx::query(
+        "with milk as (insert into item (tenant_id, id, name, unit, is_stocked, is_ingredient,
+                                         is_active, create_hash)
+                       values ($1, gen_random_uuid(), 'Susu', 'ml', true, true, true,
+                               decode(repeat('00', 32), 'hex'))
+                       returning id),
+              level as (insert into stock_level (tenant_id, outlet_id, item_id)
+                        select $1, $2, id from milk),
+              line as (insert into sale_line (tenant_id, sale_id, id, position, item_id, item_name,
+                                              quantity, list_unit_price, line_amount, net_amount,
+                                              total_amount, cost_e4)
+                       select $1, $3, gen_random_uuid(), v.position, $4, 'Es teh', 1, 0, 0, 0, 0,
+                              v.cost_e4
+                       from (values (2, 0), (3, 1000000), (4, 12500000)) as v (position, cost_e4)
+                       returning id, position, cost_e4),
+              refunded as (insert into refund_line (tenant_id, refund_id, sale_id, sale_line_id,
+                                                    quantity, amount, tax_amount, stock_action,
+                                                    cost_e4)
+                           select $1, $5, $3, id, 1, 0, 0, 'waste', cost_e4 from line)
+         insert into stock_movement (tenant_id, outlet_id, item_id, type, quantity_delta_milli,
+                                     unit_cost_e4, average_cost_after_e4, is_negative_after,
+                                     sale_id, sale_line_id, occurred_at, business_date)
+         select $1, $2, case when v.is_milk then milk.id else $4 end, 'sale', -1000, v.cost_e4,
+                v.cost_e4, false, $3, line.id, now(), date '2026-12-20'
+         from (values (2, false, 0), (3, false, 0), (3, true, 1000000), (4, false, 12500000))
+                  as v (position, is_milk, cost_e4)
+         join line using (position)
+         cross join milk",
+    )
+    .bind(Uuid::from_u128(1))
+    .bind(Uuid::from_u128(2))
+    .bind(Uuid::from_u128(3))
+    .bind(Uuid::from_u128(4))
+    .bind(Uuid::from_u128(5))
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let costs: Vec<(i32, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "select l.position, l.cost_e4, r.cost_e4
+         from sale_line l join refund_line r on r.sale_line_id = l.id
+         order by l.position",
+    )
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    assert_eq!(
+        costs,
+        [
+            (2, None, None),
+            (3, None, None),
+            (4, Some(12_500_000), Some(12_500_000))
+        ]
+    );
+    let forced: i64 = scalar(
+        &mut superuser,
+        "select count(*) from pg_class
+         where relforcerowsecurity
+             and oid in ('sale_line'::regclass, 'refund_line'::regclass, 'stock_movement'::regclass)",
+    )
+    .await;
+    assert_eq!(forced, 3);
 }

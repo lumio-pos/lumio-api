@@ -8,7 +8,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-use super::StockAction;
+use super::{StockAction, amounts::cost_share};
 use crate::{
     api::{
         error::{ApiError, database_error},
@@ -116,7 +116,14 @@ pub(super) async fn store_parts(
         amount: Set(line.amount),
         tax_amount: Set(line.tax),
         stock_action: Set(line.action.name().to_owned()),
-        cost_e4: Set(stock.line_cost(line.row.id)),
+        cost_e4: Set(line.row.cost_e4.map(|cost| {
+            cost_share(
+                cost,
+                line.row.quantity,
+                line.row.refunded_quantity,
+                line.quantity,
+            )
+        })),
     }))
     .exec_without_returning(tx)
     .await?;

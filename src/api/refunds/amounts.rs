@@ -70,6 +70,12 @@ pub(super) fn share(line: &LineFacts, line_tax: i64, refunded: i32, quantity: i3
     }
 }
 
+/// The share of the cost of a line that the next `counted` units take back, with `refunded` units
+/// refunded before. It rounds as the amount does, so the refunds of a line add up to its cost.
+pub(super) fn cost_share(cost_e4: i64, sold: i32, refunded: i32, counted: i32) -> i64 {
+    paid_back(cost_e4, sold, refunded + counted) - paid_back(cost_e4, sold, refunded)
+}
+
 /// The tax inside the total of each line, in the order of `lines`.
 ///
 /// A bill that added the tax on top holds it in the line: total less net. A bill whose prices held
@@ -205,6 +211,13 @@ mod tests {
     }
 
     #[test]
+    fn any_split_of_a_line_adds_up_to_its_cost() {
+        let shares = [0, 1, 2].map(|refunded| cost_share(100_001, 3, refunded, 1));
+        assert_eq!(shares, [33_334, 33_333, 33_334]);
+        assert_eq!(cost_share(100_001, 3, 1, 0), 0);
+    }
+
+    #[test]
     fn a_negative_line_total_refunds_nothing() {
         let shares = run(-500, 2, 0, &[1, 1]);
         assert!(
@@ -306,6 +319,23 @@ mod tests {
             }
             prop_assert_eq!(shares.iter().map(|share| share.amount).sum::<i64>(), total);
             prop_assert_eq!(shares.iter().map(|share| share.tax).sum::<i64>(), tax);
+        }
+
+        #[test]
+        fn the_cost_of_a_line_is_given_back_exactly_in_any_split(
+            cost in 0_i64..=i64::MAX,
+            sold in 1_i32..=200,
+            picks in proptest::collection::vec(any::<u32>(), 1..8),
+        ) {
+            let mut refunded = 0;
+            let mut sum = 0;
+            for counted in partition(sold, &picks) {
+                let share = cost_share(cost, sold, refunded, counted);
+                prop_assert!(share >= 0);
+                refunded += counted;
+                sum += share;
+            }
+            prop_assert_eq!(sum, cost);
         }
 
         // An inclusive split gives away the whole tax when some line can carry it, and no line

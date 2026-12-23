@@ -17,6 +17,7 @@ const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
 const BREAD: u32 = 3002;
 const LATTE: u32 = 3003;
+const TEA: u32 = 3004;
 const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
 const LATTE_RECIPE: u32 = 3301;
@@ -181,6 +182,20 @@ impl Shop {
                 id(1)
             ))
             .await;
+    }
+
+    // A stocked item with this typed cost and an opening balance of 10.
+    async fn tea(&self, cost: Value) {
+        let mut tea = item(TEA, "Teh botol");
+        tea["isStocked"] = json!(true);
+        tea["costAmount"] = cost;
+        created(&self.f.post(ITEMS, &self.owner, &tea).await);
+        let opening = json!({
+            "id": id(9), "itemId": id(TEA), "quantityDelta": "10", "reason": "opening_balance",
+            "note": null,
+        });
+        let path = format!("/outlets/{}/stock-adjustments", id(1));
+        created(&self.f.post(&path, &self.owner, &opening).await);
     }
 
     async fn refund(&self, n: u32, body: &Value) -> Reply {
@@ -402,6 +417,43 @@ async fn a_return_below_zero_stock_keeps_the_average() {
 }
 
 #[tokio::test]
+async fn a_return_never_gives_an_item_its_first_average() {
+    let mut s = shop().await;
+    s.tea(json!("2800")).await;
+    s.free(1, vec![free_line(5001, 1, TEA, 2, None, &[])]).await;
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(TEA).await, "9000");
+    assert_eq!(s.average(TEA).await, "0");
+    // 2800 mixed with 8 at an average of 0 would be 311.1111.
+    s.free(2, vec![free_line(5002, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(2).await["lines"][0]["costAmount"], "2800");
+}
+
+#[tokio::test]
+async fn a_return_of_goods_with_no_known_cost_keeps_the_average() {
+    let mut s = shop().await;
+    s.tea(Value::Null).await;
+    s.free(1, vec![free_line(5001, 1, TEA, 1, None, &[])]).await;
+    assert_eq!(s.sale(1).await["lines"][0]["costAmount"], Value::Null);
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(TEA), "quantity": "10", "unitCostAmount": "3000"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+    assert_eq!(s.average(TEA).await, "30000000");
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    let reply = s.refund(1, &body).await;
+    assert_eq!(created(&reply)["lines"][0]["costAmount"], Value::Null);
+    assert_eq!(s.on_hand(TEA).await, "20000");
+    assert_eq!(s.average(TEA).await, "30000000");
+}
+
+#[tokio::test]
 async fn a_waste_refund_writes_the_loss_and_leaves_the_level() {
     let mut s = shop().await;
     s.bill(1).await;
@@ -499,6 +551,39 @@ async fn an_item_that_moved_no_stock_writes_no_row_and_has_no_cost() {
         "Es kopi susu|refund_return|-|1000|-|6252500"
     );
     assert_eq!(s.sale(22).await["status"], "refunded");
+}
+
+#[tokio::test]
+async fn a_refund_of_an_item_that_is_not_stocked_gives_its_cost_back() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "2800").await;
+    s.free(1, vec![free_line(5001, 1, BREAD, 3, None, &[])])
+        .await;
+    let cash = s.cash.clone();
+    for (n, quantity, action, cost) in [(1, 1, "return_to_stock", "2800"), (2, 2, "waste", "5600")]
+    {
+        let body = refund(n, &[(5001, quantity, action)], &cash, Some(1));
+        let reply = s.refund(1, &body).await;
+        assert_eq!(created(&reply)["lines"][0]["costAmount"], cost);
+        assert_eq!(s.rows(n).await, "");
+    }
+}
+
+#[tokio::test]
+async fn the_refunds_of_a_line_add_up_to_a_cost_that_does_not_divide() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "0").await;
+    // 0.003 of a coffee at 625.25 is 1.87575.
+    let option = [(COFFEE, "0.001")];
+    s.free(1, vec![free_line(5001, 1, BREAD, 3, None, &option)])
+        .await;
+    assert_eq!(s.sale(1).await["lines"][0]["costAmount"], "1.8758");
+    let cash = s.cash.clone();
+    for (n, cost) in [(1, "0.6253"), (2, "0.6252"), (3, "0.6253")] {
+        let body = refund(n, &[(5001, 1, "waste")], &cash, Some(1));
+        let reply = s.refund(1, &body).await;
+        assert_eq!(created(&reply)["lines"][0]["costAmount"], cost);
+    }
 }
 
 #[tokio::test]
