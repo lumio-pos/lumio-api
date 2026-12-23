@@ -38893,7 +38893,7 @@
           "lineAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
+            "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah, from -10000000000000 to 10000000000000. A value that does not match flags the sale `totals_mismatch`, and it is kept as sent.",
             "examples": [
               42000
             ],
@@ -39098,7 +39098,7 @@
           "lineAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The line before discounts: the list price plus the price changes of the modifiers, times the quantity, in rupiah.",
+            "description": "The line before discounts: the list price plus the price changes of the modifiers, taken as 0 when that sum is below 0, times the quantity, in rupiah.",
             "examples": [
               42000
             ]
