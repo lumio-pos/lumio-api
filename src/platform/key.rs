@@ -86,7 +86,7 @@ mod tests {
             (59_933_334, "355351"),
         ] {
             let code = TotpCode::parse(code).unwrap();
-            assert_eq!(secret.matching_step(&code, now, None), Ok(Some(step)));
+            assert_eq!(secret.matching_step(&code, now, None), Some(step));
         }
 
         // Typed with a hyphen and in lower case, and hashed without either.

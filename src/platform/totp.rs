@@ -2,24 +2,26 @@
 // which every app reads. Many ignore any other setting. HMAC does not depend on the collision
 // resistance that SHA-1 has lost.
 
-use pbkdf2::hmac::{Hmac, KeyInit, Mac, digest::InvalidLength};
+use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
 const STEP_SECONDS: i64 = 30;
 const DIGITS: usize = 6;
 const CODE_VALUES: u32 = 1_000_000;
 const SECRET_BYTES: usize = 20;
+const SHA1_BLOCK_BYTES: usize = 64;
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// The 6 digits a person typed. It has no `Debug`, so no log line can print them.
 pub(crate) struct TotpCode(u32);
 
 impl TotpCode {
-    /// Exactly 6 ASCII digits.
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+    /// 6 digits. An app shows them in two groups, so spaces do not matter.
+    pub(crate) fn parse(typed: &str) -> Option<Self> {
+        let digits: String = typed.chars().filter(|&c| c != ' ').collect();
         // `u32::from_str` also takes a sign.
-        let is_code = raw.len() == DIGITS && raw.bytes().all(|byte| byte.is_ascii_digit());
-        is_code.then(|| raw.parse().ok()).flatten().map(Self)
+        let is_code = digits.len() == DIGITS && digits.bytes().all(|byte| byte.is_ascii_digit());
+        is_code.then(|| digits.parse().ok()).flatten().map(Self)
     }
 }
 
@@ -48,9 +50,13 @@ impl TotpSecret {
             .collect()
     }
 
-    // HOTP of RFC 4226, section 5.3. HMAC takes a key of any length, so the error never comes.
-    fn code(&self, step: i64) -> Result<u32, InvalidLength> {
-        let mut mac = Hmac::<Sha1>::new_from_slice(&self.0)?;
+    // HOTP of RFC 4226, section 5.3.
+    fn code(&self, step: i64) -> u32 {
+        // HMAC fills a shorter key up to one block with zeros (RFC 2104, section 2). A key that
+        // comes as one block has no length to refuse, so there is no error to pass on.
+        let mut key = [0; SHA1_BLOCK_BYTES];
+        key[..SECRET_BYTES].copy_from_slice(&self.0);
+        let mut mac = Hmac::<Sha1>::new(&key.into());
         mac.update(&step.to_be_bytes());
         let hash = mac.finalize().into_bytes();
         let start = usize::from(hash[19] & 0x0f);
@@ -60,7 +66,7 @@ impl TotpSecret {
             hash[start + 2],
             hash[start + 3],
         ];
-        Ok((u32::from_be_bytes(word) & 0x7fff_ffff) % CODE_VALUES)
+        (u32::from_be_bytes(word) & 0x7fff_ffff) % CODE_VALUES
     }
 
     /// The step whose code this is, or none: the step before `current_step`, that step or the one
@@ -71,14 +77,11 @@ impl TotpSecret {
         code: &TotpCode,
         current_step: i64,
         last_step: Option<i64>,
-    ) -> Result<Option<i64>, InvalidLength> {
-        let mut matching = None;
-        for step in current_step - 1..=current_step + 1 {
-            if last_step.is_none_or(|last_step| step > last_step) && self.code(step)? == code.0 {
-                matching = Some(step);
-            }
-        }
-        Ok(matching)
+    ) -> Option<i64> {
+        (current_step - 1..=current_step + 1)
+            .rev()
+            .filter(|&step| last_step.is_none_or(|last_step| step > last_step))
+            .find(|&step| self.code(step) == code.0)
     }
 }
 
@@ -91,9 +94,7 @@ mod tests {
 
     fn accepted(code: &str, current_step: i64, last_step: Option<i64>) -> Option<i64> {
         let code = TotpCode::parse(code).unwrap();
-        SECRET
-            .matching_step(&code, current_step, last_step)
-            .unwrap()
+        SECRET.matching_step(&code, current_step, last_step)
     }
 
     // The SHA-1 rows of RFC 6238, appendix B, with the last 6 of their 8 digits.
