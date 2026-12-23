@@ -10,8 +10,7 @@ use thiserror::Error;
 
 use crate::{config::WebOrigin, identity::SetupToken};
 
-pub(crate) const SETUP_LINK_HOURS: u32 = 24;
-
+const SETUP_LINK_HOURS: u32 = 24;
 const TOTP_SEED_BYTES: usize = 32;
 
 pub(crate) struct NewSetupLink {
