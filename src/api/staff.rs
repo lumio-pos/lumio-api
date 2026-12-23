@@ -605,11 +605,6 @@ struct StaffChange {
 impl StaffUpdate {
     fn check(self) -> Result<StaffChange, Response> {
         let outlet_ids = self.outlet_ids.as_deref().map(outlet_list).transpose()?;
-        if let (Some(has_all_outlets), Some(ids)) = (self.has_all_outlets, &outlet_ids)
-            && has_all_outlets != ids.is_empty()
-        {
-            return Err(outlets_mismatch());
-        }
         Ok(StaffChange {
             name: self
                 .name

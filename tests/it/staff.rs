@@ -507,9 +507,9 @@ async fn a_user_who_works_in_some_outlets_sees_and_changes_only_their_part() {
             .await,
         "outletIds",
     );
-    let kept = f
-        .patch(&staff_path(1), &manager, &json!({"outletIds": []}))
-        .await;
+    // The form sends both fields, and the empty list is its part of the result only.
+    let form = json!({"hasAllOutlets": false, "outletIds": []});
+    let kept = f.patch(&staff_path(1), &manager, &form).await;
     assert_eq!(ok(&kept)["outletIds"], json!([]));
     assert_eq!(f.outlets_of(1).await, [id(902)]);
     // Now Pia shares no outlet with the manager.
