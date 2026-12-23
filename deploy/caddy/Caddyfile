@@ -23,7 +23,9 @@
 	}
 }
 
-{$LUMIO_API_HOST} {
+# What every site of this VM shares. Another site is a file in /etc/caddy/sites, owned by the
+# repository of that site, and it imports both snippets.
+(lumio_tls) {
 	# The Cloudflare Origin CA certificate (SSL mode Full (strict)), so Caddy asks no ACME server
 	# and needs no port for a challenge. The origin pull client certificate is required: the
 	# Cloudflare ranges are shared by all its customers, and one of them could send a forged
@@ -34,10 +36,24 @@
 			trust_pool file /etc/caddy/origin-pull-ca.pem
 		}
 	}
+}
+
+(lumio_api) {
 	# The largest route limit, the photo upload (src/api/item_photos.rs).
 	request_body {
 		max_size 6MiB
 	}
+	# The API reads the rightmost X-Forwarded-For value from a loopback peer
+	# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
+	# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {client_ip}
+		flush_interval -1
+	}
+}
+
+{$LUMIO_API_HOST} {
+	import lumio_tls
 	# The API reference page of /docs is a file of Caddy and no route of the API, so the contract
 	# and the generated clients do not carry it. It reads /openapi.json of this host. The policy
 	# lets the browser of the reader load scripts of Scalar from jsDelivr only (the page pins the
@@ -66,12 +82,8 @@
 		file_server
 	}
 	handle {
-		# The API reads the rightmost X-Forwarded-For value from a loopback peer
-		# (src/api/client_key.rs). Setting the header replaces the client's own and the value Caddy
-		# would append for a trusted peer, the Cloudflare address, so the API gets exactly one value.
-		reverse_proxy 127.0.0.1:8080 {
-			header_up X-Forwarded-For {client_ip}
-			flush_interval -1
-		}
+		import lumio_api
 	}
 }
+
+import /etc/caddy/sites/*.caddy

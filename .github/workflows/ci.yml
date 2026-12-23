@@ -90,7 +90,7 @@ jobs:
           sudo install -d -o "$(id -un)" /etc/caddy
           cd "$RUNNER_TEMP"
           key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
-          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test \
+          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test,DNS:console.example.test \
             -keyout /etc/caddy/origin.key -out /etc/caddy/origin.pem
           for ca in pull other; do
             openssl req -x509 "${key[@]}" -days 1 -subj "/CN=$ca CA" -keyout "$ca-ca.key" -out "$ca-ca.pem"
@@ -99,6 +99,7 @@ jobs:
               -extfile <(printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n') -out "$ca.pem"
           done
           cp pull-ca.pem /etc/caddy/origin-pull-ca.pem
+      # There is no /etc/caddy/sites yet, so this also proves that the file needs no other site.
       - name: Validate the Caddyfile
         run: LUMIO_API_HOST=api.example.test caddy validate --adapter caddyfile --config deploy/caddy/Caddyfile
       # The policy of /docs names the sha256 of the one inline script of the page, and the page names
@@ -137,6 +138,16 @@ jobs:
           # Two peers: the first address of the Cloudflare list, and one that is not Cloudflare's.
           sudo ip addr add 173.245.48.1/32 dev lo
           sudo ip addr add 192.0.2.10/32 dev lo
+          # Another site of this VM, as its own repository would install one.
+          mkdir /etc/caddy/sites
+          cat > /etc/caddy/sites/console.caddy <<'CADDY'
+          console.example.test:2443 {
+            import lumio_tls
+            handle_path /api/* {
+              import lumio_api
+            }
+          }
+          CADDY
           cat > "$RUNNER_TEMP/upstream.py" <<'PY'
           import http.server
           import os
@@ -149,6 +160,7 @@ jobs:
                       log.write(self.path + "\n")
                   body = self.headers.get("X-Forwarded-For", "").encode()
                   self.send_response(200)
+                  self.send_header("X-Got-Host", self.headers.get("Host", ""))
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
@@ -184,7 +196,7 @@ jobs:
               cert=(--cert "$RUNNER_TEMP/$ca.pem" --key "$RUNNER_TEMP/$ca.key")
             fi
             curl -sS --resolve api.example.test:2443:127.0.0.1 --cacert /etc/caddy/origin.pem \
-              --interface "$peer" "${cert[@]}" "$@"
+              --resolve console.example.test:2443:127.0.0.1 --interface "$peer" "${cert[@]}" "$@"
           }
           # What the API sees as X-Forwarded-For when the peer names a client, and the client
           # forges an X-Forwarded-For of its own as well.
@@ -240,6 +252,19 @@ jobs:
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /docs/x
           expect "/openapi.json" "$(code "$site/openapi.json")" 200
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
+
+          # The other site gets the same from the two snippets. The API tells its hosts apart by Host.
+          other=https://console.example.test:2443/api
+          expect "other site: the Host the API got" \
+            "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test:2443
+          expect "other site: a forged X-Forwarded-For" "$(site=$other forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
+          reached=$(wc -l < "$UPSTREAM_LOG")
+          if request "$cloudflare" none --fail -o /dev/null "$other/health/ready"; then
+            echo "other site, no client certificate: the request was served" >&2
+            exit 1
+          fi
+          expect "requests that reached the API after the refused handshake" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          expect "other site: a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$other/x")" 413
 
   restore-drill:
     runs-on: ubuntu-24.04
