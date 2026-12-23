@@ -2,16 +2,13 @@
 // through the built binary, the purge of the log and the end of all access after a restore. The
 // rights on the tables are checked in `operator.rs` and `database.rs`.
 
-use std::{
-    process::{Command, Output, Stdio},
-    time::Duration,
-};
+use std::process::{Command, Output, Stdio};
 
 use lumio_api::Runner;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use crate::common::{TestDb, run, scalar};
+use crate::common::{TestDb, run, scalar, until_waiting};
 
 const ORIGIN: &str = "https://console.lumio.test";
 const EMAIL: &str = "budi@lumio.test";
@@ -235,24 +232,9 @@ async fn two_commands_at_once_leave_one_account_with_the_link_of_the_last() {
             .spawn()
             .unwrap()
     });
-    // The statement timeout of the command is 5 s, so the wait for the lock is polled up to that.
-    let mut waiting = 0;
-    for _ in 0..100 {
-        waiting = scalar::<i64>(
-            &mut superuser,
-            "select count(*) from pg_stat_activity
-             where application_name = 'lumio-admin' and wait_event_type = 'Lock'
-               and datname = current_database()",
-        )
-        .await;
-        if waiting == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    until_waiting(&mut superuser, 2).await;
     run(&mut held, "commit").await;
     let tokens = commands.map(|command| token_of(&command.wait_with_output().unwrap()));
-    assert_eq!(waiting, 2, "the commands did not run at the same moment");
 
     let accounts: Vec<(String, Option<Vec<u8>>)> = sqlx::query_as(
         "select s.name, l.token_hash

@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -11,7 +9,7 @@ use crate::common::{
     denied,
     device::revoke_path,
     fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
-    post_json, query_refused, run, scalar, send, sign_up,
+    post_json, query_refused, run, send, sign_up, until_waiting,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -48,16 +46,13 @@ async fn a_connection_ended_under_a_statement_gives_503_and_the_next_request_wor
     let mut other = f.db.connect("postgres").await;
 
     let terminate = async {
-        let waiting = "select count(pg_terminate_backend(pid)) from pg_stat_activity
-             where wait_event_type = 'Lock' and datname = current_database()";
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while scalar::<i64>(&mut other, waiting).await == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "no statement waited for the lock"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_waiting(&mut other, 1).await;
+        run(
+            &mut other,
+            "select pg_terminate_backend(pid) from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()",
+        )
+        .await;
     };
     let (reply, ()) = tokio::join!(f.get(OUTLETS, &owner), terminate);
     assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004", "_root");

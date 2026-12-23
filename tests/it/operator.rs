@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::common::{
     EMAIL, SignedIn, billing,
     fixture::{Fixture, id, ok},
-    run, sign_up,
+    run, sign_up, until_waiting,
 };
 
 const STAFF: &str = "Rina Operator";
@@ -1121,23 +1121,7 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
     let url = shop.f.db.url("lumio_operator");
     let request = request(&number, &paid_on);
     let payment = tokio::spawn(async move { mark_invoice_paid(&url, &request).await });
-    // The statement timeout of the command is 5 s, so the wait for the lock is polled up to that.
-    let mut waiting = false;
-    for _ in 0..100 {
-        waiting = shop
-            .f
-            .scalar(
-                "select exists (select from pg_stat_activity
-                 where application_name = 'lumio-admin' and wait_event_type = 'Lock'
-                 and datname = current_database())",
-            )
-            .await;
-        if waiting || payment.is_finished() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(waiting, "the payment did not wait for the lock");
+    until_waiting(&mut shop.f.superuser, 1).await;
 
     // What `amend` writes when the interval changes, committed under the payment's nose.
     run(
