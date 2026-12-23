@@ -54,10 +54,10 @@ LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/
 ## Run
 
 ```
-LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=https://app.example.com cargo run
+LUMIO_ENV=development LUMIO_DATABASE_URL=postgres://lumio_app:<password>@127.0.0.1:5432/lumio LUMIO_WEB_ORIGIN=http://localhost:5173 LUMIO_PLAN_MONTHLY_PER_OUTLET=100000 LUMIO_PLAN_YEARLY_PER_OUTLET=1000000 LUMIO_BANK_NAME="Test Bank" LUMIO_BANK_ACCOUNT_NUMBER=0000000000 LUMIO_BANK_ACCOUNT_HOLDER="Test Holder" cargo run
 ```
 
-The command needs the five `LUMIO_PLAN_*` and `LUMIO_BANK_*` variables of the table below as well.
+`LUMIO_WEB_ORIGIN` is the address the browser shows for the web app, port included.
 
 The service listens on `127.0.0.1:8080` and writes one JSON log object per line to stdout.
 It gives a JSON body 30 seconds to arrive, except the body of a push, and sets no other timeout for reading a request, so it relies on the reverse proxy in front of it (Caddy)
@@ -98,6 +98,24 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 `lumio-migrate` only.
 `LUMIO_OPERATOR_DATABASE_URL`, the PostgreSQL URL of the `lumio_operator` role, is read by
 `lumio-admin` only.
+
+Without a Resend key no email goes out, and no log holds a code or a link. For development only, get them as a superuser in `psql --dbname=lumio`. The sign-up code, within 10 minutes:
+
+```sql
+select lpad(n::text, 6, '0') as code from pending_registration, generate_series(0, 999999) as n where email = 'owner@example.com' and code_hash = identity_code_hash(email, lpad(n::text, 6, '0'));
+```
+
+A link cannot be read back, so give it a new token. After asking for a password reset, open `<LUMIO_WEB_ORIGIN>/reset-password#token=<token>` with the token of:
+
+```sql
+with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as token) update reset_token set token_hash = sha256(token::bytea) from fresh where used_at is null and account_id = (select id from account where email = 'owner@example.com') returning token;
+```
+
+After an invitation, open `<LUMIO_WEB_ORIGIN>/accept-invitation#token=<token>` with the token of:
+
+```sql
+with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as token) update invitation set token_hash = sha256(token::bytea) from fresh where email = 'budi@example.com' and accepted_at is null and cancelled_at is null and replaced_at is null returning token;
+```
 
 ## Deploy
 
