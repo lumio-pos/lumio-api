@@ -86,4 +86,11 @@
 	import lumio_api
 }
 
+# Every other host. Without this block, a site that forgets lumio_tls takes requests without the
+# client certificate, and a host that the certificate names but no site serves gets an empty 200.
+https:// {
+	import lumio_tls
+	abort
+}
+
 import /etc/caddy/sites/*.caddy

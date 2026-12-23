@@ -90,7 +90,7 @@ jobs:
           sudo install -d -o "$(id -un)" /etc/caddy
           cd "$RUNNER_TEMP"
           key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
-          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test,DNS:console.example.test \
+          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test,DNS:console.example.test,DNS:bare.example.test,DNS:unserved.example.test \
             -keyout /etc/caddy/origin.key -out /etc/caddy/origin.pem
           for ca in pull other; do
             openssl req -x509 "${key[@]}" -days 1 -subj "/CN=$ca CA" -keyout "$ca-ca.key" -out "$ca-ca.pem"
@@ -138,16 +138,20 @@ jobs:
           # Two peers: the first address of the Cloudflare list, and one that is not Cloudflare's.
           sudo ip addr add 173.245.48.1/32 dev lo
           sudo ip addr add 192.0.2.10/32 dev lo
+          # The sites listen on port 443 as on the VM, and here Caddy runs as a normal user.
+          sudo sysctl -q net.ipv4.ip_unprivileged_port_start=443
           # Another site of this VM, as its own repository would install one.
           mkdir /etc/caddy/sites
           cat > /etc/caddy/sites/console.caddy <<'CADDY'
-          console.example.test:2443 {
+          console.example.test {
             import lumio_tls
             handle_path /api/* {
               import lumio_api
             }
           }
           CADDY
+          # And one that forgets lumio_tls.
+          printf 'bare.example.test {\n\timport lumio_api\n}\n' > /etc/caddy/sites/bare.caddy
           cat > "$RUNNER_TEMP/upstream.py" <<'PY'
           import http.server
           import os
@@ -176,7 +180,7 @@ jobs:
           export UPSTREAM_LOG="$RUNNER_TEMP/upstream.log"
           : > "$UPSTREAM_LOG"
           python3 "$RUNNER_TEMP/upstream.py" &
-          LUMIO_API_HOST=api.example.test:2443 caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
+          LUMIO_API_HOST=api.example.test caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
           trap 'kill $(jobs -p)' EXIT
 
           expect() {
@@ -185,7 +189,7 @@ jobs:
               exit 1
             fi
           }
-          site=https://api.example.test:2443
+          site=https://api.example.test
           cloudflare=173.245.48.1
           # One request from a peer address, with a client certificate of the named CA or none.
           request() {
@@ -195,8 +199,8 @@ jobs:
             if [[ $ca != none ]]; then
               cert=(--cert "$RUNNER_TEMP/$ca.pem" --key "$RUNNER_TEMP/$ca.key")
             fi
-            curl -sS --resolve api.example.test:2443:127.0.0.1 --cacert /etc/caddy/origin.pem \
-              --resolve console.example.test:2443:127.0.0.1 --interface "$peer" "${cert[@]}" "$@"
+            curl -sS --resolve '*:443:127.0.0.1' --cacert /etc/caddy/origin.pem \
+              --interface "$peer" "${cert[@]}" "$@"
           }
           # What the API sees as X-Forwarded-For when the peer names a client, and the client
           # forges an X-Forwarded-For of its own as well.
@@ -211,7 +215,7 @@ jobs:
           expect "Cloudflare peer, client inside the Cloudflare ranges" "$(forwarded "$cloudflare" 104.26.1.2)" 104.26.1.2
           expect "peer outside the Cloudflare ranges" "$(forwarded 192.0.2.10 203.0.113.9)" 192.0.2.10
 
-          # Caddy has to refuse the handshake, so that nothing of the request reaches the API.
+          # Caddy has to end the connection, so that nothing of the request reaches the API.
           refused() {
             local reached
             reached=$(wc -l < "$UPSTREAM_LOG")
@@ -256,12 +260,14 @@ jobs:
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
 
           # The other site gets the same from the two snippets, and the API gets the Host of that site.
-          other=https://console.example.test:2443/api
+          other=https://console.example.test/api
           expect "other site: the Host the API got" \
-            "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test:2443
+            "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test
           expect "other site: a forged X-Forwarded-For" "$(site=$other forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
           refused "other site, no client certificate" none "$other"
           expect "other site: a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$other/x")" 413
+          refused "site without lumio_tls, no client certificate" none https://bare.example.test
+          refused "host that no site serves" pull https://unserved.example.test
 
   restore-drill:
     runs-on: ubuntu-24.04
