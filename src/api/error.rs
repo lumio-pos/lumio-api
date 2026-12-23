@@ -142,6 +142,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
+/// - `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -349,6 +350,8 @@ pub enum ApiError {
     ExportBusy,
     #[serde(rename = "E-600004")]
     DashboardStreamsFull,
+    #[serde(rename = "E-600005")]
+    ExpenseNotFound,
 }
 
 /// One reason the request failed.
@@ -730,6 +733,7 @@ impl ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The owner dashboard has as many open streams as the service allows. Retry after the time in the Retry-After header.",
             ),
+            Self::ExpenseNotFound => (StatusCode::NOT_FOUND, "The expense is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
     }

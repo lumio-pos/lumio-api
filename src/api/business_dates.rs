@@ -4,10 +4,11 @@
 use axum::response::Response;
 use sea_orm::{
     ColumnTrait, ExprTrait, QueryFilter,
+    prelude::TimeDate,
     sea_query::{Alias, Expr, SimpleExpr},
 };
 
-use super::error::invalid_query;
+use super::error::{ApiError, invalid_field, invalid_query};
 
 /// The most days one list or report call covers between `businessDateFrom` and `businessDateTo`,
 /// both included.
@@ -24,21 +25,36 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-/// A date parameter that is written `YYYY-MM-DD` and is a day that exists. Returns the day number
-/// of `day_number`. The check is in the code, not the database, so each bound names itself.
-pub(super) fn check_date(text: &str, field: &'static str) -> Result<i64, Response> {
+// The day number of a date that is written `YYYY-MM-DD` and is a day that exists, or what is wrong
+// with it. The check is in the code, not the database, so each bound names itself.
+fn parse_date(text: &str, field: &str) -> Result<i64, String> {
     if !is_date(text) {
-        return Err(invalid_query(
-            field,
-            format!("`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."),
+        return Err(format!(
+            "`{field}` is a date written `YYYY-MM-DD`, such as `2026-12-20`."
         ));
     }
-    day_number(text).ok_or_else(|| {
-        invalid_query(
-            field,
-            format!("`{field}` is a day that exists, such as `2026-12-20`."),
-        )
-    })
+    day_number(text).ok_or_else(|| format!("`{field}` is a day that exists, such as `2026-12-20`."))
+}
+
+/// A date parameter that is written `YYYY-MM-DD` and is a day that exists. Returns the day number
+/// of `day_number`.
+pub(super) fn check_date(text: &str, field: &'static str) -> Result<i64, Response> {
+    parse_date(text, field).map_err(|message| invalid_query(field, message))
+}
+
+// The Julian day of 0000-03-01, where `day_number` starts.
+const DAY_ZERO_JULIAN: i64 = 1_721_120;
+
+/// `check_date` for a date in a body, which returns the date itself.
+pub(super) fn body_date(text: &str, field: &'static str) -> Result<TimeDate, Response> {
+    let days = parse_date(text, field).map_err(|message| invalid_field(field, message))?;
+    i32::try_from(days + DAY_ZERO_JULIAN)
+        .ok()
+        .and_then(|julian| TimeDate::from_julian_day(julian).ok())
+        .ok_or_else(|| {
+            tracing::error!(text, "a date that exists has no Julian day");
+            ApiError::Internal.into()
+        })
 }
 
 /// A `from` after the `to`. Two dates in the contract shape compare as text.
@@ -83,7 +99,8 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
+/// The date of a query parameter as SQL.
+pub(super) fn date_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     check_date(text, field)?;
     Ok(Expr::value(text.to_owned()).cast_as(Alias::new("date")))
 }

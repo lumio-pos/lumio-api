@@ -121,7 +121,7 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert!(is_token(&signed_in.csrf));
     assert_eq!(session["email"], EMAIL);
     assert_eq!(session["role"]["name"], "Owner");
-    assert_eq!(session["permissions"].as_array().unwrap().len(), 36);
+    assert_eq!(session["permissions"].as_array().unwrap().len(), 37);
     let (account, tenant, staff, role, outlet) =
         sqlx::query_as::<_, (String, String, String, String, String)>(
             "select a.id::text, a.tenant_id::text, s.id::text, r.id::text,

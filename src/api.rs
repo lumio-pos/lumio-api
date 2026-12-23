@@ -17,6 +17,7 @@ mod devices;
 mod discounts;
 mod envelope;
 mod error;
+mod expenses;
 mod fields;
 mod health;
 mod item_photos;
@@ -110,6 +111,7 @@ const CATALOGUE_TAG: &str = "catalogue";
 const CLIENT_REPORTS_TAG: &str = "client-reports";
 const DEVICES_TAG: &str = "devices";
 const DISCOUNTS_TAG: &str = "discounts";
+const EXPENSES_TAG: &str = "expenses";
 const HEALTH_TAG: &str = "health";
 const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
@@ -461,6 +463,8 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reports::get_sales_summary_report))
         .routes(routes!(reports::list_item_sales_report))
         .routes(routes!(reports::export_report))
+        .routes(routes!(expenses::list_expenses, expenses::create_expense))
+        .routes(routes!(expenses::delete_expense))
         .routes(routes!(owner_dashboard::get_owner_dashboard))
         .routes(routes!(owner_dashboard::stream::stream_owner_dashboard))
         .routes(routes!(
@@ -558,6 +562,10 @@ fn base_document() -> OpenApi {
                 .description(Some("The preset discounts a manager makes, as a percent or an amount of rupiah, for a line or a whole order. A cashier picks one when selling, and the tills get the ones that are on in their pull."))
                 .build(),
             TagBuilder::new()
+                .name(EXPENSES_TAG)
+                .description(Some("The costs of the shop that were not paid from the drawer, such as rent and wages sent by transfer, which the back office enters with a date, a kind and an amount. A cost is deleted and entered again, never edited. No accounts, debts or balances."))
+                .build(),
+            TagBuilder::new()
                 .name(INVITATIONS_TAG)
                 .description(Some("The invitation of a staff profile to the back office: a manager emails a single-use link, the invited person sets a password, and the account is linked to the profile. A manager can list and cancel invitations."))
                 .build(),
@@ -644,6 +652,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<bill_settings::OutletBillSettings>()
                 .schema_from::<tenders::Tender>()
                 .schema_from::<discounts::Discount>()
+                .schema_from::<expenses::Expense>()
                 .schema_from::<categories::Category>()
                 .schema_from::<items::Item>()
                 .schema_from::<item_photos::ItemPhoto>()

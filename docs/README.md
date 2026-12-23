@@ -22,7 +22,7 @@ behind both. Each file stands alone.
 - `contract/shifts-till-close.md`: shifts, cash movements, the shift report, the day-close report and tender matching.
 - `contract/selling-settings.md`: tenders, bill settings with PBJT, discounts, receipt settings and printers.
 - `contract/sales-refunds.md`: listing and reading synced sales, and refunds.
-- `contract/reports-owner-app.md`: sales reports and export, the owner dashboard, push tokens and the browser error endpoint.
+- `contract/reports-owner-app.md`: sales reports and export, the costs not paid from the drawer, the owner dashboard, push tokens and the browser error endpoint.
 - `contract/billing.md`: the subscription, its states, invoices and bank transfer payment.
 - `contract/auth.md`: registration, sign-in with a cookie session or owner app tokens, password reset and change, and invitations.
 - `contract/roles.md`: the permission list, roles and their templates, and the audit log.

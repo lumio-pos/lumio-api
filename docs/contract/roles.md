@@ -49,6 +49,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `printers.manage` | Create, edit and delete printer records of a device. | yes | yes | no |
 | `reports.view` | Read sales reports and the owner dashboard. | yes | yes | no |
 | `reports.export` | Export a report. | yes | yes | no |
+| `expenses.manage` | Enter, list and delete the costs of the shop that were not paid from the drawer. | yes | yes | no |
 | `staff.view` | Read staff profiles. | yes | yes | no |
 | `staff.manage` | Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office. | yes | yes | no |
 | `devices.view` | Read devices. | yes | yes | no |
