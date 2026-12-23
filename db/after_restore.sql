@@ -5,3 +5,5 @@ insert into tenant_change_seq (tenant_id, v, purged_through)
 select t.id, 1000000, 1000000 from tenant t
 on conflict (tenant_id) do update
 set v = tenant_change_seq.v + 1000000, purged_through = tenant_change_seq.v + 1000000;
+-- A number that a tenant already saw must not name the invoice of another, so the numbers jump.
+select setval('invoice_number_seq', nextval('invoice_number_seq') + 10000);

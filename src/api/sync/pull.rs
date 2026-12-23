@@ -360,7 +360,7 @@ impl SyncPullChange {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SyncPullResult {
-    /// True when the device must delete all its local reference data before it applies `changes`. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it.
+    /// True when the device must delete all its local reference data before it applies `changes`. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts every operation it still keeps back into its outbox, as `pushOperations` says.
     #[schema(examples(false))]
     reset: bool,
     #[schema(schema_with = changes)]

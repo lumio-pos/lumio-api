@@ -301,7 +301,7 @@ Publishing the GitHub Release deploys it. `.github/workflows/deploy.yml` starts 
 
 When a run is red, the log of "Install on the VM" holds the output of the VM. Fix the cause, then run the job again ("Re-run all jobs", which makes a new signed link). Or install by hand, as below.
 
-- A failure before the switch leaves the running release alone. A release that does not become ready is switched back, its folder is deleted, and the API keeps running. After a failed migration the same release can be run again too.
+- A failure before the switch leaves the running release alone. A release that does not become ready is switched back, its folder is deleted, and the API keeps running. After a failed migration the same release can be run again too, except the first one after `v0.1.0` (see "Limits" below).
 - When only the check of the live version failed, run the job again: the script sees that `current` already is the release, skips the install and checks again.
 - When the job timed out or was cancelled, the script on the VM goes on: Run Command cannot be cancelled from here and may run for 90 minutes. Wait until it has ended, then run the job again. It skips the install when `current` already is the release.
 - After a script that was killed, or a reboot in the middle, delete `/opt/lumio/releases/lumio-X.Y.Z` by hand if `current` does not point at it.
@@ -329,6 +329,7 @@ Limits:
 - `v0.1.0` is installed by hand (first-time steps 5 and 13), because it is the first release and its tag has no `deploy.yml`. The workflow file that runs is the one in the tagged commit, so a change to `deploy.yml` or `deploy/remote-install` takes effect with the release that carries it. A first run also needs first-time step 16.
 - Only a release event started by the owner signs in to Azure (first-time step 16). Code pushed unseen to `develop` or `main` goes out with the next release that the owner publishes, so review it before. Immutable releases stop a change of a published release's files.
 - `remote-install` stops with a message when `/opt/lumio/deploy/bin/deploy` is not on the VM.
+- `deploy` is the one of the running release, so when the first release after `v0.1.0` fails in the bootstrap or the migration, delete `/opt/lumio/releases/lumio-X.Y.Z` by hand before you run the job again.
 
 To deploy by hand:
 
@@ -403,14 +404,18 @@ sudo -u postgres pgbackrest --stanza=lumio check
 sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/after_restore.sql
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Wait for the loop to end before `check` and before `set_password` below. An error that repeats for minutes means PostgreSQL is not up: read its log in `/var/log/postgresql`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"). Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Wait for the loop to end before `check` and before `set_password` below. An error that repeats for minutes means PostgreSQL is not up: read its log in `/var/log/postgresql`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"), and the invoice numbers, so that a number a tenant already saw is not issued again. Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
 
 A new VM needs the role assignment of first-time step 16 again. With another name, also change `.github/workflows/deploy.yml`, which names the VM `lumio`. That takes effect with the release that carries it.
 
 After a restore:
 
 - The job `delete_lapsed_tenants` (LUM-71) deletes again any tenant that was due, because its subscription dates came back with the restore. A tenant that was deleted after the restore point is back with its rows, and its photo files in the `photos` container are gone. Tell the tenant.
-- A device that pushed operations in the lost minutes pushes them again (rule 8 of the sync checklist, `research/sync.md`). The window N is 14 days (`contract/questions.md`, row 12).
+- Every revoke of a till, deactivation of a staff member, password change and photo replacement made after the restore point is undone. Tell the tenants to repeat them, the revokes first. A photo replaced more than two hours before the restore has lost its old files and must be uploaded again.
+- A till that refreshed its token after the restore point gets `E-170004` and can neither push nor pull. Tell the tenants: a manager makes a new code for that device (`createEnrolmentCode` with `deviceId`), the till enrols again, keeps its outbox and then pushes. After a restore to a point more than 15 minutes back, expect this for every till that was online.
+- A till sends the operations of the lost minutes again after its next pull (`docs/contract/sync.md`, "pullChanges", "Restore"). It keeps them for 14 days (`contract/questions.md`, row 12).
+- The operations of a till that enrolled, or enrolled again, after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that was new then needs a code for a new device.
+- A payment entered after the restore point is undone, so the shop can be in `read_only` again. Look up each transfer on the bank statement as in "lumio-admin" and run `mark-invoice-paid` again for each invoice that is still `open`. When the number no longer exists, replace the `where` condition of the query with `i.buyer_name = '<shop name>'` and use the open invoice of that shop, which the hourly job issues again if it was lost. When the command then says that the transfer date is before the invoice was issued, pass its `issued_on`.
 - Run the smoke test.
 
 ### One tenant's data, while production runs
@@ -447,7 +452,15 @@ A secret that leaked is rotated at once, and the journal and the heartbeat monit
 
 ## lumio-admin
 
-Lumio staff mark an invoice paid with `sudo /opt/lumio/deploy/bin/lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your own name>" --reference <transfer reference>`. The command runs the binary of the running release as a transient user with `operator.env`, so the credential never reaches a shell. `--staff` is free text that goes into the audit row: use your own name. `sudo` logs who ran it. Match the transfer against the invoice `total`, which includes any pro rata lines (LUM-75). The refusals are in `docs/contract/billing.md`, "Mark invoice paid".
+Lumio staff mark an invoice paid with `sudo /opt/lumio/deploy/bin/lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your own name>" --reference <transfer reference>`. The command runs the binary of the running release as a transient user with `operator.env`, so the credential never reaches a shell. `--staff` is free text that goes into the audit row: use your own name. `sudo` logs who ran it. The refusals are in `docs/contract/billing.md`, "Mark invoice paid".
+
+Look the invoice up first. Paid is final, the command asks for no amount, and an open invoice can change its total under the same number:
+
+```
+sudo -u postgres psql -X --dbname=lumio -c "select i.number, i.status, i.buyer_name, i.billing_interval, (i.issued_at at time zone 'Asia/Jakarta')::date as issued_on, sum(l.quantity * l.unit_amount) as total from invoice i join invoice_line l on l.tenant_id = i.tenant_id and l.invoice_id = i.id where i.tenant_id in (select tenant_id from invoice where number = 'INV-100001') group by i.tenant_id, i.id order by i.issued_at"
+```
+
+It lists every invoice of that shop, so the open one shows also when the transfer names an older number. Mark an invoice paid only when it is `open`, its `buyer_name` is the shop that paid and its `total`, which includes any pro rata lines (LUM-75), is the amount transferred.
 
 ## Alerts
 
@@ -457,7 +470,7 @@ All alerts are emails from Better Stack.
 |---|---|
 | The monitor of `/health/ready` is down | The API or the database is down, or Caddy. `systemctl status lumio-api caddy postgresql@18-main`, then `journalctl -u lumio-api -n 100`. |
 | The backup heartbeat is late | `lumio-check-backup.service` failed: run `sudo systemctl start lumio-check-backup.service` and read its `ALERT:` lines. They say more than 256 MiB of WAL waits in `pg_wal` to be archived, the newest backup is over 26 hours old, the newest backup has errors (damaged pages: `journalctl -u lumio-backup` names the files), or the last WAL archive failed. Look at `pgbackrest info` and `journalctl -u postgresql@18-main`. |
-| The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
+| The journal heartbeat reports a failure | `check-journal` found a new `ERROR` line of the API, a restart of the API or of Caddy by itself, a failed unit, or the system disk or the data disk over 85 %. Read `journalctl -u lumio-check-journal -n 20` for which, then the cause. A failed unit stays in the check until its next successful run, or `systemctl reset-failed <unit>`. |
 | The journal heartbeat reports `failed units: lumio-check-cloudflare.service` | `check-cloudflare` found that the IPv4 ranges Cloudflare publishes differ from `trusted_proxies` in the installed Caddyfile, could not read the list, or found `origin.pem` or `origin-pull-ca.pem` ending within 30 days or unreadable. `sudo systemctl start lumio-check-cloudflare.service` prints the `ALERT:` lines. For a changed list follow "When Cloudflare's ranges change" below. |
 | No ping at all from the journal heartbeat | The timer or the VM is down, or `check-journal` itself fails: read `journalctl -u lumio-check-journal -n 20`. |
 
@@ -476,7 +489,12 @@ Why the order and the speed: a request from a range that Caddy does not trust ye
 
 Notes on what can raise the journal alert:
 
-- A restart of the API by itself (`Restart=on-failure`) after a crash, a panic or an OOM kill. The API is back within seconds, so the monitor of `/health/ready` rarely sees it, and the lines systemd and Rust write about it are not JSON. `check-journal` keeps the last `NRestarts` of the unit in `/var/lib/lumio-check-journal/restarts` and alerts when it rises. A restart by hand resets the count, so it never alerts. Find the cause with `journalctl -u lumio-api -b` and `journalctl -k | grep -i oom`. An OOM kill means `MemoryMax` or the VM's memory is too low: record it in the memory measurements of the launch checklist.
+- A restart of the API or of Caddy by itself (`Restart=on-failure`) after a crash, a panic or an OOM kill. Both are back within seconds, so the monitor of `/health/ready` rarely sees it, and the lines systemd and Rust write about a crash of the API are not JSON. `check-journal` keeps the last sum of `NRestarts` of the two units in `/var/lib/lumio-check-journal/restarts` and alerts when it rises. A restart by hand resets the count of its unit, so it never alerts. Find the cause with `journalctl -u lumio-api -u caddy -b` and `journalctl -k | grep -i oom`. An OOM kill means `MemoryMax` or the VM's memory is too low: record it in the memory measurements of the launch checklist.
+- `operation quarantined` means that the server set an operation of a till aside and did not book it, so a sale can be missing from the reports. The next good run resolves the incident and the journal drops the line within 30 days, so act on the email. Find the line with `sudo journalctl -u lumio-api | grep 'operation quarantined'`, then read the operation with its `tenant_id` and `op_id`:
+  ```
+  sudo -u postgres psql -X --dbname=lumio -c "select received_at, code, operation from sync_quarantine where tenant_id = '<tenant_id>' and op_id = '<op_id>'"
+  ```
+  For a sale, tell the shop its total and tenders. `E-200002` and `E-200003` mean that the server cannot read what the till app sent. A fixed app sends the sale again as a new operation, with a new operation `id` and the next sequence (`E-200003` with the field `createdEpoch` after a restore is the case under "Real restore"). `E-200004` means that the server already holds that id or sequence with other content, or that sale from another till. Nobody inserts the sale by hand.
 - Every `ERROR` event of the API is a fixed message, and client text never becomes an `ERROR` (browser reports log at `info`). The check reads the exact `level` field of each JSON line and ignores a line that is not JSON. No log text leaves the VM.
 - A 503 answer is logged as `response failed` at `WARN`, so a busy answer (the export slot, the dashboard streams, the photo uploads) raises no alert. The causes that need a person log an `ERROR` line of their own: an unreachable database, a statement timeout, a photo storage that refuses a file. A failing `/health/ready` is left to its monitor.
 - A tenant whose deletion fails (LUM-71, `delete_lapsed_tenants`) logs `job failed` at `ERROR` once a day until someone fixes it, so this alert catches it. Look for the tenant in the log and at the photo container.
