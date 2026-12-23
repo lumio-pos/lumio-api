@@ -971,7 +971,7 @@ async fn a_date_that_does_not_exist_is_refused_by_the_database() {
     }
     // A leap day that exists is a day, though it is after today.
     assert!(matches!(
-        shop.pay(&number, "2028-02-29").await,
+        shop.pay(&number, "2096-02-29").await,
         Err(MarkPaidError::PaidOnInFuture)
     ));
     assert_eq!(shop.f.count("platform_audit").await, 0);

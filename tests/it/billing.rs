@@ -303,6 +303,7 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
 #[tokio::test]
 async fn a_period_that_starts_on_the_first_in_wib_ends_on_the_first_in_wib() {
     let mut shop = Shop::start(1).await;
+    shop.pin_trial().await;
     // 00:00 WIB on 1 March 2027.
     shop.f
         .run("update subscription set trial_ends_at = '2027-02-28T17:00:00Z'")
