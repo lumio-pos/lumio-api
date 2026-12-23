@@ -1097,6 +1097,31 @@ async fn an_operation_text_that_the_database_cannot_hold_is_kept_aside_as_a_stri
     assert!(created.starts_with("2026-12-20 09:00:00"), "{created}");
 }
 
+#[tokio::test]
+async fn an_operation_without_a_readable_time_is_kept_aside_and_the_batch_goes_on() {
+    let mut s = shop().await;
+    let epoch = s.till.device.epoch.clone();
+    let mut batch: Vec<Value> = (1..=6).map(|n| op(&epoch, n.into(), n)).collect();
+    for operation in &mut batch[..5] {
+        operation["type"] = json!("refund.create");
+    }
+    batch[0].as_object_mut().unwrap().remove("createdAt");
+    batch[1]["createdAt"] = json!("2026-12-23T10:00:00+07:00");
+    batch[2]["createdAt"] = json!(null);
+    batch[3]["createdAt"] = json!(1_766_466_000);
+    batch[4]["createdAt"] = json!(format!("\u{0}{}", "9".repeat(10_000)));
+    let reply = s.f.push(&s.till, &batch, 0).await;
+    let mut expected = ["quarantined"; 6];
+    expected[5] = "applied";
+    assert_eq!(statuses(&reply), expected);
+    assert_eq!(acked(&reply), 6);
+    let timed: i64 =
+        s.f.scalar("select count(op_created_at) from sync_quarantine")
+            .await;
+    assert_eq!(timed, 0);
+    assert_eq!(s.f.count("sync_quarantine").await, 5);
+}
+
 // ---- Tenants -----------------------------------------------------------------------------
 
 #[tokio::test]
