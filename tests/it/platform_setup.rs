@@ -8,8 +8,8 @@ use crate::common::{
     fixture::ok,
     from_peer, is_token,
     platform::{
-        COMPLETE_SETUP, CONSOLE_COOKIE, Invited, PLATFORM_SIGN_IN, Platform, START_SETUP,
-        post_on_console, read_session,
+        Authenticator, COMPLETE_SETUP, CONSOLE_COOKIE, Invited, PLATFORM_SIGN_IN, Platform,
+        START_SETUP, post_on_console, read_session,
     },
     run, scalar, send,
 };
@@ -43,7 +43,7 @@ async fn a_link_leads_over_the_set_up_to_a_session() {
     let reply = p.post(START_SETUP, json!({"token": invited.token})).await;
     assert_eq!(ok(&reply)["name"], invited.name);
     assert_eq!(ok(&reply)["email"], invited.email);
-    let phone = p.open(&invited).await;
+    let phone = Authenticator::with_secret(ok(&reply)["secret"].as_str().unwrap());
 
     let used = phone.code(0);
     let reply = p
