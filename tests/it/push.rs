@@ -1358,6 +1358,24 @@ async fn a_token_endpoint_that_refuses_ends_the_run_and_loses_nothing() {
 }
 
 #[tokio::test]
+async fn a_token_endpoint_that_cannot_answer_now_is_tried_again_later() {
+    for status in [429, 503] {
+        let mut w = World::start().await;
+        w.owner_phone().await;
+        one_alert(&mut w).await;
+        w.google.fail_token_endpoint(Some(status));
+        w.run().await;
+        assert!(w.google.requests().is_empty());
+        assert_eq!(
+            w.f.scalar::<i64>("select count(*) from push_outbox where attempts = 1")
+                .await,
+            1,
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_refused_key_keeps_the_alerts_and_the_next_run_exchanges_again() {
     // 403 is what FCM answers when the key lacks its role or the API is off.
     for status in [401, 403] {

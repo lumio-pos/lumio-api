@@ -78,15 +78,15 @@ pub(crate) enum Outcome {
     TokenGone,
     /// FCM refused this message and a repeat would be refused too.
     Rejected(SendDetail),
-    /// FCM could not take the message now, or answered in a way no rule covers, such as a 404 that
-    /// is not `UNREGISTERED`. The delay is the least FCM asked for. A message that nobody can
-    /// place waits and backs off, so it never holds up the messages behind it.
+    /// FCM or the token endpoint could not answer now, or FCM answered in a way no rule covers,
+    /// such as a 404 that is not `UNREGISTERED`. The delay is the least FCM asked for. A message
+    /// that nobody can place waits and backs off, so it never holds up the messages behind it.
     Retry {
         after: Option<Duration>,
         detail: SendDetail,
     },
     /// The key or the setup is at fault, not the message: nothing will go until it is fixed. The
-    /// token exchange failed, or FCM answered 401 or 403.
+    /// token exchange was refused, or FCM answered 401 or 403.
     Fault(SendDetail),
 }
 
@@ -139,7 +139,7 @@ impl FcmClient {
     pub(crate) async fn send(&self, device_token: &str, alert: PushAlertType) -> Outcome {
         let access = match self.access_token().await {
             Ok(access) => access,
-            Err(detail) => return Outcome::Fault(detail),
+            Err(outcome) => return outcome,
         };
         let url = format!(
             "{}/v1/projects/{}/messages:send",
@@ -204,7 +204,7 @@ impl FcmClient {
 
     // The cached token, or a new one. The lock is held over the exchange, so two sends never
     // exchange at once.
-    async fn access_token(&self) -> Result<AccessToken, SendDetail> {
+    async fn access_token(&self) -> Result<AccessToken, Outcome> {
         let mut cached = self.0.token.lock().await;
         if let Some(token) = cached.as_ref().filter(|t| t.renew_at > Instant::now()) {
             return Ok(token.token.clone());
@@ -215,11 +215,13 @@ impl FcmClient {
         Ok(token)
     }
 
-    async fn exchange(&self) -> Result<CachedToken, SendDetail> {
-        let failed = |kind| SendDetail {
-            status: None,
-            error_code: None,
-            kind,
+    async fn exchange(&self) -> Result<CachedToken, Outcome> {
+        let failed = |kind| {
+            Outcome::Fault(SendDetail {
+                status: None,
+                error_code: None,
+                kind,
+            })
         };
         let issued_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -245,13 +247,21 @@ impl FcmClient {
             .body(body)
             .send()
             .await
-            .map_err(|error| no_answer(&error))?;
+            .map_err(|error| Outcome::Retry {
+                after: None,
+                detail: no_answer(&error),
+            })?;
         let status = response.status();
         if !status.is_success() {
-            return Err(SendDetail {
+            let after = retry_after(&response);
+            let detail = SendDetail {
                 status: Some(status),
                 error_code: None,
-                kind: "the token endpoint refused the assertion",
+                kind: "the token endpoint answered with an error",
+            };
+            return Err(match status.as_u16() {
+                429 | 500..=599 => Outcome::Retry { after, detail },
+                _ => Outcome::Fault(detail),
             });
         }
         let answer: TokenAnswer = response
