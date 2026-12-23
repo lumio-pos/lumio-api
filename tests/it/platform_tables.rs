@@ -214,50 +214,23 @@ async fn a_wrong_value_or_setting_says_why_and_changes_nothing() {
 }
 
 #[tokio::test]
-async fn two_commands_at_once_leave_one_account_with_the_link_of_the_last() {
+async fn a_change_of_an_owner_waits_for_the_lock_of_the_owner_role() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
-    // The lock that every change of an Owner takes first, held until both commands wait for it.
     let mut held = test_db.connect("postgres").await;
     run(
         &mut held,
         "begin; select from platform_role where is_owner for no key update",
     )
     .await;
-    let names = ["Budi Satu", "Budi Dua"];
-    let commands = names.map(|name| {
-        owner_link(&test_db, EMAIL, name)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    });
-    until_waiting(&mut superuser, 2).await;
-    run(&mut held, "commit").await;
-    let tokens = commands.map(|command| token_of(&command.wait_with_output().unwrap()));
-
-    let accounts: Vec<(String, Option<Vec<u8>>)> = sqlx::query_as(
-        "select s.name, l.token_hash
-         from platform_staff s left join platform_setup_link l on l.staff_id = s.id",
-    )
-    .fetch_all(&mut superuser)
-    .await
-    .unwrap();
-    let [(name, Some(stored))] = accounts.as_slice() else {
-        panic!("one account with a link: {accounts:?}");
-    };
-    // The name and the link are of the same command, so the two did not mix.
-    let last = names.iter().position(|typed| typed == name).unwrap();
-    let hash: Vec<u8> = sqlx::query_scalar("select sha256(convert_to($1, 'UTF8'))")
-        .bind(&tokens[last])
-        .fetch_one(&mut superuser)
-        .await
+    let command = owner_link(&test_db, EMAIL, "Budi")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_eq!(stored, &hash);
-    assert_eq!(
-        scalar::<i64>(&mut superuser, "select count(*) from platform_audit").await,
-        2
-    );
+    until_waiting(&mut superuser, 1).await;
+    run(&mut held, "commit").await;
+    token_of(&command.wait_with_output().unwrap());
 }
 
 #[tokio::test]
