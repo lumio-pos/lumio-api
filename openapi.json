@@ -18522,6 +18522,142 @@
         ]
       }
     },
+    "/platform/audit-actors": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "List who is in the log of Lumio staff",
+        "description": "Returns one page of the accounts that have an entry in the log, by name ignoring letter case and then by `staffId`. It gives the values for the filter by person of `listPlatformAuditEntries` and needs the same permissions, `audit.view` and `invoices.view` together. A removed account is listed for as long as the log holds an entry of it. An entry without an account, such as the one of a server command, adds nobody.",
+        "operationId": "listPlatformAuditActors",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many accounts a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of accounts.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditActorListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A query or path parameter is missing, malformed or out of range.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100008",
+                      "field": "_root",
+                      "message": "A query or path parameter is missing, malformed or out of range."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "platformSession": []
+          }
+        ]
+      }
+    },
     "/platform/audit-entries": {
       "get": {
         "tags": [
@@ -18557,7 +18693,7 @@
           {
             "name": "actorStaffId",
             "in": "query",
-            "description": "Only entries of this staff member, whose account may be deleted since.",
+            "description": "Only entries of this account, a `staffId` of `listPlatformAuditActors`. It may be removed since.",
             "required": false,
             "schema": {
               "type": "string",
@@ -39378,6 +39514,157 @@
                 "taxMode": "none",
                 "taxRatePercent": null
               }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "PlatformAuditActor": {
+        "type": "object",
+        "description": "An account that has an entry in the log of Lumio staff.",
+        "required": [
+          "staffId",
+          "name",
+          "isRemoved"
+        ],
+        "properties": {
+          "isRemoved": {
+            "type": "boolean",
+            "description": "True when the account was removed. Its entries stay.",
+            "examples": [
+              false
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name the account has now. For a removed account, the name in its newest entry.",
+            "examples": [
+              "Rina"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The account, for `actorStaffId` of `listPlatformAuditEntries`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "PlatformAuditActorListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of the accounts in the log of Lumio staff.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditActor"
+            },
+            "description": "The accounts of the page.",
+            "examples": [
+              [
+                {
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                  "name": "Rina",
+                  "isRemoved": false
+                }
+              ]
             ]
           },
           "success": {

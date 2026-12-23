@@ -130,7 +130,7 @@ pub(super) struct PlatformAuditEntryListQuery {
     /// How many entries a page holds, 1 to 200. Default 50.
     #[param(minimum = 1, maximum = 200, example = 50)]
     limit: Option<u64>,
-    /// Only entries of this staff member, whose account may be deleted since.
+    /// Only entries of this account, a `staffId` of `listPlatformAuditActors`. It may be removed since.
     #[param(format = "uuid", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")]
     actor_staff_id: Option<String>,
     /// Only entries about this shop.

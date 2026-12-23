@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use crate::common::{
     denied,
     fixture::{column, ok},
-    platform::{AUDIT_ENTRIES, Platform, Staff},
+    platform::{AUDIT_ACTORS, AUDIT_ENTRIES, Platform, Staff},
     run, send,
 };
 
@@ -14,6 +14,7 @@ const BEFORE_THE_CONSOLE: &str = "00000000-0000-4000-8000-000000000002";
 const PAYMENT: &str = "00000000-0000-4000-8000-000000000003";
 const PAYMENT_OF_OTHER_SHOP: &str = "00000000-0000-4000-8000-000000000004";
 const SIGN_IN: &str = "00000000-0000-4000-8000-000000000005";
+const SIGN_OUT: &str = "00000000-0000-4000-8000-000000000006";
 
 // One page of the log, with the ids of its entries.
 async fn page(p: &Platform, staff: &Staff, query: &str) -> (Vec<String>, Value) {
@@ -99,12 +100,61 @@ async fn the_log_is_newest_first_and_each_filter_is_exact() {
     }
 }
 
+// The filter by person offers everybody who ever acted, each under one name.
+#[tokio::test]
+async fn the_actors_are_each_account_of_the_log_once_and_a_removed_one_is_marked() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    let renamed = p.staff(&[]).await.id;
+    let removed = p.staff(&[]).await.id;
+    run(
+        &mut p.superuser,
+        &format!(
+            "insert into platform_audit (id, at, actor, staff_id, action)
+             values
+                 ('{SIGN_IN}', '2027-01-18T00:00:00Z', 'Aulia', '{removed}', 'staff.sign_in'),
+                 ('{SIGN_OUT}', '2027-01-19T00:00:00Z', 'budi', '{removed}', 'staff.sign_out'),
+                 (uuidv7(), '2027-01-18T00:00:00Z', 'Rina', '{renamed}', 'staff.sign_in'),
+                 (uuidv7(), '2027-01-19T00:00:00Z', 'Zaki', '{renamed}', 'staff.sign_out'),
+                 (uuidv7(), '2027-01-20T00:00:00Z', 'Dewi', null, 'staff.owner_link');
+             update platform_staff set name = 'Citra' where id = '{renamed}';
+             delete from platform_staff where id = '{removed}'"
+        ),
+    )
+    .await;
+
+    // The owner has no entry, and Dewi ran a command and has no account.
+    assert_eq!(
+        ok(&send(&p.app, owner.get(AUDIT_ACTORS)).await),
+        &json!([
+            {"staffId": removed.to_string(), "name": "budi", "isRemoved": true},
+            {"staffId": renamed.to_string(), "name": "Citra", "isRemoved": false},
+        ])
+    );
+    let second = send(
+        &p.app,
+        owner.get(&format!("{AUDIT_ACTORS}?page=2&pageSize=1")),
+    )
+    .await;
+    assert_eq!(column(ok(&second), "name"), ["Citra"]);
+    assert_eq!(
+        second.body["meta"],
+        json!({"page": 2, "pageSize": 1, "total": 2})
+    );
+
+    let (entries, _) = page(&p, &owner, &format!("actorStaffId={removed}")).await;
+    assert_eq!(entries, [SIGN_OUT, SIGN_IN]);
+}
+
 // The entry of a payment shows its total, so the log alone is not enough.
 #[tokio::test]
-async fn the_log_needs_both_permissions_at_every_read() {
+async fn the_log_and_its_actors_need_both_permissions_at_every_read() {
     let mut p = Platform::start().await;
     let staff = p.staff(&["invoices.view", "audit.view"]).await;
-    ok(&send(&p.app, staff.get(AUDIT_ENTRIES)).await);
+    let paths = [AUDIT_ENTRIES, AUDIT_ACTORS];
+    for path in paths {
+        ok(&send(&p.app, staff.get(path)).await);
+    }
 
     for left in ["audit.view", "invoices.view"] {
         run(
@@ -112,6 +162,8 @@ async fn the_log_needs_both_permissions_at_every_read() {
             &format!("update platform_role set permissions = '{{{left}}}' where not is_owner"),
         )
         .await;
-        denied(&send(&p.app, staff.get(AUDIT_ENTRIES)).await);
+        for path in paths {
+            denied(&send(&p.app, staff.get(path)).await);
+        }
     }
 }

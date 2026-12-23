@@ -233,6 +233,16 @@ The detail never holds an invoice. The console reads the invoices of the shop wi
 | `invoiceNumber` | string | nullable | read-only | |
 | `details` | object | nullable | read-only | What changed. The keys are under "Audit actions". Never a password, a code, a secret or a token. |
 
+### PlatformAuditActor
+
+An account that has an entry in the log.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `staffId` | string, uuid | required | read-only | The account, for `actorStaffId` of `listPlatformAuditEntries`. |
+| `name` | string | required | read-only | The name the account has now. For a removed account, the name in its newest entry. |
+| `isRemoved` | boolean | required | read-only | True when the account was removed. The console then shows "(sudah dihapus)" after the name. |
+
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:
@@ -436,8 +446,17 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `invoices.view` and `audit.view`.
 - Request: query `cursor`, `limit`, `actorStaffId` (uuid), `tenantId` (uuid), `action`.
 - Response: 200, `result` is an array of `PlatformAuditEntry`, cursor paging.
-- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. No operation changes or deletes an entry.
+- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. No operation changes or deletes an entry.
 - Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape.
+
+### listPlatformAuditActors
+
+- Method and path: `GET /platform/audit-actors`
+- Permission: `invoices.view` and `audit.view`, as for the log.
+- Request: query `page`, `pageSize`.
+- Response: 200, `result` is an array of `PlatformAuditActor`, offset paging.
+- Rules: each account that has an entry in the log is there once, a removed one included. Ordered by name, ignoring letter case, then by `staffId`. An entry whose `actorStaffId` is `null`, such as the one of a server command, adds nobody.
+- Status: Settled by the session on 24 December 2026.
 
 ### Second factor and recovery codes
 
@@ -521,6 +540,12 @@ The points below are the session's choices, so the owner can overturn them.
 - The name in the log is the name at the time of the action. Removing a person deletes the account and not the entries.
 - A change of staff or roles holds no written reason in slice 1, although the PRD, story 7, AC1 lists one: the entry already shows who, when and what changed, and nobody has to explain it to a shop.
 - An Owner cannot see or choose the password, the secret or the link of a colleague. An Owner who takes over the mailbox of a colleague can still set the account up, and the log shows `staff.send_setup_link`.
+
+### Settled by the session on 24 December 2026
+
+The designer of the console asked for the point below. The owner can overturn it.
+
+- `listPlatformAuditActors` fills the filter of the log by person. The ids came only from `listPlatformStaff`, which only an Owner may call and which leaves out removed people. It gives no email and no role, because it is there to pick a person and not to manage one.
 
 ## Open questions
 

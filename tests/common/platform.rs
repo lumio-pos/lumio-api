@@ -23,6 +23,7 @@ pub const CONSOLE_HOST: &str = "console.lumio.test";
 pub const CONSOLE_COOKIE: &str = "__Host-lumio_console";
 pub const GET_PLATFORM_SESSION: &str = "/platform/auth/get-session";
 pub const AUDIT_ENTRIES: &str = "/platform/audit-entries";
+pub const AUDIT_ACTORS: &str = "/platform/audit-actors";
 
 pub fn console(database: PlatformDatabase) -> Console {
     Console {

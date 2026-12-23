@@ -1,6 +1,7 @@
 // The routes of the console of Lumio staff (`docs/contract/platform.md`). `origin.rs` answers 404 to
 // each of them on every other host.
 
+mod audit_actors;
 mod audit_entries;
 mod principal;
 mod session;
@@ -20,6 +21,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(session::get_platform_session))
         .routes(routes!(session::delete_platform_session))
         .routes(routes!(audit_entries::list_platform_audit_entries))
+        .routes(routes!(audit_actors::list_platform_audit_actors))
 }
 
 // The tag and the security scheme are in `base_document`, next to those of the other routes.
@@ -27,6 +29,7 @@ fn schemas() -> OpenApi {
     OpenApiBuilder::new()
         .components(Some(
             ComponentsBuilder::new()
+                .schema_from::<audit_actors::PlatformAuditActor>()
                 .schema_from::<audit_entries::PlatformAuditEntry>()
                 .schema_from::<PlatformPermission>()
                 .schema_from::<session::PlatformRoleRef>()
