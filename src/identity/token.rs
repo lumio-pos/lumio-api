@@ -124,7 +124,7 @@ secret_token!(
     /// The secret in the set-up link of a member of the Lumio staff. Only its hash is stored, and
     /// one set-up uses it up. `Debug` hides it, so no log line can print it. `as_str` is for the
     /// link, the only place the raw token leaves the identity layer.
-    hash_only SetupToken
+    hashed SetupToken
 );
 
 secret_token!(
