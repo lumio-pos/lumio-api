@@ -39,7 +39,7 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
 
     let all = f.get(PERMISSIONS, &owner).await;
     let rows = ok(&all).as_array().unwrap();
-    assert_eq!(rows.len(), 35);
+    assert_eq!(rows.len(), 36);
     assert_eq!(
         rows[1],
         json!({
@@ -49,11 +49,12 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
         })
     );
     assert_eq!(rows[0]["code"], "sales.sell");
-    assert_eq!(rows[34]["code"], "audit.view");
-    assert_eq!(rows[8]["area"], "shifts");
+    assert_eq!(rows[2]["code"], "sales.manual-price");
+    assert_eq!(rows[35]["code"], "audit.view");
+    assert_eq!(rows[9]["area"], "shifts");
     assert_eq!(
         all.body["meta"],
-        json!({"page": 1, "pageSize": 50, "total": 35})
+        json!({"page": 1, "pageSize": 50, "total": 36})
     );
 
     let second = f
@@ -63,6 +64,7 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
     assert_eq!(
         codes,
         [
+            "outlets.manage",
             "roles.view",
             "roles.manage",
             "billing.view",
@@ -72,7 +74,7 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
     );
     assert_eq!(
         second.body["meta"],
-        json!({"page": 2, "pageSize": 30, "total": 35})
+        json!({"page": 2, "pageSize": 30, "total": 36})
     );
     let past_the_end = f
         .get(&format!("{PERMISSIONS}?page=9&pageSize=30"), &owner)
@@ -85,7 +87,7 @@ async fn permissions_are_listed_in_the_order_of_the_contract_and_paged() {
             .as_array()
             .unwrap()
             .len(),
-        35
+        36
     );
     denied(&f.get(PERMISSIONS, &cashier).await);
     assert_error(
@@ -115,7 +117,7 @@ async fn roles_are_listed_and_read_and_the_owner_role_always_lists_every_permiss
     );
     let owner_row = &rows[2];
     assert_eq!(owner_row["isOwner"], true);
-    assert_eq!(permissions_of(owner_row).len(), 35);
+    assert_eq!(permissions_of(owner_row).len(), 36);
     assert_eq!(owner_row["version"], 1);
     assert_eq!(rows[0]["isOwner"], false);
     assert_eq!(
@@ -205,13 +207,13 @@ async fn a_clone_of_the_owner_role_lacks_roles_manage_and_a_repeat_answers_the_s
     assert_eq!(co_owner["isOwner"], false);
     assert_eq!(co_owner["version"], 1);
     let permissions = permissions_of(co_owner);
-    assert_eq!(permissions.len(), 34);
+    assert_eq!(permissions.len(), 35);
     assert!(!permissions.contains(&"roles.manage"));
     assert!(permissions.contains(&"billing.manage"));
     let stored: i32 = f
         .scalar("select cardinality(permissions) from role where name = 'Co-owner'")
         .await;
-    assert_eq!(stored, 34);
+    assert_eq!(stored, 35);
     let (before, after) = f.audit_values("role.create").await;
     assert_eq!(before, None);
     assert_eq!(
@@ -775,7 +777,7 @@ async fn a_read_only_tenant_reads_roles_but_cannot_write_them() {
             .as_array()
             .unwrap()
             .len(),
-        35
+        36
     );
     let refused = |reply: &Reply| assert_error(reply, StatusCode::FORBIDDEN, "E-100010", "_root");
     refused(

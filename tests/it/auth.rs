@@ -35,9 +35,10 @@ fn wrong_code(code: &str) -> &'static str {
 }
 
 // The names of `docs/contract/roles.md`, "Permission list", in the order of its table.
-const ALL_PERMISSIONS: [&str; 35] = [
+const ALL_PERMISSIONS: [&str; 36] = [
     "sales.sell",
     "sales.manual-discount",
+    "sales.manual-price",
     "sales.view",
     "sales.refund",
     "shifts.open",

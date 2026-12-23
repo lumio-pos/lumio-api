@@ -328,6 +328,7 @@ pub mod item {
         pub is_ingredient: bool,
         pub is_taxed: bool,
         pub is_active: bool,
+        pub sale_kind: String,
         pub current_recipe_version_id: Option<Uuid>,
         pub create_hash: Vec<u8>,
         pub created_at: TimeDateTimeWithTimeZone,

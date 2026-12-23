@@ -1,7 +1,7 @@
 // The cursor of `pullChanges`, which a client keeps and sends back unchanged.
 //
-// `v6.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
-// `v6.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
+// `v7.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
+// `v7.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
 // at the snapshot version has sent every record up to the one named, in the order of `ALL`.
 //
 // A cursor that does not parse, that names another epoch or fingerprint, or whose version the
@@ -11,7 +11,8 @@
 // device with a live cursor: the permissions of the Owner role grow with the code, and a pulled
 // body that gains a field grows for every record at once. The fingerprint of the permission names
 // covers the first. For the second, bump the prefix by hand in the commit that adds the field, so
-// every cursor of the older shape downloads everything again.
+// every cursor of the older shape downloads everything again. One bump covers every field added
+// before the next release, because only a deployed binary hands out a cursor.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
@@ -19,7 +20,7 @@ use sha2::{Digest, Sha256};
 use super::change::SyncEntityType;
 use crate::{api::fields::uuid, permission};
 
-const PREFIX: &str = "v6";
+const PREFIX: &str = "v7";
 
 /// Where a pull continues from.
 pub(super) enum Cursor {

@@ -114,6 +114,9 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     tea["unavailableOutletIds"] = json!([id(2)]);
     ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
     assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+    tea["saleKind"] = json!("open_price");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
     tea["unavailableOutletIds"] = json!([]);
     tea["price"] = json!(9500);
     tea["name"] = json!("Iced tea");
@@ -245,6 +248,7 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
     let mut tea = item(201, "Tea");
     tea["categoryId"] = json!(id(101));
     tea["barcode"] = json!("8991234567890");
+    tea["saleKind"] = json!("open_price");
     created(&f.post(ITEMS, &s.owner, &tea).await);
     let sugar = ingredient(202, "Sugar");
     created(&f.post(ITEMS, &s.owner, &sugar).await);
@@ -270,7 +274,8 @@ async fn a_till_pulls_the_active_categories_and_the_items_of_its_outlet_that_are
         body,
         &json!({
             "id": id(201), "name": "Tea", "categoryId": id(101), "barcode": "8991234567890",
-            "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "isActive": true,
+            "price": 8000, "unit": "pcs", "isStocked": false, "isTaxed": true, "saleKind": "open_price",
+            "isActive": true,
             "modifierGroupIds": [], "currentRecipeVersionId": null, "thumbnails": [],
         })
     );

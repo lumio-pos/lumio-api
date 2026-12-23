@@ -2343,6 +2343,19 @@ async fn the_schema_holds_the_rules_of_categories_and_items() {
             "23514",
             "item_create_hash_check",
         ),
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, sale_kind, create_hash)
+             values ($1, gen_random_uuid(), 'Unknown', 1000, 'pcs', false, true, 'x', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_sale_kind_check",
+        ),
+        // A service hands money on, and `is_taxed` is true by default.
+        (
+            "insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, sale_kind, create_hash)
+             values ($1, gen_random_uuid(), 'Top-up', 1000, 'pcs', false, true, 'pass_through', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "item_sale_kind_service_check",
+        ),
         // A barcode is 1 to 64 printable ASCII characters without a space.
         (
             "insert into item (tenant_id, id, name, barcode, price, unit, is_stocked, is_active, create_hash)
@@ -5595,4 +5608,56 @@ async fn only_the_owner_inside_the_tenant_delete_removes_a_started_business_day(
         assert_eq!(deleted.rows_affected(), removed, "{role}");
         run(&mut superuser, "rollback").await;
     }
+}
+
+#[tokio::test]
+async fn the_price_permission_goes_to_the_roles_that_hold_the_discount_one() {
+    let test_db = TestDb::migrated_to(20261223000020).await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "with t as (insert into tenant (name) values ('A') returning id),
+              i as (insert into item (tenant_id, id, name, price, unit, is_stocked, is_active, create_hash)
+                    select id, gen_random_uuid(), 'Es teh', 8000, 'pcs', false, true,
+                           decode(repeat('00', 32), 'hex')
+                    from t)
+         insert into role (tenant_id, name, is_owner, permissions)
+         select t.id, r.name, r.is_owner, r.permissions::text[]
+         from t, (values ('Owner', true, '{sales.sell,sales.manual-discount}'),
+                         ('Manager', false, '{sales.sell,sales.manual-discount}'),
+                         ('Cashier', false, '{sales.sell}')) as r (name, is_owner, permissions)",
+    )
+    .await;
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let kind: String = scalar(&mut superuser, "select sale_kind from item").await;
+    assert_eq!(kind, "goods");
+    let roles: Vec<(String, Vec<String>, i32)> =
+        sqlx::query_as("select name, permissions, version from role order by name")
+            .fetch_all(&mut superuser)
+            .await
+            .unwrap();
+    let role = |name: &str, permissions: &[&str], version: i32| {
+        let permissions = permissions.iter().map(|&held| held.to_owned()).collect();
+        (name.to_owned(), permissions, version)
+    };
+    assert_eq!(
+        roles,
+        [
+            role("Cashier", &["sales.sell"], 1),
+            role(
+                "Manager",
+                &["sales.sell", "sales.manual-discount", "sales.manual-price"],
+                2
+            ),
+            role("Owner", &["sales.sell", "sales.manual-discount"], 1),
+        ]
+    );
+    let forced: bool = scalar(
+        &mut superuser,
+        "select relforcerowsecurity from pg_class where oid = 'role'::regclass",
+    )
+    .await;
+    assert!(forced);
 }

@@ -7,7 +7,7 @@ Release 1, built. Paths, the envelope, shared failures, paging, money and name r
 - Catalogue edits are online-only, made in the web back office. The cashier device never calls these routes. It gets the catalogue through the sync pull. Basis: owner decision 10 December 2026 (refunds, catalogue edits and staff management are online-only).
 - Retail items have one unit, one barcode and one price. No variants, multiple units, price levels or customer debt. Basis: owner decision 11 December 2026 (Q22).
 - Weighed items (a decimal sale quantity, scale barcodes) are not in release 1. Proposal (C19).
-- PBJT is set per item with the flag `isTaxed`, on by default. Basis: owner decision of 18 December 2026 (C107).
+- PBJT is set per item with the flag `isTaxed`, on by default and off for a service (`ItemSaleKind`). Basis: owner decision of 18 December 2026 (C107).
 - Counter-service F&B items sell with modifier groups (minimum and maximum choices) and a per-line note. Basis: modifiers and order notes are in release 1 (owner decision 11 December 2026). The group and option shapes are a proposal (O1.CAT). The note is free text on the sale line, so it belongs to the sync and sales areas. Proposal (C33, C54): no preset quick notes, and the note holds up to 200 characters.
 - Recipes are versioned from the first release and mixed per order only. A new version is created on each edit and old versions are never changed. Stocked prep items and production batches are phase 2 and left out. Basis: owner decisions 10 December 2026 (Q20) and 11 December 2026.
 - An ingredient is an `Item` with the flag `isIngredient`. Proposal (C52).
@@ -54,6 +54,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `isIngredient` | `boolean` | required | default `false` | `true` when the item is an ingredient that recipes and modifier options point to. It is hidden from the cashier grid and is not in the sync pull. Proposal (C52). |
 | `isTaxed` | `boolean` | required | default `true` | `true` when PBJT applies to the item, `false` for goods that PBJT does not cover. Decided: owner, 18 December 2026. The bill applies PBJT only to taxed lines (selling settings). The sale line keeps its own answer, so a later change of the flag does not change a sale that exists (sync area). |
 | `isActive` | `boolean` | required | | `false` means archived: not sold, kept for history and reports. |
+| `saleKind` | `string`, enum `ItemSaleKind` | required | default `goods` | How a till sells the item. |
 | `modifierGroupIds` | `array` of `uuid` | required | unique values, at most 20 | Modifier groups offered on this item, in display order. An archived group stays on the list. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique values | Outlets where this item is not sold. Empty means it is sold in every outlet. |
 | `currentRecipeVersionId` | `uuid` | nullable | read-only | The recipe version new sales use. `null`, or a version with no lines, means the item has no recipe (C119). Set by `createRecipeVersion`, not in `ItemInput`. |
@@ -74,14 +75,26 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `isIngredient` | `boolean` | required on update, optional on create | default `false` | See `Item.isIngredient`. |
 | `isTaxed` | `boolean` | required on update, optional on create | default `true` | See `Item.isTaxed`. |
 | `isActive` | `boolean` | required | | |
+| `saleKind` | `string`, enum `ItemSaleKind` | required on update, optional on create | default `goods` | See `ItemSaleKind`. |
 | `modifierGroupIds` | `array` of `uuid` | required on update, optional on create | unique, at most 20, each must exist | Modifier groups offered on this item, in display order. Left out of a create it means no group. An archived group is accepted, so a body that a client read back can be sent again. |
 | `unavailableOutletIds` | `array` of `uuid` | required | unique, each must exist | |
 
-A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient` and `isTaxed`, and the defaults apply. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
+A body that replaces an item (`PUT`) must carry every field, and a nullable field that is left out counts as `null`, so `price`, `categoryId` and `barcode` are cleared by leaving them out as well as by sending `null`. A create may leave out `isIngredient`, `isTaxed` and `saleKind`, and the defaults apply. `isTaxed` is then false for a service. A wrong JSON type, such as a string for `price`, is `E-100005` on `_root`. A `price` with no value for an item that is not an ingredient is `E-100005` on `price`. Settled by the session on 20 December 2026 (LUM-53).
 
 `Item` has `photo` and `ItemInput` does not, because the photo is written by its own operation. `unavailableOutletIds` is sorted by id. `modifierGroupIds` keeps the order of the body. `Item.updatedAt` moves when a column of the item changes and does not move when only `unavailableOutletIds` or `modifierGroupIds` changes, and a new recipe version moves it, because the item then names another version. A photo change does not move it: the photo has its own `updatedAt`. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
 
-A replace without `modifierGroupIds` is refused as `E-100005` on `_root`, so a client that does not know the field cannot remove the groups of an item by leaving it out. A group id that does not exist is `E-210007` on `modifierGroupIds.<n>`, a malformed id is `E-100005` on `modifierGroupIds.<n>`, and a repeated id or more than 20 is `E-100005` on `modifierGroupIds`. Settled by the session on 20 December 2026 (LUM-54).
+A replace without `modifierGroupIds` or `saleKind` is refused as `E-100005` on `_root`, so a client that does not know the field cannot remove the groups or turn a service into goods. A group id that does not exist is `E-210007` on `modifierGroupIds.<n>`, a malformed id is `E-100005` on `modifierGroupIds.<n>`, and a repeated id or more than 20 is `E-100005` on `modifierGroupIds`. Settled by the session on 20 December 2026 (LUM-54).
+
+### ItemSaleKind
+
+How a till sells an item. The server keeps the value for the till and works out no amount from it.
+
+- `goods`: at its `price`.
+- `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion.
+- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.
+- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.
+
+Goods always sell at `price`, and a lower price is a discount. A till sells an `open_price` item only for a staff member whose role has `sales.manual-price`, checks it offline and refuses the item otherwise. Any staff member with `sales.sell` types the amount of a service. A service has `isTaxed`, `isStocked` and `isIngredient` false (`E-100005` on the field). A recipe of a service still takes its ingredients out of stock. Remove it with an empty recipe version. An outlet whose till does not know `saleKind` turns such items off with `unavailableOutletIds`. Decided by the owner on 23 December 2026 (LUM-129). The fee from the item and the refusal to sell are settled by the session on 23 December 2026 (LUM-133).
 
 ### ItemPhoto
 
@@ -177,7 +190,7 @@ A create body is the Input schema plus a required `id` (`uuid`), made by the cli
 Sync owns the pull. The catalogue gives it these records, as one row each. Order comes from the per-tenant change counter of `docs/research/sync.md` (never `updatedAt` alone). Each pull change carries the counter value (`version`) that stamped it, and every catalogue write below stamps its rows with it in the same transaction:
 
 - Category: `id`, `name`, `sortOrder`, `isActive`, `createdAt`, `updatedAt` (the full `Category`).
-- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `thumbnails` (the array of the photo, not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far, as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `isActive`, `modifierGroupIds` (in display order, an archived group included) `currentRecipeVersionId` and `thumbnails`. `thumbnails` is a flat array that is always present: empty when the item has no photo, when its thumbnails are not made yet, when the photo failed, and when the API has no photo storage. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
+- Item with `isIngredient` false: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `saleKind`, `isActive`, `modifierGroupIds`, `currentRecipeVersionId`, `thumbnails` (the array of the photo, not `originalUrl`). Only items not listed in `unavailableOutletIds` for the device's outlet. Built so far, as the `DeviceItem` of `pullChanges`: `id`, `name`, `categoryId`, `barcode`, `price`, `unit`, `isStocked`, `isTaxed`, `saleKind`, `isActive`, `modifierGroupIds` (in display order, an archived group included) `currentRecipeVersionId` and `thumbnails`. `thumbnails` is a flat array that is always present: empty when the item has no photo, when its thumbnails are not made yet, when the photo failed, and when the API has no photo storage. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
 - ModifierGroup (`DeviceModifierGroup`): `id`, `name`, `minChoices`, `maxChoices`, `isActive`. Sync has a separate `modifier` entity, so each ModifierOption is its own record (`DeviceModifier`): `id`, `modifierGroupId`, `name`, `priceDelta`, `isActive`, `position` (an integer from 0 that gives the display order, new in the pull) and `ingredientDeltas` in ascending order of `ingredientId`. `isActive` is always true in a body, because an archived record is a delete. A till finds the groups of an item in its copy of the `modifier_group` records and skips an id it does not hold, because a group may arrive after the item. Settled by the session on 20 December 2026 (LUM-54).
 
 The device does not need recipe lines. The sale line carries the version as `recipeVersionId` and the server works out stock from it. The sale line also copies the `ingredientDeltas` of each option picked, so a late sync never uses changed deltas. Proposal (C62).

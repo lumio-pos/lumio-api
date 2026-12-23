@@ -7,7 +7,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the P
 - Each person holds one role, with a list of outlets, in the tenant. There is no role per outlet. Basis: proposal (C42). The assignment itself is made through the staff operations of `staff.md`.
 - Release 1 ships the templates Owner, Manager and Cashier, which a tenant clones and edits. Basis: owner decision of 11 December 2026. The grants of each template are a proposal (O1.ROL, C3, C43).
 - A role is a name and a list of permissions. A permission is a fixed name that Lumio defines, `<area>.<action>`. Basis: proposal (C50). The list below is collected from the permission names of the other drafts, so no operation checks a permission that is missing here.
-- A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks.
+- A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks. Typing a price is the permission `sales.manual-price`, which the Cashier template lacks. Decided by the owner on 23 December 2026 (LUM-129). When it was added, every role that held `sales.manual-discount` got it. Settled by the session on 23 December 2026 (LUM-133).
 - The Owner role holds every permission, cannot be edited or deleted, and one active person always holds it. Only the Owner role holds `roles.manage`, so a manager cannot edit roles. Basis: proposal (C43).
 - Never above your own rights. A caller cannot add a permission to a role that the caller lacks. A caller cannot edit, change the role of, deactivate, delete, set the PIN of, invite or cancel the invitation of a staff profile whose current role or new role holds a permission the caller lacks. The refusal is `E-130005`. Basis: PRD LUM-A-32 section 7.
 - Roles are edited online in the web back office. A cashier device gets a role with its version through sync and checks permissions offline (`sync.md`, `SyncEntityType` `role`). Basis: `CLAUDE.md` "Fixed", offline selling.
@@ -26,6 +26,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 |---|---|---|---|---|
 | `sales.sell` | Take a sale on a cashier device. Checked on the device. | yes | yes | yes |
 | `sales.manual-discount` | Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`. | yes | yes | no |
+| `sales.manual-price` | Type the price of an item whose sale kind is `open_price`. Checked on the device. | yes | yes | no |
 | `sales.view` | List and read synced sales. | yes | yes | no |
 | `sales.refund` | Refund a sale, in the back office or on a device that is online. | yes | yes | no |
 | `shifts.open` | Open a shift. Checked on the device. | yes | yes | yes |
@@ -60,7 +61,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `billing.manage` | Change the billing interval. Web only. | yes | no | no |
 | `audit.view` | Read the audit log of the tenant, all outlets. | yes | yes | no |
 
-The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
+The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. A client skips a permission name it does not know, because a release of the API can add one. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
 
 Staff PIN, enrolment code and device credential operations are called with the device credential or through `staff.manage` and `devices.manage`. They add no permission here.
 

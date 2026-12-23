@@ -28,7 +28,7 @@ use super::{
         PermissionRefused, TenantSettingWriteRefused, constraint, database_error, invalid_field,
         invalid_query, response_examples, response_type,
     },
-    fields::{body_uuid, display_text, path_uuid, text_param, uuid},
+    fields::{body_uuid, display_text, path_uuid, stored_name, text_param, uuid},
     item_photos::{ItemPhoto, photo_of, photo_of_item, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
@@ -137,6 +137,58 @@ fn outlets_of_update() -> Schema {
     )
 }
 
+/// How a till sells an item.
+///
+/// - `goods`: at its `price`.
+/// - `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion. Only a staff member whose role has `sales.manual-price` sells it.
+/// - `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.
+/// - `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.
+// The value is also the `sale_kind` column of `item`.
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("goods"))]
+pub(super) enum ItemSaleKind {
+    Goods,
+    OpenPrice,
+    PassThrough,
+    CashWithdrawal,
+}
+
+impl ItemSaleKind {
+    const ALL: [Self; 4] = [
+        Self::Goods,
+        Self::OpenPrice,
+        Self::PassThrough,
+        Self::CashWithdrawal,
+    ];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Goods => "goods",
+            Self::OpenPrice => "open_price",
+            Self::PassThrough => "pass_through",
+            Self::CashWithdrawal => "cash_withdrawal",
+        }
+    }
+
+    /// True for a service, which hands money on: it has no tax and no stock.
+    pub(super) fn is_service(self) -> bool {
+        matches!(self, Self::PassThrough | Self::CashWithdrawal)
+    }
+}
+
+// The derive drops the example of an optional inline enum, so the schema is built here.
+fn new_sale_kind() -> Schema {
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(ItemSaleKind::ALL.map(ItemSaleKind::name)))
+        .description(Some(
+            "How a till sells the item, with the values of `saleKind` in `Item`. Absent means `goods`.",
+        ))
+        .examples(["goods"])
+        .into()
+}
+
 /// A product or an ingredient that a tenant sells or stocks. It is sold in every outlet except the ones it is turned off in.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -186,6 +238,8 @@ pub(super) struct Item {
     /// False when the item is archived: not sold, and kept for history and reports.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(inline)]
+    sale_kind: ItemSaleKind,
     #[schema(schema_with = groups_of_item)]
     modifier_group_ids: Vec<String>,
     #[schema(schema_with = outlets_of_item)]
@@ -220,6 +274,7 @@ fn item_example() -> serde_json::Value {
         "isIngredient": false,
         "isTaxed": true,
         "isActive": true,
+        "saleKind": "goods",
         "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
         "unavailableOutletIds": [],
         "currentRecipeVersionId": null,
@@ -284,12 +339,14 @@ pub(super) struct ItemCreate {
     /// Whether the item is an ingredient. Absent means false.
     #[schema(examples(false))]
     is_ingredient: Option<bool>,
-    /// Whether PBJT applies to the item. Absent means true.
+    /// Whether PBJT applies to the item. Absent means true, and false for a service.
     #[schema(examples(true))]
     is_taxed: Option<bool>,
     /// False creates the item archived.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(schema_with = new_sale_kind)]
+    sale_kind: Option<ItemSaleKind>,
     #[schema(schema_with = groups_of_create)]
     modifier_group_ids: Option<Vec<String>>,
     #[schema(schema_with = outlets_of_create)]
@@ -336,6 +393,8 @@ pub(super) struct ItemInput {
     /// False archives the item. True turns an archived item on again, which checks its barcode and its category again.
     #[schema(examples(true))]
     is_active: bool,
+    #[schema(inline)]
+    sale_kind: ItemSaleKind,
     #[schema(schema_with = groups_of_update)]
     modifier_group_ids: Vec<String>,
     #[schema(schema_with = outlets_of_update)]
@@ -480,8 +539,8 @@ impl Item {
         unavailable: &[Uuid],
         groups: &[Uuid],
         photo: Option<ItemPhoto>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
             id: row.id.to_string(),
             name: row.name,
             category_id: row.category_id.map(|id| id.to_string()),
@@ -492,13 +551,14 @@ impl Item {
             is_ingredient: row.is_ingredient,
             is_taxed: row.is_taxed,
             is_active: row.is_active,
+            sale_kind: stored_name("sale kind", &row.sale_kind)?,
             modifier_group_ids: texts(groups),
             unavailable_outlet_ids: texts(unavailable),
             current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),
             photo,
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
-        }
+        })
     }
 }
 
@@ -511,7 +571,7 @@ async fn stored_item(
     let unavailable = unavailable_outlets_of(tx, row.id).await?;
     let groups = groups_of_item_id(tx, row.id).await?;
     let photo = photo_of_item(tx, row.id, urls).await?;
-    Ok(Item::new(row, &unavailable, &groups, photo))
+    Item::new(row, &unavailable, &groups, photo)
 }
 
 /// The fields of an item that passed every check that needs no read, in the form that is stored.
@@ -525,6 +585,7 @@ struct Fields {
     is_ingredient: bool,
     is_taxed: bool,
     is_active: bool,
+    sale_kind: ItemSaleKind,
     // In the order of the body, which is the display order.
     modifier_group_ids: Vec<Uuid>,
     // In ascending order, so the same set is one value for the hash, the audit and the response.
@@ -588,8 +649,23 @@ fn group_ids_field(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     ids_field(raw, "modifierGroupIds")
 }
 
+// The first flag that is on although the item is a service.
+fn service_flag(fields: &Fields) -> Option<&'static str> {
+    if !fields.sale_kind.is_service() {
+        return None;
+    }
+    [
+        ("isTaxed", fields.is_taxed),
+        ("isStocked", fields.is_stocked),
+        ("isIngredient", fields.is_ingredient),
+    ]
+    .into_iter()
+    .find_map(|(field, on)| on.then_some(field))
+}
+
 impl From<ItemCreate> for ItemInput {
     fn from(body: ItemCreate) -> Self {
+        let sale_kind = body.sale_kind.unwrap_or(ItemSaleKind::Goods);
         Self {
             name: body.name,
             category_id: body.category_id,
@@ -598,8 +674,9 @@ impl From<ItemCreate> for ItemInput {
             unit: body.unit,
             is_stocked: body.is_stocked,
             is_ingredient: body.is_ingredient.unwrap_or(false),
-            is_taxed: body.is_taxed.unwrap_or(true),
+            is_taxed: body.is_taxed.unwrap_or(!sale_kind.is_service()),
             is_active: body.is_active,
+            sale_kind,
             modifier_group_ids: body.modifier_group_ids.unwrap_or_default(),
             unavailable_outlet_ids: body.unavailable_outlet_ids,
         }
@@ -621,7 +698,7 @@ impl ItemInput {
         let outlet_ids_as_sent = ids_field(&self.unavailable_outlet_ids, "unavailableOutletIds")?;
         let mut unavailable_outlet_ids = outlet_ids_as_sent.clone();
         unavailable_outlet_ids.sort();
-        Ok(Fields {
+        let fields = Fields {
             name,
             category_id,
             barcode,
@@ -631,10 +708,18 @@ impl ItemInput {
             is_ingredient: self.is_ingredient,
             is_taxed: self.is_taxed,
             is_active: self.is_active,
+            sale_kind: self.sale_kind,
             modifier_group_ids,
             unavailable_outlet_ids,
             outlet_ids_as_sent,
-        })
+        };
+        match service_flag(&fields) {
+            Some(field) => Err(invalid_field(
+                field,
+                format!("`{field}` is false for a service."),
+            )),
+            None => Ok(fields),
+        }
     }
 }
 
@@ -642,7 +727,7 @@ impl Fields {
     // The one form of the values of an item, which the hash of a create and the audit entry of
     // its `after` both use.
     fn values(&self) -> serde_json::Value {
-        json!({
+        let mut values = json!({
             "name": self.name,
             "categoryId": self.category_id.map(|id| id.to_string()),
             "barcode": self.barcode,
@@ -654,7 +739,12 @@ impl Fields {
             "isActive": self.is_active,
             "modifierGroupIds": texts(&self.modifier_group_ids),
             "unavailableOutletIds": texts(&self.unavailable_outlet_ids),
-        })
+        });
+        // Left out for goods, so a create that was stored before the kind existed hashes the same.
+        if !matches!(self.sale_kind, ItemSaleKind::Goods) {
+            values["saleKind"] = json!(self.sale_kind.name());
+        }
+        values
     }
 }
 
@@ -934,7 +1024,7 @@ pub(super) async fn list_items(
             let outlets = unavailable.remove(&row.id).unwrap_or_default();
             let item_groups = groups.remove(&row.id).unwrap_or_default();
             let photo = photo_of(photos.get(&row.id), urls.as_ref())?;
-            Ok(Item::new(row, &outlets, &item_groups, photo))
+            Item::new(row, &outlets, &item_groups, photo)
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
     Ok(Json(ItemListBody::new(items, paging.meta(total))))
@@ -946,7 +1036,7 @@ pub(super) async fn list_items(
     operation_id = "createItem",
     tag = super::CATALOGUE_TAG,
     summary = "Create an item",
-    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
+    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
     request_body(
         content = ItemCreate,
         description = "The new item.",
@@ -959,6 +1049,7 @@ pub(super) async fn list_items(
             "unit": "glass",
             "isStocked": false,
             "isActive": true,
+            "saleKind": "goods",
             "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
             "unavailableOutletIds": [],
         }),
@@ -1018,6 +1109,7 @@ pub(super) async fn create_item(
                 is_ingredient: Set(fields.is_ingredient),
                 is_taxed: Set(fields.is_taxed),
                 is_active: Set(fields.is_active),
+                sale_kind: Set(fields.sale_kind.name().to_owned()),
                 create_hash: Set(hash.clone()),
                 ..Default::default()
             };
@@ -1048,7 +1140,7 @@ pub(super) async fn create_item(
                         &fields.unavailable_outlet_ids,
                         &fields.modifier_group_ids,
                         None,
-                    );
+                    )?;
                     (StatusCode::CREATED, item)
                 }
                 // Two first tries at once: the other one won the insert.
@@ -1105,7 +1197,7 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` is needed: leaving it out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` and `saleKind` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item or turn a service into goods by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = ItemInput,
@@ -1120,6 +1212,7 @@ pub(super) async fn get_item(
             "isIngredient": false,
             "isTaxed": true,
             "isActive": true,
+            "saleKind": "goods",
             "modifierGroupIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"],
             "unavailableOutletIds": [],
         }),
@@ -1205,6 +1298,11 @@ pub(super) async fn update_item(
         changes.record("isActive", row.is_active, fields.is_active);
         active.is_active = Set(fields.is_active);
     }
+    let sale_kind = fields.sale_kind.name();
+    if sale_kind != row.sale_kind {
+        changes.record("saleKind", row.sale_kind.clone(), sale_kind);
+        active.sale_kind = Set(sale_kind.to_owned());
+    }
     if fields.modifier_group_ids != before_groups {
         changes.record(
             "modifierGroupIds",
@@ -1289,7 +1387,7 @@ pub(super) async fn update_item(
             &fields.unavailable_outlet_ids,
             &fields.modifier_group_ids,
             photo,
-        ),
+        )?,
         Meta::default(),
     )))
 }
