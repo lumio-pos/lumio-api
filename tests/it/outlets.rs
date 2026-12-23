@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -9,7 +11,7 @@ use crate::common::{
     denied,
     device::revoke_path,
     fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
-    post_json, query_refused, run, send, sign_up,
+    post_json, query_refused, run, scalar, send, sign_up,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -36,6 +38,32 @@ impl Fixture {
 
 fn names(reply: &Reply) -> Vec<&str> {
     column(ok(reply), "name")
+}
+
+#[tokio::test]
+async fn a_connection_ended_under_a_statement_gives_503_and_the_next_request_works() {
+    let f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut held = f.hold("lock table outlet").await;
+    let mut other = f.db.connect("postgres").await;
+
+    let terminate = async {
+        let waiting = "select count(pg_terminate_backend(pid)) from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()";
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while scalar::<i64>(&mut other, waiting).await == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "no statement waited for the lock"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (reply, ()) = tokio::join!(f.get(OUTLETS, &owner), terminate);
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004", "_root");
+
+    run(&mut held, "rollback").await;
+    ok(&f.get(OUTLETS, &owner).await);
 }
 
 #[tokio::test]

@@ -252,7 +252,7 @@ response_examples!(
 
 response_examples!(
     UploadPhotoUnavailable,
-    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`). Nothing is stored.",
+    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`, and nothing is stored).",
     [
         (
             "databaseUnavailable",
