@@ -219,8 +219,8 @@ jobs:
           refused() {
             local reached
             reached=$(wc -l < "$UPSTREAM_LOG")
-            if request "$cloudflare" "$2" --fail -o /dev/null "$3/health/ready"; then
-              echo "$1: the request was served" >&2
+            if request "$cloudflare" "$2" -o /dev/null "$3/health/ready"; then
+              echo "$1: the request was answered" >&2
               exit 1
             fi
             expect "$1: requests that reached the API" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
@@ -267,6 +267,7 @@ jobs:
           expect "other site: a forged X-Forwarded-For" "$(site=$other forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
           refused "other site, no client certificate" none "$other"
           expect "other site: a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$other/x")" 413
+          expect "site without lumio_tls" "$(code https://bare.example.test/health/ready)" 200
           refused "site without lumio_tls, no client certificate" none https://bare.example.test
           refused "host that no site serves" pull https://unserved.example.test
 
