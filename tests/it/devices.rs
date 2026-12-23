@@ -8,12 +8,12 @@ use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, REFRESH_DEVICE, Reply, SignedIn, assert_error,
     assert_not_signed_in, bearer,
     device::{
-        DEVICES, Enrolled, KEY_A, KEY_B, TestKey, codes_path, device_path, enrol_proof,
+        DEVICES, Enrolled, KEY_A, KEY_B, TestKey, Till, codes_path, device_path, enrol_proof,
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
     fixture::{Fixture, column, commit_later, created, id, ok},
     is_token, key_der, out_of_scope, post_json, request, run, send, sign_up,
-    sync::{op, statuses},
+    sync::{op, statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -660,6 +660,40 @@ async fn a_revoked_device_refreshes_for_a_push_only_until_it_drains_or_7_days_pa
     .await;
     let reply = f.refresh_with(&KEY_A, &renewed).await;
     assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
+async fn a_revoked_device_that_lost_the_answers_to_its_refreshes_still_pushes() {
+    let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
+    let device = till.device;
+    ok(&f.refresh_with(&KEY_A, &device).await);
+    f.run(
+        "update credential set rotated_at = rotated_at - interval '2 minutes'
+           where rotated_at is not null",
+    )
+    .await;
+    ok(&f
+        .post(&revoke_path(&device.device), &owner, &json!({}))
+        .await);
+
+    // Past the grace, and then a third use.
+    ok(&f.refresh_with(&KEY_A, &device).await);
+    let reply = f.refresh_with(&KEY_A, &device).await;
+    let pair = ok(&reply);
+    let renewed = Till {
+        device: device.renewed(pair),
+        access: pair["accessToken"].as_str().unwrap().to_owned(),
+    };
+    let reply = f.push(&renewed, &[ctx.open(1, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    // An expired token is still refused.
+    f.run(
+        "update credential set expires_at = now(), idle_expires_at = now()
+           where kind = 'device_refresh'",
+    )
+    .await;
+    invalid_proof(&f.refresh_with(&KEY_A, &device).await);
 }
 
 // Five devices in two outlets, each in a known state and with its own name, enrolment and contact.
