@@ -1,5 +1,5 @@
 use sea_orm::{
-    DbBackend, DbErr, FromQueryResult, Statement,
+    ConnectionTrait, DbBackend, DbErr, FromQueryResult, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 
@@ -52,4 +52,17 @@ pub(crate) async fn find(
     .await?;
     tx.commit().await?;
     Ok(session)
+}
+
+/// Ends the session of a token and says whether it was still there. Other sessions of the person
+/// stay.
+pub(crate) async fn delete(tx: &impl ConnectionTrait, token: &SessionToken) -> Result<bool, DbErr> {
+    let deleted = tx
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "delete from platform_session where token_hash = $1",
+            [token.hash().into()],
+        ))
+        .await?;
+    Ok(deleted.rows_affected() > 0)
 }

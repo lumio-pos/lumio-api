@@ -18522,6 +18522,193 @@
         ]
       }
     },
+    "/platform/audit-entries": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "List the log of Lumio staff",
+        "description": "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. Each filter is an exact match, and the filters combine with and. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+        "operationId": "listPlatformAuditEntries",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Where the page starts: the `meta.nextCursor` of the previous page, sent unchanged. Absent starts at the newest entry.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "1800414720000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many entries a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "name": "actorStaffId",
+            "in": "query",
+            "description": "Only entries of this staff member, whose account may be deleted since.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+          },
+          {
+            "name": "tenantId",
+            "in": "query",
+            "description": "Only entries about this shop.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e"
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Only entries of this action, such as `staff.sign_in`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "staff.sign_in"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the log.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditEntryListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query or path parameter is missing, malformed or out of range (`E-100008`), or the cursor is malformed (`E-100011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidCursor": {
+                    "summary": "The cursor is malformed.",
+                    "value": {
+                      "success": false,
+                      "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100011",
+                          "field": "cursor",
+                          "message": "The cursor is malformed. Send the `meta.nextCursor` of the previous page unchanged."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "The signed-in user lacks the permission this operation needs.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-110011",
+                      "field": "_root",
+                      "message": "The signed-in user lacks the permission this operation needs."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "platformSession": []
+          }
+        ]
+      }
+    },
     "/platform/auth/get-session": {
       "get": {
         "tags": [
@@ -18566,6 +18753,72 @@
         },
         "security": [
           {
+            "platformSession": []
+          }
+        ]
+      }
+    },
+    "/platform/auth/sign-out": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Sign out of the console",
+        "description": "Ends the session of the console cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. Another session of the same person, such as one in a second browser, stays. The log records it as `staff.sign_out`.",
+        "operationId": "deletePlatformSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session is ended.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "set-cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The cookie, cleared: `__Host-lumio_console=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`."
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccessBody"
+                },
+                "example": {
+                  "success": true,
+                  "message": "OK.",
+                  "meta": {},
+                  "errors": [],
+                  "result": null
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSiteRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "platformSession": []
           }
         ]
@@ -39125,6 +39378,243 @@
                 "taxMode": "none",
                 "taxRatePercent": null
               }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "PlatformAuditEntry": {
+        "type": "object",
+        "description": "One entry of the log of Lumio staff. It never changes, and it is deleted 3 years after its `at`.",
+        "required": [
+          "id",
+          "at",
+          "actorStaffId",
+          "actorName",
+          "action",
+          "tenantId",
+          "tenantName",
+          "invoiceNumber",
+          "details"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What was done: `staff.sign_in`, `staff.sign_in_failed`, `staff.sign_out`, `staff.set_up`, `staff.create`, `staff.update`, `staff.delete`, `staff.send_setup_link`, `staff.owner_link`, `role.create`, `role.update`, `role.delete`, `invoice.mark_paid` or `tenant.deleted`.",
+            "examples": [
+              "invoice.mark_paid"
+            ]
+          },
+          "actorName": {
+            "type": "string",
+            "description": "The name of the person at that time, which outlives the account. For a server command it is the name typed at `--staff`, and for the job that deletes a lapsed tenant it is `system`.",
+            "examples": [
+              "Rina"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "actorStaffId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The account that acted, which may be deleted since. Null for a server command, for the job that deletes a lapsed tenant and for an entry written before the console existed.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Server time of the action.",
+            "examples": [
+              "2027-01-20T03:12:00.000Z"
+            ]
+          },
+          "details": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "What changed. The keys follow from `action`: `clientAddress` and `factor` for `staff.sign_in` and `staff.sign_in_failed`; `clientAddress` for `staff.set_up`; `staffId`, `name`, `email`, `roleId` and `roleName` for `staff.create` and `staff.delete`; `staffId`, `name` and `email` for `staff.send_setup_link` and `staff.owner_link`; `roleId`, `name` and `permissions` for `role.create` and `role.delete`; `total`, `paidOn` and `reference` for `invoice.mark_paid`. `staff.update` and `role.update` have the id, the `name`, and `before` and `after` with the changed fields only. Null for `staff.sign_out`, for `tenant.deleted` and for an entry written before the console existed. Never a password, a code, a secret or a token.",
+            "examples": [
+              {
+                "total": 100000,
+                "paidOn": "2027-01-20",
+                "reference": "TRF-0001"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Entry id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "invoiceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The number of the invoice. Null when the action is about no invoice.",
+            "examples": [
+              "INV-100001"
+            ],
+            "maxLength": 32,
+            "minLength": 1
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The shop. Null when the action is about no shop.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenantName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the shop at that time. Null when `tenantId` is null, in a `tenant.deleted` entry, and in an entry written before the console existed.",
+            "examples": [
+              "Warung Bu Siti"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          }
+        }
+      },
+      "PlatformAuditEntryListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of the log of Lumio staff.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditEntry"
+            },
+            "description": "The entries of the page, newest first.",
+            "examples": [
+              [
+                {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "at": "2027-01-20T03:12:00.000Z",
+                  "actorStaffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                  "actorName": "Rina",
+                  "action": "invoice.mark_paid",
+                  "tenantId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
+                  "tenantName": "Warung Bu Siti",
+                  "invoiceNumber": "INV-100001",
+                  "details": {
+                    "total": 100000,
+                    "paidOn": "2027-01-20",
+                    "reference": "TRF-0001"
+                  }
+                }
+              ]
             ]
           },
           "success": {

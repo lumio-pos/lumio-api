@@ -35,6 +35,7 @@ mod operator;
 mod outlets;
 mod owner_dashboard;
 mod password;
+mod platform_audit;
 mod platform_session;
 mod platform_tables;
 mod push;

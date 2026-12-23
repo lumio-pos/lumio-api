@@ -9,15 +9,18 @@ use crate::{
     api::{fill_path_parameters, operations},
     common::{
         COOKIE_NAME, EMAIL, GET_SESSION, SUBSCRIPTION_STATUS, app_of, app_parts, assert_error,
-        assert_not_signed_in, bearer,
+        assert_not_signed_in, assert_ok, bearer,
         device::KEY_A,
         fixture::{Fixture, ok},
         platform::{
-            CONSOLE_COOKIE, CONSOLE_HOST, GET_PLATFORM_SESSION, Platform, Staff, on_console,
+            AUDIT_ENTRIES, CONSOLE_COOKIE, CONSOLE_HOST, GET_PLATFORM_SESSION, Platform, Staff,
+            on_console,
         },
         request, run, scalar, send,
     },
 };
+
+const SIGN_OUT: &str = "/platform/auth/sign-out";
 
 // The operations of the contract that `keep` picks by their path and definition, ready to call.
 fn operations_where(keep: impl Fn(&str, &Value) -> bool) -> Vec<(Method, String)> {
@@ -224,4 +227,65 @@ async fn a_change_to_the_person_or_the_role_applies_at_the_next_request() {
     .await;
     assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
     session_of(&p, &owner).await;
+}
+
+#[tokio::test]
+async fn an_unsafe_request_needs_the_csrf_token_of_its_own_session() {
+    let mut p = Platform::start().await;
+    let staff = p.staff(&[]).await;
+    let other = p.staff(&[]).await;
+
+    for csrf in [None, Some(&other.csrf)] {
+        let mut request = staff.send(Method::POST, SIGN_OUT, json!({}));
+        let headers = request.headers_mut();
+        match csrf {
+            Some(csrf) => headers.insert("x-csrf-token", csrf.parse().unwrap()),
+            None => headers.remove("x-csrf-token"),
+        };
+        let reply = send(&p.app, request).await;
+        assert_error(&reply, StatusCode::FORBIDDEN, "E-110007", "_root");
+    }
+    session_of(&p, &staff).await;
+}
+
+#[tokio::test]
+async fn a_sign_out_ends_this_session_only_and_writes_one_entry() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    let staff = p.staff(&[]).await;
+    // The same person in a second browser.
+    let second = format!("{CONSOLE_COOKIE}={}", "a".repeat(64));
+    run(
+        &mut p.superuser,
+        &format!(
+            "insert into platform_session (token_hash, staff_id, csrf_token, idle_expires_at, expires_at)
+             select sha256(repeat('a', 64)::bytea), staff_id, csrf_token, idle_expires_at, expires_at
+             from platform_session where staff_id = '{}'",
+            staff.id
+        ),
+    )
+    .await;
+
+    let reply = send(&p.app, staff.send(Method::POST, SIGN_OUT, json!({}))).await;
+    assert_ok(&reply);
+    assert_eq!(
+        reply.headers[header::SET_COOKIE],
+        format!("{CONSOLE_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+    );
+    assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
+    let again = staff.send(Method::POST, SIGN_OUT, json!({}));
+    assert_not_signed_in(&send(&p.app, again).await);
+    let in_second = on_console(Method::GET, GET_PLATFORM_SESSION)
+        .header(header::COOKIE, second)
+        .body(Body::empty())
+        .unwrap();
+    ok(&send(&p.app, in_second).await);
+
+    let log = send(&p.app, owner.get(AUDIT_ENTRIES)).await;
+    let entries = ok(&log).as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["action"], "staff.sign_out");
+    assert_eq!(entries[0]["actorStaffId"], staff.id.to_string());
+    assert_eq!(entries[0]["actorName"], staff.name);
+    assert_eq!(entries[0]["details"], Value::Null);
 }

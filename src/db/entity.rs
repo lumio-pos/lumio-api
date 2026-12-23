@@ -823,6 +823,31 @@ pub mod audit_event {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// The log of Lumio staff, which only `lumio_operator` reads. Without `details`, for the reason
+// `audit_event` is without `before`.
+pub mod platform_audit {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "platform_audit")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub at: TimeDateTimeWithTimeZone,
+        pub actor: String,
+        pub staff_id: Option<Uuid>,
+        pub action: String,
+        pub tenant_id: Option<Uuid>,
+        pub tenant_name: Option<String>,
+        pub invoice_number: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // Without `flag_reasons` and the force-close columns, which no response shows. The two sums that
 // are generated columns are read only.
 pub mod shift {

@@ -23,11 +23,9 @@ use crate::{
 /// request without the CSRF token of the session gets 403 `E-110007`.
 pub(super) struct PlatformPrincipal {
     pub(super) session: PlatformSession,
-    #[allow(dead_code, reason = "`deletePlatformSession` reads it")]
     pub(super) token: SessionToken,
 }
 
-#[allow(dead_code, reason = "the routes after `getPlatformSession` call them")]
 impl PlatformPrincipal {
     /// Who the log names for what the request does.
     pub(super) fn actor(&self) -> Actor<'_> {

@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::{Json, http::header::SET_COOKIE, response::IntoResponse};
 use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
@@ -6,11 +6,15 @@ use utoipa::{ToSchema, openapi::Schema};
 use super::principal::PlatformPrincipal;
 use crate::{
     api::{
-        envelope::{Meta, array_result, object_result, success_body},
-        error::{DatabaseUnavailable, Internal, NotSignedIn},
+        cookie,
+        envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
+        error::{
+            ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, NotSignedIn, database_error,
+        },
         subscription::utc_text,
     },
     platform::{
+        Console, audit,
         permission::{self, PlatformPermission},
         session,
     },
@@ -156,5 +160,49 @@ pub(super) async fn get_platform_session(
     Json(PlatformSessionBody::new(
         principal.session.into(),
         Meta::default(),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/platform/auth/sign-out",
+    operation_id = "deletePlatformSession",
+    tag = crate::api::PLATFORM_TAG,
+    summary = "Sign out of the console",
+    description = "Ends the session of the console cookie on the server and clears the cookie with `Max-Age=0`. The next request with that cookie answers `E-110006`. Another session of the same person, such as one in a second browser, stays. The log records it as `staff.sign_out`.",
+    security(("platformSession" = [], "csrf" = [])),
+    responses(
+        (
+            status = OK,
+            description = "The session is ended.",
+            body = EmptySuccessBody,
+            headers(("set-cookie" = String, description = "The cookie, cleared: `__Host-lumio_console=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`.")),
+            example = EmptySuccessBody::ok,
+        ),
+        (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
+    ),
+)]
+pub(super) async fn delete_platform_session(
+    console: Console,
+    principal: PlatformPrincipal,
+) -> Result<impl IntoResponse, ApiError> {
+    let tx = console.database.begin().await.map_err(database_error)?;
+    let ended = session::delete(&tx, &principal.token)
+        .await
+        .map_err(database_error)?;
+    // Another request can have ended it since the principal was read. Then this one changes
+    // nothing, so it records nothing.
+    if ended {
+        audit::record(&tx, principal.actor(), "staff.sign_out", None)
+            .await
+            .map_err(database_error)?;
+    }
+    tx.commit().await.map_err(database_error)?;
+    Ok((
+        [(SET_COOKIE, cookie::CONSOLE.clear()?)],
+        Json(EmptySuccessBody::ok()),
     ))
 }
