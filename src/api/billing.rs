@@ -52,7 +52,7 @@ use crate::{
 
 /// Whether an invoice still waits for the transfer.
 ///
-/// - `open`: issued and not paid. It carries the bank details to pay it, and it changes when outlets are added or archived or the interval changes.
+/// - `open`: issued and not paid. It carries the bank details to pay it, and it changes when outlets are added or archived before the later of the start of its period and its issue, or when the interval changes.
 /// - `paid`: paid in full. A paid invoice never changes.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
