@@ -9,6 +9,7 @@ Release 1, built. Error block `60`, so codes read `E-60nnnn`. Paths, the envelop
 - Rollups: no endpoint. Daily rollup rows per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included. Settled by the session on 21 December 2026 (LUM-65): there is no rollup job. Each new sale adds itself to the rows of its outlet and business date, and each new refund to the row of its own business date, in the transaction that stores it (`daily_sales_rollup` and `daily_item_sales_rollup`), so a sale that is stored is in the rows at once and a sale or refund that is seen twice counts once. A sale the server defers or refuses leaves no figure.
 - Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
 - Push alerts: token registration endpoints for the owner app (team item 24, working default A). The sender is a background job, not an endpoint. Three alerts: shift closed, low stock, device silent too long.
+- Costs not paid from the drawer: enter, list and delete (section Expense).
 - Browser error endpoint. Proposal (`lumio-web` O5): the web app sends browser errors to this API, browser errors only, no CSP reports.
 - Not drafted: crash report ingest, APK hosting and the installer and update manifest. No release 1 client says it needs an endpoint (questions.md, "Client repos" and "Not release 1"). Certificate pinning needs no endpoint, only a rotation plan with the clients and the reverse proxy (team item 13).
 - Out of this area: till close and shift reports, listing single sales, stock endpoints, owner app sign-in and tokens, billing.
@@ -169,7 +170,7 @@ Settled by the session on 21 December 2026 (LUM-68): lengths count Unicode chara
 
 Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which named `GET /openapi.json` as the only one. Settled by the session on 21 December 2026 (LUM-65): the 200 of `exportReport` is built and is the second exception, named in `.claude/rules/openapi.md`, `README.md` and the description of the API. Its 4xx and 5xx are still `ErrorBody`.
 
-The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`.
+The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
 
 Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
@@ -318,6 +319,62 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
   - Not idempotent, and a repeat only adds a log line.
   - The route is open, so the subscription state does not apply. It works in a tenant in `read_only` and does not call `ensure_writable`.
 - Status: Proposal (`lumio-web` O5).
+
+## Expense
+
+A cost of the shop that was not paid from the drawer, such as rent or wages sent by transfer, which a person with `expenses.manage` enters in the web back office. No accounts, debts or balances. Decided by the owner on 23 December 2026 (LUM-129). The rules below are settled by the session on 23 December 2026 (LUM-136).
+
+- A cost paid from the drawer is a cash record with the reason `expense` and is not entered again.
+- It counts in full on its `businessDate`. A rent for a year is not spread.
+- `outletId` null means the whole business. It is never divided over the outlets.
+- A wrong expense is deleted and entered again. A cost entered later changes the reports of its date, because no day is locked.
+- PBJT paid to the region is not an expense, because sales are counted without it. Goods bought to sell are not an expense, because their cost counts when they are sold.
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| id | string, uuid | required | | Made by the client. |
+| outletId | string, uuid | required, nullable | | Outlet of the cost. Null is the whole business. |
+| businessDate | string, date | required | | The date the cost counts on. A past or a future one. |
+| kind | ExpenseKind | required | | |
+| amount | integer, int64 | required | 1 to 10000000000000 | Rupiah. |
+| note | string | required, nullable | 1 to 200 characters | Needed for `other`. |
+| createdAt | string, date-time | required | | When the cost was entered. |
+
+`ExpenseKind`: `rent` rent of the shop, `wages` pay of the staff, `utilities` electricity, water and internet, `other` any other cost.
+
+All three operations take the session cookie only, so a bearer token answers 401, and need `expenses.manage`. The Owner and Manager templates hold it and the Cashier template does not. A Manager role that existed before the permission does not get it, and the owner adds it in the web back office. The routes have the tag `expenses`.
+
+### createExpense
+
+- Method and path: `POST /expenses`, with the CSRF header.
+- Request: `id`, `outletId`, `businessDate`, `kind`, `amount`, and `note`. `outletId` is a key that must be present and may be null, so a client that forgets it does not book a cost of the whole business. `note` may be absent or null.
+- Response: 201, or 200 for a repeat of the same `id` with the same values. `result` is the expense.
+- Errors:
+  - 400 `E-100005`: a rule of the body is broken, on its field.
+  - 403 `E-180002`: an outlet the caller does not work in, or a null `outletId` from a caller who does not work in all outlets. An archived outlet is accepted, because its last bill comes after it closed.
+  - 403 `E-100010`: the tenant is `read_only`.
+  - 409 `E-100009`: the `id` belongs to an expense with other values.
+- Audit: `expense.create`, with `outletId`, `businessDate`, `kind`, `amount` and `note`.
+
+### deleteExpense
+
+- Method and path: `DELETE /expenses/{expenseId}`, with the CSRF header.
+- Response: 200 with no data.
+- Errors:
+  - 400 `E-100008`: `expenseId` is not a UUID.
+  - 404 `E-600005`: the expense is not found, so a repeat is too. One of another tenant, or outside the outlets the caller works in, is not found either.
+  - 403 `E-100010`: the tenant is `read_only`.
+- Audit: `expense.delete`, with the values of the cost.
+
+### listExpenses
+
+- Method and path: `GET /expenses`
+- Request: query `businessDateFrom` and `businessDateTo` (date, optional, both included, no limit on the range), `outletId` (uuid, optional), `page`, `pageSize` (1 to 200, default 50), `sort` (`businessDate` or `-businessDate`, default `-businessDate`, then `id`).
+- A caller who works in some outlets gets the expenses of those outlets and none of the whole business.
+- Errors:
+  - 400 `E-100008`: a bad date, `businessDateFrom` after `businessDateTo`, or another `sort`.
+  - 403 `E-180002`: `outletId` is not an outlet the caller works in.
+- It works when the tenant is `read_only`.
 
 ## Open questions
 

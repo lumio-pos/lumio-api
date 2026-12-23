@@ -22,6 +22,7 @@ mod deletion;
 mod device_principal;
 mod devices;
 mod devices_logs;
+mod expenses;
 mod invitations;
 mod item_photos;
 mod jobs;

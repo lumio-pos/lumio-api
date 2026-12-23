@@ -34,7 +34,7 @@ const NAMED_TABLES: [&str; 14] = [
     "modifier_option",
     "stock_count",
 ];
-const TABLES: [&str; 56] = [
+const TABLES: [&str; 57] = [
     "tenant",
     "legal_entity",
     "outlet",
@@ -91,6 +91,7 @@ const TABLES: [&str; 56] = [
     "push_outbox",
     "invoice",
     "invoice_line",
+    "expense",
 ];
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
@@ -178,6 +179,7 @@ struct Hierarchy {
     refund: Uuid,
     push_token: Uuid,
     invoice: Uuid,
+    expense: Uuid,
 }
 
 impl TestDb {
@@ -409,7 +411,12 @@ impl TestDb {
                               operation)
                          select tenant_id, id, epoch::text, 2, gen_random_uuid(), 'E-200002',
                                 outlet_id, '{}'
-                         from d returning tenant_id)
+                         from d returning tenant_id),
+                  ex as (insert into expense
+                             (tenant_id, id, outlet_id, business_date, kind, amount, create_hash)
+                         select tenant_id, gen_random_uuid(), id, date '2026-12-20', 'rent', 5000,
+                                decode(repeat('00', 32), 'hex')
+                         from o returning tenant_id, id)
              select t.id as tenant, l.id as legal_entity, o.id as outlet, d.id as device,
                     r.id as role, s.id as staff, a.id as audit_event, te.id as tender,
                     di.id as discount, dp.id as printer, ca.id as category, it.id as item,
@@ -417,10 +424,11 @@ impl TestDb {
                     sh.id as shift, cm.id as cash_movement, soo.id as shift_orphan_op,
                     sm.id as stock_movement, sr.id as stock_receipt, cnt.id as stock_count,
                     sa.id as sale, sal.id as sale_line, sate.id as sale_tender, rf.id as refund,
-                    pt.id as push_token, inv.id as invoice
+                    pt.id as push_token, inv.id as invoice,
+                    ex.id as expense
              from t, l, o, d, de, r, s, a, sub, bd, so, cs, sc, sop, te, di, ot, bs, obs, rs, dp,
                   ca, it, iuo, mg, mo, moi, img, rv, rl, ip, pd, sh, cm, soo, sa, sal, salm, sald, sat,
-                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, inv, invl, sq",
+                  sate, rf, rfl, dsr, disr, sl, sr, sm, cnt, cntl, pt, po, inv, invl, sq, ex",
         )
         .bind(name)
         .bind(DEVICE_KEY_A.trim())
@@ -455,6 +463,7 @@ impl TestDb {
             refund: row.get("refund"),
             push_token: row.get("push_token"),
             invoice: row.get("invoice"),
+            expense: row.get("expense"),
         }
     }
 }
@@ -722,7 +731,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund', 'expense')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1184,6 +1193,7 @@ async fn raw_sql_reads_see_only_the_current_tenant() {
         ("refund", a.refund),
         ("push_token", a.push_token),
         ("invoice", a.invoice),
+        ("expense", a.expense),
     ] {
         let rows = tx
             .query_all_raw(raw(&format!("select id from {table}"), []))
@@ -1472,6 +1482,10 @@ async fn inserts_for_another_tenant_are_rejected() {
              (tenant_id, refund_id, sale_id, sale_line_id, quantity, amount, tax_amount,
               stock_action)
          values ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 0, 0, 'waste')",
+        "insert into expense
+             (tenant_id, id, outlet_id, business_date, kind, amount, create_hash)
+         values ($1, gen_random_uuid(), $2, date '2026-12-20', 'rent', 1,
+                 decode(repeat('00', 32), 'hex'))",
     ] {
         let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
         let error = tx
@@ -2268,6 +2282,75 @@ async fn the_schema_holds_the_rules_of_discounts() {
     .execute(&mut superuser)
     .await
     .unwrap();
+}
+
+// The rules that no route may break, so the schema holds them whatever a route does.
+#[tokio::test]
+async fn the_schema_holds_the_rules_of_expenses() {
+    let test_db = TestDb::start().await;
+    let a = test_db.seed("A").await;
+    let mut superuser = test_db.connect("postgres").await;
+    let insert = |kind: &str, amount: i64, note: &str, hash: &str| {
+        format!(
+            "insert into expense (tenant_id, id, business_date, kind, amount, note, create_hash)
+             values ($1, gen_random_uuid(), date '2026-12-20', '{kind}', {amount}, {note},
+                     decode({hash}, 'hex'))"
+        )
+    };
+    let hash = "repeat('00', 32)";
+
+    for (sql, constraint) in [
+        (insert("tax", 1, "null", hash), "expense_kind_check"),
+        (insert("rent", 0, "null", hash), "expense_amount_check"),
+        (
+            insert("rent", 10_000_000_000_001, "null", hash),
+            "expense_amount_check",
+        ),
+        (insert("other", 1, "null", hash), "expense_note_check"),
+        (insert("rent", 1, "''", hash), "expense_note_length_check"),
+        (
+            insert("rent", 1, "repeat('a', 201)", hash),
+            "expense_note_length_check",
+        ),
+        (
+            insert("rent", 1, "null", "'00'"),
+            "expense_create_hash_check",
+        ),
+    ] {
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .expect_err(&sql);
+        assert_sqlstate(&error, "23514");
+        assert_eq!(
+            database_error(&error).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    }
+    // The ends of the amount and of the note are valid.
+    for sql in [
+        insert("other", 1, "'a'", hash),
+        insert("wages", 10_000_000_000_000, "repeat('a', 200)", hash),
+        insert("utilities", 1, "null", hash),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(a.tenant)
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+    }
+
+    // A cost is never edited.
+    let tx = TenantTx::begin(&test_db.database(), a.tenant)
+        .await
+        .unwrap();
+    assert_denied(
+        tx.execute_raw(raw("update expense set amount = 1", []))
+            .await
+            .unwrap_err(),
+    );
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.

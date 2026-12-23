@@ -333,7 +333,7 @@ pub(in crate::api) async fn report_tx(
 
 /// Refuses an outlet the user does not work in, an unknown or foreign one included, as `listShifts`
 /// does, so the answer never says whether an outlet exists.
-fn in_scope(session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
+pub(super) fn in_scope(session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
     if session.outlet_ids.contains(&outlet_id) {
         Ok(())
     } else {

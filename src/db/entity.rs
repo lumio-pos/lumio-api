@@ -255,6 +255,32 @@ pub mod tender {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// An outlet of null is a cost of the whole business.
+pub mod expense {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "expense")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub tenant_id: Uuid,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub outlet_id: Option<Uuid>,
+        pub business_date: TimeDate,
+        pub kind: String,
+        pub amount: i64,
+        pub note: Option<String>,
+        pub create_hash: Vec<u8>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // The percent is in hundredths of a percent.
 pub mod discount {
     use sea_orm::entity::prelude::*;

@@ -33,6 +33,7 @@ pub enum Permission {
     PrintersManage,
     ReportsView,
     ReportsExport,
+    ExpensesManage,
     StaffView,
     StaffManage,
     DevicesView,
@@ -47,7 +48,7 @@ pub enum Permission {
 }
 
 /// Every permission, in the order of the table in `docs/contract/roles.md`.
-pub const ALL: [Permission; 36] = [
+pub const ALL: [Permission; 37] = [
     Permission::SalesSell,
     Permission::SalesManualDiscount,
     Permission::SalesManualPrice,
@@ -73,6 +74,7 @@ pub const ALL: [Permission; 36] = [
     Permission::PrintersManage,
     Permission::ReportsView,
     Permission::ReportsExport,
+    Permission::ExpensesManage,
     Permission::StaffView,
     Permission::StaffManage,
     Permission::DevicesView,
@@ -121,6 +123,7 @@ impl Permission {
             Self::PrintersManage => "printers.manage",
             Self::ReportsView => "reports.view",
             Self::ReportsExport => "reports.export",
+            Self::ExpensesManage => "expenses.manage",
             Self::StaffView => "staff.view",
             Self::StaffManage => "staff.manage",
             Self::DevicesView => "devices.view",
@@ -175,6 +178,9 @@ impl Permission {
             Self::PrintersManage => "Create, edit and delete printer records of a device.",
             Self::ReportsView => "Read sales reports and the owner dashboard.",
             Self::ReportsExport => "Export a report.",
+            Self::ExpensesManage => {
+                "Enter, list and delete the costs of the shop that were not paid from the drawer."
+            }
             Self::StaffView => "Read staff profiles.",
             Self::StaffManage => {
                 "Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office."

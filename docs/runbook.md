@@ -353,6 +353,14 @@ sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set p
 
 Before you go forward again, run the `update role` statement of `migrations/20261223000030_add_item_sale_kind.sql` by hand as `postgres`. The migration counts as applied and does not run again.
 
+After a rollback to a release without `expenses.manage` (added by LUM-136), run:
+
+```
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_remove(permissions, 'expenses.manage'), version = version + 1 where not is_owner and 'expenses.manage' = any (permissions)"
+```
+
+After you go forward again, the owner of a tenant gives it back to those roles in the web back office.
+
 ## Backup
 
 `lumio-backup.timer` runs `lumio-backup.service` at 02:00 Jakarta time as the `postgres` user, with a delay of up to 10 minutes. `Persistent=true` runs a missed night when the VM comes back. The script makes a full backup on Sunday (Jakarta) and a differential one on the other days, then `pgbackrest check`. A backup waits for the next spread checkpoint to begin, so a run takes a few minutes even on a tiny database. One timer carries both, so a catch-up after downtime cannot start two backups that fight over the lock. Four fulls are kept (4 weeks, assessment). WAL goes to the repository all day with `archive_timeout = 300`.
