@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use axum::{
     Json,
@@ -50,6 +53,8 @@ use crate::{
     permission::Permission,
     photos::PhotoUrls,
 };
+
+pub(super) mod import;
 
 const NAME_MAX: usize = 120;
 const UNIT_MAX: usize = 16;
@@ -618,12 +623,12 @@ struct Fields {
     outlet_ids_as_sent: Vec<Uuid>,
 }
 
-fn barcode_field(raw: String) -> Result<String, Response> {
+fn barcode_field(raw: String, field: impl Into<Cow<'static, str>>) -> Result<String, Response> {
     if (1..=BARCODE_MAX).contains(&raw.len()) && raw.chars().all(|c| c.is_ascii_graphic()) {
         Ok(raw)
     } else {
         Err(invalid_field(
-            "barcode",
+            field,
             format!("`barcode` is 1 to {BARCODE_MAX} printable ASCII characters, with no space."),
         ))
     }
@@ -640,11 +645,12 @@ fn price_field(price: Option<i64>, is_ingredient: bool) -> Result<Option<i64>, R
     }
 }
 
-fn typed_cost_field(raw: String) -> Result<i64, Response> {
-    let cost_e4 = cost_field(&raw, "costAmount")?;
+fn typed_cost_field(raw: String, field: impl Into<Cow<'static, str>>) -> Result<i64, Response> {
+    let field = field.into();
+    let cost_e4 = cost_field(&raw, field.clone())?;
     if cost_e4 < 0 {
         return Err(invalid_field(
-            "costAmount",
+            field,
             "`costAmount` is 0 or more.".to_owned(),
         ));
     }
@@ -727,9 +733,15 @@ impl ItemInput {
             .as_deref()
             .map(|id| body_uuid(id, "categoryId"))
             .transpose()?;
-        let barcode = self.barcode.map(barcode_field).transpose()?;
+        let barcode = self
+            .barcode
+            .map(|raw| barcode_field(raw, "barcode"))
+            .transpose()?;
         let price = price_field(self.price, self.is_ingredient)?;
-        let cost_e4 = self.cost_amount.map(typed_cost_field).transpose()?;
+        let cost_e4 = self
+            .cost_amount
+            .map(|raw| typed_cost_field(raw, "costAmount"))
+            .transpose()?;
         let unit = display_text(self.unit, "unit", UNIT_MAX)?;
         let modifier_group_ids = group_ids_field(&self.modifier_group_ids)?;
         let outlet_ids_as_sent = ids_field(&self.unavailable_outlet_ids, "unavailableOutletIds")?;
@@ -783,6 +795,103 @@ impl Fields {
             values["saleKind"] = json!(self.sale_kind.name());
         }
         values
+    }
+
+    fn create_hash(&self) -> Vec<u8> {
+        let mut hashed = self.values();
+        // Left out when it is unknown, as `saleKind` is for goods.
+        if let Some(cost_e4) = self.cost_e4 {
+            hashed["costAmount"] = json!(cost_e4);
+        }
+        create::hash(&hashed)
+    }
+}
+
+fn new_row(tx: &TenantTx, id: Uuid, fields: &Fields, create_hash: Vec<u8>) -> item::ActiveModel {
+    item::ActiveModel {
+        tenant_id: Set(tx.tenant_id()),
+        id: Set(id),
+        category_id: Set(fields.category_id),
+        name: Set(fields.name.clone()),
+        barcode: Set(fields.barcode.clone()),
+        price: Set(fields.price),
+        cost_e4: Set(fields.cost_e4),
+        unit: Set(fields.unit.clone()),
+        is_stocked: Set(fields.is_stocked),
+        is_ingredient: Set(fields.is_ingredient),
+        is_taxed: Set(fields.is_taxed),
+        is_active: Set(fields.is_active),
+        sale_kind: Set(fields.sale_kind.name().to_owned()),
+        create_hash: Set(create_hash),
+        ..Default::default()
+    }
+}
+
+/// What an update of an item changes in its own columns.
+struct ColumnChanges {
+    changes: Changes,
+    active: item::ActiveModel,
+    // False when only the cost changed, which no till holds.
+    reaches_till: bool,
+}
+
+fn column_changes(row: &item::Model, fields: &Fields) -> ColumnChanges {
+    let mut changes = Changes::default();
+    let mut active = row.clone().into_active_model();
+    if fields.name != row.name {
+        changes.record("name", row.name.clone(), fields.name.clone());
+        active.name = Set(fields.name.clone());
+    }
+    if fields.category_id != row.category_id {
+        changes.record(
+            "categoryId",
+            row.category_id.map(|id| id.to_string()),
+            fields.category_id.map(|id| id.to_string()),
+        );
+        active.category_id = Set(fields.category_id);
+    }
+    if fields.barcode != row.barcode {
+        changes.record("barcode", row.barcode.clone(), fields.barcode.clone());
+        active.barcode = Set(fields.barcode.clone());
+    }
+    if fields.price != row.price {
+        changes.record("price", row.price, fields.price);
+        active.price = Set(fields.price);
+    }
+    if fields.unit != row.unit {
+        changes.record("unit", row.unit.clone(), fields.unit.clone());
+        active.unit = Set(fields.unit.clone());
+    }
+    if fields.is_stocked != row.is_stocked {
+        changes.record("isStocked", row.is_stocked, fields.is_stocked);
+        active.is_stocked = Set(fields.is_stocked);
+    }
+    if fields.is_ingredient != row.is_ingredient {
+        changes.record("isIngredient", row.is_ingredient, fields.is_ingredient);
+        active.is_ingredient = Set(fields.is_ingredient);
+    }
+    if fields.is_taxed != row.is_taxed {
+        changes.record("isTaxed", row.is_taxed, fields.is_taxed);
+        active.is_taxed = Set(fields.is_taxed);
+    }
+    if fields.is_active != row.is_active {
+        changes.record("isActive", row.is_active, fields.is_active);
+        active.is_active = Set(fields.is_active);
+    }
+    let sale_kind = fields.sale_kind.name();
+    if sale_kind != row.sale_kind {
+        changes.record("saleKind", row.sale_kind.clone(), sale_kind);
+        active.sale_kind = Set(sale_kind.to_owned());
+    }
+    let reaches_till = !changes.is_empty();
+    if fields.cost_e4 != row.cost_e4 {
+        changes.record("isCostChanged", false, true);
+        active.cost_e4 = Set(fields.cost_e4);
+    }
+    ColumnChanges {
+        changes,
+        active,
+        reaches_till,
     }
 }
 
@@ -1127,13 +1236,7 @@ pub(super) async fn create_item(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let values = fields.values();
-    let mut hashed = values.clone();
-    // Left out when it is unknown, as `saleKind` is for goods.
-    if let Some(cost_e4) = fields.cost_e4 {
-        hashed["costAmount"] = json!(cost_e4);
-    }
-    let hash = create::hash(&hashed);
+    let hash = fields.create_hash();
     // A repeat is answered before the category, the outlets and the groups are checked, so it
     // stays a repeat when the item was archived, or its category, since.
     let (status, item) = match create::find::<item::Entity>(&tx, id, &hash).await? {
@@ -1146,23 +1249,7 @@ pub(super) async fn create_item(
             check_category(&tx, fields.category_id, fields.is_active).await?;
             check_outlets(&tx, &fields.outlet_ids_as_sent).await?;
             check_groups(&tx, &fields.modifier_group_ids).await?;
-            let row = item::ActiveModel {
-                tenant_id: Set(tx.tenant_id()),
-                id: Set(id),
-                category_id: Set(fields.category_id),
-                name: Set(fields.name.clone()),
-                barcode: Set(fields.barcode.clone()),
-                price: Set(fields.price),
-                cost_e4: Set(fields.cost_e4),
-                unit: Set(fields.unit.clone()),
-                is_stocked: Set(fields.is_stocked),
-                is_ingredient: Set(fields.is_ingredient),
-                is_taxed: Set(fields.is_taxed),
-                is_active: Set(fields.is_active),
-                sale_kind: Set(fields.sale_kind.name().to_owned()),
-                create_hash: Set(hash.clone()),
-                ..Default::default()
-            };
+            let row = new_row(&tx, id, &fields, hash.clone());
             match create::insert::<item::Entity>(&tx, id, row, &hash).await? {
                 Created::New(row) => {
                     add_unavailable_outlets(&tx, id, &fields.unavailable_outlet_ids).await?;
@@ -1174,7 +1261,7 @@ pub(super) async fn create_item(
                         "item",
                         id,
                         None,
-                        Some(values),
+                        Some(fields.values()),
                     )
                     .await
                     .map_err(database_error)?;
@@ -1296,7 +1383,7 @@ pub(super) async fn update_item(
         principal.require(Permission::CostsView)?;
     }
     let item_id = path_uuid(&item_id, "itemId")?;
-    let fields = body.check()?;
+    let mut fields = body.check()?;
     principal.require_all_outlets()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -1312,59 +1399,22 @@ pub(super) async fn update_item(
     let before_outlets = unavailable_outlets_of(&tx, item_id).await?;
     let before_groups = groups_of_item_id(&tx, item_id).await?;
 
-    let mut changes = Changes::default();
-    let mut active = row.clone().into_active_model();
-    if fields.name != row.name {
-        changes.record("name", row.name.clone(), fields.name.clone());
-        active.name = Set(fields.name.clone());
+    // A caller without `costs.view` reads null, so its null does not mean unknown.
+    if principal.require(Permission::CostsView).is_err() {
+        fields.cost_e4 = row.cost_e4;
     }
-    if fields.category_id != row.category_id {
-        changes.record(
-            "categoryId",
-            row.category_id.map(|id| id.to_string()),
-            fields.category_id.map(|id| id.to_string()),
-        );
-        active.category_id = Set(fields.category_id);
-    }
-    if fields.barcode != row.barcode {
-        changes.record("barcode", row.barcode.clone(), fields.barcode.clone());
-        active.barcode = Set(fields.barcode.clone());
-    }
-    if fields.price != row.price {
-        changes.record("price", row.price, fields.price);
-        active.price = Set(fields.price);
-    }
-    if fields.unit != row.unit {
-        changes.record("unit", row.unit.clone(), fields.unit.clone());
-        active.unit = Set(fields.unit.clone());
-    }
-    if fields.is_stocked != row.is_stocked {
-        changes.record("isStocked", row.is_stocked, fields.is_stocked);
-        active.is_stocked = Set(fields.is_stocked);
-    }
-    if fields.is_ingredient != row.is_ingredient {
-        changes.record("isIngredient", row.is_ingredient, fields.is_ingredient);
-        active.is_ingredient = Set(fields.is_ingredient);
-    }
-    if fields.is_taxed != row.is_taxed {
-        changes.record("isTaxed", row.is_taxed, fields.is_taxed);
-        active.is_taxed = Set(fields.is_taxed);
-    }
-    if fields.is_active != row.is_active {
-        changes.record("isActive", row.is_active, fields.is_active);
-        active.is_active = Set(fields.is_active);
-    }
-    let sale_kind = fields.sale_kind.name();
-    if sale_kind != row.sale_kind {
-        changes.record("saleKind", row.sale_kind.clone(), sale_kind);
-        active.sale_kind = Set(sale_kind.to_owned());
-    }
+    let ColumnChanges {
+        mut changes,
+        active,
+        mut reaches_till,
+    } = column_changes(&row, &fields);
     if fields.modifier_group_ids != before_groups {
         changes.record(
             "modifierGroupIds",
             texts(&before_groups),
             texts(&fields.modifier_group_ids),
         );
+        reaches_till = true;
     }
     if fields.unavailable_outlet_ids != before_outlets {
         changes.record(
@@ -1372,12 +1422,7 @@ pub(super) async fn update_item(
             texts(&before_outlets),
             texts(&fields.unavailable_outlet_ids),
         );
-    }
-    let reaches_till = !changes.is_empty();
-    // A caller without `costs.view` reads null, so its null does not mean unknown.
-    if principal.require(Permission::CostsView).is_ok() && fields.cost_e4 != row.cost_e4 {
-        changes.record("isCostChanged", false, true);
-        active.cost_e4 = Set(fields.cost_e4);
+        reaches_till = true;
     }
 
     let item = if changes.is_empty() {
@@ -1470,7 +1515,7 @@ mod tests {
     #[test]
     fn a_barcode_is_printable_ascii_without_a_space() {
         for good in ["8991234567890", "AB-12/x", "~!", &"9".repeat(BARCODE_MAX)] {
-            assert!(barcode_field(good.to_owned()).is_ok(), "{good}");
+            assert!(barcode_field(good.to_owned(), "barcode").is_ok(), "{good}");
         }
         for bad in [
             "",
@@ -1481,7 +1526,7 @@ mod tests {
             "caf\u{e9}",
             &"9".repeat(BARCODE_MAX + 1),
         ] {
-            assert!(barcode_field(bad.to_owned()).is_err(), "{bad:?}");
+            assert!(barcode_field(bad.to_owned(), "barcode").is_err(), "{bad:?}");
         }
     }
 }
