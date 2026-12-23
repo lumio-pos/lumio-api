@@ -217,24 +217,39 @@ response_type!(
     "The shop does not exist, or is deleted (`E-700011`)."
 );
 
-// A row of `operator_tenants`. Sign-up writes a tenant and its subscription in one transaction, so
-// the `created_at` of the subscription is also when the shop signed up.
+// A row of `operator_tenants`.
 #[derive(FromQueryResult)]
 struct TenantRow {
     name: String,
-    active_outlets: i64,
+    created_at: TimeDateTimeWithTimeZone,
     #[sea_orm(nested(prefix = "subscription_"))]
     subscription: SubscriptionRow,
 }
 
-impl From<TenantRow> for PlatformTenant {
-    fn from(row: TenantRow) -> Self {
+// The shops that the pattern `$1` matches. `operator_tenants` does not count the outlets, because it
+// makes a row for every match, to count and to order them, and only the page needs the number.
+const LISTED: &str = "select *,
+        (select count(*) from operator_tenant_outlets(subscription_tenant_id) where is_active)
+            as active_outlets
+     from operator_tenants(null, $1)";
+
+// A row of `LISTED`.
+#[derive(FromQueryResult)]
+struct ListedRow {
+    #[sea_orm(nested)]
+    tenant: TenantRow,
+    active_outlets: i64,
+}
+
+impl From<ListedRow> for PlatformTenant {
+    fn from(row: ListedRow) -> Self {
+        let tenant = row.tenant;
         Self {
-            id: row.subscription.tenant_id.to_string(),
-            name: row.name,
-            created_at: utc_text(row.subscription.created_at),
+            id: tenant.subscription.tenant_id.to_string(),
+            name: tenant.name,
+            created_at: utc_text(tenant.created_at),
             subscription_status: subscription::status(
-                &row.subscription,
+                &tenant.subscription,
                 TimeDateTimeWithTimeZone::now_utc(),
             ),
             active_outlet_count: row.active_outlets,
@@ -274,8 +289,8 @@ pub(super) async fn list_platform_tenants(
     let order_by = match query.sort.as_deref() {
         None | Some("name") => "lower(name), subscription_tenant_id",
         Some("-name") => "lower(name) desc, subscription_tenant_id",
-        Some("createdAt") => "subscription_created_at, subscription_tenant_id",
-        Some("-createdAt") => "subscription_created_at desc, subscription_tenant_id",
+        Some("createdAt") => "created_at, subscription_tenant_id",
+        Some("-createdAt") => "created_at desc, subscription_tenant_id",
         Some(_) => {
             return Err(invalid_query(
                 "sort",
@@ -290,12 +305,7 @@ pub(super) async fn list_platform_tenants(
 
     let tx = console.database.begin().await.map_err(database_error)?;
     let (rows, total) = paging
-        .fetch_sql::<TenantRow>(
-            &tx,
-            "select * from operator_tenants(null, $1)",
-            order_by,
-            vec![pattern.into()],
-        )
+        .fetch_sql::<ListedRow>(&tx, LISTED, order_by, vec![pattern.into()])
         .await?;
     tx.commit().await.map_err(database_error)?;
     let tenants = rows.into_iter().map(PlatformTenant::from).collect();
@@ -356,14 +366,15 @@ pub(super) async fn get_platform_tenant(
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
 
+    let active = outlets.iter().filter(|outlet| outlet.is_active).count();
     Ok(Json(PlatformTenantDetailBody::new(
         PlatformTenantDetail {
             id: tenant_id.to_string(),
             name: tenant.name,
-            created_at: utc_text(tenant.subscription.created_at),
+            created_at: utc_text(tenant.created_at),
             subscription: billing::subscription_of(
                 tenant.subscription,
-                u64::try_from(tenant.active_outlets).unwrap_or(0),
+                active as u64,
                 TimeDateTimeWithTimeZone::now_utc(),
             )?,
             outlets,

@@ -2,13 +2,16 @@
 -- "getPlatformTenant"). Each function returns fixed columns and no sales figure, so a bug in a
 -- platform route reaches these columns and nothing else of a tenant.
 
--- A null argument is no filter, and p_pattern is an ilike pattern. It matches a tenant by its name
--- or by the number of one of its invoices. The columns with the prefix are the row of the
--- subscription, from which the API works out the state of the tenant.
+-- A null argument is no filter, and p_pattern is a like pattern for any letter case. It matches a
+-- tenant by its name or by the number of one of its invoices. The columns with the prefix are the
+-- row of the subscription, from which the API works out the state of the tenant.
+--
+-- The pattern is lowered once. ilike lowers it again for each name and each number, so a long text
+-- would hold the one connection of the console until the statement times out.
 create function operator_tenants(p_tenant uuid, p_pattern text)
 returns table (
     name text,
-    active_outlets bigint,
+    created_at timestamptz,
     subscription_tenant_id uuid,
     subscription_trial_ends_at timestamptz,
     subscription_current_period_start timestamptz,
@@ -22,18 +25,17 @@ stable
 security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-    select t.name,
-        (select count(*) from outlet o where o.tenant_id = t.id and o.archived_at is null),
-        s.tenant_id, s.trial_ends_at, s.current_period_start, s.current_period_end,
-        s.billing_interval, s.created_at, s.updated_at
+    select t.name, t.created_at, s.tenant_id, s.trial_ends_at, s.current_period_start,
+        s.current_period_end, s.billing_interval, s.created_at, s.updated_at
     from tenant t
     join subscription s on s.tenant_id = t.id
     where (p_tenant is null or t.id = p_tenant)
         and (
             p_pattern is null
-            or t.name ilike p_pattern
-            or exists (
-                select from invoice i where i.tenant_id = t.id and i.number ilike p_pattern
+            or lower(t.name) like (select lower(p_pattern))
+            or t.id in (
+                select i.tenant_id from invoice i
+                where lower(i.number) like (select lower(p_pattern))
             )
         )
 $$;
