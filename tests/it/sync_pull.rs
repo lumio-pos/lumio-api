@@ -594,6 +594,17 @@ async fn the_file_for_after_a_restore_moves_every_tenant_ahead_each_time_it_runs
     assert_eq!(s.f.scalar::<String>(counters).await, "2000001/2000000");
 }
 
+// A tenant writes the invoice number in its bank transfer, and `lumio-admin` finds the invoice by
+// that number alone.
+#[tokio::test]
+async fn the_file_for_after_a_restore_moves_the_invoice_numbers_ahead() {
+    let mut s = shop().await;
+    let next = "select nextval('invoice_number_seq')";
+    let seen: i64 = s.f.scalar(next).await;
+    s.f.run(include_str!("../../db/after_restore.sql")).await;
+    assert!(s.f.scalar::<i64>(next).await >= seen + 10_000);
+}
+
 // Writers that run while a till pulls, one of them rolled back, and a profile write and a role
 // write at the same moment: every record the till holds ends at its last version, and nothing
 // waits for ever.

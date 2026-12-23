@@ -789,6 +789,24 @@ async fn a_gap_stops_the_batch_and_nothing_after_it_is_stored() {
     assert!(s.f.last_sync_at(&device).await.is_some());
 }
 
+// A till keeps what it sent (`docs/contract/sync.md`, "Restore") because the server takes it again.
+#[tokio::test]
+async fn operations_lost_by_a_restore_are_applied_when_the_till_sends_them_again() {
+    let mut s = shop().await;
+    let epoch = s.till.device.epoch.clone();
+    let batch = [op(&epoch, 1, 1), op(&epoch, 2, 2), op(&epoch, 3, 3)];
+    ok(&s.f.push(&s.till, &batch, 0).await);
+    s.f.run("delete from sync_operation where sequence > 1")
+        .await;
+
+    let reply = s.f.push(&s.till, &[op(&epoch, 4, 4)], 0).await;
+    assert_eq!(statuses(&reply), ["not_processed"]);
+    assert_eq!(acked(&reply), 1);
+    let again = [batch[1].clone(), batch[2].clone(), op(&epoch, 4, 4)];
+    let reply = s.f.push(&s.till, &again, 0).await;
+    assert_eq!(statuses(&reply), ["applied", "applied", "applied"]);
+}
+
 #[tokio::test]
 async fn a_push_keeps_how_many_operations_the_device_has_not_sent() {
     let mut s = shop().await;
