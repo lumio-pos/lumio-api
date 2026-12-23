@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{StaffManageRefused, StaffMissing, guard, scope};
+use super::{StaffMissing, guard, scope};
 use crate::{
     api::{
         create::{self, CreateHash, Created},
@@ -211,6 +211,38 @@ response_examples!(
             "invalidEmail",
             "The email is not a plain ASCII address.",
             ApiError::InvalidEmail
+        ),
+    ]
+);
+
+response_examples!(
+    CreateInvitationRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks `staff.manage` (`E-110011`), a tenant whose subscription is read-only (`E-100010`), a profile that works in an outlet the user does not work in (`E-180002`), or a profile whose role holds a permission the user lacks (`E-130005`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+        (
+            "outOfScope",
+            "The profile works in an outlet the user does not work in.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "exceedsOwn",
+            "The role of the profile holds a permission the user lacks.",
+            ApiError::RoleExceedsOwnPermissions
         ),
     ]
 );
@@ -440,7 +472,7 @@ pub(super) async fn cancel_pending_of_or_by(
     operation_id = "createInvitation",
     tag = crate::api::INVITATIONS_TAG,
     summary = "Invite a staff profile to the back office",
-    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007`, with the time until the oldest of the last 20 is an hour old as the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
+    description = "Emails a single-use link that lets the person of a staff profile set a password and sign in to the back office. It needs `staff.manage`. The role and the outlets of the person stay those of the profile. The profile must be one the user can see, else 404 `E-160001`, the user must work in every outlet of the profile, else 403 `E-180002`, and its role must not hold a permission the user lacks, else 403 `E-130005`, so a manager cannot invite an owner. A profile that is inactive, has an account or has a pending invitation answers 409 `E-110016`. An invitation that has expired is not pending, so a new one can be made, and the old one stays `expired`. The token is 32 random bytes shown as 64 lowercase hex characters, valid 7 days and single use. Only its hash is stored. The link is built from the configured web origin, never from the `Host` header, and holds the token after `#`. The email goes out after the answer, and a send that fails is logged without the link and does not change the answer: cancel the invitation and make a new one. An email that already has an account, here or in another tenant, is not refused here, so the answer does not tell which emails have accounts. It is refused when the link is accepted. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored invitation and sends no second email, and the same `id` with other values answers 409 `E-100009`. A tenant can make at most 20 invitations an hour, counted by the `invitation.create` entries, so cancelling does not free the budget, and the next ones answer 429 `E-100007`, with the time until the oldest of the last 20 is an hour old as the time to retry. A repeat is not counted, because it sends nothing. The write is recorded as `invitation.create`, with the profile only.",
     request_body(
         content = InvitationCreate,
         description = "The profile to invite and where to send the link.",
@@ -456,7 +488,7 @@ pub(super) async fn cancel_pending_of_or_by(
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored invitation is returned and no email is sent.", body = InvitationBody),
         (status = BAD_REQUEST, response = inline(CreateInvitationInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StaffManageRefused)),
+        (status = FORBIDDEN, response = inline(CreateInvitationRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = CONFLICT, response = inline(CreateInvitationConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -491,6 +523,7 @@ pub(in crate::api) async fn create_invitation(
     }
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, new.staff_id).await?;
+    guard::ensure_within_outlets(session, &target)?;
     guard::ensure_within_rights(session, &target.role)?;
 
     let hash = create::hash(&new.values());
