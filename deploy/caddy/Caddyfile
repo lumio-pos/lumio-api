@@ -23,8 +23,9 @@
 	}
 }
 
-# What every site of this VM shares. Another site is a file in /etc/caddy/sites, owned by the
-# repository of that site, and it imports both snippets.
+# What every site of this VM shares. Another site is a file in /etc/caddy/sites, from the
+# repository of that site. It imports lumio_tls, sets no tls of its own, and imports lumio_api
+# where it proxies to the API.
 (lumio_tls) {
 	# The Cloudflare Origin CA certificate (SSL mode Full (strict)). It has to name the host of
 	# every site, so that Caddy asks no ACME server and needs no port for a challenge. The origin
