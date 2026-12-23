@@ -10,7 +10,7 @@ use crate::common::{
         COMPLETE_SETUP, PLATFORM_SIGN_IN, Person, Platform, console, operator_database,
         post_on_console, read_session,
     },
-    post_json, run, scalar, send,
+    post_json, run, scalar, send, until_waiting,
 };
 
 const SESSIONS: &str = "select count(*) from platform_session";
@@ -177,6 +177,33 @@ async fn a_recovery_code_works_once_and_a_wrong_password_does_not_use_it_up() {
         factors(&mut p, "staff.sign_in_failed").await,
         ["password", "code", "code"]
     );
+}
+
+// A used recovery code is gone for good, so a sign-in that fails half-way must leave it.
+#[tokio::test]
+async fn a_sign_in_that_the_database_breaks_off_does_not_use_the_code_up() {
+    let mut p = Platform::start().await;
+    let role = p.owner_role().await;
+    let person = p.person(role).await;
+    let code = &person.recovery_codes[0];
+
+    // The role is read last, for the session in the answer.
+    run(&mut p.superuser, "begin; lock table platform_role").await;
+    let mut other = p.db.connect("postgres").await;
+    let break_off = async {
+        until_waiting(&mut other, 1).await;
+        run(
+            &mut other,
+            "select pg_terminate_backend(pid) from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()",
+        )
+        .await;
+    };
+    let (reply, ()) = tokio::join!(sign_in(&p, &person, PASSWORD, code), break_off);
+    assert_error(&reply, StatusCode::SERVICE_UNAVAILABLE, "E-100004", "_root");
+    run(&mut p.superuser, "rollback").await;
+
+    ok(&sign_in(&p, &person, PASSWORD, code).await);
 }
 
 // Or anybody who knows the email of the only Owner could keep the console closed.

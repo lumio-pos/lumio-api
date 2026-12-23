@@ -17,7 +17,7 @@ use super::{
     audit::{self, Actor},
     key::ConsoleKey,
     recovery::RecoveryCode,
-    session,
+    session::{self, PlatformSession},
     totp::{TotpCode, step_at},
 };
 use crate::{
@@ -41,7 +41,7 @@ pub(crate) async fn sign_in(
     console: &Console,
     identity: &Identity,
     attempt: Attempt,
-) -> Result<Option<SessionToken>, IdentityError> {
+) -> Result<Option<(SessionToken, PlatformSession)>, IdentityError> {
     let checked_hash = password_hash(&console.database, &attempt.email).await?;
     let password_ok = identity
         .verify_password(attempt.password, checked_hash.clone())
@@ -161,7 +161,7 @@ async fn accept(
     person: Person,
     factor: SecondFactor,
     client_address: IpAddr,
-) -> Result<SessionToken, IdentityError> {
+) -> Result<(SessionToken, PlatformSession), IdentityError> {
     let (factor, step) = match factor {
         SecondFactor::Totp(step) => ("totp", Some(step)),
         SecondFactor::RecoveryCode(hash) => {
@@ -183,7 +183,7 @@ async fn accept(
         [person.id.into(), step.into()],
     ))
     .await?;
-    let token = session::create(&tx, person.id).await?;
+    let session = session::create(&tx, person.id).await?;
     audit::record(
         &tx,
         Actor {
@@ -196,7 +196,7 @@ async fn accept(
     .await?;
     // It waits for the disk, unlike a refusal: after a crash the code must still be used.
     tx.commit().await?;
-    Ok(token)
+    Ok(session)
 }
 
 /// What was wrong in a refused sign-in, as the log names it.

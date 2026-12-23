@@ -18,13 +18,13 @@ use crate::{
         envelope::Meta,
         error::{
             ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, PayloadTooLarge,
-            RateLimitedOrBusy, database_error, identity_error, response_type,
+            RateLimitedOrBusy, identity_error, response_type,
         },
         json::ApiJson,
     },
     identity::{Email, Identity, Password},
     platform::{
-        Console, session,
+        Console,
         sign_in::{self, Attempt},
     },
 };
@@ -94,13 +94,9 @@ pub(super) async fn create_platform_session(
         code: body.code,
         client_address: client_key(peer.ip(), &headers),
     };
-    let token = sign_in::sign_in(&console, &identity, attempt)
+    let (token, session) = sign_in::sign_in(&console, &identity, attempt)
         .await
         .map_err(identity_error)?
-        .ok_or(ApiError::PlatformSignInRefused)?;
-    let session = session::find(&console.database, &token)
-        .await
-        .map_err(database_error)?
         .ok_or(ApiError::PlatformSignInRefused)?;
     Ok((
         [(SET_COOKIE, cookie::CONSOLE.set(&token)?)],
