@@ -90,7 +90,7 @@ jobs:
           sudo install -d -o "$(id -un)" /etc/caddy
           cd "$RUNNER_TEMP"
           key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
-          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test,DNS:console.example.test,DNS:bare.example.test,DNS:unserved.example.test \
+          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext 'subjectAltName=DNS:*.example.test' \
             -keyout /etc/caddy/origin.key -out /etc/caddy/origin.pem
           for ca in pull other; do
             openssl req -x509 "${key[@]}" -days 1 -subj "/CN=$ca CA" -keyout "$ca-ca.key" -out "$ca-ca.pem"
