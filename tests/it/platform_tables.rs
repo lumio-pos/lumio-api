@@ -45,6 +45,27 @@ fn token_of(output: &Output) -> String {
     token.to_owned()
 }
 
+// What a person signs in to the console with, or is kept out by.
+async fn access(superuser: &mut PgConnection, email: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select kind
+         from platform_staff s, lateral (
+             select 'session' as kind from platform_session where staff_id = s.id
+             union all select 'link' from platform_setup_link where staff_id = s.id
+             union all select 'recovery code' from platform_recovery_code where staff_id = s.id
+             union all select 'password' where s.password_hash is not null
+             union all select 'second factor' where num_nonnulls(s.totp_seed, s.totp_last_step) > 0
+             union all select 'lock' where s.failed_sign_ins > 0 or s.locked_until is not null
+         ) as access
+         where s.email = $1
+         order by kind",
+    )
+    .bind(email)
+    .fetch_all(superuser)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn the_command_makes_the_first_owner_and_logs_who_ran_it() {
     let test_db = TestDb::start().await;
@@ -71,31 +92,23 @@ async fn the_command_makes_the_first_owner_and_logs_who_ran_it() {
     assert!(is_owner);
     assert!(link_works);
 
-    let entries: Vec<(String, String, Option<String>, Option<String>, Value)> = sqlx::query_as(
-        "select actor, action, staff_id::text, tenant_id::text, details from platform_audit",
+    let entries: Vec<(String, String, bool, Value)> = sqlx::query_as(
+        "select actor, action, num_nonnulls(staff_id, tenant_id) = 0, details from platform_audit",
     )
     .fetch_all(&mut superuser)
     .await
     .unwrap();
     let details = json!({"staffId": id, "name": "Budi", "email": EMAIL});
-    assert_eq!(
-        entries,
-        [(
-            STAFF.to_owned(),
-            "staff.owner_link".to_owned(),
-            None,
-            None,
-            details
-        )]
-    );
+    let action = "staff.owner_link".to_owned();
+    assert_eq!(entries, [(STAFF.to_owned(), action, true, details)]);
 }
 
 #[tokio::test]
 async fn a_new_link_ends_every_access_of_that_person_and_of_nobody_else() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
-    // Two people of the support team who have finished the set-up. Both are signed in, and one
-    // wrong password locked both accounts for new sign-ins.
+    // Two people of the support team who have finished the set-up. Both are signed in, and wrong
+    // sign-ins locked both accounts since.
     run(
         &mut superuser,
         "insert into platform_role (name, permissions) values ('Support', '{}');
@@ -119,46 +132,30 @@ async fn a_new_link_ends_every_access_of_that_person_and_of_nobody_else() {
     let output = owner_link(&test_db, EMAIL, "Budi Baru").output().unwrap();
     let token = token_of(&output);
 
-    let people: Vec<(String, String, bool, bool, i64, i64, Vec<bool>)> = sqlx::query_as(
-        "select s.email, s.name, r.is_owner,
-                num_nulls(s.password_hash, s.totp_seed, s.totp_last_step, s.locked_until) = 4
-                and s.failed_sign_ins = 0,
-                (select count(*) from platform_session where staff_id = s.id),
-                (select count(*) from platform_recovery_code where staff_id = s.id),
-                array(select token_hash = sha256(convert_to($1, 'UTF8'))
-                      from platform_setup_link where staff_id = s.id)
-         from platform_staff s join platform_role r on r.id = s.role_id
-         order by s.email",
+    let (id_after, name, is_owner, is_second_link): (String, String, bool, bool) = sqlx::query_as(
+        "select s.id::text, s.name, r.is_owner, l.token_hash = sha256(convert_to($1, 'UTF8'))
+         from platform_staff s
+         join platform_role r on r.id = s.role_id
+         join platform_setup_link l on l.staff_id = s.id",
     )
     .bind(&token)
-    .fetch_all(&mut superuser)
+    .fetch_one(&mut superuser)
     .await
     .unwrap();
+    assert_eq!((id_after, name.as_str()), (id_before, "Budi Baru"));
+    assert!(is_owner);
+    assert!(is_second_link);
+    assert_eq!(access(&mut superuser, EMAIL).await, ["link"]);
     assert_eq!(
-        people,
+        access(&mut superuser, "siti@lumio.test").await,
         [
-            // One link, and it is the second one.
-            (
-                EMAIL.to_owned(),
-                "Budi Baru".to_owned(),
-                true,
-                true,
-                0,
-                0,
-                vec![true]
-            ),
-            (
-                "siti@lumio.test".to_owned(),
-                "Support".to_owned(),
-                false,
-                false,
-                1,
-                1,
-                vec![]
-            ),
+            "lock",
+            "password",
+            "recovery code",
+            "second factor",
+            "session"
         ]
     );
-    assert_eq!(scalar::<String>(&mut superuser, id).await, id_before);
 }
 
 #[tokio::test]
@@ -303,25 +300,6 @@ async fn the_hourly_purge_deletes_a_log_entry_after_3_years_and_not_before() {
     assert_eq!(left, ["an hour left"]);
 }
 
-// What somebody signs in to the console with, or is kept out by.
-async fn access(superuser: &mut PgConnection) -> Vec<String> {
-    sqlx::query_scalar(
-        "select kind from (
-             select 'session' as kind from platform_session
-             union all select 'link' from platform_setup_link
-             union all select 'recovery code' from platform_recovery_code
-             union all select 'password' from platform_staff where password_hash is not null
-             union all select 'second factor' from platform_staff
-                 where num_nonnulls(totp_seed, totp_last_step) > 0
-             union all select 'lock' from platform_staff
-                 where failed_sign_ins > 0 or locked_until is not null
-         ) as access order by kind",
-    )
-    .fetch_all(superuser)
-    .await
-    .unwrap()
-}
-
 // A restore brings back people who were removed since, so nobody keeps access.
 #[tokio::test]
 async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
@@ -349,11 +327,11 @@ async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
         "second factor",
         "session",
     ];
-    assert_eq!(access(&mut superuser).await, everything);
+    assert_eq!(access(&mut superuser, EMAIL).await, everything);
 
     run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
-    assert_eq!(access(&mut superuser).await, Vec::<String>::new());
+    assert_eq!(access(&mut superuser, EMAIL).await, Vec::<String>::new());
 
     token_of(&owner_link(&test_db, EMAIL, "Budi").output().unwrap());
-    assert_eq!(access(&mut superuser).await, ["link"]);
+    assert_eq!(access(&mut superuser, EMAIL).await, ["link"]);
 }
