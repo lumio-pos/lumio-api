@@ -81,9 +81,8 @@
 		}
 		file_server
 	}
-	handle {
-		import lumio_api
-	}
+	# Not in a handle, so the body limit holds for /docs too.
+	import lumio_api
 }
 
 import /etc/caddy/sites/*.caddy
