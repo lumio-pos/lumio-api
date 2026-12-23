@@ -40,6 +40,7 @@ The session cannot supply these. The owner holds each one. LUM-72
 - **Resend account and sender domain.** The production Resend account and a domain the owner controls that Resend verifies (item 29). Waits on it: the sign-up code and the reset link in production.
 - **Firebase service account key.** The credential the API uses to send push alerts to the owner app through FCM (`stack.md`, layers 4 and 5). Waits on it: push alerts to the owner app.
 - **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15), and the region of the VM if one already runs. An existing VM's region replaces the pick in layer 15. Waits on it: every deployment step.
+- **Legal view on the log of Lumio staff.** Whether the log of what Lumio staff do may be kept for 3 years (`contract/platform.md`, "Audit actions"). Waits on it: the launch of the console.
 - **Launch date, team and support.** Q24 above.
 
 ## The team decides

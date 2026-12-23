@@ -524,4 +524,4 @@ The points below are the session's choices, so the owner can overturn them.
 
 ## Open questions
 
-- The legal view on keeping the log for 3 years (PRD, section 9). The build does not wait for it, the launch does.
+- The legal view on keeping the log for 3 years (PRD, section 9) is an input of the owner (`../open-questions.md`, "Inputs only the owner has"). The build does not wait for it, the launch does.
