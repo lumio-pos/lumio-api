@@ -260,7 +260,7 @@ jobs:
           expect "/openapi.json" "$(code "$site/openapi.json")" 200
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
 
-          # The other site gets the same from the two snippets, and the API gets the Host of that site.
+          # What the two snippets give the other site.
           other=https://console.example.test/api
           expect "other site: the Host the API got" \
             "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test
