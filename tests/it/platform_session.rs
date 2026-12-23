@@ -1,0 +1,227 @@
+use axum::{
+    body::Body,
+    http::{HeaderValue, Method, StatusCode, header},
+};
+use lumio_api::AppParts;
+use serde_json::{Value, json};
+
+use crate::{
+    api::{fill_path_parameters, operations},
+    common::{
+        COOKIE_NAME, EMAIL, GET_SESSION, SUBSCRIPTION_STATUS, app_of, app_parts, assert_error,
+        assert_not_signed_in, bearer,
+        device::KEY_A,
+        fixture::{Fixture, ok},
+        platform::{
+            CONSOLE_COOKIE, CONSOLE_HOST, GET_PLATFORM_SESSION, Platform, Staff, on_console,
+        },
+        request, run, scalar, send,
+    },
+};
+
+// The operations of the contract that `keep` picks by their path and definition, ready to call.
+fn operations_where(keep: impl Fn(&str, &Value) -> bool) -> Vec<(Method, String)> {
+    let document: Value = serde_json::from_str(&lumio_api::openapi_json()).unwrap();
+    let picked: Vec<_> = operations(&document)
+        .into_iter()
+        .filter(|(path, _, operation)| keep(path, operation))
+        .map(|(path, method, _)| {
+            let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+            (method, fill_path_parameters(path))
+        })
+        .collect();
+    assert!(!picked.is_empty());
+    picked
+}
+
+fn is_platform(path: &str) -> bool {
+    path.starts_with("/platform/")
+}
+
+fn needs_credential(operation: &Value) -> bool {
+    operation["security"]
+        .as_array()
+        .is_some_and(|schemes| !schemes.is_empty())
+}
+
+async fn session_of(p: &Platform, staff: &Staff) -> Value {
+    ok(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await).clone()
+}
+
+// A mistake in the proxy must not open these paths on the host of the API or of the back office.
+#[tokio::test]
+async fn a_platform_path_is_404_on_every_host_but_that_of_the_console() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    session_of(&p, &owner).await;
+    let console_off = app_of(AppParts {
+        console: None,
+        ..app_parts(p.db.database())
+    });
+
+    for (method, path) in operations_where(|path, _| is_platform(path)) {
+        for host in [
+            None,
+            Some("api.lumio.test"),
+            Some("app.lumio.test"),
+            Some("console.lumio.test:8443"),
+            Some("console.lumio.test.evil.example"),
+        ] {
+            let mut request = owner.send(method.clone(), &path, json!({}));
+            let headers = request.headers_mut();
+            match host {
+                Some(host) => headers.insert(header::HOST, HeaderValue::from_static(host)),
+                None => headers.remove(header::HOST),
+            };
+            // A client can send this one, so it says nothing about the host.
+            headers.insert("x-forwarded-host", HeaderValue::from_static(CONSOLE_HOST));
+            let reply = send(&p.app, request).await;
+            assert_error(&reply, StatusCode::NOT_FOUND, "E-100002", "_root");
+        }
+        let request = owner.send(method, &path, json!({}));
+        let reply = send(&console_off, request).await;
+        assert_error(&reply, StatusCode::NOT_FOUND, "E-100002", "_root");
+    }
+}
+
+// Not by the name of a cookie and not by the value of a token, on any route.
+#[tokio::test]
+async fn no_credential_of_a_shop_opens_the_console_and_none_of_the_console_a_shop() {
+    let f = Fixture::signed_up().await;
+    let shop = f.sign_in(EMAIL).await;
+    let phone = f.sign_in_app(EMAIL).await;
+    f.add_outlet(&shop, 1, "Main").await;
+    let till = f.till(&shop, 1, &KEY_A).await;
+    let mut p = Platform::on(f.db).await;
+    let staff = p.owner().await;
+
+    // Each of them is live, in this same app.
+    for live in [
+        request(Method::GET, GET_SESSION, Some(&shop.cookie), None),
+        bearer(Method::GET, GET_SESSION, &phone.access),
+        bearer(Method::GET, SUBSCRIPTION_STATUS, &till.access),
+        staff.get(GET_PLATFORM_SESSION),
+    ] {
+        ok(&send(&p.app, live).await);
+    }
+
+    let of_shop = [
+        (header::COOKIE, shop.cookie),
+        (header::COOKIE, format!("{CONSOLE_COOKIE}={}", shop.token)),
+        (header::AUTHORIZATION, format!("Bearer {}", phone.access)),
+        (header::AUTHORIZATION, format!("Bearer {}", till.access)),
+    ];
+    let of_console = [
+        (header::COOKIE, staff.cookie),
+        (header::COOKIE, format!("{COOKIE_NAME}={}", staff.token)),
+        (header::AUTHORIZATION, format!("Bearer {}", staff.token)),
+    ];
+    for (method, path) in operations_where(|_, operation| needs_credential(operation)) {
+        let (credentials, csrf) = if is_platform(&path) {
+            (&of_shop[..], &shop.csrf)
+        } else {
+            (&of_console[..], &staff.csrf)
+        };
+        for (name, value) in credentials {
+            let request = on_console(method.clone(), &path)
+                .header(name, value)
+                .header("x-csrf-token", csrf)
+                .body(Body::empty())
+                .unwrap();
+            let reply = send(&p.app, request).await;
+            assert_eq!(
+                reply.body["errors"][0]["code"], "E-110006",
+                "{method} {path} with {name}: {}",
+                reply.body
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_moves_the_idle_limit_and_never_past_the_absolute_limit() {
+    let mut p = Platform::start().await;
+    let staff = p.staff(&[]).await;
+    let stored = "select idle_expires_at::text from platform_session";
+
+    // Within a minute of the last write nothing is written.
+    let before: String = scalar(&mut p.superuser, stored).await;
+    session_of(&p, &staff).await;
+    assert_eq!(
+        scalar::<String>(&mut p.superuser, stored).await,
+        before,
+        "every request writes"
+    );
+
+    run(
+        &mut p.superuser,
+        "update platform_session set idle_expires_at = now() + interval '1 minute'",
+    )
+    .await;
+    session_of(&p, &staff).await;
+    let moved: bool = scalar(
+        &mut p.superuser,
+        "select idle_expires_at between now() + interval '29 minutes'
+             and now() + interval '30 minutes' from platform_session",
+    )
+    .await;
+    assert!(moved);
+
+    run(
+        &mut p.superuser,
+        "update platform_session set idle_expires_at = now() + interval '1 minute',
+             expires_at = now() + interval '5 minutes'",
+    )
+    .await;
+    let session = session_of(&p, &staff).await;
+    assert_eq!(session["idleExpiresAt"], session["expiresAt"]);
+
+    run(
+        &mut p.superuser,
+        "update platform_session set idle_expires_at = now() - interval '1 second'",
+    )
+    .await;
+    assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
+}
+
+#[tokio::test]
+async fn a_change_to_the_person_or_the_role_applies_at_the_next_request() {
+    let mut p = Platform::start().await;
+    let owner = p.owner().await;
+    let staff = p.staff(&["invoices.view", "audit.view"]).await;
+
+    // The stored list of the Owner role is empty, and it holds every permission.
+    let session = session_of(&p, &owner).await;
+    assert_eq!(session["staffId"], owner.id.to_string());
+    assert_eq!(session["role"]["isOwner"], true);
+    assert_eq!(
+        session["permissions"],
+        json!(["invoices.view", "invoices.mark-paid", "audit.view"])
+    );
+
+    let session = session_of(&p, &staff).await;
+    assert_eq!(session["staffId"], staff.id.to_string());
+    assert_eq!(session["name"], staff.name);
+    assert_eq!(session["csrfToken"], staff.csrf);
+    assert_eq!(session["role"]["isOwner"], false);
+    assert_eq!(
+        session["permissions"],
+        json!(["invoices.view", "audit.view"])
+    );
+
+    run(
+        &mut p.superuser,
+        "update platform_role set permissions = '{invoices.view}' where not is_owner",
+    )
+    .await;
+    let session = session_of(&p, &staff).await;
+    assert_eq!(session["permissions"], json!(["invoices.view"]));
+
+    run(
+        &mut p.superuser,
+        &format!("delete from platform_staff where id = '{}'", staff.id),
+    )
+    .await;
+    assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
+    session_of(&p, &owner).await;
+}

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console they get the `NotFound` response before every other check, and their `Origin` has to be the console in place of the web back office. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
@@ -18518,6 +18518,55 @@
         "security": [
           {
             "session": []
+          }
+        ]
+      }
+    },
+    "/platform/auth/get-session": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Get the signed-in member of the Lumio staff",
+        "description": "Returns the staff member of the console cookie with the role and its permissions, read again on every request. Like any request with that cookie, it moves `idleExpiresAt` to 30 minutes ahead, written at most once a minute. No credential of a tenant is read here, so a request that carries one and no console cookie answers 401 `E-110006`.",
+        "operationId": "getPlatformSession",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signed-in staff member.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformSessionBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "platformSession": []
           }
         ]
       }
@@ -39090,6 +39139,277 @@
           }
         }
       },
+      "PlatformPermission": {
+        "type": "string",
+        "description": "The name of one permission of Lumio staff. A new permission comes with a release of the API. Every signed-in staff member sees the shops, and only the Owner role manages staff and roles, so neither has a name here.\n\n- `invoices.view`: See the invoices of every shop, with their amounts.\n- `invoices.mark-paid`: Mark an invoice paid. It works only together with `invoices.view`, because the dialog shows the invoice.\n- `audit.view`: Read the log of staff actions. It works only together with `invoices.view`, because the entry of a payment shows its total.",
+        "enum": [
+          "invoices.view",
+          "invoices.mark-paid",
+          "audit.view"
+        ],
+        "examples": [
+          "invoices.view"
+        ]
+      },
+      "PlatformRoleRef": {
+        "type": "object",
+        "description": "The role of a member of the Lumio staff.",
+        "required": [
+          "id",
+          "name",
+          "isOwner"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Role id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "isOwner": {
+            "type": "boolean",
+            "description": "True for the built-in Owner role. The console shows the staff and role pages when it is true.",
+            "examples": [
+              false
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the role.",
+            "examples": [
+              "Finance"
+            ],
+            "maxLength": 60,
+            "minLength": 1
+          }
+        }
+      },
+      "PlatformSession": {
+        "type": "object",
+        "description": "The signed-in member of the Lumio staff.",
+        "required": [
+          "staffId",
+          "name",
+          "email",
+          "role",
+          "permissions",
+          "csrfToken",
+          "idleExpiresAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "description": "The value to send in the `x-csrf-token` header of every POST, PATCH and DELETE request. It belongs to this session only.",
+            "examples": [
+              "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48"
+            ],
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "email": {
+            "type": "string",
+            "description": "The email the staff member signs in with, lowercase.",
+            "examples": [
+              "rina@example.com"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session ends whatever happens: 8 hours after sign-in.",
+            "examples": [
+              "2026-12-24T11:00:00.000Z"
+            ]
+          },
+          "idleExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session ends if no request comes. It moves to 30 minutes after the latest request, is written at most once a minute and never passes `expiresAt`.",
+            "examples": [
+              "2026-12-24T03:30:00.000Z"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the staff member, as the log shows it.",
+            "examples": [
+              "Rina"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformPermission"
+            },
+            "description": "Every permission of the role. The Owner role lists all of them.",
+            "examples": [
+              [
+                "invoices.view",
+                "invoices.mark-paid"
+              ]
+            ]
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlatformRoleRef"
+              }
+            ],
+            "type": "object",
+            "description": "The role of the staff member, as it is now.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02",
+                "name": "Finance",
+                "isOwner": false
+              }
+            ]
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "PlatformSessionBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the signed-in member of the Lumio staff.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlatformSession"
+              }
+            ],
+            "type": "object",
+            "description": "The signed-in staff member.",
+            "examples": [
+              {
+                "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01",
+                "name": "Rina",
+                "email": "rina@example.com",
+                "role": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02",
+                  "name": "Finance",
+                  "isOwner": false
+                },
+                "permissions": [
+                  "invoices.view",
+                  "invoices.mark-paid"
+                ],
+                "csrfToken": "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48",
+                "idleExpiresAt": "2026-12-24T03:30:00.000Z",
+                "expiresAt": "2026-12-24T11:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "ProfitReport": {
         "type": "object",
         "description": "The net profit of a range of business dates.",
@@ -50544,13 +50864,19 @@
         "type": "apiKey",
         "in": "header",
         "name": "x-csrf-token",
-        "description": "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request."
+        "description": "The `csrfToken` of the `Session`, or of the `PlatformSession` on a path under `/platform`. Required with `session` and with `platformSession` on every POST, PUT, PATCH and DELETE request."
       },
       "device": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "opaque",
         "description": "The `accessToken` of a cashier device, from `enrolDevice` or `refreshDeviceToken`, sent as `Authorization: Bearer <accessToken>`. It is 64 lowercase hex characters and lives 15 minutes. A revoked device gets 403 `E-170005` on every route except `pushOperations`."
+      },
+      "platformSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-lumio_console",
+        "description": "The session cookie of the console of Lumio staff, which `createPlatformSession` sets. It holds an opaque token of 64 lowercase hex characters. Only the paths under `/platform` read it."
       },
       "session": {
         "type": "apiKey",
@@ -50608,6 +50934,10 @@
     {
       "name": "owner-dashboard",
       "description": "The live sales of the owner app: the sales and refunds of today at each outlet and at all of them, as one read and as a stream of server-sent events that sends the figures again when a sale or a refund is stored. Only the owner app calls them."
+    },
+    {
+      "name": "platform",
+      "description": "The console of Lumio staff: sign-in with a password and a second factor, the staff and their roles, the shops with their subscriptions and invoices, and the log of what staff did. Its paths exist on the host of the console only. No credential of a tenant opens them, and the session of the console opens no other path."
     },
     {
       "name": "printers",

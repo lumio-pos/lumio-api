@@ -532,6 +532,35 @@ fn production_refuses_a_plain_http_web_origin_and_development_accepts_it() {
     assert!(with_web_origin("http://app.lumio.test").is_ok());
 }
 
+// The other mistakes in a setting of the console are in `startup.rs`.
+#[test]
+fn production_refuses_a_plain_http_console_origin_and_development_accepts_it() {
+    let console = |environment: &'static str| {
+        Config::from_lookup(lookup(&[
+            ("LUMIO_ENV", environment),
+            DATABASE_URL,
+            WEB_ORIGIN,
+            API_KEY,
+            MAIL_FROM,
+            PHOTO_URL,
+            PHOTO_SAS,
+            ("LUMIO_CONSOLE_ORIGIN", "http://console.lumio.test"),
+            ("LUMIO_OPERATOR_DATABASE_URL", DATABASE_URL.1),
+            ("LUMIO_CONSOLE_KEY", &"5ec2e7a1".repeat(8)),
+        ]))
+        .unwrap()
+        .console
+    };
+    assert!(matches!(
+        console("production"),
+        Err(ConfigError::InsecureConsoleOrigin)
+    ));
+    assert_eq!(
+        console("development").unwrap().unwrap().origin.as_str(),
+        "http://console.lumio.test"
+    );
+}
+
 #[test]
 fn an_empty_or_non_utf8_environment_is_read_like_the_mail_settings() {
     let error = mail_of(&[("LUMIO_ENV", "")]).unwrap_err();

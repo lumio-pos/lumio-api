@@ -5,6 +5,7 @@ use std::{
 };
 
 use axum::http::Uri;
+use tracing::subscriber::NoSubscriber;
 
 use crate::{
     billing::{BankAccount, BankDetail, BillingConfig, PlanPriceField, PlanPrices, parse_rupiah},
@@ -19,7 +20,6 @@ use crate::{
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
 const DATABASE_URL: &str = "LUMIO_DATABASE_URL";
 const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
-const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
 const ENVIRONMENT: &str = "LUMIO_ENV";
 const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
@@ -34,6 +34,9 @@ const PLAN_YEARLY_PER_OUTLET: &str = "LUMIO_PLAN_YEARLY_PER_OUTLET";
 const BANK_NAME: &str = "LUMIO_BANK_NAME";
 const BANK_ACCOUNT_NUMBER: &str = "LUMIO_BANK_ACCOUNT_NUMBER";
 const BANK_ACCOUNT_HOLDER: &str = "LUMIO_BANK_ACCOUNT_HOLDER";
+const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
+const OPERATOR_DATABASE_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
+const CONSOLE_KEY: &str = "LUMIO_CONSOLE_KEY";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -53,6 +56,18 @@ pub struct Config {
     pub min_versions: MinVersions,
     /// The prices and the bank account of the subscription. They have no default in any environment.
     pub billing: BillingConfig,
+    /// None when no setting of the console of Lumio staff is set. A mistake in one of them switches
+    /// the console off and must not stop the API that the shops use, so it is kept here and is no
+    /// error of `from_lookup`.
+    pub console: Result<Option<ConsoleConfig>, ConfigError>,
+}
+
+/// What the console of Lumio staff needs (`docs/contract/platform.md`).
+#[derive(Debug)]
+pub struct ConsoleConfig {
+    pub origin: WebOrigin,
+    /// The URL of the `lumio_operator` role.
+    pub operator_database_url: DatabaseUrl,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -94,6 +109,13 @@ impl WebOrigin {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// What a browser sends in `Host` for this origin: the text after `://`.
+    pub(crate) fn authority(&self) -> &str {
+        self.0
+            .split_once("://")
+            .map_or(&self.0, |(_, authority)| authority)
     }
 }
 
@@ -184,6 +206,15 @@ pub enum ConfigError {
         name: &'static str,
         source: sqlx::Error,
     },
+    #[error(
+        "{name} is not set, and the console needs LUMIO_CONSOLE_ORIGIN, LUMIO_OPERATOR_DATABASE_URL and LUMIO_CONSOLE_KEY"
+    )]
+    IncompleteConsole { name: &'static str },
+    #[error("LUMIO_CONSOLE_ORIGIN must be another origin than LUMIO_WEB_ORIGIN")]
+    SharedConsoleOrigin,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_CONSOLE_KEY must be 64 hex characters, such as openssl rand -hex 32 prints")]
+    InvalidConsoleKey,
 }
 
 pub fn database_url(
@@ -203,8 +234,12 @@ pub fn database_url(
 pub fn console_origin(lookup: impl Fn(&str) -> Option<OsString>) -> Result<WebOrigin, ConfigError> {
     let value =
         optional_setting(CONSOLE_ORIGIN, &lookup)?.ok_or(ConfigError::MissingConsoleOrigin)?;
-    let origin = WebOrigin::parse(&value).ok_or(ConfigError::InvalidConsoleOrigin)?;
-    if !development(&lookup)? && !origin.as_str().starts_with("https://") {
+    parse_console_origin(&value, development(&lookup)?)
+}
+
+fn parse_console_origin(value: &str, development: bool) -> Result<WebOrigin, ConfigError> {
+    let origin = WebOrigin::parse(value).ok_or(ConfigError::InvalidConsoleOrigin)?;
+    if !development && !origin.as_str().starts_with("https://") {
         return Err(ConfigError::InsecureConsoleOrigin);
     }
     Ok(origin)
@@ -346,6 +381,45 @@ fn billing_config(
     Ok(BillingConfig { prices, bank })
 }
 
+// All three or none: one without the others cannot work.
+fn console_config(
+    development: bool,
+    web_origin: &WebOrigin,
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<ConsoleConfig>, ConfigError> {
+    let origin = optional_setting(CONSOLE_ORIGIN, lookup)?;
+    let database_url = optional_setting(OPERATOR_DATABASE_URL, lookup)?;
+    let key = optional_setting(CONSOLE_KEY, lookup)?;
+    if origin.is_none() && database_url.is_none() && key.is_none() {
+        return Ok(None);
+    }
+    let required =
+        |setting: Option<String>, name| setting.ok_or(ConfigError::IncompleteConsole { name });
+    let origin = required(origin, CONSOLE_ORIGIN)?;
+    let database_url = required(database_url, OPERATOR_DATABASE_URL)?;
+    let key = required(key, CONSOLE_KEY)?;
+
+    let origin = parse_console_origin(&origin, development)?;
+    if origin == *web_origin {
+        return Err(ConfigError::SharedConsoleOrigin);
+    }
+    // sqlx logs each parameter of the URL that it does not know, with its value, and a password
+    // with a `?` in it makes the rest of the URL such a parameter.
+    let operator_database_url =
+        tracing::subscriber::with_default(NoSubscriber::default(), || database_url.parse())
+            .map_err(|source| ConfigError::InvalidDatabaseUrl {
+                name: OPERATOR_DATABASE_URL,
+                source,
+            })?;
+    if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ConfigError::InvalidConsoleKey);
+    }
+    Ok(Some(ConsoleConfig {
+        origin,
+        operator_database_url,
+    }))
+}
+
 fn pin_iterations(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<PinIterations, ConfigError> {
@@ -401,6 +475,7 @@ impl Config {
             cashier_android: min_version(MIN_VERSION_CASHIER_ANDROID, &lookup)?,
             cashier_desktop: min_version(MIN_VERSION_CASHIER_DESKTOP, &lookup)?,
         };
+        let console = console_config(development, &web_origin, &lookup);
         Ok(Self {
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
@@ -411,6 +486,7 @@ impl Config {
             pin_iterations,
             min_versions,
             billing,
+            console,
         })
     }
 }

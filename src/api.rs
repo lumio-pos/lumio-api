@@ -30,6 +30,7 @@ mod outlets;
 mod owner_dashboard;
 mod paging;
 mod password;
+mod platform;
 mod principal;
 mod printers;
 mod push_tokens;
@@ -95,6 +96,7 @@ use crate::{
     mail::{MailTransport, Mailer},
     permission,
     photos::{PhotoStorage, PhotoUrls},
+    platform::Console,
     push::{PushAlertPayload, PushAlertType},
 };
 use error::ApiError;
@@ -117,6 +119,7 @@ const INVITATIONS_TAG: &str = "invitations";
 const META_TAG: &str = "meta";
 const OUTLETS_TAG: &str = "outlets";
 const OWNER_DASHBOARD_TAG: &str = "owner-dashboard";
+const PLATFORM_TAG: &str = "platform";
 const PRINTERS_TAG: &str = "printers";
 const PUSH_TOKENS_TAG: &str = "push-tokens";
 const RECEIPT_SETTINGS_TAG: &str = "receipt-settings";
@@ -161,6 +164,7 @@ struct AppState {
     photos: Option<PhotoStorage>,
     hub: owner_dashboard::Hub,
     billing: BillingConfig,
+    console: Option<Console>,
 }
 
 impl FromRef<AppState> for OpenApiDocument {
@@ -241,34 +245,50 @@ impl FromRef<AppState> for Option<PhotoUrls> {
     }
 }
 
-pub fn app(
-    database: Database,
-    web_origin: WebOrigin,
-    mail: MailTransport,
-    pin_iterations: PinIterations,
-    min_versions: MinVersions,
-    photos: Option<PhotoStorage>,
-    billing: BillingConfig,
-) -> Router {
+impl FromRef<AppState> for Option<Console> {
+    fn from_ref(state: &AppState) -> Self {
+        state.console.clone()
+    }
+}
+
+/// What the API is made of.
+pub struct AppParts {
+    pub database: Database,
+    pub web_origin: WebOrigin,
+    pub mail: MailTransport,
+    pub pin_iterations: PinIterations,
+    pub min_versions: MinVersions,
+    pub photos: Option<PhotoStorage>,
+    pub billing: BillingConfig,
+    /// None switches the console of Lumio staff off: every path under `/platform` answers 404.
+    pub console: Option<Console>,
+}
+
+pub fn app(parts: AppParts) -> Router {
     let (router, openapi) = api_router().split_for_parts();
     let limiter = RateLimiter::new();
+    let origins = origin::Origins {
+        web: parts.web_origin.clone(),
+        console: parts.console.as_ref().map(|console| console.origin.clone()),
+    };
     with_middleware(
         router
             .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
             .fallback(|| async { ApiError::NotFound })
             .with_state(AppState {
                 openapi: OpenApiDocument(Bytes::from(to_json(&openapi))),
-                identity: Identity::new(database.clone(), pin_iterations),
-                database,
-                mailer: Mailer::new(mail, web_origin.clone()),
+                identity: Identity::new(parts.database.clone(), parts.pin_iterations),
+                database: parts.database,
+                mailer: Mailer::new(parts.mail, parts.web_origin),
                 limiter: limiter.clone(),
-                min_versions,
+                min_versions: parts.min_versions,
                 push_budget: sync::budget::PushBudget::new(),
                 export_budget: reports::ExportBudget::new(),
                 upload_room: item_photos::UploadRoom::new(),
-                photos,
+                photos: parts.photos,
                 hub: owner_dashboard::Hub::new(),
-                billing,
+                billing: parts.billing,
+                console: parts.console,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
             // browser is refused without spending the budget of the address it comes from.
@@ -277,7 +297,7 @@ pub fn app(
                 rate_limit::limit_clients,
             ))
             .layer(middleware::from_fn_with_state(
-                web_origin,
+                origins,
                 origin::refuse_cross_site,
             )),
     )
@@ -337,6 +357,7 @@ pub fn openapi_json() -> String {
 fn api_router() -> OpenApiRouter<AppState> {
     let mut router = OpenApiRouter::with_openapi(base_document())
         .merge(public_router())
+        .merge(platform::router())
         .routes(routes!(auth::get_session))
         .routes(routes!(auth::delete_session))
         .routes(routes!(password::change_password))
@@ -530,7 +551,7 @@ fn base_document() -> OpenApi {
                 .title("Lumio API")
                 .version(env!("CARGO_PKG_VERSION"))
                 .description(Some(
-                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+                    "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console they get the `NotFound` response before every other check, and their `Origin` has to be the console in place of the web back office. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
                 )),
         )
         .tags(Some([
@@ -581,6 +602,10 @@ fn base_document() -> OpenApi {
             TagBuilder::new()
                 .name(OWNER_DASHBOARD_TAG)
                 .description(Some("The live sales of the owner app: the sales and refunds of today at each outlet and at all of them, as one read and as a stream of server-sent events that sends the figures again when a sale or a refund is stored. Only the owner app calls them."))
+                .build(),
+            TagBuilder::new()
+                .name(PLATFORM_TAG)
+                .description(Some("The console of Lumio staff: sign-in with a password and a second factor, the staff and their roles, the shops with their subscriptions and invoices, and the log of what staff did. Its paths exist on the host of the console only. No credential of a tenant opens them, and the session of the console opens no other path."))
                 .build(),
             TagBuilder::new()
                 .name(PRINTERS_TAG)
@@ -791,10 +816,17 @@ fn base_document() -> OpenApi {
                     ))),
                 )
                 .security_scheme(
+                    "platformSession",
+                    SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                        "__Host-lumio_console",
+                        "The session cookie of the console of Lumio staff, which `createPlatformSession` sets. It holds an opaque token of 64 lowercase hex characters. Only the paths under `/platform` read it.",
+                    ))),
+                )
+                .security_scheme(
                     "csrf",
                     SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                         "x-csrf-token",
-                        "The `csrfToken` of the session. Required with `session` on every POST, PUT, PATCH and DELETE request.",
+                        "The `csrfToken` of the `Session`, or of the `PlatformSession` on a path under `/platform`. Required with `session` and with `platformSession` on every POST, PUT, PATCH and DELETE request.",
                     ))),
                 )
                 .security_scheme(

@@ -12,7 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::common::{WEB_ORIGIN, app, unreachable_database};
+use crate::common::{
+    WEB_ORIGIN, app,
+    platform::{CONSOLE_HOST, CONSOLE_ORIGIN, GET_PLATFORM_SESSION},
+    unreachable_database,
+};
 
 // The three successes whose body is not an envelope: the OpenAPI document itself, the CSV file of
 // `exportReport` and the event stream of `streamOwnerDashboard`. Their failures are an `ErrorBody`
@@ -65,9 +69,13 @@ fn post_request(path: &str) -> Request<Body> {
 }
 
 async fn post_with(headers: &[(&str, &str)]) -> Reply {
+    post_to("/health/live", headers).await
+}
+
+async fn post_to(path: &str, headers: &[(&str, &str)]) -> Reply {
     let request = headers
         .iter()
-        .fold(Request::post("/health/live"), |request, (name, value)| {
+        .fold(Request::post(path), |request, (name, value)| {
             request.header(*name, *value)
         });
     send(request.body(Body::empty()).unwrap()).await
@@ -300,7 +308,7 @@ fn has_example(value: &Value) -> bool {
 }
 
 // Path items also hold parameters, summary, description and servers, which are not operations.
-fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
+pub(crate) fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
     document["paths"]
         .as_object()
         .unwrap()
@@ -479,7 +487,7 @@ async fn reusable_parameters_and_headers_are_described() {
 }
 
 // Every path parameter of this API is an id, so a UUID fills each one.
-fn fill_path_parameters(template: &str) -> String {
+pub(crate) fn fill_path_parameters(template: &str) -> String {
     let mut path = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
@@ -505,9 +513,11 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     // One app for all of the about 600 requests, because building it takes about 0.1 s.
     let app = app(unreachable_database());
     let probe = async |path: &str, method: Method| {
+        // A path under `/platform` is there on this host only, and no other path reads it.
         let request = Request::builder()
             .method(method)
             .uri(path)
+            .header(header::HOST, CONSOLE_HOST)
             .body(Body::empty())
             .unwrap();
         let reply = send_to(app.clone(), request).await;
@@ -748,11 +758,18 @@ async fn unsafe_requests_from_another_site_get_e_110007() {
         &[("origin", "https://evil.example")][..],
         &[("origin", "null")],
         &[("origin", "https://app.lumio.test.evil.example")],
+        &[("origin", CONSOLE_ORIGIN)],
         &[("sec-fetch-site", "cross-site")],
         &[("sec-fetch-site", "same-site")],
         &[("origin", WEB_ORIGIN), ("sec-fetch-site", "cross-site")],
     ] {
         let reply = post_with(headers).await;
+        assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
+    }
+
+    // The back office is another site for the console, although both are on one domain.
+    for header in [("origin", WEB_ORIGIN), ("sec-fetch-site", "same-site")] {
+        let reply = post_to(GET_PLATFORM_SESSION, &[("host", CONSOLE_HOST), header]).await;
         assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
     }
 }
@@ -769,6 +786,9 @@ async fn requests_from_the_web_origin_or_without_browser_headers_pass_the_origin
         let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
     }
+    let on_console = [("host", CONSOLE_HOST), ("origin", CONSOLE_ORIGIN)];
+    let reply = post_to(GET_PLATFORM_SESSION, &on_console).await;
+    assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
 
     let safe = send(
         Request::get("/health/live")

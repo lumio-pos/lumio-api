@@ -1,0 +1,45 @@
+// The routes of the console of Lumio staff (`docs/contract/platform.md`). `origin.rs` answers 404 to
+// each of them on every other host.
+
+mod principal;
+mod session;
+
+use axum::{
+    extract::{FromRef, FromRequestParts},
+    http::request::Parts,
+};
+use utoipa::openapi::{ComponentsBuilder, OpenApi, OpenApiBuilder};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use super::{AppState, error::ApiError};
+use crate::platform::{Console, permission::PlatformPermission};
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::with_openapi(schemas()).routes(routes!(session::get_platform_session))
+}
+
+// The tag and the security scheme are in `base_document`, next to those of the other routes.
+fn schemas() -> OpenApi {
+    OpenApiBuilder::new()
+        .components(Some(
+            ComponentsBuilder::new()
+                .schema_from::<PlatformPermission>()
+                .schema_from::<session::PlatformRoleRef>()
+                .schema_from::<session::PlatformSession>()
+                .build(),
+        ))
+        .build()
+}
+
+// `origin.rs` has refused the request already when there is no console.
+impl<S> FromRequestParts<S> for Console
+where
+    S: Send + Sync,
+    Option<Console>: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(_: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        Option::from_ref(state).ok_or(ApiError::NotFound)
+    }
+}

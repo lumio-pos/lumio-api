@@ -14,7 +14,7 @@ use crate::{
     permission::Permission,
 };
 
-const X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
+pub(super) const X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
 
 /// The one credential a request carries.
 pub(super) enum Credential {
@@ -180,7 +180,10 @@ where
 // A request with both a cookie and a bearer token has two claims to who it is, and picking one
 // would let a stray header or cookie decide, so it is refused like a request with neither.
 fn credential(parts: &Parts) -> Result<Credential, ApiError> {
-    match (cookie::token(&parts.headers), bearer::value(&parts.headers)) {
+    match (
+        cookie::BACK_OFFICE.token(&parts.headers),
+        bearer::value(&parts.headers),
+    ) {
         (Some(token), None) => Ok(Credential::Cookie(token)),
         (None, Some(raw)) => AppAccessToken::parse(raw)
             .map(Credential::Bearer)
