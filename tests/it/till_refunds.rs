@@ -668,6 +668,7 @@ async fn a_cash_refund_reaches_the_till_that_owns_the_shift_and_no_other() {
     assert_eq!(body["kind"], "cash_refund");
     assert_eq!(body["amount"], 22_000);
     assert_eq!(body["note"], Value::Null);
+    assert_eq!(body.get("reason"), Some(&Value::Null));
     assert_eq!(body["createdBy"]["id"], s.staff);
     assert_eq!(pulled[0]["staffProfile"], Value::Null);
     let (again, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &next).await;

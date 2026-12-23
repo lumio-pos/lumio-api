@@ -46,7 +46,7 @@ A flag marks a fact the server accepted but that the owner should look at.
 - `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when the server received it, so a role changed since can cause the flag (C10). Spelled as in `SaleFlag`.
 - `clock_out_of_range`: the device time of the op is more than 5 minutes after the time the server received it, or more than 7 days before (C68). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 - `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
-- `value_out_of_range`: an amount or a note is outside what a till is meant to send (`E-150011`). The value is kept as sent. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
+- `value_out_of_range`: an amount or a note is outside what a till is meant to send (`E-150011`). The value is kept as sent. A movement with a `reason` the server does not know gets it too, and the reason is stored as null. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 
 ### Shift
 
@@ -114,6 +114,18 @@ A tender with a refund and no payment in the scope has `paymentCount` 0 and `pai
 - `pay_out`: cash taken out. Made on the device.
 - `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
 
+### CashMovementReason (enum)
+
+- `stock_purchase`: goods bought for the shop to sell. The name of the seller goes in the note.
+- `expense`: a cost of the shop, such as electricity. The only reason that lowers the net profit.
+- `bank_deposit`: cash taken to the bank of the shop.
+- `owner_withdrawal`: cash the owner took.
+- `float_added`: change money added to the drawer.
+- `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.
+- `other`: anything else.
+
+A reason is not tied to a direction, because the opposite record of a mistake carries the same reason. Decided by the owner on 23 December 2026 (LUM-129).
+
 ### CashMovement
 
 | Field | Type | Required | Constraints | Meaning |
@@ -122,7 +134,8 @@ A tender with a refund and no payment in the scope has `paymentCount` 0 and `pai
 | shiftId | string, uuid | required | | Shift. |
 | kind | CashMovementKind | required | | Kind. |
 | amount | integer, int64 | required | | Positive when the till is right. The kind gives the direction. An amount below 1 that a till sent is kept and flags the shift `value_out_of_range`. |
-| note | string | nullable | | Reason typed by the cashier, 1 to 200 characters when the till is right. Required for `pay_in` and `pay_out`, because it is the only record of why cash moved. Null for `cash_refund`. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`. Proposal (C32). |
+| note | string | nullable | | Text typed by the cashier, 1 to 200 characters when the till is right. Required for `pay_in` and `pay_out`, because the owner checks why cash moved. Null for `cash_refund`. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`. Proposal (C32). |
+| reason | CashMovementReason | nullable | | Why the cash moved. Null for `cash_refund` and for a record of a till that sends no reason. |
 | createdBy | StaffRef | required | | Staff member signed in. For a cash refund, the one who made the refund, also from the back office. |
 | createdAt | string, date-time | required | device clock, server clock for `cash_refund` | When it was made. |
 | receivedAt | string, date-time | required | server clock | When the server received it. |
@@ -260,19 +273,22 @@ The device sends `shift.open`, `shift.close` and `cash_movement.create` as opera
 | shiftId | string, uuid | required | | Open shift. |
 | kind | CashMovementKind | required | `pay_in` or `pay_out` only | Direction. `cash_refund` is written by the server and is `E-200003` in a pushed op. |
 | amount | integer, int64 | required | -10000000000000 to 10000000000000 | Amount. Below 1 is kept and flagged `value_out_of_range`. |
-| note | string | required | up to 1000 chars, no NUL | Reason. The till sends 1 to 200 characters. A note that is empty, blank, 201 to 1000 characters or holds a control character is kept and flagged `value_out_of_range`. A longer note, or one with a NUL, is `E-200003`. |
+| note | string | required | up to 1000 chars, no NUL | Text of the cashier. The till sends 1 to 200 characters. A note that is empty, blank, 201 to 1000 characters or holds a control character is kept and flagged `value_out_of_range`. A longer note, or one with a NUL, is `E-200003`. When the cashier types nothing, the till sends the label of the reason. |
+| reason | CashMovementReason | optional | | Why the cash moved. A value the server does not know is stored as null and flagged `value_out_of_range`, never quarantined. Settled by the session on 23 December 2026 (LUM-134). |
 | createdAt | string, date-time | required | device clock | When made. |
 | createdByStaffId | string, uuid | required | | Staff member signed in. |
 
 Ingest rules for the three operations:
 
-- Each is idempotent: by `shiftId` for open and close, by `movementId` for a movement. A repeat acknowledges and changes nothing. An id that the server holds with other values is a clash: the op is quarantined with `E-200004` and nothing it wrote stays. The values compared are the ones the payload holds, and a repeat of the same values under another op id is `applied` with no flags and no audit entry. Settled by the session on 20 December 2026 (LUM-56).
+- Each is idempotent: by `shiftId` for open and close, by `movementId` for a movement. A repeat acknowledges and changes nothing. An id that the server holds with other values is a clash: the op is quarantined with `E-200004` and nothing it wrote stays. The values compared are the ones the payload holds, and a repeat of the same values under another op id is `applied` with no flags and no audit entry. Settled by the session on 20 December 2026 (LUM-56). The `reason` of a movement is not compared. The first one stays. Settled by the session on 23 December 2026 (LUM-134).
+- A wrong cash record is taken back by a second `cash_movement.create` with a new id, the other `kind`, the same amount and the same `reason`. The till makes it when the cashier cancels a record. Both records stay visible, and there is no cancel operation. Decided by the owner on 23 December 2026 (LUM-129).
+- For a cash withdrawal (tarik tunai) the till sends the sale of the service and a `pay_out` with the reason `cash_withdrawal` and the receipt number in the note, and writes both to its outbox in one local transaction. Settled by the session on 23 December 2026 (LUM-134).
 - A payload that is no JSON object of its type, a missing field, an id or an instant that is not valid, an amount beyond 10000000000000 in either direction or not an integer, a `kind` other than `pay_in` or `pay_out`, and a note with a NUL or over 1000 characters are `E-200003` and name the field as `<payload>.<field>`. Every other value problem is stored and flagged. Settled by the session on 20 December 2026 (LUM-56).
 - The role permission (`shifts.open`, `shifts.close`, `shifts.cash-movement`) is checked on the device from its role snapshot. A pushed op made by a staff member whose role lacked the permission is accepted and flagged, because it is a fact that already happened. Proposal (C10).
 - An op is never quarantined for a payload problem, so the sales of a shift are never held back. The sync area quarantines an op only when it cannot read it (`E-200002`, `E-200003`).
 - The server derives `businessDate` and `openReceivedAt` on open. `businessDate` is the day of `openedAt` in the zone and with the cut-off that the outlet had at that instant, and it is kept, so a shift is never split by a later change. It stores `countedCash` on close and computes `cashDifference` from the ops it has, so a lost op shows as a difference. Settled by the session on 20 December 2026 (LUM-56).
 - The outlet of a shift is the outlet of the enrolment named by `createdEpoch` of the op, which is not always the outlet of the till now.
-- A `shift.close` or `cash_movement.create` that names a shift the server does not know is kept aside as the server read it (`E-150010`), and the result is `applied` with `unknown_reference`. A movement also counts at once, so the `shift.open` that follows starts with the cash that moved, and gets `unknown_reference` when an op was kept aside for its id. A kept close is not applied again, because its shift did not exist when it arrived, so the shift stays `open` after its late open, and until a manager closes it with `forceCloseShift` every later `shift.open` on that till is flagged `second_open_on_device`. When the open sums the early movements, it also flags `value_out_of_range` (`E-150011`) if one of them had an amount below 1 or a note outside the rule, because that cash is in `expectedCash`. The other flags of an early movement (`staff_lacked_permission`, `clock_out_of_range`) stay on the push result and the audit entry of its own op and are not on the shift. Settled by the session on 20 December 2026 (LUM-56).
+- A `shift.close` or `cash_movement.create` that names a shift the server does not know is kept aside as the server read it (`E-150010`), and the result is `applied` with `unknown_reference`. A movement also counts at once, so the `shift.open` that follows starts with the cash that moved, and gets `unknown_reference` when an op was kept aside for its id. A kept close is not applied again, because its shift did not exist when it arrived, so the shift stays `open` after its late open, and until a manager closes it with `forceCloseShift` every later `shift.open` on that till is flagged `second_open_on_device`. When the open sums the early movements, it also flags `value_out_of_range` (`E-150011`) if one of them had an amount below 1 or a note outside the rule, because that cash is in `expectedCash`. The other flags of an early movement (`staff_lacked_permission`, `clock_out_of_range`, and the `value_out_of_range` of a `reason` the server does not know) stay on the push result and the audit entry of its own op and are not on the shift. Settled by the session on 20 December 2026 (LUM-56).
 - A staff member the tenant does not hold (`E-150012`) flags `unknown_reference`, and a role without the permission flags `staff_lacked_permission`. The role is the one the profile holds when the op is ingested, and a profile that was deactivated since still counts. The Owner role holds every permission. Settled by the session on 20 December 2026 (LUM-56).
 - A `shift.close` of a shift that was closed by the till already, with the same values, changes nothing. With other values the first close stays, the shift gets `ops_after_close`, and the values of the second are kept in the audit log. A close from the till after a force close replaces the count of the manager, sets `closeSource` to `device` with the `closedAt` and `closedBy` of the till, and flags `ops_after_close`. A close or a movement from another device than the one that opened the shift is applied with no flag of its own. Settled by the session on 20 December 2026 (LUM-56).
 - `forceCloseShift` sets the close columns (`closedAt` and `closedBy` as the server clock and the user, `closeSource` `back_office`, the count) and adds no flag. It is recorded as the audit action `shift.force_close`. Settled by the session on 20 December 2026 (LUM-56).
@@ -301,7 +317,7 @@ Area error codes:
 Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
 
 - `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`, and for a `shift.open` whose id such an op named earlier. Flag `unknown_reference`.
-- `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1 and a movement `note` that is empty, blank, over 200 characters or holds a control character. Flag `value_out_of_range`.
+- `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1, a movement `note` that is empty, blank, over 200 characters or holds a control character, and a movement `reason` the server does not know. Flag `value_out_of_range`.
 - `E-150012`: the staff member is not in the tenant. Reported for any of the three ops. Flag `unknown_reference`. Settled by the session on 20 December 2026 (LUM-56).
 
 There is no daily rollup for the day close in release 1. Every figure of a day, closed and complete or not, is computed on each read from the shifts, sales, refunds and devices, because with no day lock a late sync or a refund changes a past day and a rollup would need invalidating on each. C57 does not apply to the day close. Settled by the session on 21 December 2026 (LUM-64).

@@ -21,7 +21,10 @@ use super::{
     push::{Reader, Refusal, SyncOperationFlag},
 };
 use crate::{
-    api::shifts::{MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus},
+    api::shifts::{
+        CashMovementReason, MAX_AMOUNT, NOTE_MAX, ShiftCloseSource, ShiftFlag, ShiftStatus,
+        movement_reason,
+    },
     audit::{self, Actor},
     db::TenantTx,
     permission::{Permission, role_holds},
@@ -144,9 +147,12 @@ pub(in crate::api) struct CashMovementCreatePayload {
     /// The amount in rupiah, positive, up to 10000000000000. The kind gives the direction. A number below 1 is kept as sent and flags the shift `value_out_of_range`.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(10_000))]
     amount: i64,
-    /// The reason the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.
+    /// The text the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.
     #[schema(max_length = 1000, examples("Change for the parking attendant"))]
     note: String,
+    // Any JSON value, because a label must never quarantine cash.
+    #[schema(schema_with = movement_reason)]
+    reason: Option<Value>,
     /// The till clock when the movement was made, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     created_at: String,
@@ -207,6 +213,8 @@ pub(super) struct CashMovementCreate {
     kind: CashMovementPayloadKind,
     amount: i64,
     note: String,
+    reason: Option<CashMovementReason>,
+    reason_unknown: bool,
     created_at: String,
     created_by: Uuid,
 }
@@ -258,12 +266,19 @@ impl CashMovementCreatePayload {
         if payload.note.contains('\0') || payload.note.chars().count() > NOTE_STORE_MAX {
             return Err(reader.refuse(Some("note")));
         }
+        let reason = payload
+            .reason
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(CashMovementReason::from_name);
         Ok(CashMovementCreate {
             movement_id,
             shift_id,
             kind: payload.kind,
             amount,
             note: payload.note,
+            reason,
+            reason_unknown: payload.reason.is_some() && reason.is_none(),
             created_at: reader.instant(payload.created_at, "createdAt")?,
             created_by: reader.uuid(&payload.created_by_staff_id, "createdByStaffId")?,
         })
@@ -278,6 +293,7 @@ impl CashMovementCreate {
             "kind": self.kind.name(),
             "amount": self.amount,
             "note": self.note,
+            "reason": self.reason.map(CashMovementReason::name),
             "createdAt": self.created_at,
             "createdByStaffId": self.created_by.to_string(),
         })
@@ -806,8 +822,8 @@ pub(super) async fn movement(
     let inserted = tx
         .execute_raw(statement(
             "insert into cash_movement
-                 (tenant_id, id, shift_id, kind, amount, note, created_by, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+                 (tenant_id, id, shift_id, kind, amount, note, created_by, created_at, reason)
+             values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9)
              on conflict (tenant_id, id) do nothing",
             [
                 tx.tenant_id().into(),
@@ -818,6 +834,7 @@ pub(super) async fn movement(
                 movement.note.clone().into(),
                 movement.created_by.into(),
                 movement.created_at.clone().into(),
+                movement.reason.map(CashMovementReason::name).into(),
             ],
         ))
         .await?
@@ -851,7 +868,7 @@ pub(super) async fn movement(
         &mut raised,
     )
     .await?;
-    if movement.amount < 1 || !note_in_range(&movement.note) {
+    if movement.amount < 1 || !note_in_range(&movement.note) || movement.reason_unknown {
         raised.flag_for(ShiftFlag::ValueOutOfRange, FlagReason::ValueOutOfRange);
     }
     match status.as_deref() {

@@ -1708,6 +1708,7 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "truncate shift",
         // A movement is never changed or deleted, and the server sets the time it arrived.
         "update cash_movement set amount = 1",
+        "update cash_movement set reason = reason",
         "update cash_movement set shift_id = shift_id",
         "update cash_movement set received_at = now()",
         "delete from cash_movement",
@@ -1965,6 +1966,23 @@ async fn the_app_role_can_only_read_the_subscription_and_choose_its_interval() {
     let rows = subscription::Entity::find().all(&tx).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].billing_interval.as_deref(), Some("yearly"));
+}
+
+#[tokio::test]
+async fn the_schema_refuses_a_cash_reason_it_does_not_know() {
+    let test_db = TestDb::start().await;
+    test_db.seed("A").await;
+    // As the superuser: a CHECK constraint binds every role.
+    let mut superuser = test_db.connect("postgres").await;
+    let error = sqlx::query("update cash_movement set reason = 'x'")
+        .execute(&mut superuser)
+        .await
+        .unwrap_err();
+    assert_sqlstate(&error, "23514");
+    assert_eq!(
+        database_error(&error).constraint(),
+        Some("cash_movement_reason_check")
+    );
 }
 
 // The rules that no route may break, so the schema holds them whatever a route does.

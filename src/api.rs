@@ -701,6 +701,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<till_close::payments::DayCloseTenderPayment>()
                 .schema_from::<till_close::payments::DayCloseTenderPaymentKind>()
                 .schema_from::<shifts::CashMovement>()
+                .schema_from::<shifts::CashMovementReason>()
                 .schema_from::<stock::StockMovement>()
                 .schema_from::<stock::StockReason>()
                 .schema_from::<stock::writes::StockReceiptLineCreate>()

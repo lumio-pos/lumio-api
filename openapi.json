@@ -26730,6 +26730,7 @@
           "kind",
           "amount",
           "note",
+          "reason",
           "createdBy",
           "createdAt",
           "receivedAt"
@@ -26792,9 +26793,23 @@
               "string",
               "null"
             ],
-            "description": "The reason the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.",
+            "description": "The text the cashier typed, up to 200 characters when the till follows its rules. Null for a cash refund.",
             "examples": [
               "Change for the parking attendant"
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CashMovementReason"
+              }
+            ],
+            "description": "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
+            "examples": [
+              "float_added"
             ]
           },
           "receivedAt": {
@@ -26878,11 +26893,25 @@
           },
           "note": {
             "type": "string",
-            "description": "The reason the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.",
+            "description": "The text the cashier typed, 1 to 200 characters, up to 1000 characters kept. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`.",
             "examples": [
               "Change for the parking attendant"
             ],
             "maxLength": 1000
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CashMovementReason"
+              }
+            ],
+            "description": "Why the cash moved. Null for a cash refund and for a record of a till that sends no reason. A value the server does not know is stored as null and raises `value_out_of_range`, which the shift does not show when the record arrived before its `shift.open`.",
+            "examples": [
+              "float_added"
+            ]
           },
           "shiftId": {
             "type": "string",
@@ -26996,6 +27025,7 @@
                   "kind": "pay_in",
                   "amount": 10000,
                   "note": "Change for the parking attendant",
+                  "reason": "float_added",
                   "createdBy": {
                     "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                     "name": "Siti"
@@ -27027,6 +27057,22 @@
         ],
         "examples": [
           "pay_in"
+        ]
+      },
+      "CashMovementReason": {
+        "type": "string",
+        "description": "Why cash moved in or out of a drawer.\n\n- `stock_purchase`: goods bought for the shop to sell. The name of the seller goes in the note.\n- `expense`: a cost of the shop, such as electricity. The only reason that lowers the net profit.\n- `bank_deposit`: cash taken to the bank of the shop.\n- `owner_withdrawal`: cash the owner took.\n- `float_added`: change money added to the drawer.\n- `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.\n- `other`: anything else.",
+        "enum": [
+          "stock_purchase",
+          "expense",
+          "bank_deposit",
+          "owner_withdrawal",
+          "float_added",
+          "cash_withdrawal",
+          "other"
+        ],
+        "examples": [
+          "float_added"
         ]
       },
       "Category": {
@@ -41270,7 +41316,7 @@
       },
       "ShiftFlag": {
         "type": "string",
-        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent.",
+        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -41548,6 +41594,7 @@
                   "kind": "pay_in",
                   "amount": 10000,
                   "note": "Change for the parking attendant",
+                  "reason": "float_added",
                   "createdBy": {
                     "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                     "name": "Siti"
@@ -41836,6 +41883,7 @@
                     "kind": "pay_in",
                     "amount": 10000,
                     "note": "Change for the parking attendant",
+                    "reason": "float_added",
                     "createdBy": {
                       "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                       "name": "Siti"
@@ -44969,7 +45017,7 @@
       },
       "SyncOperationFlag": {
         "type": "string",
-        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.",
+        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out is more than the stock records can hold, and then it takes no stock out.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
