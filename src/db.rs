@@ -16,6 +16,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgListener, PgPoolOptions},
 };
 use tokio::sync::Semaphore;
+use tracing::subscriber::NoSubscriber;
 
 use operator::OPERATOR_ROLE;
 
@@ -40,7 +41,9 @@ impl FromStr for DatabaseUrl {
     type Err = sqlx::Error;
 
     fn from_str(url: &str) -> Result<Self, Self::Err> {
-        url.parse().map(Self)
+        // sqlx logs each parameter of the URL that it does not know, with its value, and a password
+        // with a `?` in it makes the rest of the URL such a parameter.
+        tracing::subscriber::with_default(NoSubscriber::default(), || url.parse()).map(Self)
     }
 }
 

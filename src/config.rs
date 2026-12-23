@@ -5,7 +5,6 @@ use std::{
 };
 
 use axum::http::Uri;
-use tracing::subscriber::NoSubscriber;
 
 use crate::{
     billing::{BankAccount, BankDetail, BillingConfig, PlanPriceField, PlanPrices, parse_rupiah},
@@ -388,29 +387,22 @@ fn console_config(
     lookup: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<ConsoleConfig>, ConfigError> {
     let origin = optional_setting(CONSOLE_ORIGIN, lookup)?;
-    let database_url = optional_setting(OPERATOR_DATABASE_URL, lookup)?;
+    let operator_url = optional_setting(OPERATOR_DATABASE_URL, lookup)?;
     let key = optional_setting(CONSOLE_KEY, lookup)?;
-    if origin.is_none() && database_url.is_none() && key.is_none() {
+    if origin.is_none() && operator_url.is_none() && key.is_none() {
         return Ok(None);
     }
     let required =
         |setting: Option<String>, name| setting.ok_or(ConfigError::IncompleteConsole { name });
     let origin = required(origin, CONSOLE_ORIGIN)?;
-    let database_url = required(database_url, OPERATOR_DATABASE_URL)?;
+    required(operator_url, OPERATOR_DATABASE_URL)?;
     let key = required(key, CONSOLE_KEY)?;
 
     let origin = parse_console_origin(&origin, development)?;
     if origin == *web_origin {
         return Err(ConfigError::SharedConsoleOrigin);
     }
-    // sqlx logs each parameter of the URL that it does not know, with its value, and a password
-    // with a `?` in it makes the rest of the URL such a parameter.
-    let operator_database_url =
-        tracing::subscriber::with_default(NoSubscriber::default(), || database_url.parse())
-            .map_err(|source| ConfigError::InvalidDatabaseUrl {
-                name: OPERATOR_DATABASE_URL,
-                source,
-            })?;
+    let operator_database_url = database_url(OPERATOR_DATABASE_URL, lookup)?;
     if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(ConfigError::InvalidConsoleKey);
     }
