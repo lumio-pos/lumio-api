@@ -256,7 +256,8 @@ async fn refuse(
             ],
         ))
         .await?;
-    tx.commit().await?;
+    // Before the commit: a client that hangs up ends the request wherever it waits, and a lock
+    // without this line alerts nobody.
     if let Some(row) = locked {
         let staff_id: Uuid = row.try_get_by_index(0)?;
         tracing::error!(
@@ -264,5 +265,5 @@ async fn refuse(
             "a staff account of the console is locked for 15 minutes after 5 sign-ins with one right factor"
         );
     }
-    Ok(())
+    tx.commit().await
 }

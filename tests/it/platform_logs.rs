@@ -5,7 +5,7 @@ use crate::common::{
     fixture::ok,
     holds_token,
     platform::{Authenticator, COMPLETE_SETUP, PLATFORM_SIGN_IN, Platform, START_SETUP},
-    run, scalar,
+    run, scalar, until_waiting,
 };
 
 const NOBODY: &str = "nobody@lumio.test";
@@ -90,6 +90,38 @@ async fn a_lock_writes_the_only_line_and_no_line_or_entry_holds_a_secret() {
             assert!(!holds_token(text, code), "{code} is in {text}");
         }
     }
+}
+
+// The line is the only sign that somebody has one factor right. A client that hangs up ends its
+// request wherever that waits, and the last wait is the commit.
+#[tokio::test]
+async fn a_client_that_hangs_up_at_the_lock_does_not_keep_the_line_away() {
+    let (logs, _default) = capture_logs();
+
+    let mut p = Platform::start().await;
+    let role = p.owner_role().await;
+    let person = p.person(role).await;
+    let wrong = person.credentials(PASSWORD, &person.phone.wrong_code());
+    for _ in 0..4 {
+        p.post(PLATFORM_SIGN_IN, wrong.clone()).await;
+    }
+    run(
+        &mut p.superuser,
+        "create function wait_at_commit() returns trigger language plpgsql as
+             'begin perform pg_advisory_xact_lock(1); return null; end';
+         create constraint trigger wait_at_commit after update on platform_staff
+             deferrable initially deferred for each row execute function wait_at_commit();
+         select pg_advisory_lock(1)",
+    )
+    .await;
+
+    let mut other = p.db.connect("postgres").await;
+    tokio::select! {
+        _ = p.post(PLATFORM_SIGN_IN, wrong) => panic!("the commit did not wait"),
+        () = until_waiting(&mut other, 1) => {}
+    }
+
+    assert_eq!(logs.text().matches(r#""level":"ERROR""#).count(), 1);
 }
 
 // The statements in a part of the journal, in their order. The pool resets a connection after the
