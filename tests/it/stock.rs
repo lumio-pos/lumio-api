@@ -12,6 +12,7 @@ use crate::common::{
     device::KEY_A,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope, query_refused,
+    sync::{statuses, till_shop},
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -2367,6 +2368,40 @@ async fn a_device_that_still_holds_operations_makes_the_count_warn() {
         .post(&counts(1), &owner, &count(COUNT_1 + 14, &[(SUGAR, "3")]))
         .await;
     assert_eq!(created(&late)["pendingDeviceCount"], 0);
+}
+
+#[tokio::test]
+async fn a_till_with_an_open_shift_that_went_quiet_makes_the_count_warn() {
+    let (mut f, owner, till, ctx) = till_shop(&["Kedai 1"]).await;
+    let mut sugar = item(SUGAR, "Sugar");
+    sugar["isStocked"] = json!(true);
+    created(&f.post(ITEMS, &owner, &sugar).await);
+    let device = till.device.device.clone();
+    let quiet = format!(
+        "update device set last_sync_at = now() - interval '75 minutes' where id = '{device}'"
+    );
+
+    let reply = f.push(&till, &[ctx.open(1, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+    let fresh = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "9")]))
+        .await;
+    assert_eq!(created(&fresh)["pendingDeviceCount"], 0);
+
+    // It may be selling offline.
+    f.run(&quiet).await;
+    let silent = f
+        .post(&counts(1), &owner, &count(COUNT_2, &[(SUGAR, "8")]))
+        .await;
+    assert_eq!(created(&silent)["pendingDeviceCount"], 1);
+
+    let reply = f.push(&till, &[ctx.close(2, 1, 0)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+    f.run(&quiet).await;
+    let closed = f
+        .post(&counts(1), &owner, &count(COUNT_3, &[(SUGAR, "7")]))
+        .await;
+    assert_eq!(created(&closed)["pendingDeviceCount"], 0);
 }
 
 #[tokio::test]

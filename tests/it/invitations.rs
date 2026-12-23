@@ -761,6 +761,14 @@ async fn a_user_who_works_in_some_outlets_sees_and_cancels_only_their_part() {
         "E-160001",
         "_root",
     );
+    // The login would reach every outlet of the profile, also the one the manager does not.
+    f.create_profile(&owner, 4, &cashier, &[901, 902]).await;
+    assert_error(
+        &f.invite(&manager, 105, 4, INVITED_EMAIL).await,
+        StatusCode::FORBIDDEN,
+        "E-180002",
+        "_root",
+    );
     // The same answer as for an id nobody has.
     for number in [102, 103, 150] {
         invitation_missing(&f.post(&cancel_path(number), &manager, &json!({})).await);

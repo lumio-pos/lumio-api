@@ -292,7 +292,7 @@ response_examples!(
 
 response_examples!(
     StaffWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), an outlet the user does not work in, or `hasAllOutlets` set by a user who does not work in all outlets (`E-180002`), or a role that holds a permission the user lacks (`E-130005`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), an outlet the user does not work in, also one that a profile whose role changes works in, or `hasAllOutlets` set by a user who does not work in all outlets (`E-180002`), or a role that holds a permission the user lacks (`E-130005`).",
     [
         (
             "crossSite",
@@ -828,7 +828,7 @@ pub(super) async fn create_staff(
     operation_id = "updateStaff",
     tag = super::STAFF_TAG,
     summary = "Change a staff profile",
-    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`, and so does taking the last holder that works in all outlets out of all outlets. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in, and cannot change the role of a profile that also works in another outlet, which answers 403 `E-180002`. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`, and so does taking the last holder that works in all outlets out of all outlets. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
     params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
     request_body(
         content = StaffUpdate,
@@ -889,6 +889,9 @@ pub(super) async fn update_staff(
         Some(role_id) if role_id != target.row.role_id => Some(find_role(&tx, role_id).await?),
         _ => None,
     };
+    if new_role.is_some() {
+        guard::ensure_within_outlets(session, &target)?;
+    }
     guard::ensure_within_rights(session, &target.role)?;
     if let Some(role) = &new_role {
         guard::ensure_within_rights(session, role)?;

@@ -280,12 +280,17 @@ pub(in crate::api) async fn plan(
             StockAction::ReturnToStock => {
                 let after = ledger::on_hand_after(*on_hand, part.share_milli)
                     .ok_or_else(|| too_big("the quantity on hand", part.share_milli.into()))?;
-                let average_after = ledger::average_after_receipt(
-                    *on_hand,
-                    *average,
-                    part.share_milli,
-                    part.unit_cost_e4,
-                )?;
+                // Below zero `average_after_receipt` would replace the average with the cost of the old sale.
+                let average_after = if *on_hand < 0 {
+                    *average
+                } else {
+                    ledger::average_after_receipt(
+                        *on_hand,
+                        *average,
+                        part.share_milli,
+                        part.unit_cost_e4,
+                    )?
+                };
                 changed.insert(part.item_id);
                 (
                     "refund_return",

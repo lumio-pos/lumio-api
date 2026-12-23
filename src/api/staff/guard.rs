@@ -27,6 +27,21 @@ pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Res
     }
 }
 
+/// Refuses a caller who does not work in every outlet of `target`, because its role and its login
+/// hold in all of them.
+pub(super) fn ensure_within_outlets(session: &Session, target: &Target) -> Result<(), ApiError> {
+    if !session.has_all_outlets
+        && target
+            .outlet_ids
+            .iter()
+            .any(|outlet_id| !session.outlet_ids.contains(outlet_id))
+    {
+        Err(ApiError::OutletOutOfScope)
+    } else {
+        Ok(())
+    }
+}
+
 /// Refuses a change that takes an active profile out of the Owner role, out of use or out of all
 /// outlets, when no other active profile that holds the Owner role has an account. A profile that
 /// works in all outlets is replaced only by one that does too, because the catalogue, the settings

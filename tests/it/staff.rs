@@ -480,6 +480,13 @@ async fn a_user_who_works_in_some_outlets_sees_and_changes_only_their_part() {
     .clone();
     assert_eq!(made["outletIds"], json!([id(901), id(903)]));
 
+    // A new role would hold in every outlet of the profile, also the one outside the scope.
+    let manager_role = f.role_id("Manager").await;
+    out_of_scope(
+        &f.patch(&staff_path(1), &manager, &json!({"roleId": manager_role}))
+            .await,
+    );
+
     // Updating: only the part inside the scope is replaced.
     out_of_scope(
         &f.patch(&staff_path(1), &manager, &json!({"outletIds": [id(902)]}))
