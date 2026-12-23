@@ -265,7 +265,7 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
     assert_eq!(
         invoice["periodEnd"],
         shop.time_of(
-            "trial_ends_at at time zone 'UTC' + interval '1 month'",
+            "(trial_ends_at at time zone 'Asia/Jakarta' + interval '1 month') at time zone 'Asia/Jakarta'",
             "subscription",
         )
         .await
@@ -298,6 +298,34 @@ async fn the_invoice_is_issued_14_days_before_the_period_starts_and_not_a_second
     assert_eq!(invoice["buyerTaxId"], Value::Null);
     // The audit log records what people do. The job is not a person.
     assert_eq!(shop.f.audit_entries("subscription.update").await, 0);
+}
+
+#[tokio::test]
+async fn a_period_that_starts_on_the_first_in_wib_ends_on_the_first_in_wib() {
+    let mut shop = Shop::start(1).await;
+    shop.pin_trial().await;
+    // 00:00 WIB on 1 March 2027.
+    shop.f
+        .run("update subscription set trial_ends_at = '2027-02-28T17:00:00Z'")
+        .await;
+    let start = shop.start_of_next().await;
+    assert_eq!(shop.sync(start - WINDOW).await, 1);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2027-03-31T17:00:00.000Z"
+    );
+
+    // The year from there holds 29 February 2028.
+    ok(&shop.patch_interval("yearly").await);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2028-02-29T17:00:00.000Z"
+    );
+    ok(&shop.patch_interval("monthly").await);
+    assert_eq!(
+        shop.invoice(0).await["periodEnd"],
+        "2027-03-31T17:00:00.000Z"
+    );
 }
 
 #[tokio::test]
@@ -405,7 +433,7 @@ async fn choosing_yearly_amends_the_open_invoice_and_a_repeat_records_nothing() 
     assert_eq!(invoice["total"], 2 * PLAN_YEARLY_PER_OUTLET);
     let year = shop
         .time_of(
-            "period_start at time zone 'UTC' + interval '1 year'",
+            "(period_start at time zone 'Asia/Jakarta' + interval '1 year') at time zone 'Asia/Jakarta'",
             "invoice",
         )
         .await;
@@ -873,7 +901,7 @@ async fn a_tenant_that_adds_its_first_outlet_after_the_start_is_still_invoiced()
     assert_eq!(
         amended["periodEnd"],
         shop.time_of(
-            "trial_ends_at at time zone 'UTC' + interval '1 year'",
+            "(trial_ends_at at time zone 'Asia/Jakarta' + interval '1 year') at time zone 'Asia/Jakarta'",
             "subscription"
         )
         .await
@@ -1517,5 +1545,23 @@ async fn of_two_creates_at_once_a_lapsed_tenant_with_no_outlet_keeps_one() {
     let mut statuses = [first.status, second.status];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::CREATED, StatusCode::FORBIDDEN]);
+    assert_eq!(shop.f.count("outlet").await, 1);
+}
+
+#[tokio::test]
+async fn a_lapsed_tenant_that_repeats_its_first_outlet_gets_the_stored_one() {
+    let mut shop = Shop::start(0).await;
+    shop.f
+        .run("update subscription set trial_ends_at = date_trunc('second', now()) - interval '40 days'")
+        .await;
+    let (first, second) = tokio::join!(shop.create_outlet(1), shop.create_outlet(1));
+    let mut statuses = [first.status, second.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    assert_eq!(first.body["result"], second.body["result"]);
+
+    let repeat = shop.create_outlet(1).await;
+    assert_eq!(repeat.status, StatusCode::OK, "{}", repeat.body);
+    assert_eq!(repeat.body["result"], first.body["result"]);
     assert_eq!(shop.f.count("outlet").await, 1);
 }

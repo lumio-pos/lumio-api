@@ -187,7 +187,8 @@ fn rows_sql() -> String {
     format!(
         "select 'sale_payment'::text as kind, t.id as payment_id, s.id as sale_id,
                 s.receipt_number, s.shift_id as shift_id, s.device_id as device_id, t.tender_id,
-                t.name as tender_name, t.amount, t.reference_number, s.sold_at as paid_at
+                t.name as tender_name, t.amount,
+                nullif(t.reference_number, '') as reference_number, s.sold_at as paid_at
          from sale s
          join sale_tender t on t.tenant_id = s.tenant_id and t.sale_id = s.id
          where s.tenant_id = $1 and t.kind <> 'cash' and {DAY_SALES}

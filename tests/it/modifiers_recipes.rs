@@ -212,6 +212,34 @@ async fn the_largest_modifier_group_is_stored_and_a_body_over_256_kib_is_refused
 }
 
 #[tokio::test]
+async fn a_group_is_saved_after_one_of_its_ingredients_became_a_product() {
+    let (f, owner) = shop().await;
+    let body = group(401, "Size", vec![option("Large", 0, vec![delta(301, "1")])]);
+    created(&f.post(GROUPS, &owner, &body).await);
+    let mut product = replace_of(&item(301, "Sugar"));
+    product["isStocked"] = json!(true);
+    ok(&f.put(&item_path(301), &owner, &product).await);
+
+    let mut renamed = replace_group(&ok(&f.get(&group_path(401), &owner).await).clone());
+    renamed["name"] = json!("Cup size");
+    let saved = ok(&f.put(&group_path(401), &owner, &renamed).await).clone();
+    assert_eq!(saved["name"], "Cup size");
+    assert_eq!(
+        saved["options"][0]["ingredientDeltas"],
+        json!([delta(301, "1")])
+    );
+
+    // A plain item that the group did not hold is still refused.
+    renamed["options"][0]["ingredientDeltas"] = json!([delta(301, "1"), delta(201, "1")]);
+    assert_error(
+        &f.put(&group_path(401), &owner, &renamed).await,
+        StatusCode::BAD_REQUEST,
+        "E-210007",
+        "options.0.ingredientDeltas.1.ingredientId",
+    );
+}
+
+#[tokio::test]
 async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_not_allow() {
     let (mut f, owner) = shop().await;
     let good = || group(401, "Size", vec![option("Large", 0, vec![delta(301, "1")])]);

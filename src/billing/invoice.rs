@@ -149,8 +149,8 @@ async fn issue(
         return Ok(false);
     }
     let interval = chosen_interval(subscription)?.unwrap_or(BillingInterval::Monthly);
-    // The end is worked out in UTC, because a month added in the session time zone could move with
-    // it.
+    // The end is worked out in WIB, the calendar of the payment date, and not in the session time
+    // zone, which could be any.
     let invoice_id: Uuid = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -158,9 +158,9 @@ async fn issue(
                  (tenant_id, billing_interval, period_start, period_end, issued_at, due_at,
                   buyer_name)
              select $1::uuid, $2::text, $3::timestamptz,
-                    (($3::timestamptz at time zone 'UTC')
+                    (($3::timestamptz at time zone 'Asia/Jakarta')
                         + case when $2::text = 'yearly' then interval '1 year'
-                               else interval '1 month' end) at time zone 'UTC',
+                               else interval '1 month' end) at time zone 'Asia/Jakarta',
                     $4::timestamptz, $3::timestamptz, t.name
              from tenant t where t.id = $1::uuid
              returning id",
@@ -213,14 +213,14 @@ async fn amend(
     wanted.extend(pro_rata_lines(tx, open.id, open.period_start).await?);
     let mut written = false;
     if interval != stored_interval {
-        // Raw, like the insert in `issue`: the new end is worked out in UTC.
+        // Raw, like the insert in `issue`: the new end is worked out in WIB.
         tx.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "update invoice
              set billing_interval = $3::text,
-                 period_end = ((period_start at time zone 'UTC')
+                 period_end = ((period_start at time zone 'Asia/Jakarta')
                      + case when $3::text = 'yearly' then interval '1 year'
-                            else interval '1 month' end) at time zone 'UTC'
+                            else interval '1 month' end) at time zone 'Asia/Jakarta'
              where tenant_id = $1 and id = $2",
             [
                 tx.tenant_id().into(),
