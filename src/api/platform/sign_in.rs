@@ -88,20 +88,13 @@ pub(super) async fn create_platform_session(
     else {
         return Err(ApiError::PlatformSignInRefused);
     };
-    let stored_hash = sign_in::password_hash(&console.database, &email)
-        .await
-        .map_err(database_error)?;
-    let password_ok = identity
-        .verify_password(password, stored_hash.clone())
-        .await
-        .map_err(identity_error)?;
     let attempt = Attempt {
-        email: &email,
-        matched_hash: stored_hash.filter(|_| password_ok),
-        code: &body.code,
+        email,
+        password,
+        code: body.code,
         client_address: client_key(peer.ip(), &headers),
     };
-    let token = sign_in::sign_in(&console, attempt)
+    let token = sign_in::sign_in(&console, &identity, attempt)
         .await
         .map_err(identity_error)?
         .ok_or(ApiError::PlatformSignInRefused)?;

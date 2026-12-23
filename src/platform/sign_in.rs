@@ -22,50 +22,39 @@ use super::{
 };
 use crate::{
     db::platform::PlatformDatabase,
-    identity::{Email, IdentityError, SessionToken},
+    identity::{Email, Identity, IdentityError, Password, SessionToken},
 };
 
-/// The hash to check a password against. None for an unknown email and an unfinished set-up.
-pub(crate) async fn password_hash(
-    database: &PlatformDatabase,
-    email: &Email,
-) -> Result<Option<String>, DbErr> {
-    let tx = database.begin().await?;
-    let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "select password_hash from platform_staff where email = $1",
-            [email.as_str().into()],
-        ))
-        .await?;
-    tx.commit().await?;
-    row.map_or(Ok(None), |row| row.try_get_by_index(0))
-}
-
-/// A sign-in whose password was checked.
-pub(crate) struct Attempt<'a> {
-    pub email: &'a Email,
-    /// The stored hash that the password is right for. None when the password is wrong.
-    pub matched_hash: Option<String>,
+/// What a person sends to sign in, and from where.
+pub(crate) struct Attempt {
+    pub email: Email,
+    pub password: Password,
     /// The code as it was typed.
-    pub code: &'a str,
+    pub code: String,
     pub client_address: IpAddr,
 }
 
-/// Checks the code and starts a session, or refuses with none. The caller answers every refusal
-/// alike. Each one runs the same statements, for an email that nobody has as well, so the time of
-/// the answer does not tell them apart either.
+/// Checks the password and the code and starts a session, or refuses with none. The caller answers
+/// every refusal alike. Each one costs a password check and runs the same statements, for an email
+/// that nobody has as well, so the time of the answer does not tell them apart either.
 pub(crate) async fn sign_in(
     console: &Console,
-    attempt: Attempt<'_>,
+    identity: &Identity,
+    attempt: Attempt,
 ) -> Result<Option<SessionToken>, IdentityError> {
+    let checked_hash = password_hash(&console.database, &attempt.email).await?;
+    let password_ok = identity
+        .verify_password(attempt.password, checked_hash.clone())
+        .await?;
+
     let tx = console.database.begin().await?;
-    let person = lock_person(&tx, attempt.email).await?;
-    let factor = check_code(&tx, &console.key, person.as_ref(), attempt.code).await?;
+    let person = lock_person(&tx, &attempt.email).await?;
+    let factor = check_code(&tx, &console.key, person.as_ref(), &attempt.code).await?;
     // A new set-up link or a finished set-up since the check makes the checked hash an old one.
-    let password_is_right = person
-        .as_ref()
-        .is_some_and(|person| attempt.matched_hash.as_ref() == Some(&person.password_hash));
+    let password_is_right = password_ok
+        && person
+            .as_ref()
+            .is_some_and(|person| checked_hash.as_ref() == Some(&person.password_hash));
     match (person, factor) {
         (Some(person), Some(factor)) if password_is_right => {
             accept(tx, person, factor, attempt.client_address)
@@ -82,6 +71,23 @@ pub(crate) async fn sign_in(
             Ok(None)
         }
     }
+}
+
+/// The hash to check a password against. None for an unknown email and an unfinished set-up.
+async fn password_hash(
+    database: &PlatformDatabase,
+    email: &Email,
+) -> Result<Option<String>, DbErr> {
+    let tx = database.begin().await?;
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select password_hash from platform_staff where email = $1",
+            [email.as_str().into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    row.map_or(Ok(None), |row| row.try_get_by_index(0))
 }
 
 /// A member of the staff who can sign in now: the set-up is finished and no lock runs.
@@ -194,7 +200,7 @@ async fn accept(
 }
 
 /// What was wrong in a refused sign-in, as the log names it.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum WrongPart {
     Password,
