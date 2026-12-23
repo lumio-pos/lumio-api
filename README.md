@@ -98,14 +98,16 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_BANK_NAME` | none, required | Bank of the account tenants pay invoices into, 1 to 100 characters. |
 | `LUMIO_BANK_ACCOUNT_NUMBER` | none, required | The account number, up to 40 digits, spaces and dashes with at least one digit. It is shown on open invoices. |
 | `LUMIO_BANK_ACCOUNT_HOLDER` | none, required | The name on the account, 1 to 100 characters. |
+| `LUMIO_CONSOLE_ORIGIN` | none, set together with the next two | Origin of the console of Lumio staff, such as `https://console.example.com`. It is another one than `LUMIO_WEB_ORIGIN`, and production requires `https`. Only this host answers the routes under `/platform`. When all three are unset, the console is off and startup logs a warning. With a mistake in one of the three, the API starts with the console off and logs an ERROR line that names the setting. |
+| `LUMIO_OPERATOR_DATABASE_URL` | none, set together with the other two | PostgreSQL URL of the `lumio_operator` role, for the routes under `/platform`. Never logged. |
+| `LUMIO_CONSOLE_KEY` | none, set together with the other two | Key for the second factor of Lumio staff, 64 hex characters, such as `openssl rand -hex 32` prints. Never logged. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |
 
 `LUMIO_OWNER_DATABASE_URL`, the PostgreSQL URL of the `lumio_owner` role, is read by
 `lumio-migrate` only.
-`LUMIO_OPERATOR_DATABASE_URL`, the PostgreSQL URL of the `lumio_operator` role, is read by
-`lumio-admin` only.
+`LUMIO_OPERATOR_DATABASE_URL` and `LUMIO_CONSOLE_ORIGIN` are read by `lumio-admin` as well.
 
 Without a Resend key no email goes out, and no log holds a code or a link. For development only, get them as a superuser in `psql --dbname=lumio`. The sign-up code, within 10 minutes:
 

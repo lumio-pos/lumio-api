@@ -53,6 +53,11 @@ Database passwords are 64 hex characters from `openssl rand -hex 32`, so no file
 | `LUMIO_PLAN_MONTHLY_PER_OUTLET`, `LUMIO_PLAN_YEARLY_PER_OUTLET` | whole rupiah |
 | `LUMIO_BANK_NAME`, `LUMIO_BANK_ACCOUNT_NUMBER`, `LUMIO_BANK_ACCOUNT_HOLDER` | the owner's bank account, never in the repository |
 | `LUMIO_MIN_VERSION_CASHIER_ANDROID`, `LUMIO_MIN_VERSION_CASHIER_DESKTOP` | unset at launch |
+| `LUMIO_CONSOLE_ORIGIN` | `https://console.example.com` |
+| `LUMIO_OPERATOR_DATABASE_URL` | `postgres://lumio_operator:<hex>@localhost/lumio?host=/var/run/postgresql`, as in `operator.env` (secret) |
+| `LUMIO_CONSOLE_KEY` | the output of `openssl rand -hex 32` (secret) |
+
+Set the last three, the settings of the console of Lumio staff, together: all three or none. Without them the console is off, and its routes answer 404. A mistake in one of them switches off the console and not the API: startup logs an `ERROR` line that names the setting ("Alerts").
 
 The unit sets `LUMIO_ENV=production`, `LUMIO_BIND_ADDR=127.0.0.1:8080` and `RUST_LOG=info` itself. `LUMIO_PIN_ITERATIONS` and `TOKIO_WORKER_THREADS` stay unset. `LUMIO_FCM_SERVICE_ACCOUNT_FILE` comes from the drop-in `fcm.conf`, which points into the credentials directory of the unit, so the key is readable by the API alone. The README, "Run", describes every variable.
 
@@ -204,7 +209,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    echo "LUMIO_DATABASE_URL=postgres://lumio_app:$(set_password lumio_app)@127.0.0.1:5432/lumio" > /etc/lumio/api.env
    sudo -u postgres psql -X -q --dbname=lumio -c "alter role lumio_operator connection limit 2"
    ```
-   The roles belong to the cluster, so the connection limit holds for every database. It is not in `db/bootstrap.sql`, because the tests run that file in parallel against one shared cluster. `lumio_operator` signs in over the local socket only (`pg_hba.conf`), and the `host=` parameter of its URL names that socket.
+   The 2 connections of `lumio_operator` are one for the API and one for `lumio-admin`. The roles belong to the cluster, so the connection limit holds for every database. It is not in `db/bootstrap.sql`, because the tests run that file in parallel against one shared cluster. `lumio_operator` signs in over the local socket only (`pg_hba.conf`), and the `host=` parameter of its URL names that socket.
 11. **Site values (owner).** Append the other variables of the `api.env` table to `/etc/lumio/api.env`. Then:
     ```
     echo 'LUMIO_API_HOST=api.example.com' > /etc/lumio/caddy.env
@@ -456,7 +461,7 @@ A tenant cannot be restored alone from the pooled cluster (stack layer 17), so r
 | Secret | Steps |
 |---|---|
 | A value in `api.env`, such as the Resend key | Edit the line, `systemctl restart lumio-api`. |
-| `lumio_app`, `lumio_owner` or `lumio_operator` password | `alter role <role> password '<new>'` as `postgres`, edit the matching env file, restart the API for `lumio_app`. A routine change ends here. Only when the password leaked, go on, because a new password ends no open connection and undoes nothing. End the connections of the role: `sudo -u postgres psql -X --dbname=lumio -c "select pg_terminate_backend(pid) from pg_stat_activity where usename = '<role>'"`. With `lumio_operator` somebody can have added a person, a session or a set-up link. So run `sudo -u postgres psql -X --dbname=lumio -c 'delete from platform_staff'`, which removes everybody of Lumio staff with their sessions, links and codes, check what each role may do, run `owner-link` for yourself ("lumio-admin") and invite the others again. They can also have marked invoices paid, so compare the `invoice.mark_paid` entries of `platform_audit` since the leak with the bank statement. With `lumio_owner` somebody can have changed every table, function and grant, the log included, so restore to a point before the leak ("Real restore"). |
+| `lumio_app`, `lumio_owner` or `lumio_operator` password | `alter role <role> password '<new>'` as `postgres`, edit the matching env file, restart the API for `lumio_app`. The password of `lumio_operator` is in `operator.env` and in `api.env`: edit both and restart the API. A routine change ends here. Only when the password leaked, go on, because a new password ends no open connection and undoes nothing. End the connections of the role: `sudo -u postgres psql -X --dbname=lumio -c "select pg_terminate_backend(pid) from pg_stat_activity where usename = '<role>'"`. With `lumio_operator` somebody can have added a person, a session or a set-up link. So run `sudo -u postgres psql -X --dbname=lumio -c 'delete from platform_staff'`, which removes everybody of Lumio staff with their sessions, links and codes, check what each role may do, run `owner-link` for yourself ("lumio-admin") and invite the others again. They can also have marked invoices paid, so compare the `invoice.mark_paid` entries of `platform_audit` since the leak with the bank statement. With `lumio_owner` somebody can have changed every table, function and grant, the log included, so restore to a point before the leak ("Real restore"). |
 | Photo container SAS | Make a new SAS for `photos` with permissions `racwd` and a long expiry, on your own machine: `az storage container generate-sas --account-name <account> --name photos --permissions racwd --https-only --expiry <YYYY-MM-DD> --output tsv`. The CLI signs it with the account key, which it looks up itself. Put it in `LUMIO_PHOTO_CONTAINER_SAS`, restart the API. Renew it before it ends: it is the owner's recurring task. |
 | Firebase key | Replace `/etc/lumio/fcm-service-account.json` (root, 0600) and restart the API. |
 | Heartbeat tokens | Make a new heartbeat in Better Stack, edit `heartbeats.env`, delete the old one. The scripts read the file at each run. |
@@ -517,6 +522,7 @@ Notes on what can raise the journal alert:
   For a sale, tell the shop its total and tenders. `E-200002` and `E-200003` mean that the server cannot read what the till app sent. A fixed app sends the sale again as a new operation, with a new operation `id` and the next sequence (`E-200003` with the field `createdEpoch` after a restore is the case under "Real restore"). `E-200004` means that the server already holds that id or sequence with other content, or that sale from another till. Nobody inserts the sale by hand.
 - Every `ERROR` event of the API is a fixed message, and client text never becomes an `ERROR` (browser reports log at `info`). The check reads the exact `level` field of each JSON line and ignores a line that is not JSON. No log text leaves the VM.
 - A 503 answer is logged as `response failed` at `WARN`, so a busy answer (the export slot, the dashboard streams, the photo uploads) raises no alert. The causes that need a person log an `ERROR` line of their own: an unreachable database, a statement timeout, a photo storage that refuses a file. A failing `/health/ready` is left to its monitor.
+- `a setting is wrong, so the console of Lumio staff is off` comes once at each start of the API while one of the three console settings in `api.env` has a mistake. The field `error` names the setting and never shows its value. Correct that line and run `systemctl restart lumio-api`. The shops notice nothing in the meantime. A value of the right form that does not work, such as an old password in `LUMIO_OPERATOR_DATABASE_URL`, gives no such line: the routes of the console answer 503 and log `database unavailable`.
 - A tenant whose deletion fails (LUM-71, `delete_lapsed_tenants`) logs `job failed` at `ERROR` once a day until someone fixes it, so this alert catches it. Look for the tenant in the log and at the photo container.
 - The first run of the check reads the journal from its start, so a new VM may alert once for a past error.
 - The journal holds at most 1 GiB and 30 days (`deploy/journald/zz-lumio.conf`), and it forwards nothing to `/var/log/syslog`. 1 GiB covers about 4.7 hours of a browser-error flood at the measured 3.6 MB a minute (assessment).
@@ -546,6 +552,7 @@ After the first deploy and after a change to the unit or to Caddy. The sign-up a
     - `curl -sSI https://api.example.com/docs` answers 200 with a `content-security-policy` header, and `curl -sSI https://api.example.com/docs/` redirects to `/docs`. In a browser the page lists the operations of `/openapi.json` and the console shows no policy error. The browser loads the Scalar script from `cdn.jsdelivr.net`.
     - On the VM, `curl -sS -k --resolve api.example.com:443:127.0.0.1 https://api.example.com/health/ready` fails with a TLS alert about a missing certificate, because Caddy requires the client certificate (the CI test proves that a certificate of another CA fails too).
     - `sudo systemctl start lumio-check-cloudflare.service` ends with no output: the live Cloudflare list matches the Caddyfile.
+12. **Console.** `curl -sS -o /dev/null -w '%{http_code}\n' https://api.example.com/platform/auth/get-session` prints 404 with the console on or off: the host of the API does not serve the routes of Lumio staff.
 
 ## Launch checklist
 
