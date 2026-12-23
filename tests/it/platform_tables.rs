@@ -8,7 +8,7 @@ use lumio_api::Runner;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use crate::common::{TestDb, run, scalar, until_waiting};
+use crate::common::{TestDb, is_token, run, scalar, until_waiting};
 
 const ORIGIN: &str = "https://console.lumio.test";
 const EMAIL: &str = "budi@lumio.test";
@@ -37,7 +37,7 @@ fn token_of(output: &Output) -> String {
         .strip_prefix(&format!("{ORIGIN}/setup#token="))
         .and_then(|rest| rest.strip_suffix('\n'))
         .expect("one line with the link");
-    assert_eq!(token.len(), 64, "{printed}");
+    assert!(is_token(token), "{printed}");
     assert!(!errors.contains(token), "{errors}");
     token.to_owned()
 }
