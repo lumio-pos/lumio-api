@@ -14,7 +14,8 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{
-    Refund, RefundLine, RefundReason, RefundSummary, StockAction, refund_example, summary_example,
+    Refund, RefundFlag, RefundLine, RefundReason, RefundSummary, StockAction, refund_example,
+    summary_example,
 };
 use crate::{
     api::{
@@ -138,6 +139,11 @@ pub(in crate::api) fn summary_of(row: &refund::Model) -> Result<RefundSummary, A
         total_amount: row.total_amount,
         tax_amount: row.tax_amount,
         staff_id: row.staff_id.to_string(),
+        flags: row
+            .flags
+            .iter()
+            .map(|name| stored_name::<RefundFlag>("refund flag", name))
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -208,6 +214,7 @@ pub(in crate::api) async fn detail_of(
         total_amount: summary.total_amount,
         tax_amount: summary.tax_amount,
         staff_id: summary.staff_id,
+        flags: summary.flags,
         shift_id: row.shift_id.map(|id| id.to_string()),
         device_id: row.device_id.map(|id| id.to_string()),
         staff_name: row.staff_name,

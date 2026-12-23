@@ -9,7 +9,10 @@ use crate::common::{
     Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
-    sync::{Ctx, error, flags, free_line as line, free_sale, results, statuses, till_shop},
+    sync::{
+        Ctx, error, flags, free_line as line, free_sale, pushed_refund, results, statuses,
+        till_shop,
+    },
 };
 
 const LATTE: u32 = 3001;
@@ -653,6 +656,32 @@ async fn a_request_stops_before_the_sale_that_would_pass_its_movement_budget() {
     assert_eq!(statuses(&third), ["applied"]);
     assert_eq!(s.movement_count().await, 45_000);
     assert_eq!(s.f.scalar::<i64>(&unsent).await, 0);
+}
+
+#[tokio::test]
+async fn a_refund_past_the_movement_budget_waits_for_the_next_request() {
+    let mut s = shop().await;
+    with_big_item(&s).await;
+    let first = big_sale(&s, 1, 150, &[]);
+    assert_eq!(statuses(&s.sell(vec![first]).await), ["applied"]);
+    // The refund puts back the 15,000 movements of the first sale.
+    let cash: String = s.f.scalar("select id::text from tender").await;
+    let lines: Vec<_> = (1..=150).map(|line| (100_000 + line, 1, 0)).collect();
+    let refund = pushed_refund(&s.ctx, 1, 1, &lines, &cash, "cash");
+    let ops = [
+        s.ctx.sale(3, big_sale(&s, 2, 150, &[])),
+        s.ctx.refund(4, refund),
+    ];
+    let reply = s.f.push(&s.till, &ops, 0).await;
+    assert_eq!(statuses(&reply), ["applied", "not_processed"]);
+    assert_eq!(s.f.count("refund").await, 0);
+    let reply = s.f.push(&s.till, &ops[1..], 0).await;
+    assert_eq!(flags(&reply), [[""; 0]]);
+    assert_eq!(
+        s.f.count("stock_movement where refund_id is not null")
+            .await,
+        15_000
+    );
 }
 
 #[tokio::test]

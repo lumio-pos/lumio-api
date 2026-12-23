@@ -725,7 +725,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
            and c.relname <> '_sqlx_migrations'
            and has_column_privilege('lumio_app', c.oid, a.attnum, p.privilege)
            and ((a.attname in ('created_at', 'updated_at')
-                 -- The movement time is the till clock, a refund takes the server clock once its locks are held, and `received_at` is the server's.
+                 -- The movement time is the till clock, a refund takes the server clock once its locks are held or the till clock, and `received_at` is the server's.
                  and not (c.relname in ('cash_movement', 'refund') and a.attname = 'created_at'
                           and p.privilege = 'INSERT'))
                 -- Outlets, legal entities and roles get the id the client made.
@@ -1702,8 +1702,6 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
          select tenant_id, push_token_id, 'low_stock', now() + interval '1 day' from push_outbox",
         "truncate push_outbox",
         // A shift keeps its key, its till, its day and its opening, and a till never deletes one.
-        // The sum of the cash refunds is updated by a refund and never inserted, and the cash of
-        // the sales is written by the sales operations.
         "update shift set id = gen_random_uuid()",
         "update shift set tenant_id = tenant_id",
         "update shift set outlet_id = outlet_id",
@@ -1713,11 +1711,6 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update shift set open_received_at = now()",
         "update shift set opened_by = opened_by",
         "update shift set opening_float = 1",
-        "insert into shift
-             (tenant_id, id, outlet_id, device_id, business_date, opened_at, opened_by,
-              opening_float, cash_refunds)
-         select tenant_id, gen_random_uuid(), outlet_id, id, date '2026-12-20', now(), $3, 0, 5
-         from device",
         "delete from shift",
         "truncate shift",
         // A movement is never changed or deleted, and the server sets the time it arrived.
@@ -1784,10 +1777,12 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update refund set total_amount = 1",
         "update refund set note = 'x'",
         "update refund set created_at = now()",
+        "update refund set flags = '{}'",
         "delete from refund",
         "truncate refund",
         "update refund_line set amount = 1",
         "update refund_line set stock_action = 'waste'",
+        "update refund_line set counted_amount = 0",
         "delete from refund_line",
         "truncate refund_line",
         "update sale_line set refunded_amount = 1, total_amount = 1",
@@ -4563,10 +4558,9 @@ async fn the_schema_holds_the_rules_of_refunds() {
             refund("cash", "wrong_item", "null", "null", 0, 0),
             "refund_cash_shift_check",
         ),
-        // The reason `other` has a note.
         (
-            refund("bank_transfer", "other", "null", "null", 0, 0),
-            "refund_note_check",
+            "update refund set flags = '{value_out_of_range}' where tenant_id = $1".to_owned(),
+            "refund_flags_check",
         ),
         // The tax is inside the amount.
         (
@@ -4580,6 +4574,10 @@ async fn the_schema_holds_the_rules_of_refunds() {
         (line(1, 10, 11), "refund_line_tax_amount_check"),
         (line(0, 10, 1), "refund_line_quantity_check"),
         (line(1, -1, 0), "refund_line_amount_check"),
+        (
+            "update refund_line set counted_amount = -1 where tenant_id = $1".to_owned(),
+            "refund_line_counted_amount_check",
+        ),
         // A line never refunds more than it sold.
         (
             "update sale_line set refunded_quantity = quantity + 1 where tenant_id = $1".to_owned(),
@@ -4605,10 +4603,12 @@ async fn the_schema_holds_the_rules_of_refunds() {
     }
 
     // The ends of the ranges are valid: a refund of nothing, a non-cash refund with no shift, and a
-    // line that refunds all it sold.
+    // line that refunds all it sold. So are the reason `other` with no note and a shift that is not
+    // there, which a till can push.
     for sql in [
         refund("bank_transfer", "wrong_item", "null", "null", 0, 0),
         refund("bank_transfer", "other", "'Wrong size'", "null", 100, 100),
+        refund("cash", "other", "null", "gen_random_uuid()", 100, 100),
         "update sale_line set refunded_quantity = quantity, refunded_amount = total_amount
          where tenant_id = $1"
             .to_owned(),

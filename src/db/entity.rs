@@ -1196,6 +1196,7 @@ pub mod refund {
         pub staff_name: String,
         pub shift_id: Option<Uuid>,
         pub device_id: Option<Uuid>,
+        pub flags: Vec<String>,
         pub create_hash: Vec<u8>,
     }
 
@@ -1224,6 +1225,7 @@ pub mod refund_line {
         pub tax_amount: i64,
         pub stock_action: String,
         pub cost_e4: Option<i64>,
+        pub counted_amount: Option<i64>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

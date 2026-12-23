@@ -18793,7 +18793,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+              "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
               "enum": [
                 "customer_returned",
                 "wrong_item",
@@ -19837,7 +19837,7 @@
           "reports"
         ],
         "summary": "Get the sales summary of a range of business dates",
-        "description": "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in five cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, and the money that only passes through, which the tender totals hold. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "description": "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in six cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale or a refund of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, the money that only passes through, which the tender totals hold, and a refund that the server could not store, whose cash is only in the cash refunds of its shift. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
         "operationId": "getSalesSummaryReport",
         "parameters": [
           {
@@ -20039,7 +20039,7 @@
           "reports"
         ],
         "summary": "Export a report of a range of business dates as a CSV file",
-        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and the clock of the server for a refund, in UTC with milliseconds. A cell with no value is empty. `isPassThrough` is `true` for a line of money that the shop only hands on. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows with `isPassThrough` `false` add up to the lines of `listItemSalesReport`. `refundAmount` of `getSalesSummaryReport` is the `amount` of the refund rows without those with `isPassThrough` `true` and `return_to_stock`. `passThroughAmount` is the `amount` of the sale rows with `isPassThrough` `true`, less those refund rows. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
+        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and for a refund that a till pushed, and the clock of the server for a refund of `createRefund`, in UTC with milliseconds. A cell with no value is empty. `isPassThrough` is `true` for a line of money that the shop only hands on. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows with `isPassThrough` `false` add up to the lines of `listItemSalesReport`. `refundAmount` of `getSalesSummaryReport` is the `amount` of the refund rows without those with `isPassThrough` `true` and `return_to_stock`. `passThroughAmount` is the `amount` of the sale rows with `isPassThrough` `true`, less those refund rows. A pushed refund that paid back more than `createRefund` gives for the units that were left counts there only up to that amount, and the rest is in `refundAmount`. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
         "operationId": "exportReport",
         "parameters": [
           {
@@ -21976,7 +21976,7 @@
           "refunds"
         ],
         "summary": "Refund part or all of a sale",
-        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device that is online calls it for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund` is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
+        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device that is online calls it for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund`, with the id of the refund, is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A till also queues `refund.create` of `pushOperations` with the same `id` and values: after a 200 or 201, when no answer or a 5xx came, and for a refund it makes offline. An answer from 400 to 499 is a no, so nothing is paid back and nothing is queued. The same refund by both ways is stored once and takes the cash once. Another tender takes a `shiftId` only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a cash refund without a shift 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, or the `id` of another cash movement, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
         "operationId": "createRefund",
         "parameters": [
           {
@@ -22342,7 +22342,7 @@
             }
           },
           "409": {
-            "description": "The `id` belongs to a refund with other values (`E-100009`), a quantity is above what remains refundable (`E-400004`), or the shift is not an open shift of the outlet of the sale, or from a device not an open shift of that device (`E-400007`).",
+            "description": "The `id` belongs to a refund with other values, or to another cash movement (`E-100009`), a quantity is above what remains refundable (`E-400004`), or the shift is not an open shift of the outlet of the sale, or from a device not an open shift of that device (`E-400007`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -23056,7 +23056,7 @@
           "shifts"
         ],
         "summary": "Close a shift from the back office",
-        "description": "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement or a sale that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
+        "description": "Closes a shift that sits on a till the manager cannot reach, such as a lost one. It needs `shifts.force-close`. The shift gets `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock. `countedCash` is the count the manager gives, and when it is null the shift has no `cashDifference`. A shift that is closed already answers 409 `E-150003`, so a repeat is refused. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A tenant in `read_only` gets 403 `E-100010`. A close, a cash movement, a sale or a refund that the till pushes for this shift later is accepted and flags the shift `ops_after_close`, and a close from the till replaces the count of the manager in the shift. The write is recorded as `shift.force_close`, with the count and the note.",
         "operationId": "forceCloseShift",
         "parameters": [
           {
@@ -23317,7 +23317,7 @@
           "shifts"
         ],
         "summary": "Get the report of a shift",
-        "description": "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund can still name the shift until the close of the till reaches the server, and it then lowers the cash and the tender totals, and a sale or a cash movement can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "description": "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund can still name the shift until the close of the till reaches the server, and it then lowers the cash and the tender totals, and a sale, a cash movement or a refund that the till pushes can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
         "operationId": "getShiftReport",
         "parameters": [
           {
@@ -26210,7 +26210,7 @@
           "sync"
         ],
         "summary": "Push the queued operations of the device",
-        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales of one request write at most 20,000 stock movements: the first sale that would pass that and every later operation answer the same way, and a sale is stored whatever it writes when no earlier sale of the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift or movement id. Not so for `E-200003` on `createdEpoch`. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an answer has no `unknown_reference` or the 14 days end. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
         "operationId": "pushOperations",
         "parameters": [
           {
@@ -28090,7 +28090,7 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The till clock when the movement was made. For a cash refund, the server clock.",
+            "description": "The till clock when the movement was made. For a cash refund of `createRefund`, the server clock.",
             "examples": [
               "2026-12-20T10:15:00.000Z"
             ]
@@ -28113,7 +28113,7 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "description": "Movement id, made on the till, or by the server for a cash refund.",
+            "description": "Movement id, made on the till. A cash refund has the id of the refund.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20"
             ],
@@ -29586,7 +29586,7 @@
           "unknownShiftOperationCount": {
             "type": "integer",
             "format": "int64",
-            "description": "How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.",
+            "description": "How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes, cash movements and refunds received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.",
             "examples": [
               0
             ],
@@ -30035,7 +30035,7 @@
           "paidAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When it was paid: the till clock for a payment, and the server clock for a refund.",
+            "description": "When it was paid: the till clock for a payment and for a refund that a till pushed, and the server clock for a refund of `createRefund`.",
             "examples": [
               "2026-12-20T10:15:00.000Z"
             ]
@@ -38434,7 +38434,7 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read the reports of the back office and the owner dashboard.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a cashier device.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read the reports of the back office and the owner dashboard.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
@@ -39617,6 +39617,7 @@
           "totalAmount",
           "taxAmount",
           "staffId",
+          "flags",
           "shiftId",
           "deviceId",
           "staffName",
@@ -39638,7 +39639,7 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The server clock when the refund was made, in UTC.",
+            "description": "When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.",
             "examples": [
               "2026-12-21T09:30:00.000Z"
             ]
@@ -39654,6 +39655,16 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundFlag"
+            },
+            "description": "What the server found odd about the refund when it took it from a till, in a fixed order. Empty when nothing, and for every refund of `createRefund`.",
+            "examples": [
+              []
+            ]
           },
           "id": {
             "type": "string",
@@ -39702,7 +39713,7 @@
               "string",
               "null"
             ],
-            "description": "Free text. Required when the reason is `other`, and optional for the others.",
+            "description": "Free text. `createRefund` requires it when the reason is `other`. A refund that a till pushed can have that reason and no note.",
             "examples": [
               "The cup was cracked"
             ],
@@ -39720,7 +39731,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
             "enum": [
               "customer_returned",
               "wrong_item",
@@ -39926,6 +39937,7 @@
                 "totalAmount": 22000,
                 "taxAmount": 2000,
                 "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "flags": [],
                 "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
                 "deviceId": null,
                 "staffName": "Siti",
@@ -40008,7 +40020,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
             "enum": [
               "customer_returned",
               "wrong_item",
@@ -40078,6 +40090,208 @@
           }
         }
       },
+      "RefundCreatePayload": {
+        "type": "object",
+        "description": "The payload of a `refund.create` operation: a till paid back part or all of a sale of its outlet.",
+        "required": [
+          "id",
+          "saleId",
+          "shiftId",
+          "staffId",
+          "refundedAt",
+          "reason",
+          "tenderId",
+          "kind",
+          "lines"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Refund id made on the till, the one that `createRefund` was called with. A refund that the server holds already with the same values changes nothing. The `amount` of a line, `kind` and `refundedAt` are not compared, and the stored refund stays. Other values are quarantined with `E-200004`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind of payment a tender stands for. Every kind but `cash` is one that the cashier confirms by hand.\n\n- `cash`: cash. One per tenant, made with the tenant.\n- `edc_card`: a card paid on an EDC terminal.\n- `edc_qris`: a QRIS paid on an EDC terminal.\n- `static_qris`: the merchant's printed QRIS code.\n- `bank_transfer`: a bank transfer.",
+            "enum": [
+              "cash",
+              "edc_card",
+              "edc_qris",
+              "static_qris",
+              "bank_transfer"
+            ],
+            "examples": [
+              "edc_qris"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundCreatePayloadLine"
+            },
+            "description": "The lines refunded, 1 to 200, each sale line at most once. The sum of their amounts is what the till paid back.",
+            "examples": [
+              [
+                {
+                  "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "quantity": 1,
+                  "amount": 22000,
+                  "stockAction": "return_to_stock"
+                }
+              ]
+            ],
+            "maxItems": 200
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Free text. An empty text is read as null.",
+            "examples": [
+              "The cup was cracked"
+            ],
+            "maxLength": 500
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
+            "enum": [
+              "customer_returned",
+              "wrong_item",
+              "quality_issue",
+              "cashier_error",
+              "other"
+            ],
+            "examples": [
+              "customer_returned"
+            ]
+          },
+          "referenceNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reference of the pay-back. An empty text is read as null.",
+            "examples": [
+              "TRF-20261220-0042"
+            ],
+            "maxLength": 64
+          },
+          "refundedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The till clock when the money was paid back, in UTC. Written with seconds and a final `Z`. Any other form, `+00:00` included, quarantines the operation. The server works out the business date from it. A time more than 5 minutes after the server received the refund, or more than 7 days before, flags the refund `clock_out_of_range`.",
+            "examples": [
+              "2026-12-20T10:15:00.000Z"
+            ]
+          },
+          "saleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The sale refunded, of the outlet of the till. When the server does not hold it, only the cash of the refund counts, and the result has `unknown_reference`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "shiftId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The open shift of the till, whatever the tender. A shift the server does not know, or one that another till opened, flags the refund `unknown_reference`. A shift that is closed still takes the refund, and the shift gets `ops_after_close`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The staff member who refunded, whose PIN the till checked. A role without `sales.refund` flags the refund `staff_lacked_permission`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender paid back by. One that is off now, or that the outlet no longer accepts, is fine.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "RefundCreatePayloadLine": {
+        "type": "object",
+        "description": "One line of a refund that a till made.",
+        "required": [
+          "saleLineId",
+          "quantity",
+          "amount",
+          "stockAction"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rupiah paid back for the line, from 0 to 10000000000000. An amount more than 1 rupiah from the rule of `createRefund` flags the refund `totals_mismatch`, and it is kept as sent.",
+            "examples": [
+              22000
+            ],
+            "maximum": 10000000000000,
+            "minimum": 0
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The units taken back, 1 or more. More than were left on the line flags the refund `quantity_exceeded`, and only the units that were left come off the sale and go back to stock.",
+            "examples": [
+              1
+            ]
+          },
+          "saleLineId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line of the sale. When it is not on the sale, or is named twice, only the cash of the refund counts, and the result has `unknown_reference`.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "stockAction": {
+            "type": "string",
+            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.\n\nOn a sale line with `isPassThrough` true, `return_to_stock` means that the money came back to the shop, and `waste` that it is gone.",
+            "enum": [
+              "return_to_stock",
+              "waste"
+            ],
+            "examples": [
+              "return_to_stock"
+            ]
+          }
+        }
+      },
+      "RefundFlag": {
+        "type": "string",
+        "description": "A problem the server found in a refund that a till pushed. The refund is stored, and the owner should look at it.\n\n- `clock_out_of_range`: the time the till gave for the refund is more than 5 minutes after the server received it, or more than 7 days before.\n- `quantity_exceeded`: more units were refunded than were left on a line. The money counts in full, the units, the tax, the cost and the stock only once.\n- `staff_lacked_permission`: the role of the staff member lacks the permission to refund. The role is the one the staff member holds when the server receives the refund, so a role changed since can cause the flag.\n- `totals_mismatch`: an amount is more than 1 rupiah from the amount that `createRefund` works out for the units, or the stock is beyond what the records can hold, and then the refund moves no stock.\n- `unknown_reference`: the shift is unknown, or another till opened it.",
+        "enum": [
+          "clock_out_of_range",
+          "quantity_exceeded",
+          "staff_lacked_permission",
+          "totals_mismatch",
+          "unknown_reference"
+        ],
+        "examples": [
+          "quantity_exceeded"
+        ]
+      },
       "RefundLine": {
         "type": "object",
         "description": "One refunded line of a sale.",
@@ -40093,7 +40307,7 @@
           "amount": {
             "type": "integer",
             "format": "int64",
-            "description": "The amount paid back for this quantity, in rupiah. It is 0 for a free line.",
+            "description": "The amount paid back for this quantity, in rupiah. It is 0 for a free line. For a refund that a till pushed, the amount as the till sent it, so a refund flagged `quantity_exceeded` or `totals_mismatch` can pay back more than the line has left.",
             "examples": [
               22000
             ],
@@ -40120,7 +40334,7 @@
           "quantity": {
             "type": "integer",
             "format": "int32",
-            "description": "The quantity refunded, a whole number.",
+            "description": "The quantity refunded, a whole number. As the till sent it, so a refund flagged `quantity_exceeded` can name more units than were left.",
             "examples": [
               1
             ],
@@ -40293,7 +40507,8 @@
                   "kind": "cash",
                   "totalAmount": 22000,
                   "taxAmount": 2000,
-                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "flags": []
                 }
               ]
             ]
@@ -40312,7 +40527,7 @@
       },
       "RefundReason": {
         "type": "string",
-        "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+        "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
         "enum": [
           "customer_returned",
           "wrong_item",
@@ -40337,7 +40552,8 @@
           "kind",
           "totalAmount",
           "taxAmount",
-          "staffId"
+          "staffId",
+          "flags"
         ],
         "properties": {
           "businessDate": {
@@ -40351,9 +40567,19 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The server clock when the refund was made, in UTC.",
+            "description": "When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.",
             "examples": [
               "2026-12-21T09:30:00.000Z"
+            ]
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundFlag"
+            },
+            "description": "What the server found odd about the refund when it took it from a till, in a fixed order. Empty when nothing, and for every refund of `createRefund`.",
+            "examples": [
+              []
             ]
           },
           "id": {
@@ -40390,7 +40616,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then the refund has a note.",
+            "description": "Why a refund was made.\n\n- `customer_returned`: the customer brought the goods back.\n- `wrong_item`: the wrong item was sold or served.\n- `quality_issue`: the item or drink was spoiled or defective.\n- `cashier_error`: the sale was keyed wrongly.\n- `other`: any other reason, and then `createRefund` asks for a note.",
             "enum": [
               "customer_returned",
               "wrong_item",
@@ -41101,7 +41327,8 @@
                   "kind": "cash",
                   "totalAmount": 22000,
                   "taxAmount": 2000,
-                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
+                  "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "flags": []
                 }
               ]
             ]
@@ -42007,7 +42234,7 @@
           "refundedAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The amount refunded so far, in rupiah.",
+            "description": "The amount refunded so far, in rupiah, as `createRefund` works it out for `refundedQuantity`. A refund that a till pushed can have paid back another amount, and is then flagged.",
             "examples": [
               0
             ],
@@ -43982,7 +44209,7 @@
       },
       "ShiftFlag": {
         "type": "string",
-        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.",
+        "description": "A fact about a shift that the server accepted and that the owner should look at.\n\n- `second_open_on_device`: the shift was opened while another shift of the same till was still open. Both are kept, and a sale that names either is accepted.\n- `ops_after_close`: a close, a cash movement, a sale or a pushed refund arrived for a shift that was already closed, by the till or by `forceCloseShift`. A cash movement and the cash of a sale or a refund still count in `expectedCash`. When a close from the till follows a force close, the shift shows the count of the till and both counts are kept.\n- `staff_lacked_permission`: the role of the staff member lacks the permission the operation needs. The operation happened, so it is kept. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave for an operation is more than 5 minutes after the server received it, or more than 7 days before.\n- `unknown_reference`: the operation names a shift or a staff member the server does not know, or it is a refund that the server could not store because it does not know the sale, a line, the tender or the staff member. The cash of that refund still counts in `expectedCash`.\n- `value_out_of_range`: an amount or a note is outside what a till is meant to send, such as a negative opening float, a negative count, an amount below 1 or an empty note. The value is kept as sent. It is also raised when a cash record has a `reason` the server does not know, which is stored as null.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -47548,6 +47775,20 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "refundCreate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefundCreatePayload"
+              }
+            ],
+            "description": "Filled when `type` is `refund.create`, else null.",
+            "examples": [
+              null
+            ]
+          },
           "saleCreate": {
             "oneOf": [
               {
@@ -47615,13 +47856,14 @@
           },
           "type": {
             "type": "string",
-            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
+            "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.\n- `refund.create`: the device paid back part or all of a sale. A till sends it for every refund it made, with the refund id that it called `createRefund` with, and it is never refused for a business rule.",
             "enum": [
               "sale.create",
               "staff_lock.report",
               "shift.open",
               "shift.close",
-              "cash_movement.create"
+              "cash_movement.create",
+              "refund.create"
             ],
             "examples": [
               "staff_lock.report"
@@ -47649,7 +47891,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.\n- `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales before it in the request used up its budget of stock movements and it is sent again.",
+            "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends. Also when the server holds the sale, refund, shift or movement that it names with other values.\n- `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales and refunds before it in the request used up its budget of stock movements and it is sent again.",
             "enum": [
               "E-200002",
               "E-200003",
@@ -47680,7 +47922,7 @@
       },
       "SyncOperationErrorCode": {
         "type": "string",
-        "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends.\n- `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales before it in the request used up its budget of stock movements and it is sent again.",
+        "description": "Why an operation was not applied. It is block `20` of the error codes, with no HTTP status of its own, because it is the answer for one operation and not for the request.\n\n- `E-200002`: the type or the version of the operation is not supported.\n- `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.\n- `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends. Also when the server holds the sale, refund, shift or movement that it names with other values.\n- `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales and refunds before it in the request used up its budget of stock movements and it is sent again.",
         "enum": [
           "E-200002",
           "E-200003",
@@ -47693,7 +47935,7 @@
       },
       "SyncOperationFlag": {
         "type": "string",
-        "description": "A problem the server found in a sale or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement or a sale arrived for a shift that was already closed. A sale that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out, or the cost of a line, is more than the records can hold, and then it takes no stock out and has no costs.",
+        "description": "A problem the server found in a sale, a refund or a shift operation, accepted and flagged. A sale can raise `unknown_reference`, `receipt_number_reused`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`. A refund can raise `quantity_exceeded`, `unknown_reference`, `totals_mismatch`, `staff_lacked_permission` and `clock_out_of_range`, and `ops_after_close` when only its cash counts. A shift operation can raise `second_open_on_device`, `ops_after_close`, `staff_lacked_permission`, `clock_out_of_range`, `unknown_reference` and `value_out_of_range`.\n\n- `second_open_on_device`: a shift was opened while another shift of the same till was still open.\n- `ops_after_close`: a close, a cash movement, a sale or a refund arrived for a shift that was already closed. A sale or a stored refund that causes it does not list it in its own result, and it shows on the shift only.\n- `staff_lacked_permission`: the role of the staff member lacks a permission the operation needed. The role is the one the staff member holds when the server receives it, so a role changed since can cause the flag.\n- `clock_out_of_range`: the time the till gave is more than 5 minutes after the server received the operation, or more than 7 days before.\n- `unknown_reference`: the operation names a staff member, a shift, an item or a tender that the server does not know, or a shift of another till. A refund with this flag is sent again once a day as a new operation with the same refund id, because the server may not have stored it.\n- `value_out_of_range`: an amount or a note of a shift operation is outside what a till is meant to send. The value is kept as sent. A cash record with a `reason` the server does not know gets it too, and the reason is stored as null.\n- `receipt_number_reused`: another sale of the same till has the receipt number already.\n- `totals_mismatch`: the amounts of a sale do not add up, or the sale is so large that the stock it takes out, or the cost of a line, is more than the records can hold, and then it takes no stock out and has no costs. For a refund, an amount is more than 1 rupiah from the amount that `createRefund` works out, or the stock is more than the records can hold, and then it moves no stock.\n- `quantity_exceeded`: a refund took back more units than were left on a line. The money counts in full, and the units, the tax, the cost and the stock only once.",
         "enum": [
           "second_open_on_device",
           "ops_after_close",
@@ -47702,7 +47944,8 @@
           "unknown_reference",
           "value_out_of_range",
           "receipt_number_reused",
-          "totals_mismatch"
+          "totals_mismatch",
+          "quantity_exceeded"
         ],
         "examples": [
           "totals_mismatch"
@@ -47734,7 +47977,7 @@
             "items": {
               "$ref": "#/components/schemas/SyncOperationFlag"
             },
-            "description": "What the server found odd about this operation and flagged on the sale or the shift: a sale or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale lists only the flags it raised on the sale: the `ops_after_close` it causes shows on the shift and not in its result. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
+            "description": "What the server found odd about this operation and flagged on the sale, the refund or the shift: a sale, a refund or a shift operation can set some, and the status stays `applied`. It lists what this operation raised, also when the shift had the flag already. A sale and a stored refund list only the flags they raised on the sale or the refund: the `ops_after_close` they cause shows on the shift and not in their result. A refund of which only the cash counts lists what it raised on the shift. Empty for every other operation, for an operation that changed nothing, and for a `duplicate`, a `quarantined` and a `not_processed` result.",
             "examples": [
               []
             ]
@@ -47759,7 +48002,7 @@
           },
           "status": {
             "type": "string",
-            "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.\n- `not_processed`: skipped because an earlier sequence is missing, or because the sales before it used up the stock movement budget of the request. The device keeps it and sends it again.",
+            "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale, a refund or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.\n- `not_processed`: skipped because an earlier sequence is missing, or because the sales and refunds before it used up the stock movement budget of the request. The device keeps it and sends it again.",
             "enum": [
               "applied",
               "duplicate",
@@ -47774,7 +48017,7 @@
       },
       "SyncOperationStatus": {
         "type": "string",
-        "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.\n- `not_processed`: skipped because an earlier sequence is missing, or because the sales before it used up the stock movement budget of the request. The device keeps it and sends it again.",
+        "description": "What happened to one operation.\n\n- `applied`: stored now. A problem the server found in a sale, a refund or a shift operation is in `flags`, and the status stays `applied`.\n- `duplicate`: stored by an earlier push, nothing changed.\n- `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.\n- `not_processed`: skipped because an earlier sequence is missing, or because the sales and refunds before it used up the stock movement budget of the request. The device keeps it and sends it again.",
         "enum": [
           "applied",
           "duplicate",
@@ -47787,13 +48030,14 @@
       },
       "SyncOperationType": {
         "type": "string",
-        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.",
+        "description": "The kind of an operation, which says which payload field is filled. An operation of any other type is quarantined with `E-200002`.\n\n- `sale.create`: the device took a paid sale.\n- `staff_lock.report`: a staff PIN profile was locked on the device.\n- `shift.open`: the device opened a shift.\n- `shift.close`: the device closed a shift.\n- `cash_movement.create`: cash was put in or taken out of the drawer of a shift.\n- `refund.create`: the device paid back part or all of a sale. A till sends it for every refund it made, with the refund id that it called `createRefund` with, and it is never refused for a business rule.",
         "enum": [
           "sale.create",
           "staff_lock.report",
           "shift.open",
           "shift.close",
-          "cash_movement.create"
+          "cash_movement.create",
+          "refund.create"
         ],
         "examples": [
           "staff_lock.report"
@@ -47985,7 +48229,7 @@
                 "$ref": "#/components/schemas/CashMovement"
               }
             ],
-            "description": "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash the server paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
+            "description": "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`, which is the id of the refund. A refund that the device made itself has the same id, and when the amounts differ this one is right. A refund that the device pushed is not sent, except in a full download. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
             "examples": [
               null
             ]
@@ -49744,7 +49988,7 @@
     },
     {
       "name": "refunds",
-      "description": "The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."
+      "description": "The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A cashier device refunds too, and pushes the refunds it made offline with `pushOperations`. A refund is never edited or deleted."
     },
     {
       "name": "reports",

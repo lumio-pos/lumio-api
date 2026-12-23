@@ -311,7 +311,7 @@ fn modifier_body() -> Schema {
 fn cash_refund_body() -> Schema {
     nullable_body(
         "CashMovement",
-        "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash the server paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
+        "Filled when `entity` is `cash_refund` and `action` is `upsert`, else null. It is cash paid back from a shift of this device, so the device adds it to the cash refunds of that shift once, by `id`, which is the id of the refund. A refund that the device made itself has the same id, and when the amounts differ this one is right. A refund that the device pushed is not sent, except in a full download. A cash refund of another device is never sent, and a cash refund is never a `delete`.",
     )
 }
 

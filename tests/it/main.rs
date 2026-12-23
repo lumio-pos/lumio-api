@@ -39,6 +39,7 @@ mod push;
 mod rate_limit;
 mod receipts_printers;
 mod refunds;
+mod refunds_ingest;
 mod reports;
 mod roles;
 mod sales;

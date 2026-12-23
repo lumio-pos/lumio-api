@@ -1,8 +1,8 @@
 // The refunds area (`docs/contract/sales-refunds.md`): `createRefund` pays back part or all of a
-// sale from the back office or from a cashier device that is online, and `listRefunds` and
-// `getRefund` read the refunds. A refund is a fact that is never edited or deleted. It writes the
-// refund and its lines, the refund counters of the sale lines, the status of the sale, the stock
-// ledger and, for cash, the shift, in one transaction.
+// sale from the back office or from a cashier device that is online, a till pushes the refunds it
+// made (`sync/refund.rs`), and `listRefunds` and `getRefund` read them. A refund is a fact that is
+// never edited or deleted. It writes the refund and its lines, the refund counters of the sale
+// lines, the status of the sale, the stock ledger and, for cash, the shift, in one transaction.
 
 use axum::{
     extract::{FromRef, FromRequestParts},
@@ -24,7 +24,7 @@ pub(in crate::api) mod amounts;
 pub(super) mod create;
 mod pin;
 pub(super) mod read;
-mod write;
+pub(super) mod write;
 
 /// Who calls `createRefund`: a signed-in user of the back office, or the cashier device itself. The
 /// owner app is read-only at launch, so its token is refused as a user and as a device.
@@ -54,7 +54,7 @@ where
 /// - `wrong_item`: the wrong item was sold or served.
 /// - `quality_issue`: the item or drink was spoiled or defective.
 /// - `cashier_error`: the sale was keyed wrongly.
-/// - `other`: any other reason, and then the refund has a note.
+/// - `other`: any other reason, and then `createRefund` asks for a note.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("customer_returned"))]
@@ -67,7 +67,7 @@ pub(in crate::api) enum RefundReason {
 }
 
 impl RefundReason {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::CustomerReturned => "customer_returned",
             Self::WrongItem => "wrong_item",
@@ -93,12 +93,52 @@ pub(in crate::api) enum StockAction {
 }
 
 impl StockAction {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::ReturnToStock => "return_to_stock",
             Self::Waste => "waste",
         }
     }
+}
+
+/// A problem the server found in a refund that a till pushed. The refund is stored, and the owner should look at it.
+///
+/// - `clock_out_of_range`: the time the till gave for the refund is more than 5 minutes after the server received it, or more than 7 days before.
+/// - `quantity_exceeded`: more units were refunded than were left on a line. The money counts in full, the units, the tax, the cost and the stock only once.
+/// - `staff_lacked_permission`: the role of the staff member lacks the permission to refund. The role is the one the staff member holds when the server receives the refund, so a role changed since can cause the flag.
+/// - `totals_mismatch`: an amount is more than 1 rupiah from the amount that `createRefund` works out for the units, or the stock is beyond what the records can hold, and then the refund moves no stock.
+/// - `unknown_reference`: the shift is unknown, or another till opened it.
+// Declared in alphabetical order, so a set of them is stored in the order that the flags of a sale
+// are stored in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("quantity_exceeded"))]
+pub(in crate::api) enum RefundFlag {
+    ClockOutOfRange,
+    QuantityExceeded,
+    StaffLackedPermission,
+    TotalsMismatch,
+    UnknownReference,
+}
+
+impl RefundFlag {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::ClockOutOfRange => "clock_out_of_range",
+            Self::QuantityExceeded => "quantity_exceeded",
+            Self::StaffLackedPermission => "staff_lacked_permission",
+            Self::TotalsMismatch => "totals_mismatch",
+            Self::UnknownReference => "unknown_reference",
+        }
+    }
+}
+
+fn flags_schema() -> Schema {
+    array_result(
+        "RefundFlag",
+        "What the server found odd about the refund when it took it from a till, in a fixed order. Empty when nothing, and for every refund of `createRefund`.",
+        json!([]),
+    )
 }
 
 /// A refund of a sale, as one row of the list and of the history of the sale.
@@ -129,7 +169,7 @@ pub(in crate::api) struct RefundSummary {
     /// The business date of the refund, not of the sale.
     #[schema(format = Date, examples("2026-12-21"))]
     business_date: String,
-    /// The server clock when the refund was made, in UTC.
+    /// When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.
     #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
     created_at: String,
     #[schema(inline)]
@@ -149,6 +189,8 @@ pub(in crate::api) struct RefundSummary {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    #[schema(schema_with = flags_schema)]
+    flags: Vec<RefundFlag>,
 }
 
 fn summary_example() -> Value {
@@ -163,6 +205,7 @@ fn summary_example() -> Value {
         "totalAmount": 22_000,
         "taxAmount": 2_000,
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "flags": [],
     })
 }
 
@@ -202,7 +245,7 @@ pub(in crate::api) struct Refund {
     /// The business date of the refund, not of the sale.
     #[schema(format = Date, examples("2026-12-21"))]
     business_date: String,
-    /// The server clock when the refund was made, in UTC.
+    /// When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.
     #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
     created_at: String,
     #[schema(inline)]
@@ -222,6 +265,8 @@ pub(in crate::api) struct Refund {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    #[schema(schema_with = flags_schema)]
+    flags: Vec<RefundFlag>,
     /// The shift whose cash or totals the refund moved. Null for a refund by another tender than cash that names no shift.
     #[schema(
         required = true,
@@ -241,7 +286,7 @@ pub(in crate::api) struct Refund {
     /// The name of the staff member when the refund was made.
     #[schema(min_length = 1, examples("Siti"))]
     staff_name: String,
-    /// Free text. Required when the reason is `other`, and optional for the others.
+    /// Free text. `createRefund` requires it when the reason is `other`. A refund that a till pushed can have that reason and no note.
     #[schema(
         required = true,
         min_length = 1,
@@ -285,10 +330,10 @@ pub(in crate::api) struct RefundLine {
     /// The name of the item at the time of sale.
     #[schema(examples("Es kopi susu"))]
     item_name: String,
-    /// The quantity refunded, a whole number.
+    /// The quantity refunded, a whole number. As the till sent it, so a refund flagged `quantity_exceeded` can name more units than were left.
     #[schema(format = Int32, minimum = 1, examples(1))]
     quantity: i32,
-    /// The amount paid back for this quantity, in rupiah. It is 0 for a free line.
+    /// The amount paid back for this quantity, in rupiah. It is 0 for a free line. For a refund that a till pushed, the amount as the till sent it, so a refund flagged `quantity_exceeded` or `totals_mismatch` can pay back more than the line has left.
     #[schema(format = Int64, minimum = 0, examples(22_000))]
     amount: i64,
     #[schema(inline)]
@@ -333,6 +378,7 @@ fn refund_example() -> Value {
         "totalAmount": 22_000,
         "taxAmount": 2_000,
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "flags": [],
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "deviceId": null,
         "staffName": "Siti",

@@ -282,6 +282,54 @@ impl Ctx {
     pub fn sale(&self, sequence: i64, payload: Value) -> Value {
         envelope(self, sequence, "sale.create", "saleCreate", payload)
     }
+
+    pub fn refund(&self, sequence: i64, payload: Value) -> Value {
+        envelope(self, sequence, "refund.create", "refundCreate", payload)
+    }
+}
+
+// One till with the context of its operations and the sequence of the next one.
+pub struct Counter {
+    pub till: Till,
+    pub ctx: Ctx,
+    pub next: i64,
+}
+
+pub fn shift_path(n: u32) -> String {
+    format!("/shifts/{}", id(1000 + n))
+}
+
+// The refund `n` of the sale `sale` that a till made on the first shift, with the id
+// `id(8000 + n)`. Each line is (line id number, quantity, amount).
+pub fn pushed_refund(
+    ctx: &Ctx,
+    n: u32,
+    sale: u32,
+    lines: &[(u32, i32, i64)],
+    tender: &str,
+    kind: &str,
+) -> Value {
+    json!({
+        "id": id(8000 + n),
+        "saleId": id(4000 + sale),
+        "shiftId": id(1001),
+        "staffId": ctx.staff,
+        "refundedAt": ctx.at,
+        "reason": "customer_returned",
+        "note": null,
+        "tenderId": tender,
+        "kind": kind,
+        "referenceNumber": null,
+        "lines": lines
+            .iter()
+            .map(|(line, quantity, amount)| json!({
+                "saleLineId": id(*line),
+                "quantity": quantity,
+                "amount": amount,
+                "stockAction": "return_to_stock",
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 // The payload with the values at the JSON pointers replaced.

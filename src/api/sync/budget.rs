@@ -61,16 +61,17 @@ const INGEST_WAIT: Duration = Duration::from_secs(5);
 const WAIT_ROOM_BYTES: usize = 8 * 1024 * 1024;
 /// What a refused device is told to wait. A batch takes about a second.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
-/// Stock movements that the sales of one request write in all. A push holds the stock lock of the
-/// outlet until it commits, and a sale with a 100-ingredient recipe writes up to 20,000 movements
-/// in about a second on the load-test machine, so a request of such sales held it for 14.6 s and
-/// the owner's stock receipts met the statement timeout. A sale that would pass the budget is not
-/// stored, and it and the operations after it are `not_processed`, so the device sends them in
-/// the next request. A sale is stored whatever it writes when no earlier sale of the request
-/// wrote a movement.
+/// Stock movements that the sales and refunds of one request write in all. A push holds the stock
+/// lock of the outlet until it commits, and a sale with a 100-ingredient recipe writes up to 20,000
+/// movements in about a second on the load-test machine, so a request of such sales held it for
+/// 14.6 s and the owner's stock receipts met the statement timeout. A sale or a refund that would
+/// pass the budget is not stored, and it and the operations after it are `not_processed`, so the
+/// device sends them in the next request. It is stored whatever it writes when nothing earlier in
+/// the request wrote a movement.
 pub(super) const MAX_BATCH_MOVEMENTS: usize = 20_000;
 
-/// Whether a sale that writes `planned` movements may join a request that has written `written`.
+/// Whether a sale or a refund that writes `planned` movements may join a request that has written
+/// `written`.
 pub(super) fn movements_fit(written: usize, planned: usize) -> bool {
     written == 0 || written.saturating_add(planned) <= MAX_BATCH_MOVEMENTS
 }

@@ -160,7 +160,7 @@ pub(super) struct DayCloseReport {
     /// How many operations of the outlet's devices the server could not read and set aside, whose time on the device falls in the business day, or, when that time cannot be read, that arrived in it. A sale in one of them is not in the totals. A warning only: it never changes `isComplete`. Lumio staff review them.
     #[schema(minimum = 0, examples(0))]
     quarantined_operation_count: i64,
-    /// How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes and cash movements received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.
+    /// How many sales of the outlet made on this business date name a shift the server does not hold, plus the closes, cash movements and refunds received on this business date that it set aside for such a shift. Their cash and payments are in no total. The count falls to 0 when the shift arrives. A warning only: it never changes `isComplete`.
     #[schema(minimum = 0, examples(0))]
     unknown_shift_operation_count: i64,
 }

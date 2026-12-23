@@ -24,7 +24,7 @@ use utoipa::{
 };
 
 use self::ledger::ItemInfo;
-pub(super) use self::ledger::{Clock, clock, lock_outlet};
+pub(super) use self::ledger::{Clock, clock, clock_at, lock_outlet};
 use super::{
     decimal,
     envelope::{array_result, object_result, success_body},

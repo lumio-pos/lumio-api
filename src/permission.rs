@@ -149,7 +149,7 @@ impl Permission {
                 "Type the price of an item whose sale kind is `open_price`. Checked on the device."
             }
             Self::SalesView => "List and read synced sales.",
-            Self::SalesRefund => "Refund a sale, in the back office or on a device that is online.",
+            Self::SalesRefund => "Refund a sale, in the back office or on a cashier device.",
             Self::ShiftsOpen => "Open a shift. Checked on the device.",
             Self::ShiftsClose => "Close a shift. Checked on the device.",
             Self::ShiftsCashMovement => {

@@ -72,6 +72,11 @@ pub(in crate::api) struct Plan {
 }
 
 impl Plan {
+    /// How many movements the refund writes.
+    pub(in crate::api) fn movement_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Writes the rows and the new levels, which are locked by `plan`.
     pub(in crate::api) async fn write(
         &self,

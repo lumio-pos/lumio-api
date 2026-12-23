@@ -16,7 +16,7 @@ Decided on 10 December 2026:
 - Identity is built in-house in Rust, not bought from a hosted provider.
 - Tenant model: tenant, optional legal entity, outlet, device. No brand level.
 - Tenant isolation is PostgreSQL row-level security. The app role owns nothing and cannot bypass it, and every tenant query runs in a transaction that sets the tenant first.
-- A device sells offline for up to 7 days, then it locks. Refunds, catalogue edits and staff management are online-only at first. No LAN mode at launch.
+- A device sells offline for up to 7 days, then it locks. Catalogue edits and staff management are online-only at first. No LAN mode at launch.
 - Payments at launch are manual tenders only: cash plus configurable non-cash tenders (EDC card, EDC QRIS, static QRIS, bank transfer) that the cashier confirms, with an optional reference number. No payment gateway. Dynamic QRIS and ECR-linked EDC are phase 2.
 - Stock: deducted at payment, negative stock allowed and flagged, moving-average cost, recipes versioned from the first release.
 - Billing: priced per outlet, paid monthly or yearly, one plan with everything included. A 30-day trial and no free tier. After a lapse comes a grace period, then read-only: selling is blocked, reports and export stay available. Billing happens on the web only, never in the Android apps.
@@ -47,7 +47,7 @@ Decided on 18 December 2026:
 - Each tenant picks, with one switch, whether its item prices include PBJT or PBJT is added on top.
 - PBJT is set per item. Each item has a flag, on by default, and a shop that also sells goods PBJT does not cover turns it off for them.
 - Promotions in release 1 are the discounts a manager creates and a cashier picks. Automatic promotions wait for a later phase.
-- A refund is made in the web back office and in the cashier app while it is online, by a staff member whose role has the refund permission.
+- A refund is made in the web back office and in the cashier app, by a staff member whose role has the refund permission.
 - Tenants pay the subscription by bank transfer, and Lumio staff mark the invoice paid.
 - An outlet added in the middle of a paid period is billed pro rata on the next invoice.
 
@@ -81,6 +81,8 @@ Decided on 23 December 2026:
 - A cash record has a reason from a fixed list: `stock_purchase`, `expense`, `bank_deposit`, `owner_withdrawal`, `float_added`, `cash_withdrawal`, `other`. Only `expense` lowers the net profit. Decided by the owner on 23 December 2026 (LUM-129).
 - An item has a typed cost. It counts until goods are received in the outlet, then the moving average counts. An unknown cost is null and never counts as profit. The cost at the time stays on the sale line (LUM-129).
 - Costs that were not paid from the drawer are entered in the web back office with a date, a kind and an amount. No accounts, debts or balances (LUM-129).
+- A refund may also be made on a till that is offline, only in the outlet of the sale. This replaces the online-only refunds of 10 and 18 December (LUM-129). Settled by the session (LUM-140): the till queues it, the server never refuses it for a business rule, and cash that left the drawer always counts in the shift.
+- There is no exchange tender and no change of a payment method. A till does both with a refund and a new sale (LUM-129).
 
 ## Not decided
 

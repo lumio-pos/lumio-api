@@ -595,7 +595,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(REFUNDS_TAG)
-                .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A refund is never edited or deleted."))
+                .description(Some("The refunds of sales: a manager pays back part or all of a sale by any tender the outlet accepts, each line going back to stock or being written off as waste, and the cash leaving an open shift. A cashier device refunds too, and pushes the refunds it made offline with `pushOperations`. A refund is never edited or deleted."))
                 .build(),
             TagBuilder::new()
                 .name(REPORTS_TAG)
@@ -685,6 +685,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sales::SaleFlag>()
                 .schema_from::<refunds::RefundSummary>()
                 .schema_from::<refunds::RefundReason>()
+                .schema_from::<refunds::RefundFlag>()
                 .schema_from::<refunds::StockAction>()
                 .schema_from::<refunds::Refund>()
                 .schema_from::<refunds::RefundLine>()
@@ -766,6 +767,8 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::SaleLineDiscount>()
                 .schema_from::<sync::SaleTax>()
                 .schema_from::<sync::SaleTender>()
+                .schema_from::<sync::RefundCreatePayload>()
+                .schema_from::<sync::RefundCreatePayloadLine>()
                 .schema_from::<sync::ShiftOpenPayload>()
                 .schema_from::<sync::ShiftClosePayload>()
                 .schema_from::<sync::CashMovementCreatePayload>()

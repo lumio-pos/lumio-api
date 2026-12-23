@@ -7,7 +7,7 @@ Release 1, built. Paths, the envelope, paging, money, dates and names follow `co
 - A shift belongs to the till (the cashier device), records who opened it and who closed it, and must be open to sell. Basis: owner decision, 11 December 2026.
 - Shift open, pay-in, pay-out and close are made on the device, also offline, and reach the server through the sync operation log, not through HTTP routes. The server never drops a pushed fact: an op that conflicts with the shift state is accepted and flags the shift (`ShiftFlag`). Basis: owner decision on the custom op log (11 December 2026) and `client-needs.md`, "Shifts and cash". The server keeps expected cash from the synced ops (assessment in `fnb-and-retail-logic.md`).
 - The back office and the owner app read shifts, their cash movements and the data of the printed shift report over HTTP. Basis: Proposal (O1.SHF).
-- Proposal (C17): a cash refund made on the cashier device leaves that device's open shift, so the refund lowers its expected cash. For a refund made in the back office the manager names an open shift of the sale's outlet. With none open, a cash refund from the back office is refused and the manager pays back with another tender.
+- Proposal (C17): a cash refund made on the cashier device, online or offline, leaves that device's open shift, so the refund lowers its expected cash. For a refund made in the back office the manager names an open shift of the sale's outlet. With none open, a cash refund from the back office is refused and the manager pays back with another tender.
 - Till close is a day-close report per outlet and business date with totals per tender and the non-cash tenders with their reference numbers. There is no day lock in release 1. Basis: owner decision, 11 December 2026. The totals, the cash summary and the non-cash list all cover the shifts whose business date is the day. A refund with a `shiftId` counts in the day of that shift. A refund with no `shiftId`, which is a non-cash refund made without a shift, counts in the day close of the refund's own business date. Proposal (C16).
 - Matching of non-cash tenders is manual and outside the app. The report lists each non-cash tender with its reference number, and nothing records a tender as matched. Basis: team item 26, working default (list only).
 - Each device's last sync is listed in the report, and a device that has not synced since the business day ended may hold sales the server cannot see, so the report flags it. Proposal (24). `client-needs.md`, "Rollups, day close and stale devices", calls it assessment.
@@ -42,10 +42,10 @@ Who did something. Shared with the staff area.
 A flag marks a fact the server accepted but that the owner should look at.
 
 - `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
-- `ops_after_close`: a `shift.close` or `cash_movement.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement, and the cash of a sale that names the shift, count in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
+- `ops_after_close`: a `shift.close`, `cash_movement.create` or `refund.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement, and the cash of a sale or a refund that names the shift, count in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
 - `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when the server received it, so a role changed since can cause the flag (C10). Spelled as in `SaleFlag`.
 - `clock_out_of_range`: the device time of the op is more than 5 minutes after the time the server received it, or more than 7 days before (C68). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
-- `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
+- `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. So is a `refund.create` that the server cannot store, because it does not know the sale, a line, the tender or the staff member (LUM-140). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 - `value_out_of_range`: an amount or a note is outside what a till is meant to send (`E-150011`). The value is kept as sent. A movement with a `reason` the server does not know gets it too, and the reason is stored as null. Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 
 ### Shift
@@ -112,7 +112,7 @@ A tender with a refund and no payment in the scope has `paymentCount` 0 and `pai
 
 - `pay_in`: cash put in the drawer. Made on the device. A cash withdrawal (tarik tunai) that the customer takes back is a refund and a `pay_in` of the amount ([sales-refunds.md](sales-refunds.md), "Refund of a service").
 - `pay_out`: cash taken out. Made on the device.
-- `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
+- `cash_refund`: cash paid back for a refund. Written by the server, for `createRefund` and for a pushed `refund.create`, with the id of the refund. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives the one of `createRefund` by pull and counts it once, by its id (`sync.md`, "How a till refunds"). The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. `createRefund` never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74). A `refund.create` that arrives after the close still counts and sets it. Settled by the session on 23 December 2026 (LUM-140).
 
 ### CashMovementReason (enum)
 
@@ -130,14 +130,14 @@ A reason is not tied to a direction, because the opposite record of a mistake ca
 
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
-| id | string, uuid | required | made on the device, or by the server for a refund | Movement id. |
+| id | string, uuid | required | made on the device, and the id of the refund for a `cash_refund` | Movement id. |
 | shiftId | string, uuid | required | | Shift. |
 | kind | CashMovementKind | required | | Kind. |
 | amount | integer, int64 | required | | Positive when the till is right. The kind gives the direction. An amount below 1 that a till sent is kept and flags the shift `value_out_of_range`. |
 | note | string | nullable | | Text typed by the cashier, 1 to 200 characters when the till is right. Required for `pay_in` and `pay_out`, because the owner checks why cash moved. Null for `cash_refund`. A note that is empty, blank, over 200 characters or holds a control character is kept as sent and flags the shift `value_out_of_range`. Proposal (C32). |
 | reason | CashMovementReason | nullable | | Why the cash moved. Null for `cash_refund` and for a record of a till that sends no reason. |
 | createdBy | StaffRef | required | | Staff member signed in. For a cash refund, the one who made the refund, also from the back office. |
-| createdAt | string, date-time | required | device clock, server clock for `cash_refund` | When it was made. |
+| createdAt | string, date-time | required | device clock, server clock for a `cash_refund` of `createRefund` | When it was made. |
 | receivedAt | string, date-time | required | server clock | When the server received it. |
 
 ### ShiftReport
@@ -199,7 +199,7 @@ A day with no shift adds up to 0 in every field, `countedCash` and `cashDifferen
 | devices | array of DayCloseDevice | required | | Devices of the outlet. |
 | nonCashPaymentCount | integer | required | min 0 | Rows behind `listDayCloseTenderPayments`, with no filter. |
 | quarantinedOperationCount | integer | required | min 0 | Quarantined sync ops of this outlet's devices whose op `createdAt` falls in the business day. Shown as a warning and never changes `isComplete`. A quarantined op is one the server could not read, so no sale can be made from it without a fix on the device, and a sale in it is not in the totals. Lumio staff review quarantined ops (C20). An op whose time the server could not read counts in the business day it arrived. Settled by the session on 21 December 2026 (LUM-64). |
-| unknownShiftOperationCount | integer | required | min 0 | Sales of the outlet made on this business date that name a shift the server does not hold, plus the shift closes and cash movements the server set aside for such a shift and received on this business date. Their cash and payments are in no total. The count falls to 0 when the `shift.open` arrives. A warning only: it never changes `isComplete`, because a shift that never arrives would keep the day open for good. Not in `DayCloseSummary`. Answers a review comment of LUM-56. Settled by the session on 21 December 2026 (LUM-64). |
+| unknownShiftOperationCount | integer | required | min 0 | Sales of the outlet made on this business date that name a shift the server does not hold, plus the shift closes, cash movements and refunds the server set aside for such a shift and received on this business date. Their cash and payments are in no total. The count falls to 0 when the `shift.open` arrives. A warning only: it never changes `isComplete`, because a shift that never arrives would keep the day open for good. Not in `DayCloseSummary`. Answers a review comment of LUM-56. Settled by the session on 21 December 2026 (LUM-64). |
 
 ### DayCloseTenderPayment
 
@@ -217,7 +217,7 @@ One non-cash payment or refund, for checking against a bank statement or EDC sli
 | tenderName | string | required | max 1000 chars | Name as the till sent it with the payment. For a refund, the name the tender has now. May be empty. Settled by the session on 21 December 2026 (LUM-64). |
 | amount | integer, int64 | required | | Amount paid in. For a row of kind `refund` it is the amount paid out. A till can send an amount below 1 and it is kept, so there is no minimum. A refund of 0 is not listed. Settled by the session on 21 December 2026 (LUM-64). |
 | referenceNumber | string | nullable | max 1000 chars | Reference number the cashier typed, as the till sent it. Null if none. Settled by the session on 21 December 2026 (LUM-64). |
-| paidAt | string, date-time | required | device clock | When paid: the till clock for a payment, the server clock for a refund. Settled by the session on 21 December 2026 (LUM-64). |
+| paidAt | string, date-time | required | device clock | When paid: the till clock for a payment and for a pushed refund, the server clock for a refund of `createRefund`. Settled by the session on 21 December 2026 (LUM-64). |
 
 ### DayCloseTenderPaymentKind (enum)
 
@@ -295,6 +295,8 @@ Ingest rules for the three operations:
 - `forceCloseShift` sets the close columns (`closedAt` and `closedBy` as the server clock and the user, `closeSource` `back_office`, the count) and adds no flag. It is recorded as the audit action `shift.force_close`. Settled by the session on 20 December 2026 (LUM-56).
 - A shift op never takes a change version and never stamps a change, because no till pulls a shift.
 - A `sale.create` adds the cash of its cash payments to `cashSales` of the shift it names, also when the shift is closed (the shift gets `ops_after_close` and the sale none) and when another device opened it (the sale gets `unknown_reference`). A sale that names a shift the server does not know is stored and flagged `unknown_reference` with `E-150010`, and the `shift.open` that follows starts with the cash of those sales in `cashSales`. The open adds no flag for them, because the sale carries it. Settled by the session on 21 December 2026 (LUM-59).
+- A `refund.create` always takes its cash out of the shift it names, also when the shift is closed or another device opened it. When the server cannot store the refund, it writes only the `cash_refund` movement, keeps the op and flags the shift `unknown_reference` (`sync.md`, "How the server takes a refund"). For a shift the server does not know the op is kept too, and the `shift.open` that follows starts with the cash in `cashRefunds`. Settled by the session on 23 December 2026 (LUM-140).
+- A till sends no `cash_movement.create` for the money that a refund, a swap or a wrong payment method pays back, because the refund moves that cash. When the customer takes a cash withdrawal back, the cash that comes into the drawer needs a `pay_in` of its own ([sales-refunds.md](sales-refunds.md), "Refund of a service"). Settled by the session on 23 December 2026 (LUM-140).
 - A `shift.open` that arrives while the device has an open shift is kept, and the later shift gets `second_open_on_device`.
 - A `shift.close` or movement for a shift that is already closed, also by `forceCloseShift`, is kept and counted, and the shift gets `ops_after_close`. When a device `shift.close` follows a force close, the shift shows the device's count, because it is the counted drawer. Proposal (C82).
 - The owner app gets a push when a shift closes (team item 24, push area).
@@ -368,7 +370,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 - Request: path `shiftId`.
 - Response: 200, `result` is `ShiftReport`.
 - Errors: 404 `E-150001`.
-- Rules: computed on every read from synced data. It can differ from the slip the device printed, because a refund can still name the shift until the close of the till reaches the server and then lowers cash and tender totals (C17) and an op may reach the server after the close. `taxAmount` follows the bill order of Q21, with no cash rounding in release 1. Proposal (Q21). A refund counts in the shift it names, as `cashBreakdown` does (C16). C2, which keeps the sale's own date, applies to the sales reports, not here. `tenderTotals` holds the shift's payments and the refunds that name it. The shift is found as `getShift` finds it, so one outside the caller's outlets is 404. Settled by the session on 21 December 2026 (LUM-64).
+- Rules: computed on every read from synced data. It can differ from the slip the device printed, because a refund can still name the shift until the close of the till reaches the server and then lowers cash and tender totals (C17) and an op, a `refund.create` included, may reach the server after the close. `taxAmount` follows the bill order of Q21, with no cash rounding in release 1. Proposal (Q21). A refund counts in the shift it names, as `cashBreakdown` does (C16). C2, which keeps the sale's own date, applies to the sales reports, not here. `tenderTotals` holds the shift's payments and the refunds that name it. The shift is found as `getShift` finds it, so one outside the caller's outlets is 404. Settled by the session on 21 December 2026 (LUM-64).
 - Status: Proposal (O1.SHF, O1.ROL, C2, C17, Q21).
 
 ### forceCloseShift
@@ -379,7 +381,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 - Request: path `shiftId`. Body `ShiftForceCloseRequest`.
 - Response: 200, `result` is `ShiftDetail`, with `closeSource` `back_office`, `closedBy` the signed-in user and `closedAt` the server clock.
 - Errors: 404 `E-150001`. 409 `E-150003` the shift is already closed. `invalid_body` for a field out of range.
-- Rules: online only, like other staff management. A repeat on a closed shift answers 409. A later `shift.close` or `cash_movement.create` op from the device for this shift is accepted and sets `ops_after_close`. Without this route a shift on a lost device stays open forever. Written to the audit log.
+- Rules: online only, like other staff management. A repeat on a closed shift answers 409. A later `shift.close`, `cash_movement.create`, `sale.create` or `refund.create` op from the device for this shift is accepted and sets `ops_after_close`. Without this route a shift on a lost device stays open forever. Written to the audit log.
 - Status: Proposal (C30, C82, C1, C85, O1.ROL).
 
 ### getDayCloseReport
