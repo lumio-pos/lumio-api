@@ -34,7 +34,19 @@ const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
-const OPERATOR_FUNCTION: &str = "operator_mark_invoice_paid";
+const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
+// Every right of lumio_operator on a table, with the columns where it does not have the whole table.
+// It cannot change or delete an entry of the log, make a second Owner role or change an email.
+const OPERATOR_TABLE_RIGHTS: [&str; 6] = [
+    "platform_audit: insert(actor action staff_id details), select",
+    "platform_recovery_code: delete, insert, select",
+    "platform_role: delete, insert(id name permissions create_hash), select, \
+     update(name permissions)",
+    "platform_session: delete, insert, select, update(idle_expires_at)",
+    "platform_setup_link: delete, insert, select, update(token_hash totp_seed expires_at)",
+    "platform_staff: delete, insert(id email name role_id create_hash), select, \
+     update(name role_id password_hash totp_seed totp_last_step failed_sign_ins locked_until)",
+];
 
 // A time as the API writes it: in UTC, with milliseconds.
 fn time_sql(expression: &str) -> String {
@@ -711,35 +723,44 @@ async fn the_audit_row_names_the_staff_member_the_tenant_and_the_invoice() {
             )
             .await
     );
-    for role in ["lumio_app", "lumio_operator"] {
-        let mut connection = shop.f.db.connect(role).await;
-        let error = sqlx::query("select * from platform_audit")
-            .fetch_all(&mut connection)
-            .await
-            .unwrap_err();
-        assert_eq!(sqlstate(&error).as_deref(), Some("42501"), "{role}");
-    }
+    let mut app = shop.f.db.connect("lumio_app").await;
+    let error = sqlx::query("select * from platform_audit")
+        .fetch_all(&mut app)
+        .await
+        .unwrap_err();
+    assert_eq!(sqlstate(&error).as_deref(), Some("42501"));
 }
 
 #[tokio::test]
-async fn the_operator_role_can_run_the_function_and_nothing_else() {
+async fn the_operator_role_reaches_its_functions_and_the_tables_of_lumio_staff_only() {
     let (mut shop, number) = Shop::with_invoice(1).await;
 
-    // Nothing in the public schema is open to it: no table or column, no sequence, no other
-    // function, and no temporary table.
-    let tables: Vec<String> = sqlx::query_scalar(
-        "select c.relname::text from pg_class c
+    // Nothing else in the public schema is open to it: no table or column of a tenant, no sequence,
+    // no other function, and no temporary table. The rights that every role has count as well.
+    let table_rights: Vec<String> = sqlx::query_scalar(
+        "select c.relname::text || ': ' || string_agg(x.what, ', ' order by x.what collate \"C\")
+         from pg_class c
+         cross join lateral (
+             select p.name as what
+             from unnest(array['select', 'insert', 'update', 'delete', 'truncate', 'references',
+                               'trigger', 'maintain']) as p (name)
+             where has_table_privilege('lumio_operator', c.oid, p.name)
+             union all
+             select p.name || '(' || string_agg(a.attname, ' ' order by a.attnum) || ')'
+             from unnest(array['select', 'insert', 'update', 'references']) as p (name)
+             join pg_attribute a on a.attrelid = c.oid and not a.attisdropped
+             where has_column_privilege('lumio_operator', c.oid, a.attnum, p.name)
+               and not has_table_privilege('lumio_operator', c.oid, p.name)
+             group by p.name
+         ) x
          where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
-           and (has_table_privilege('lumio_operator', c.oid,
-                    'select, insert, update, delete, truncate, references, trigger')
-                or has_any_column_privilege('lumio_operator', c.oid,
-                    'select, insert, update, references'))
-         order by 1",
+         group by c.relname
+         order by c.relname",
     )
     .fetch_all(&mut shop.f.superuser)
     .await
     .unwrap();
-    assert_eq!(tables, Vec::<String>::new());
+    assert_eq!(table_rights, OPERATOR_TABLE_RIGHTS);
     let sequences: Vec<String> = sqlx::query_scalar(
         "select c.relname::text from pg_class c
          where c.relnamespace = 'public'::regnamespace
@@ -762,7 +783,7 @@ async fn the_operator_role_can_run_the_function_and_nothing_else() {
     .fetch_all(&mut shop.f.superuser)
     .await
     .unwrap();
-    assert_eq!(functions, [OPERATOR_FUNCTION]);
+    assert_eq!(functions, OPERATOR_FUNCTIONS);
     assert!(
         !shop
             .f
@@ -778,6 +799,10 @@ async fn the_operator_role_can_run_the_function_and_nothing_else() {
         "select * from invoice",
         "select * from subscription",
         "delete from platform_audit",
+        "update platform_audit set actor = 'x'",
+        "insert into platform_audit (at, actor, action) values (now(), 'x', 'staff.sign_out')",
+        "insert into platform_role (name, is_owner, permissions) values ('x', true, '{}')",
+        "update platform_staff set email = 'x@example.com'",
     ] {
         let error = sqlx::raw_sql(sql).execute(&mut operator).await.unwrap_err();
         assert_eq!(sqlstate(&error).as_deref(), Some("42501"), "{sql}");

@@ -10,6 +10,7 @@ mod jobs;
 mod mail;
 mod permission;
 mod photos;
+mod platform;
 mod push;
 mod server;
 mod window;

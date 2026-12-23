@@ -96,20 +96,25 @@ const TABLES: [&str; 57] = [
 // The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
 // grant for the day-close counts, which never reaches the operation.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
-// Sign-up runs before a tenant exists, and the log of Lumio staff belongs to no tenant, so these sit
-// outside row-level security. The app role has no grant on them and reaches them only through the
-// identity_* and operator_* functions.
-const IDENTITY_TABLES: [&str; 6] = [
+// Sign-up runs before a tenant exists, and Lumio staff and their log belong to no tenant, so these
+// sit outside row-level security. The app role has no grant on them and reaches them only through
+// the identity_* functions. lumio_operator reaches the platform_* ones.
+const IDENTITY_TABLES: [&str; 11] = [
     "account",
     "credential",
     "pending_registration",
     "platform_audit",
+    "platform_recovery_code",
+    "platform_role",
+    "platform_session",
+    "platform_setup_link",
+    "platform_staff",
     "registration_failure",
     "reset_token",
 ];
 // The commands of Lumio staff, which only lumio_operator may execute.
 const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
-const IDENTITY_FUNCTIONS: [&str; 39] = [
+const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",
     "identity_change_password",
@@ -136,6 +141,7 @@ const IDENTITY_FUNCTIONS: [&str; 39] = [
     "identity_purge_enrolment_code",
     "identity_purge_invitation",
     "identity_purge_pending_registration",
+    "identity_purge_platform_audit",
     "identity_purge_push",
     "identity_purge_registration_failure",
     "identity_purge_sync_change",
@@ -595,7 +601,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                    and not (c.relname in ('invitation', 'device_enrolment_code', 'sync_change',
                                           'item_photo', 'photo_blob_deletion', 'device',
                                           'push_token', 'push_outbox', 'subscription',
-                                          'invoice', 'outlet')
+                                          'invoice', 'invoice_line', 'outlet', 'tenant')
                             and p.polname = 'platform_read' and p.polcmd = 'r' and p.polpermissive
                             and p.polroles = array['lumio_owner'::regrole::oid]
                             and pg_get_expr(p.polqual, p.polrelid) = 'true'

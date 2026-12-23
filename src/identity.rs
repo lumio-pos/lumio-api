@@ -31,7 +31,7 @@ pub use session::Session;
 pub use staff_access::revoke_staff_access;
 pub use token::{
     AppAccessToken, AppRefreshToken, CsrfToken, DeviceAccessToken, DeviceRefreshToken,
-    InvitationToken, ResetToken, SessionToken,
+    InvitationToken, ResetToken, SessionToken, SetupToken,
 };
 
 #[derive(Debug, Error)]
