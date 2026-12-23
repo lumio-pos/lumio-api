@@ -3,9 +3,12 @@
 
 pub(crate) mod audit;
 mod owner_link;
+pub(crate) mod key;
 pub(crate) mod permission;
+pub(crate) mod recovery;
 pub(crate) mod session;
 pub(crate) mod setup_link;
+pub(crate) mod totp;
 
 use crate::{config::WebOrigin, db::platform::PlatformDatabase};
 

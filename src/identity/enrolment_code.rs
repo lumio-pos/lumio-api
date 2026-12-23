@@ -6,20 +6,23 @@ pub(super) const HANDLE_CHARS: usize = 4;
 // Crockford base32: no I, L, O or U. 32 symbols, so a random byte masked to 5 bits is uniform.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// 50 bits from the operating system's CSPRNG, as 10 symbols of the alphabet.
+pub(crate) fn random_symbols() -> Result<String, rand::rngs::SysError> {
+    let mut bytes = [0; CHARS];
+    SysRng.try_fill_bytes(&mut bytes)?;
+    Ok(bytes
+        .iter()
+        .map(|byte| char::from(ALPHABET[usize::from(byte & 0x1f)]))
+        .collect())
+}
+
 /// The code a manager reads out to a till: 10 Crockford base32 characters. The first 4 are the
 /// handle, which finds the code, and the last 6 are the secret. Only the hash is stored.
 pub struct EnrolmentCode(String);
 
 impl EnrolmentCode {
     pub fn generate() -> Result<Self, rand::rngs::SysError> {
-        let mut bytes = [0; CHARS];
-        SysRng.try_fill_bytes(&mut bytes)?;
-        Ok(Self(
-            bytes
-                .iter()
-                .map(|byte| char::from(ALPHABET[usize::from(byte & 0x1f)]))
-                .collect(),
-        ))
+        random_symbols().map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -36,9 +39,9 @@ impl EnrolmentCode {
     }
 }
 
-// Reads a typed code as Crockford base32 does: any case, no hyphens or spaces, `I` and `L` as `1`,
-// `O` as `0`. None when the result is not 10 symbols of the alphabet.
-fn normalise(typed: &str) -> Option<String> {
+/// Reads a typed code as Crockford base32 does: any case, no hyphens or spaces, `I` and `L` as `1`,
+/// `O` as `0`. None when the result is not 10 symbols of the alphabet.
+pub(crate) fn normalise(typed: &str) -> Option<String> {
     let code: String = typed
         .chars()
         .filter(|c| !matches!(c, '-' | ' '))
