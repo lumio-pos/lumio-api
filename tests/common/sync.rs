@@ -445,3 +445,46 @@ pub fn free_line(
         "totalAmount": 0,
     })
 }
+
+// A line of the item with no tax and no discount, at the price.
+pub fn plain_line(line_id: u32, position: i32, item: u32, quantity: i64, price: i64) -> Value {
+    let amount = json!(price * quantity);
+    changed(
+        free_line(line_id, position, item, quantity, None, &[]),
+        &[
+            ("/listUnitPrice", json!(price)),
+            ("/lineAmount", amount.clone()),
+            ("/netAmount", amount.clone()),
+            ("/totalAmount", amount),
+        ],
+    )
+}
+
+// The two lines of a service in the sale `n`: the amount that the shop only hands on, with the id
+// `id(5000 + n)`, and the fee, with the id `id(5500 + n)`.
+pub fn service_lines(n: u32, item: u32, quantity: i64, amount: i64, fee: i64) -> Vec<Value> {
+    let mut passed_on = plain_line(5000 + n, 1, item, quantity, amount);
+    passed_on["isPassThrough"] = json!(true);
+    vec![passed_on, plain_line(5500 + n, 2, item, quantity, fee)]
+}
+
+// The sale `n` of plain lines on the first shift, paid with one payment of the tender.
+pub fn paid_sale(ctx: &Ctx, n: u32, lines: Vec<Value>, tender: &str, kind: &str) -> Value {
+    let total: i64 = lines
+        .iter()
+        .map(|line| line["totalAmount"].as_i64().unwrap())
+        .sum();
+    let mut sale = free_sale(ctx, n, lines);
+    sale["itemsAmount"] = json!(total);
+    sale["totalAmount"] = json!(total);
+    sale["tenders"] = json!([{
+        "id": id(6000 + n),
+        "tenderId": tender,
+        "kind": kind,
+        "name": kind,
+        "amount": total,
+        "tenderedAmount": null,
+        "referenceNumber": null,
+    }]);
+    sale
+}

@@ -30,6 +30,7 @@ mod jobs;
 mod logs;
 mod mail;
 mod modifiers_recipes;
+mod money_services;
 mod operator;
 mod outlets;
 mod owner_dashboard;

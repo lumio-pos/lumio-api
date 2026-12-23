@@ -99,7 +99,7 @@ The sale totals the device sends (`itemsAmount`, `discountAmount`, `taxAmount`, 
 | `barcode` | string | nullable | max 64 | Barcode scanned or on the item. |
 | `recipeVersionId` | uuid | nullable | | Recipe version the device held. Null for an item with no recipe. Stock deduction is owned by the stock area. |
 | `quantity` | integer int32 | required | minimum 1 | Units sold, a whole number. Weighed items are not in release 1 (C19). |
-| `listUnitPrice` | integer int64 | required | minimum 0 | Catalogue price at the time of sale, or the price typed for an `open_price` item, charged before discounts and modifiers. There is one price per item (11 December 2026 decision). |
+| `listUnitPrice` | integer int64 | required | minimum 0 | Catalogue price at the time of sale, or the price typed for an `open_price` item, charged before discounts and modifiers. There is one price per item (11 December 2026 decision). On a line with `isPassThrough` true, the amount the customer named. |
 | `modifiers` | array of `SaleLineModifier` | required | 0 to 20 items | Chosen modifiers. |
 | `note` | string | nullable | max 200 | Line note. |
 | `taxRatePercent` | string decimal | nullable | `^[0-9]{1,2}(\.[0-9]{1,2})?$` | Tax rate snapshot for the line. Null, and the line's tax is 0, when the item's `isTaxed` was false at the time of sale (decided 18 December 2026), so the line keeps its own answer if the flag changes later. |
@@ -107,10 +107,45 @@ The sale totals the device sends (`itemsAmount`, `discountAmount`, `taxAmount`, 
 | `discounts` | array of `SaleLineDiscount` | required | 0 to 5 items | Discount allocations on this line. |
 | `netAmount` | integer int64 | required | minimum 0 | `lineAmount` minus the discount allocations. |
 | `totalAmount` | integer int64 | required | minimum 0 | Amount charged for this line: `netAmount` plus the line's share of tax when the sale's `isTaxInclusive` is false, and equal to `netAmount` when it is true. A line with `taxRatePercent` null has no tax share, so its `totalAmount` equals `netAmount` in both modes. The sales area prorates refunds from it. |
+| `isPassThrough` | boolean | optional, nullable | | True for money that the shop only hands on, such as the amount of a top-up. Null or absent means false. See "Money that only passes through". |
 
-Split across lines. Discounts apply one after another, line discounts first, then order discounts, each in the order of `discounts`. Each is worked out on what the earlier ones left and is never more than that. An order discount is split across all lines in proportion to what the earlier discounts left on each line by the largest remainder: each line gets the floor of its exact share, and the leftover rupiah go one each to the lines with the largest fractional parts, ties to the lowest `position`. A share is never negative and never above its line, so a free line takes none. The tax of the bill is split the same way across the taxed lines, in proportion to each taxed line's `netAmount`. Proposal (C97). Settled by the session on 21 December 2026 (LUM-59). The first rule of the draft, half up with the highest `position` taking the remainder, could leave a negative remainder: lines of 1500, 1500 and a free item under an order discount of 1001 give shares of 501 and 501, and the free line would take -1. The order of the discounts and the weights by what is left are settled by the session on 23 December 2026 (LUM-119).
+Split across lines. Discounts apply one after another, line discounts first, then order discounts, each in the order of `discounts`. Each is worked out on what the earlier ones left and is never more than that. An order discount is split across all lines in proportion to what the earlier discounts left on each line by the largest remainder: each line gets the floor of its exact share, and the leftover rupiah go one each to the lines with the largest fractional parts, ties to the lowest `position`. A line with `isPassThrough` true is neither in the amount that an order discount is worked out on nor in the split. Goods of 3500, a fee of 2500 and a marked line of 100000 under an order discount of 10 percent give a discount of 600. A share is never negative and never above its line, so a free line takes none. The tax of the bill is split the same way across the taxed lines, in proportion to each taxed line's `netAmount`. Proposal (C97). Settled by the session on 21 December 2026 (LUM-59). The first rule of the draft, half up with the highest `position` taking the remainder, could leave a negative remainder: lines of 1500, 1500 and a free item under an order discount of 1001 give shares of 501 and 501, and the free line would take -1. The order of the discounts and the weights by what is left are settled by the session on 23 December 2026 (LUM-119).
 
 The cost snapshot is not sent. The moving-average cost and the typed cost of an item exist only on the server, which stamps the cost on the line when it stores the sale (stock.md, "Cost of a unit").
+
+#### Money that only passes through
+
+A service is an item with the `saleKind` `pass_through` or `cash_withdrawal` ([catalogue.md](catalogue.md)). Only its fee is sales, and the reports show the money that the shop hands on apart. Decided by the owner on 23 December 2026 (LUM-129). How the till sends it is settled by the session on 23 December 2026 (LUM-139):
+
+- The till sends two lines of the item: the amount with `isPassThrough` true, and directly after it the fee. It sends the fee line also when the fee is 0, so the `quantity` of the fee lines counts every service. The payments cover both lines.
+- The amount line has no tax rate and no discount, and an order discount leaves it out ("Split across lines"). A discount may lower the fee.
+- A sale has one receipt number and one order number. The receipt prints the amount and the fee. The lines of a service are not on the order ticket, and a sale of services alone prints none.
+- For a cash withdrawal (tarik tunai) the payments that are not cash cover at least the amount. The `pay_out` of the amount ([shifts-till-close.md](shifts-till-close.md), "Ingest rules") has the note `Tarik tunai <receipt number>` and needs `shifts.cash-movement`, which the Cashier template holds.
+- The server checks only that a marked line has no tax rate and no discount.
+- The API is deployed before any till sends the mark. `v0.1.0` ignores it and counts the whole amount as sales for good.
+
+| Service | Lines | Payment | Second operation |
+|---|---|---|---|
+| Top-up of 100000, fee 2500 | 100000 marked, 2500 | cash 102500 | none |
+| Cash deposit (setor tunai) of 100000, fee 5000 | 100000 marked, 5000 | cash 105000 | none |
+| Cash withdrawal (tarik tunai) of 100000, fee 5000 | 100000 marked, 5000 | transfer or QRIS 105000 with the reference number | `cash_movement.create` with `pay_out` 100000 |
+
+The top-up of the table, paid with 105000 in cash, without the ids of the lines and the payment:
+
+```json
+{
+  "lines": [
+    {"position": 1, "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f51", "itemName": "Top-up DANA", "quantity": 1,
+     "listUnitPrice": 100000, "modifiers": [], "taxRatePercent": null, "lineAmount": 100000, "discounts": [],
+     "netAmount": 100000, "totalAmount": 100000, "isPassThrough": true},
+    {"position": 2, "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f51", "itemName": "Top-up DANA", "quantity": 1,
+     "listUnitPrice": 2500, "modifiers": [], "taxRatePercent": null, "lineAmount": 2500, "discounts": [],
+     "netAmount": 2500, "totalAmount": 2500}
+  ],
+  "taxes": [], "itemsAmount": 102500, "discountAmount": 0, "taxAmount": 0, "totalAmount": 102500,
+  "tenders": [{"kind": "cash", "amount": 102500, "tenderedAmount": 105000}], "changeAmount": 2500
+}
+```
 
 ### SaleLineModifier
 
@@ -169,9 +204,9 @@ The "Constraints" columns above say what a till is meant to send. The server enf
 - Idempotent by sale id: the same id from the same till with the same content under another operation id is `applied`, with no flags, and writes nothing. Other content, or the same content from another till, is `E-200004`. The content is the hash of the payload as sent, nulls and number forms included, so a till must resend the stored operation unchanged. Two tenants may use one id. Two tills that race on one id, such as a cloned outbox, make one wait for the batch of the other, and it can time out and retry with nothing lost.
 - The outlet is that of the enrolment named by `createdEpoch`, and `businessDate` is worked out once from `soldAt` in the zone and with the cut-off the outlet had at that instant.
 - Cash: the `amount` of the payments whose `kind` in the payload is `cash` is added to `cashSales` of the shift, never `tenderedAmount` or `changeAmount`. The kind is the one the till wrote, not that of the tender it names today. The shift side, including a closed shift, a shift of another till and a shift that is not there yet, is in [shifts-till-close.md](shifts-till-close.md), "Ingest rules".
-- `totals_mismatch` (`E-400013`) is set when an identity fails, in exact integer arithmetic with no tolerance, because the split gives each line a whole share (C97). Per line: `quantity` at least 1, no negative amount, `lineAmount` is (`listUnitPrice` plus the `priceDelta` values, and 0 when that is below 0) times `quantity`, `netAmount` is `lineAmount` less its discounts, and `totalAmount` equals `netAmount` when the sale is tax inclusive or the line has no rate, and is at least `netAmount` otherwise. Per sale: `itemsAmount` is the sum of `lineAmount`, `discountAmount` the sum of every discount, `taxAmount` the sum of the taxes, `totalAmount` is `itemsAmount` less `discountAmount` plus `taxAmount` when the tax is on top and the sum of the line `totalAmount`, and no sale amount is negative. Payments: every `amount` is at least 1, their sum is `totalAmount`, there are none exactly when `totalAmount` is 0, `tenderedAmount` is null for a non-cash kind and at least `amount` otherwise, and `changeAmount` is the sum of `tenderedAmount` less `amount`. Tax base: with one tax entry, `baseAmount` is the `netAmount` of the taxed lines, less `taxAmount` when the sale is tax inclusive. A tax or a percent is never worked out again, because a till may round in its own way.
+- `totals_mismatch` (`E-400013`) is set when an identity fails, in exact integer arithmetic with no tolerance, because the split gives each line a whole share (C97). Per line: `quantity` at least 1, no negative amount, `lineAmount` is (`listUnitPrice` plus the `priceDelta` values, and 0 when that is below 0) times `quantity`, `netAmount` is `lineAmount` less its discounts, and `totalAmount` equals `netAmount` when the sale is tax inclusive or the line has no rate, and is at least `netAmount` otherwise. A line with `isPassThrough` true has no tax rate and no discount. Per sale: `itemsAmount` is the sum of `lineAmount`, `discountAmount` the sum of every discount, `taxAmount` the sum of the taxes, `totalAmount` is `itemsAmount` less `discountAmount` plus `taxAmount` when the tax is on top and the sum of the line `totalAmount`, and no sale amount is negative. Payments: every `amount` is at least 1, their sum is `totalAmount`, there are none exactly when `totalAmount` is 0, `tenderedAmount` is null for a non-cash kind and at least `amount` otherwise, and `changeAmount` is the sum of `tenderedAmount` less `amount`. Tax base: with one tax entry, `baseAmount` is the `netAmount` of the taxed lines, less `taxAmount` when the sale is tax inclusive. A tax or a percent is never worked out again, because a till may round in its own way.
 - Other flags: an archived item, an inactive tender and a deactivated staff member are known. `receipt_number_reused` (`E-400012`) flags the later of two sales of one till that share a receipt number, whatever the epoch, and a sale earlier in the same push counts. `staff_lacked_permission` is set when the role the profile holds at ingest lacks `sales.sell`, or lacks `sales.manual-discount` while a discount has `origin` `manual`. The Owner role holds both. The server does not check `sales.manual-price`: a line does not say that its price was typed. `clock_out_of_range` uses the window of the shift ops.
-- Stock: a new sale takes its goods out of stock in the same transaction and stamps the cost of each line, and stock never refuses it ([stock.md](stock.md), "Sale deduction at payment"). Only a deduction or a line cost beyond what the ledger holds is flagged, `totals_mismatch` with `E-400014`. A repeat of a sale deducts nothing. Settled by the session on 21 December 2026 (LUM-60).
+- Stock: a new sale takes its goods out of stock in the same transaction and stamps the cost of each line, and stock never refuses it ([stock.md](stock.md), "Sale deduction at payment"). Only a deduction or a line cost beyond what the ledger holds is flagged, `totals_mismatch` with `E-400014`. A repeat of a sale deducts nothing. Settled by the session on 21 December 2026 (LUM-60). A line with `isPassThrough` true takes no stock out and has no cost. Settled by the session on 23 December 2026 (LUM-139).
 - Each new sale writes one audit entry, action `sale.create`, with the shift id, the receipt number, the total and the flags. The sale row is immutable and holds every line.
 
 ### StaffLockReportPayload

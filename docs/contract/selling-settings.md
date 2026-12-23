@@ -75,7 +75,7 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
 1. Line amount: item price as the tenant entered it, or the price typed for an `open_price` item, plus modifiers, 0 when that is below 0, times quantity (items area).
-2. Discounts: line discounts, then order discounts, one after another, each on what the earlier ones left (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine". A line carries at most 5 discounts, its shares of order discounts included, so the till lets a cashier pick no more.
+2. Discounts: line discounts, then order discounts, one after another, each on what the earlier ones left (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The money that only passes through (`isPassThrough`) is neither in the amount the order discount is worked out on nor in the split. The split rule is in `sync.md`, "SaleLine". A line carries at most 5 discounts, its shares of order discounts included, so the till lets a cashier pick no more.
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
    - `true`, PBJT inside the price: the amount after discounts already contains PBJT. PBJT is that amount times `pbjtRate` divided by 100 plus `pbjtRate`, and the base is the amount less PBJT. Nothing is added, so PBJT does not change the bill total.
@@ -130,7 +130,7 @@ Receipt and order ticket settings of one outlet. One per outlet, created with th
 | `headerText` | string | nullable | max 300 chars, line breaks allowed | Text printed above the receipt body. Null prints nothing. |
 | `footerText` | string | nullable | max 300 chars, line breaks allowed | Text printed below the receipt body. Null prints nothing. |
 | `paperWidth` | string, enum `PaperWidth` | required | | Width of the paper the counter printer uses. |
-| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip after the receipt. Initial value `true`. Decided: owner, 11 December 2026 (an outlet can switch it off). The initial value is assessment. |
+| `orderTicketEnabled` | boolean | required | | Whether the order ticket prints as a second slip after the receipt. Initial value `true`. Decided: owner, 11 December 2026 (an outlet can switch it off). The initial value is assessment. The lines of a service are not on the ticket, and a sale of services alone prints none. Settled by the session on 23 December 2026 (LUM-139). |
 | `updatedAt` | string, date-time | required | read-only | |
 
 Enum `PaperWidth` (values are a proposal, O1.SEL):

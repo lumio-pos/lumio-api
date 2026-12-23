@@ -110,7 +110,7 @@ A tender with a refund and no payment in the scope has `paymentCount` 0 and `pai
 
 ### CashMovementKind (enum)
 
-- `pay_in`: cash put in the drawer. Made on the device.
+- `pay_in`: cash put in the drawer. Made on the device. A cash withdrawal (tarik tunai) that the customer takes back is a refund and a `pay_in` of the amount ([sales-refunds.md](sales-refunds.md), "Refund of a service").
 - `pay_out`: cash taken out. Made on the device.
 - `cash_refund`: cash paid back for a refund. Written by the server in the refund flow of the sales area, never pushed by the device. For a refund made on a device it goes in that device's open shift. For a back-office refund it goes in the shift the manager names (C17). The device receives it by pull (`sync.md`). The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A refund never sets `ops_after_close`: the shift it names must be open, and it is read under the lock of the close, so the cash refund either lands before a close or is refused with `E-400007`. Settled by the session on 21 December 2026 (LUM-74).
 
@@ -149,13 +149,14 @@ Data of the printed shift report. It is `ShiftDetail` plus these fields, compute
 | outletName | string | required | | Outlet name. |
 | timeZone | string | required | IANA name | Outlet time zone, for showing instants: the zone in force when the shift opened. Settled by the session on 21 December 2026 (LUM-64). |
 | salesCount | integer | required | min 0 | Sales of the shift, whatever their status. Settled by the session on 21 December 2026 (LUM-64). |
-| totalAmount | integer, int64 | required | | Sum of order totals after discount and tax. A till can send a negative amount and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
+| totalAmount | integer, int64 | required | | Sum of order totals after discount and tax, without the money of `passThroughAmount`. A till can send a negative amount and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
+| passThroughAmount | integer, int64 | required | | The money of those sales that the shop only hands on (`sync.md`, "Money that only passes through"), before refunds. `totalAmount` leaves it out, and the two add up to the payments of the shift. No minimum, for the same reason. Settled by the session on 23 December 2026 (LUM-139). |
 | discountAmount | integer, int64 | required | | Sum of discounts, as kept. No minimum, for the same reason. Settled by the session on 21 December 2026 (LUM-64). |
 | taxAmount | integer, int64 | required | | PBJT collected, as kept. The bill calculation order is in `selling-settings.md`. No minimum. Settled by the session on 21 December 2026 (LUM-64). |
 | cashMovements | array of CashMovement | required | oldest first | Every pay-in, pay-out and cash refund. |
 | generatedAt | string, date-time | required | server clock | When computed. |
 
-The four sales fields are owned by the sales and tax areas and follow their names.
+The five sales fields are owned by the sales and tax areas and follow their names.
 
 ### DayCloseDevice
 

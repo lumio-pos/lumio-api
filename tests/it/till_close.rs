@@ -900,6 +900,7 @@ async fn a_shift_report_has_the_totals_the_movements_and_the_refund() {
     assert_eq!(report["timeZone"], "Asia/Jakarta");
     assert_eq!(report["salesCount"], 2);
     assert_eq!(report["totalAmount"], 88_000);
+    assert_eq!(report["passThroughAmount"], 0);
     assert_eq!(report["discountAmount"], 8_000);
     assert_eq!(report["taxAmount"], 8_000);
     assert_eq!(report["cashBreakdown"]["cashSales"], 44_000);

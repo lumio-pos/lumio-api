@@ -18,7 +18,7 @@ use crate::api::{
     subscription::utc_text,
 };
 
-pub(super) const HEADER: [&str; 20] = [
+pub(super) const HEADER: [&str; 21] = [
     "businessDate",
     "outletId",
     "outletName",
@@ -39,6 +39,7 @@ pub(super) const HEADER: [&str; 20] = [
     "taxRatePercent",
     "reason",
     "stockAction",
+    "isPassThrough",
 ];
 
 // A sale row comes before a refund row of the same instant, so the kind is part of the key.
@@ -82,7 +83,7 @@ pub(super) fn sql(after_key: bool) -> String {
                      l.line_amount as items_amount,
                      l.line_amount - l.net_amount as discount_amount,
                      l.total_amount as amount, s.is_tax_inclusive, l.tax_rate_bp,
-                     null::text as reason, null::text as stock_action
+                     null::text as reason, null::text as stock_action, l.is_pass_through
               from sale s
               join sale_line l on l.tenant_id = s.tenant_id and l.sale_id = s.id
               where s.tenant_id = $1 and s.business_date between $2::date and $3::date
@@ -93,7 +94,8 @@ pub(super) fn sql(after_key: bool) -> String {
              (select {REFUND}, r.business_date, r.outlet_id, r.created_at, r.id,
                      rl.sale_line_id, r.sale_id, s.receipt_number, s.order_number, l.item_id,
                      l.item_name, rl.quantity, null::bigint, null::bigint, rl.amount,
-                     s.is_tax_inclusive, l.tax_rate_bp, r.reason, rl.stock_action
+                     s.is_tax_inclusive, l.tax_rate_bp, r.reason, rl.stock_action,
+                     l.is_pass_through
               from refund r
               join refund_line rl on rl.tenant_id = r.tenant_id and rl.refund_id = r.id
               join sale_line l on l.tenant_id = rl.tenant_id and l.sale_id = rl.sale_id
@@ -133,6 +135,7 @@ struct Line {
     tax_rate_bp: Option<i16>,
     reason: Option<String>,
     stock_action: Option<String>,
+    is_pass_through: bool,
 }
 
 fn number(value: Option<i64>) -> Cell<'static> {
@@ -190,6 +193,11 @@ pub(super) fn write_row(
             Cell::Text(&rate),
             Cell::Text(line.reason.as_deref().unwrap_or_default()),
             Cell::Text(line.stock_action.as_deref().unwrap_or_default()),
+            Cell::Text(if line.is_pass_through {
+                "true"
+            } else {
+                "false"
+            }),
         ],
     );
     Ok(vec![

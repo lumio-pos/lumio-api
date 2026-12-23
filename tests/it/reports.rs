@@ -373,6 +373,7 @@ fn totals(
         "salesExcludingTaxAmount": total - tax,
         "refundAmount": refund.0,
         "refundTaxAmount": refund.1,
+        "passThroughAmount": 0,
     })
 }
 
@@ -1049,6 +1050,7 @@ fn summary_record(row: &Value, outlet_name: &str) -> String {
         t["salesExcludingTaxAmount"].to_string(),
         t["refundAmount"].to_string(),
         t["refundTaxAmount"].to_string(),
+        t["passThroughAmount"].to_string(),
     ]
     .join(",")
 }
@@ -1063,6 +1065,7 @@ fn item_record(row: &Value, outlet_name: &str) -> String {
         row["quantity"].to_string(),
         row["itemsAmount"].to_string(),
         row["discountAmount"].to_string(),
+        row["passThroughAmount"].to_string(),
     ]
     .join(",")
 }
@@ -1084,7 +1087,7 @@ async fn the_csv_file_holds_the_rows_of_the_report() {
     );
     let mut expected = vec![
         "businessDate,outletId,outletName,salesCount,itemsAmount,discountAmount,taxAmount,\
-         totalAmount,salesExcludingTaxAmount,refundAmount,refundTaxAmount"
+         totalAmount,salesExcludingTaxAmount,refundAmount,refundTaxAmount,passThroughAmount"
             .to_owned(),
     ];
     for row in summary["rows"].as_array().unwrap() {
@@ -1120,7 +1123,8 @@ async fn the_csv_file_holds_the_rows_of_the_report() {
         )
     );
     let mut expected = vec![
-        "businessDate,outletId,outletName,itemId,itemName,quantity,itemsAmount,discountAmount"
+        "businessDate,outletId,outletName,itemId,itemName,quantity,itemsAmount,discountAmount,\
+         passThroughAmount"
             .to_owned(),
     ];
     for row in ok(&items).as_array().unwrap() {
@@ -1161,12 +1165,12 @@ async fn the_csv_file_quotes_what_needs_it_and_never_leaves_a_formula() {
     let mut found = Vec::new();
     for record in &records[1..] {
         let row = cells(record);
-        assert_eq!(row.len(), 8, "{record}");
+        assert_eq!(row.len(), 9, "{record}");
         // The comma and the quotes of the outlet name are quoted and doubled in every record.
         assert_eq!(row[2], "Kedai, \"Satu\"");
         assert!(record.contains(",\"Kedai, \"\"Satu\"\"\","), "{record}");
         // The numbers keep their digits and are never quoted.
-        assert!(record.ends_with(",2,44000,4000"), "{record}");
+        assert!(record.ends_with(",2,44000,4000,0"), "{record}");
         found.push(row[4].clone());
     }
     assert_eq!(
@@ -1263,7 +1267,7 @@ async fn a_client_that_reads_nothing_cannot_hold_the_export_slot_for_ever() {
 
 const LINES_HEADER: &str = "businessDate,outletId,outletName,occurredAt,rowType,saleId,refundId,\
      receiptNumber,orderNumber,saleLineId,itemId,itemName,quantity,itemsAmount,discountAmount,\
-     amount,isTaxInclusive,taxRatePercent,reason,stockAction";
+     amount,isTaxInclusive,taxRatePercent,reason,stockAction,isPassThrough";
 const BUSINESS_DATE: usize = 0;
 const OUTLET_ID: usize = 1;
 const OUTLET_NAME: usize = 2;
@@ -1284,7 +1288,7 @@ const TAX_RATE_PERCENT: usize = 17;
 const REASON: usize = 18;
 const STOCK_ACTION: usize = 19;
 
-// The rows of a list file, each as its 20 cells, after the check of the header.
+// The rows of a list file, each as its 21 cells, after the check of the header.
 fn line_rows(file: &File) -> Vec<Vec<String>> {
     let records = file.records();
     assert_eq!(records[0], LINES_HEADER);
@@ -1292,7 +1296,7 @@ fn line_rows(file: &File) -> Vec<Vec<String>> {
         .iter()
         .map(|record| {
             let row = cells(record);
-            assert_eq!(row.len(), 20, "{record}");
+            assert_eq!(row.len(), 21, "{record}");
             row
         })
         .collect()
@@ -1342,7 +1346,7 @@ async fn the_list_has_a_row_for_each_sale_line() {
         file.records()[1],
         format!(
             "{DAY1},{},Kedai 1,{AT1},sale_line,{},,A01-000001,A-017,{},{},Es kopi susu,2,44000,\
-             4000,44000,false,10,,",
+             4000,44000,false,10,,,false",
             id(1),
             id(4001),
             id(5001),
@@ -1500,7 +1504,7 @@ async fn the_list_writes_a_flagged_sale_as_stored() {
     // The item sales hold the same figures.
     let items = s.export(&export_path("item_sales", &query)).await;
     let item = cells(items.records()[1]);
-    assert_eq!(item[5..], ["0", "-1000", "-500"]);
+    assert_eq!(item[5..], ["0", "-1000", "-500", "0"]);
 }
 
 #[tokio::test]

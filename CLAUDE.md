@@ -77,6 +77,7 @@ Decided on 23 December 2026:
 
 - A cashier may not type a price. An item whose price is typed at the sale is sold by staff whose role has `sales.manual-price`, which the Owner and Manager templates have and the Cashier template does not. The till checks it offline (LUM-129).
 - A top-up, a transfer, a cash deposit and a cash withdrawal are items with a sale kind. Any cashier types the amount (LUM-129). The fee is the price of the item. Settled by the session (LUM-133).
+- Of such a service only the fee counts as sales. The money that passes through is shown apart, per service and day. There is no link to the supplier of top-ups and no record of the bank or e-wallet balance. The admin cost of the supplier is the typed cost of the item. Decided by the owner on 23 December 2026 (LUM-129).
 - A cash record has a reason from a fixed list: `stock_purchase`, `expense`, `bank_deposit`, `owner_withdrawal`, `float_added`, `cash_withdrawal`, `other`. Only `expense` lowers the net profit. Decided by the owner on 23 December 2026 (LUM-129).
 - An item has a typed cost. It counts until goods are received in the outlet, then the moving average counts. An unknown cost is null and never counts as profit. The cost at the time stays on the sale line (LUM-129).
 - Costs that were not paid from the drawer are entered in the web back office with a date, a kind and an amount. No accounts, debts or balances (LUM-129).

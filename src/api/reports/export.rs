@@ -42,7 +42,7 @@ const SLOT_WAIT: Duration = Duration::from_secs(30);
 /// than this on every chunk ends its own download, so it cannot hold the slot for everyone.
 const CHUNK_WAIT: Duration = Duration::from_secs(60);
 
-const SUMMARY_HEADER: [&str; 11] = [
+const SUMMARY_HEADER: [&str; 12] = [
     "businessDate",
     "outletId",
     "outletName",
@@ -54,9 +54,10 @@ const SUMMARY_HEADER: [&str; 11] = [
     "salesExcludingTaxAmount",
     "refundAmount",
     "refundTaxAmount",
+    "passThroughAmount",
 ];
 
-const ITEM_HEADER: [&str; 8] = [
+const ITEM_HEADER: [&str; 9] = [
     "businessDate",
     "outletId",
     "outletName",
@@ -65,6 +66,7 @@ const ITEM_HEADER: [&str; 8] = [
     "quantity",
     "itemsAmount",
     "discountAmount",
+    "passThroughAmount",
 ];
 
 /// The exports in progress in this process, which is at most one.
@@ -304,6 +306,7 @@ impl ReportKind {
                         Cell::Number(totals.sales_excluding_tax()?),
                         Cell::Number(totals.refund_amount),
                         Cell::Number(totals.refund_tax_amount),
+                        Cell::Number(totals.pass_through_amount),
                     ],
                 );
                 Ok(vec![line.business_date.into(), line.outlet_id.into()])
@@ -322,6 +325,7 @@ impl ReportKind {
                         Cell::Number(line.quantity),
                         Cell::Number(line.items_amount),
                         Cell::Number(line.discount_amount),
+                        Cell::Number(line.pass_through_amount),
                     ],
                 );
                 Ok(vec![

@@ -55,8 +55,8 @@ All money fields are JSON integers with `format: int64`, in whole rupiah, unless
 
 | Value | Meaning |
 |---|---|
-| `return_to_stock` | The goods go back on the shelf or the ingredients are reusable. The stock ledger reverses the deduction of the refunded quantity at the unit cost of the `sale` row (C61). |
-| `waste` | The goods or the made drink are lost. Stock stays deducted. One `waste` movement with the reason `refund` and a quantity delta of 0 records the quantity in `wastedQuantity` and its cost at the unit cost of the `sale` row (C87, C116). |
+| `return_to_stock` | The goods go back on the shelf or the ingredients are reusable. The stock ledger reverses the deduction of the refunded quantity at the unit cost of the `sale` row (C61). On a sale line with `isPassThrough` true, the money came back to the shop. |
+| `waste` | The goods or the made drink are lost. Stock stays deducted. One `waste` movement with the reason `refund` and a quantity delta of 0 records the quantity in `wastedQuantity` and its cost at the unit cost of the `sale` row (C87, C116). On a sale line with `isPassThrough` true, the money is gone. |
 
 ### Sale and SaleSummary
 
@@ -78,7 +78,7 @@ Server fields on each line of `Sale`:
 
 | Field | Type, format | Required, nullable | Meaning |
 |---|---|---|---|
-| `costAmount` | string, decimal | nullable | Cost of the whole line when the server stored the sale: the average cost, or the typed cost before goods were received. Null when it is unknown (stock.md, "Cost of a unit"). Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
+| `costAmount` | string, decimal | nullable | Cost of the whole line when the server stored the sale: the average cost, or the typed cost before goods were received. Null when it is unknown (stock.md, "Cost of a unit") and on a line with `isPassThrough` true. Cost field rule: `conventions.md`, "Cost fields" (C3, permission `costs.view`). |
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far. |
 
@@ -97,7 +97,7 @@ Server fields on each line of `Sale`:
 | `createdAt` | string, date-time | required | with offset | Server time of the refund. |
 | `reason` | `RefundReason` | required | | Reason. |
 | `kind` | `TenderKind` | required | | Kind of tender paid back. |
-| `totalAmount` | integer, int64 | required | >= 0 | Amount paid back. 0 when the refund holds only free lines. |
+| `totalAmount` | integer, int64 | required | >= 0 | Amount paid back. 0 when the refund holds only free lines. It holds the money that passed through, which `refundAmount` of the reports leaves out when it came back. |
 | `taxAmount` | integer, int64 | required | >= 0 | PBJT inside `totalAmount`. The server takes it from the tax of the refunded lines in the same proportion as their amounts (C97). |
 | `staffId` | string, uuid | required | | Staff member who refunded. |
 
@@ -258,6 +258,27 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
     - The hash of an `id` covers `staffId` for a device only, and never the PIN, so a back-office refund keeps the hash it had. A repeat from a device runs the whole check again: it needs the right PIN, counts a wrong one, and gets its 200 with the stored refund only if the profile is still active in the outlet and its role still holds the permission, as a repeat from the back office needs the permission. Another `staffId` for a used `id` is 409 `E-100009`, after its PIN check. Assessment: a repeat without a PIN would let a device token read the refunds of its outlet without a staff member.
     - The answer to a device carries no cash for the till to apply. The till applies the cash of the refund from its pull, once, by the id of the movement (`sync.md`), so a refund is never counted twice.
 - Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that refunds are online-only (Q13, 10 December 2026). Proposal for the rest.
+
+#### Refund of a service
+
+The refund of a service (`sync.md`, "Money that only passes through") names the amount line, the fee line or both. Settled by the session on 23 December 2026 (LUM-139):
+
+- Amount line, `return_to_stock`: the money came back to the shop, as for a top-up that failed. For a cash withdrawal (tarik tunai) the customer gave the cash back, and the till then always sends a `pay_in` of the amount too.
+- Amount line, `waste`: the money is gone, as for a top-up to a wrong number that the shop pays back, or a transfer for a cash withdrawal that never arrived. There is no `pay_in`.
+- Fee line: `return_to_stock` when the supplier charged nothing, so the admin cost comes off again. `waste` when the supplier did charge.
+- A service that failed has the reason `other` with the note `Top-up gagal`, and a wrong number has `cashier_error`.
+- A cash withdrawal is taken back on the till, because the back office records no `pay_in`.
+
+A top-up of 100000 with a fee of 2500 paid in cash, and a cash withdrawal of 100000 with a fee of 5000. The sales and the drawer are those of the sale and the refund together, and the sales are `totalAmount` less `refundAmount` of `SalesTotals`:
+
+| Refund | Paid back | Sales | `refundAmount` | `passThroughAmount` | Drawer | Sale `status` |
+|---|---|---|---|---|---|---|
+| Top-up failed, with the fee: both `return_to_stock` | 102500 | 0 | 2500 | 0 | 0 | `refunded` |
+| Top-up failed, the fee stays: amount line `return_to_stock` | 100000 | 2500 | 0 | 0 | 2500 | `partially_refunded` |
+| Top-up gone, all paid back: both `waste` | 102500 | -100000 | 102500 | 100000 | 0 | `refunded` |
+| Only the fee of a top-up that went through: `waste` | 2500 | 0 | 2500 | 100000 | 100000 | `partially_refunded` |
+| Cash withdrawal taken back: both `return_to_stock`, `pay_in` 100000 | 105000 by the tender | 0 | 5000 | 0 | 0 | `refunded` |
+| Cash withdrawal, the transfer never arrived: both `waste` | 105000 by the tender | -100000 | 105000 | 100000 | -100000 | `refunded` |
 
 ### listRefunds
 

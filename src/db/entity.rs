@@ -1071,6 +1071,7 @@ pub mod sale_line {
         pub line_amount: i64,
         pub net_amount: i64,
         pub total_amount: i64,
+        pub is_pass_through: bool,
         pub cost_e4: Option<i64>,
         pub refunded_quantity: i32,
         pub refunded_amount: i64,

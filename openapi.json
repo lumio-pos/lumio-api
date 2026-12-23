@@ -18160,7 +18160,7 @@
           "owner-dashboard"
         ],
         "summary": "Get the sales of today at each outlet",
-        "description": "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
+        "description": "Returns, for each outlet the user works in, the sales and refunds of its current business date, and the sum over all those outlets. It needs `reports.view` and the owner-app access token as a bearer token, and the session cookie of the back office answers 401 `E-110006`. Each outlet has its own business date, by the cut-off and the time zone it has now, so outlets in other time zones can be on other dates, and `allOutlets` adds them as they are. The totals are those of `getSalesSummaryReport` for that date: refunds are not taken off `totalAmount`, and `refundAmount` is what was paid back on that date, whatever the date of the sale, without the money of a service that came back, which lowers `passThroughAmount`. An outlet with no sale or refund yet today has zeros. An archived outlet is listed only while it has a sale or a refund on its current business date, because a till that was revoked can still push its backlog. The outlets are sorted by name without regard to letter case, then by id. A sale is in the figures once its push is acknowledged, so a sale on a till that has not synced is missing, and `generatedAt` says when the figures were read. A business date that rolls over, or an outlet that is renamed, shows on the next read, which `streamOwnerDashboard` does not send by itself. It works when the tenant is `read_only`. A statement that takes longer than 5 seconds answers 503 `E-100004`.",
         "operationId": "getOwnerDashboard",
         "parameters": [
           {
@@ -19600,7 +19600,7 @@
           "reports"
         ],
         "summary": "List what each item sold in a range of business dates",
-        "description": "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`, and refunds are not taken off them. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "description": "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`, and refunds are taken off `passThroughAmount` only. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
         "operationId": "listItemSalesReport",
         "parameters": [
           {
@@ -19639,7 +19639,7 @@
           {
             "name": "sort",
             "in": "query",
-            "description": "`businessDate`, `quantity` or `itemsAmount`, with `-` in front for descending order. Default `-itemsAmount`.",
+            "description": "`businessDate`, `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order. Default `-itemsAmount`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -19837,7 +19837,7 @@
           "reports"
         ],
         "summary": "Get the sales summary of a range of business dates",
-        "description": "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in four cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale of a shift the server does not hold, which the day close leaves out, and a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "description": "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in five cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, and the money that only passes through, which the tender totals hold. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
         "operationId": "getSalesSummaryReport",
         "parameters": [
           {
@@ -20039,7 +20039,7 @@
           "reports"
         ],
         "summary": "Export a report of a range of business dates as a CSV file",
-        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and the clock of the server for a refund, in UTC with milliseconds. A cell with no value is empty. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows add up to the lines of `listItemSalesReport`, and the `amount` of the refund rows to `refundAmount` of `getSalesSummaryReport`. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
+        "description": "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and the clock of the server for a refund, in UTC with milliseconds. A cell with no value is empty. `isPassThrough` is `true` for a line of money that the shop only hands on. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows with `isPassThrough` `false` add up to the lines of `listItemSalesReport`. `refundAmount` of `getSalesSummaryReport` is the `amount` of the refund rows without those with `isPassThrough` `true` and `return_to_stock`. `passThroughAmount` is the `amount` of the sale rows with `isPassThrough` `true`, less those refund rows. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
         "operationId": "exportReport",
         "parameters": [
           {
@@ -36256,7 +36256,8 @@
                   "itemName": "Es kopi susu",
                   "quantity": 96,
                   "itemsAmount": 1920000,
-                  "discountAmount": 96000
+                  "discountAmount": 96000,
+                  "passThroughAmount": 0
                 }
               ]
             ]
@@ -36283,7 +36284,8 @@
           "itemName",
           "quantity",
           "itemsAmount",
-          "discountAmount"
+          "discountAmount",
+          "passThroughAmount"
         ],
         "properties": {
           "businessDate": {
@@ -36313,7 +36315,7 @@
           },
           "itemName": {
             "type": "string",
-            "description": "The name as the till sent it on the latest sale of the item stored that day, so a renamed item keeps its old name on old days. It may be empty, because a till's text is kept as sent.",
+            "description": "The name as the till sent it on the latest sale of the item stored that day, so a renamed item keeps its old name on old days. On a date with no sale of the item it is the name on the sale line that was refunded. It may be empty, because a till's text is kept as sent.",
             "examples": [
               "Es kopi susu"
             ],
@@ -36335,6 +36337,14 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "passThroughAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of the item that the shop only hands on, less what came back in the refunds made on the date. It is not in `itemsAmount`. A date on which only such money came back has a row with a `quantity` of 0.",
+            "examples": [
+              0
+            ]
           },
           "quantity": {
             "type": "integer",
@@ -38091,7 +38101,8 @@
                 "totalAmount": 5280000,
                 "salesExcludingTaxAmount": 4800000,
                 "refundAmount": 44000,
-                "refundTaxAmount": 4000
+                "refundTaxAmount": 4000,
+                "passThroughAmount": 300000
               }
             ]
           },
@@ -38123,7 +38134,8 @@
                     "totalAmount": 5280000,
                     "salesExcludingTaxAmount": 4800000,
                     "refundAmount": 44000,
-                    "refundTaxAmount": 4000
+                    "refundTaxAmount": 4000,
+                    "passThroughAmount": 300000
                   }
                 }
               ]
@@ -38241,7 +38253,8 @@
                       "totalAmount": 5280000,
                       "salesExcludingTaxAmount": 4800000,
                       "refundAmount": 44000,
-                      "refundTaxAmount": 4000
+                      "refundTaxAmount": 4000,
+                      "passThroughAmount": 300000
                     }
                   }
                 ],
@@ -38253,7 +38266,8 @@
                   "totalAmount": 5280000,
                   "salesExcludingTaxAmount": 4800000,
                   "refundAmount": 44000,
-                  "refundTaxAmount": 4000
+                  "refundTaxAmount": 4000,
+                  "passThroughAmount": 300000
                 },
                 "generatedAt": "2026-12-21T02:00:00.000Z"
               }
@@ -38335,7 +38349,8 @@
                 "totalAmount": 5280000,
                 "salesExcludingTaxAmount": 4800000,
                 "refundAmount": 44000,
-                "refundTaxAmount": 4000
+                "refundTaxAmount": 4000,
+                "passThroughAmount": 300000
               }
             ]
           }
@@ -40122,7 +40137,7 @@
           },
           "stockAction": {
             "type": "string",
-            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.\n\nOn a sale line with `isPassThrough` true, `return_to_stock` means that the money came back to the shop, and `waste` that it is gone.",
             "enum": [
               "return_to_stock",
               "waste"
@@ -40162,7 +40177,7 @@
           },
           "stockAction": {
             "type": "string",
-            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+            "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.\n\nOn a sale line with `isPassThrough` true, `return_to_stock` means that the money came back to the shop, and `waste` that it is gone.",
             "enum": [
               "return_to_stock",
               "waste"
@@ -41019,6 +41034,7 @@
                   "discounts": [],
                   "netAmount": 40000,
                   "totalAmount": 44000,
+                  "isPassThrough": false,
                   "costAmount": "1250.5",
                   "refundedQuantity": 0,
                   "refundedAmount": 0
@@ -41306,6 +41322,7 @@
                     "discounts": [],
                     "netAmount": 40000,
                     "totalAmount": 44000,
+                    "isPassThrough": false,
                     "costAmount": "1250.5",
                     "refundedQuantity": 0,
                     "refundedAmount": 0
@@ -41469,7 +41486,8 @@
                     }
                   ],
                   "netAmount": 40000,
-                  "totalAmount": 44000
+                  "totalAmount": 44000,
+                  "isPassThrough": false
                 }
               ]
             ],
@@ -41665,6 +41683,16 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "isPassThrough": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True for money that the shop only hands on, such as the amount of a top-up. Such a line has no tax rate and no discount, or the sale is flagged `totals_mismatch`. The sales reports show its money apart. Null or absent means false.",
+            "examples": [
+              false
+            ]
+          },
           "itemId": {
             "type": "string",
             "format": "uuid",
@@ -41695,7 +41723,7 @@
           "listUnitPrice": {
             "type": "integer",
             "format": "int64",
-            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. From -10000000000000 to 10000000000000.",
+            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. On a line with `isPassThrough` true, the amount the customer named. From -10000000000000 to 10000000000000.",
             "examples": [
               20000
             ],
@@ -41812,6 +41840,7 @@
           "discounts",
           "netAmount",
           "totalAmount",
+          "isPassThrough",
           "costAmount",
           "refundedQuantity",
           "refundedAmount"
@@ -41832,7 +41861,7 @@
               "string",
               "null"
             ],
-            "description": "The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, without `costs.view`, and always for a cashier device.",
+            "description": "The cost of the whole line in rupiah, with up to 4 decimals and no trailing zero, when the server stored the sale: at the moving-average cost, or at the typed cost while no goods were received. `0` is known to cost nothing. Null when any part of it is unknown, on a line with `isPassThrough` true (its cost is on the fee line), without `costs.view`, and always for a cashier device.",
             "examples": [
               "1250.5"
             ],
@@ -41871,6 +41900,13 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "isPassThrough": {
+            "type": "boolean",
+            "description": "True for money that the shop only handed on, such as the amount of a top-up. The sales reports show it apart.",
+            "examples": [
+              false
+            ]
+          },
           "itemId": {
             "type": "string",
             "format": "uuid",
@@ -41898,7 +41934,7 @@
           "listUnitPrice": {
             "type": "integer",
             "format": "int64",
-            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item.",
+            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. On a line with `isPassThrough` true, the amount the customer named.",
             "examples": [
               20000
             ]
@@ -42741,7 +42777,8 @@
                 "totalAmount": 5280000,
                 "salesExcludingTaxAmount": 4800000,
                 "refundAmount": 44000,
-                "refundTaxAmount": 4000
+                "refundTaxAmount": 4000,
+                "passThroughAmount": 300000
               }
             ]
           },
@@ -42764,7 +42801,8 @@
                     "totalAmount": 5280000,
                     "salesExcludingTaxAmount": 4800000,
                     "refundAmount": 44000,
-                    "refundTaxAmount": 4000
+                    "refundTaxAmount": 4000,
+                    "passThroughAmount": 300000
                   }
                 }
               ]
@@ -42883,7 +42921,8 @@
                       "totalAmount": 5280000,
                       "salesExcludingTaxAmount": 4800000,
                       "refundAmount": 44000,
-                      "refundTaxAmount": 4000
+                      "refundTaxAmount": 4000,
+                      "passThroughAmount": 300000
                     }
                   }
                 ],
@@ -42895,7 +42934,8 @@
                   "totalAmount": 5280000,
                   "salesExcludingTaxAmount": 4800000,
                   "refundAmount": 44000,
-                  "refundTaxAmount": 4000
+                  "refundTaxAmount": 4000,
+                  "passThroughAmount": 300000
                 },
                 "dataAsOf": "2026-12-21T02:00:00.000Z"
               }
@@ -42956,7 +42996,8 @@
                 "totalAmount": 5280000,
                 "salesExcludingTaxAmount": 4800000,
                 "refundAmount": 44000,
-                "refundTaxAmount": 4000
+                "refundTaxAmount": 4000,
+                "passThroughAmount": 300000
               }
             ]
           }
@@ -42973,7 +43014,8 @@
           "totalAmount",
           "salesExcludingTaxAmount",
           "refundAmount",
-          "refundTaxAmount"
+          "refundTaxAmount",
+          "passThroughAmount"
         ],
         "properties": {
           "discountAmount": {
@@ -42987,15 +43029,23 @@
           "itemsAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "Rupiah before discounts, at the item prices as the tills sent them. For a taxed line it holds PBJT in a sale whose prices included PBJT and leaves it out in a sale whose prices did not, so a range that spans a change of that setting mixes the two. For sales without PBJT use `salesExcludingTaxAmount`. A flagged sale can make it negative.",
+            "description": "Rupiah before discounts, at the item prices as the tills sent them. For a taxed line it holds PBJT in a sale whose prices included PBJT and leaves it out in a sale whose prices did not, so a range that spans a change of that setting mixes the two. For sales without PBJT use `salesExcludingTaxAmount`. Without the money of `passThroughAmount`. A flagged sale can make it negative.",
             "examples": [
               5280000
+            ]
+          },
+          "passThroughAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of these sales that the shop only hands on, such as the amount of a top-up, less what came back in the refunds of the group. It is in none of the other amounts. Negative when more came back than was handed on.",
+            "examples": [
+              300000
             ]
           },
           "refundAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "Rupiah paid back in the refunds made on the business dates of the group, whatever the business date of the sale they refund.",
+            "description": "Rupiah paid back in the refunds made on the business dates of the group, whatever the business date of the sale they refund. Without the money of `passThroughAmount`.",
             "examples": [
               44000
             ],
@@ -43038,7 +43088,7 @@
           "totalAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "Rupiah the customers owed for these sales, with PBJT in both price settings. Refunds are not taken off. A flagged sale can make it negative.",
+            "description": "Rupiah the customers owed for these sales, with PBJT in both price settings. Without the money of `passThroughAmount`. Refunds are not taken off. A flagged sale can make it negative.",
             "examples": [
               5280000
             ]
@@ -44173,6 +44223,7 @@
           "timeZone",
           "salesCount",
           "totalAmount",
+          "passThroughAmount",
           "discountAmount",
           "taxAmount",
           "cashMovements",
@@ -44245,6 +44296,14 @@
             ],
             "maxLength": 100,
             "minLength": 1
+          },
+          "passThroughAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The money of those sales that the shop only hands on, in rupiah, before refunds. `totalAmount` leaves it out, and the two add up to the payments of the shift. A till can send a negative amount, so it has no minimum.",
+            "examples": [
+              100000
+            ]
           },
           "salesCount": {
             "type": "integer",
@@ -44337,7 +44396,7 @@
           "totalAmount": {
             "type": "integer",
             "format": "int64",
-            "description": "The sum of the totals of those sales, which are after discount and tax, in rupiah. A till can send a negative amount, so it has no minimum.",
+            "description": "The sum of the totals of those sales, which are after discount and tax, in rupiah. Without the money of `passThroughAmount`. A till can send a negative amount, so it has no minimum.",
             "examples": [
               1250000
             ]
@@ -44490,6 +44549,7 @@
                 "timeZone": "Asia/Makassar",
                 "salesCount": 42,
                 "totalAmount": 1250000,
+                "passThroughAmount": 100000,
                 "discountAmount": 40000,
                 "taxAmount": 113636,
                 "cashMovements": [
@@ -45146,7 +45206,7 @@
       },
       "StockAction": {
         "type": "string",
-        "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.",
+        "description": "What happens to the stock of a refunded line.\n\n- `return_to_stock`: the goods go back on the shelf or the ingredients can be used again. The stock comes back at the cost the sale took it out at.\n- `waste`: the goods or the made drink are lost. The stock stays taken out, and the lost quantity and its cost are recorded as waste.\n\nOn a sale line with `isPassThrough` true, `return_to_stock` means that the money came back to the shop, and `waste` that it is gone.",
         "enum": [
           "return_to_stock",
           "waste"

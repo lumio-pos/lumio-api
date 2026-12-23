@@ -17,7 +17,9 @@ use crate::common::{
     device::Till,
     fixture::{Fixture, ITEMS, created, id, item, ok},
     http_client, post_json, request, send, sign_up,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, changed, statuses, till_shop},
+    sync::{
+        COFFEE, Ctx, bill, cash_and_qris, changed, paid_sale, service_lines, statuses, till_shop,
+    },
 };
 
 const SNAPSHOT: &str = "/owner-dashboard";
@@ -129,6 +131,7 @@ fn bills(count: i64, refunds: i64) -> Value {
         "salesExcludingTaxAmount": 40_000 * count,
         "refundAmount": 22_000 * refunds,
         "refundTaxAmount": 2_000 * refunds,
+        "passThroughAmount": 0,
     })
 }
 
@@ -396,6 +399,19 @@ async fn a_refund_made_today_is_sent_on_the_business_date_of_the_refund() {
 }
 
 #[tokio::test]
+async fn a_top_up_shows_its_fee_as_sales_and_the_money_apart() {
+    let mut s = Shop::start().await;
+    let lines = service_lines(1, COFFEE, 1, 100_000, 2_500);
+    let sale = paid_sale(&s.ctx, 1, lines, &s.cash, "cash");
+    assert_eq!(s.push(sale).await, ["applied"]);
+    let token = s.app_token(EMAIL).await;
+    let snapshot = s.snapshot(&token).await;
+    let totals = &ok(&snapshot)["allOutlets"];
+    assert_eq!(totals["totalAmount"], 2_500);
+    assert_eq!(totals["passThroughAmount"], 100_000);
+}
+
+#[tokio::test]
 async fn a_stream_closes_when_its_token_expires() {
     let mut s = Shop::start().await;
     let token = s.app_token(EMAIL).await;
@@ -648,7 +664,7 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 2, "itemsAmount": 10_000, "discountAmount": 1_000, "taxAmount": 900,
             "totalAmount": 9_900, "salesExcludingTaxAmount": 9_000, "refundAmount": 100,
-            "refundTaxAmount": 10,
+            "refundTaxAmount": 10, "passThroughAmount": 0,
         })
     );
     assert_eq!(outlet(result, "Kedai Cabang")["totals"]["salesCount"], 3);
@@ -659,7 +675,7 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 6, "itemsAmount": 17_500, "discountAmount": 1_000, "taxAmount": 1_536,
             "totalAmount": 17_400, "salesExcludingTaxAmount": 15_864, "refundAmount": 100,
-            "refundTaxAmount": 10,
+            "refundTaxAmount": 10, "passThroughAmount": 0,
         })
     );
     assert_eq!(snapshot.body["meta"], json!({}));
