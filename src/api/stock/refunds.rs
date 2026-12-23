@@ -19,12 +19,17 @@ use super::{
     ledger::{self, MOVEMENT_CHUNK, MOVEMENT_MAX},
 };
 use crate::{
-    api::{
-        error::{ApiError, database_error},
-        refunds::{StockAction, amounts::half_up},
-    },
+    api::refunds::{StockAction, amounts::half_up},
     db::TenantTx,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::api) enum PlanError {
+    #[error("a refund is beyond what the stock ledger holds")]
+    TooBig,
+    #[error(transparent)]
+    Database(#[from] DbErr),
+}
 
 /// A line of a refund as stock reads it.
 pub(in crate::api) struct RefundedLine {
@@ -82,31 +87,24 @@ impl Plan {
         tx: &TenantTx,
         stamp: &Stamp,
         clock: &Clock,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DbErr> {
         if self.rows.is_empty() {
             return Ok(());
         }
         // The rows go in chunks, as the rows of the sale did.
         let mut written = 0;
         for chunk in self.rows.chunks(MOVEMENT_CHUNK) {
-            written += self
-                .write_chunk(tx, stamp, clock, chunk)
-                .await
-                .map_err(database_error)?;
+            written += self.write_chunk(tx, stamp, clock, chunk).await?;
         }
         // The levels change next, so a row that did not go in must not pass silently.
         if usize::try_from(written).ok() != Some(self.rows.len()) {
-            tracing::error!(
-                written,
-                planned = self.rows.len(),
-                refund_id = %stamp.refund_id,
-                "a refund wrote fewer stock rows than it planned"
-            );
-            return Err(ApiError::Internal);
+            return Err(DbErr::Custom(format!(
+                "the refund {} wrote {written} of {} planned movements",
+                stamp.refund_id,
+                self.rows.len()
+            )));
         }
-        ledger::write_levels(tx, stamp.outlet_id, &self.levels)
-            .await
-            .map_err(database_error)
+        ledger::write_levels(tx, stamp.outlet_id, &self.levels).await
     }
 
     async fn write_chunk(
@@ -199,7 +197,7 @@ fn share_of(taken_milli: i128, line: &RefundedLine) -> i128 {
 
 // The parts in the order of the receipt and then of the item, so the level that two lines share
 // runs through them the same way for every body order.
-fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Part>, ApiError> {
+fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Part>, PlanError> {
     let mut by_line: HashMap<Uuid, Vec<Deduction>> = HashMap::new();
     for deduction in deductions {
         by_line
@@ -233,12 +231,12 @@ fn parts_of(lines: &[RefundedLine], deductions: Vec<Deduction>) -> Result<Vec<Pa
     Ok(parts)
 }
 
-fn too_big(what: &str, value: i128) -> ApiError {
+fn too_big(what: &str, value: i128) -> PlanError {
     tracing::error!(
         value,
         "{what} of a refund does not fit what the ledger holds"
     );
-    ApiError::Internal
+    PlanError::TooBig
 }
 
 /// Works out what the refund of `lines` does to stock and locks the levels it needs, once, in the
@@ -248,18 +246,15 @@ pub(in crate::api) async fn plan(
     outlet_id: Uuid,
     sale_id: Uuid,
     lines: &[RefundedLine],
-) -> Result<Plan, ApiError> {
-    let deductions = read_deductions(tx, sale_id, lines.iter().map(|line| line.id).collect())
-        .await
-        .map_err(database_error)?;
+) -> Result<Plan, PlanError> {
+    let deductions =
+        read_deductions(tx, sale_id, lines.iter().map(|line| line.id).collect()).await?;
     let parts = parts_of(lines, deductions)?;
     if parts.is_empty() {
         return Ok(Plan::default());
     }
     let item_ids: Vec<Uuid> = parts.iter().map(|part| part.item_id).collect();
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
-        .await
-        .map_err(database_error)?;
+    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
     // The quantity on hand and the average cost of each item as the rows leave them.
     let mut running: BTreeMap<Uuid, (i64, i64)> = levels
         .iter()
@@ -270,8 +265,10 @@ pub(in crate::api) async fn plan(
     let mut changed: BTreeSet<Uuid> = BTreeSet::new();
     for part in &parts {
         let (on_hand, average) = running.get_mut(&part.item_id).ok_or_else(|| {
-            tracing::error!(item_id = %part.item_id, "a locked level is missing");
-            ApiError::Internal
+            DbErr::Custom(format!(
+                "the level of item {} is missing after its lock",
+                part.item_id
+            ))
         })?;
         if part.share_milli > MOVEMENT_MAX {
             return Err(too_big("a quantity", part.share_milli.into()));
@@ -289,7 +286,8 @@ pub(in crate::api) async fn plan(
                         *average,
                         part.share_milli,
                         part.unit_cost_e4,
-                    )?
+                    )
+                    .map_err(|_| PlanError::TooBig)?
                 };
                 changed.insert(part.item_id);
                 (
