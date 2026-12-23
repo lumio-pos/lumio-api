@@ -1,5 +1,5 @@
-// `getSalesSummaryReport`, `listItemSalesReport`, `exportReport`, `getCashSummaryReport` and
-// `listCashMovementReport` (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
+// `getSalesSummaryReport`, `listItemSalesReport`, `exportReport`, `getCashSummaryReport`,
+// `listCashMovementReport` and `getProfitReport` (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
 // as a till does, and every refund through `createRefund`, so the figures under test are the ones
 // the server keeps as it stores them, and each is checked against a direct sum over the stored
 // rows. A past business date has a fixed instant, so no test depends on the day it runs on.
@@ -24,7 +24,7 @@ use crate::common::{
     invalid_query, out_of_scope, query_refused, send, sign_up,
     sync::{
         COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, paid_sale, plain_line,
-        statuses, sync_post, till_shop,
+        service_lines, statuses, sync_post, till_shop,
     },
 };
 use crate::shifts::reasoned;
@@ -35,6 +35,9 @@ const OTHER_EMAIL: &str = "budi@kopibudi.example";
 const TEA: u32 = 3002;
 const SPECIAL: u32 = 3003;
 const BREAD: u32 = 3004;
+const TOP_UP: u32 = 3011;
+const WITHDRAWAL: u32 = 3012;
+const DEPOSIT: u32 = 3013;
 // An item the catalogue does not hold, which a sale may still name.
 const UNKNOWN: u32 = 3100;
 // 10:00 in Jakarta on the business dates, which the outlets cut at midnight.
@@ -355,6 +358,10 @@ fn cash_summary_path(query: &str) -> String {
 
 fn cash_path(query: &str) -> String {
     format!("/reports/cash-movements?{query}")
+}
+
+fn profit_path(query: &str) -> String {
+    format!("/reports/profit?{query}")
 }
 
 // The sums of one reason: how many records and how much went in, then out.
@@ -1078,6 +1085,302 @@ async fn a_reader_without_costs_view_sees_no_cost_and_no_profit() {
         .map(|row| item_record(row, "Kedai 1"))
         .collect();
     assert_eq!(file.records()[1..], records);
+}
+
+// ---- The net profit ------------------------------------------------------------------------
+
+impl Shop {
+    // The examples that the owner wrote, on a shift of the first day with a float of 1000000. Each
+    // has what it adds to the drawer, the sales, the gross profit and the net profit.
+    async fn examples(&self) -> Vec<(Vec<Value>, [i64; 4])> {
+        self.f.type_cost(&self.owner, COFFEE, "2800").await;
+        for (number, name, kind) in [
+            (TOP_UP, "Top-up DANA", "pass_through"),
+            (WITHDRAWAL, "Tarik tunai", "cash_withdrawal"),
+            (DEPOSIT, "Setor tunai", "pass_through"),
+        ] {
+            let mut body = item(number, name);
+            body["saleKind"] = json!(kind);
+            body["isTaxed"] = json!(false);
+            body["costAmount"] = json!("0");
+            created(&self.f.post(ITEMS, &self.owner, &body).await);
+        }
+        self.push(&self.till, &[self.ctx.open(1, 1, 1_000_000)])
+            .await;
+        let c = &self.ctx;
+        let sale = |sequence, n, lines, tender, kind| {
+            c.sale(sequence, paid_sale(c, n, lines, tender, kind))
+        };
+        let goods = vec![plain_line(5001, 1, COFFEE, 1, 3_500)];
+        let top_up = service_lines(2, TOP_UP, 1, 100_000, 2_500);
+        let withdrawal = service_lines(3, WITHDRAWAL, 1, 100_000, 5_000);
+        let deposit = service_lines(4, DEPOSIT, 1, 100_000, 5_000);
+        let paid_out = |sequence, amount, reason| {
+            reasoned(c.movement(sequence, 1, "pay_out", amount, "Kas"), reason)
+        };
+        vec![
+            (
+                vec![sale(2, 1, goods, &self.cash, "cash")],
+                [3_500, 3_500, 700, 700],
+            ),
+            (
+                vec![sale(3, 2, top_up, &self.cash, "cash")],
+                [102_500, 2_500, 2_500, 2_500],
+            ),
+            (
+                vec![
+                    sale(4, 3, withdrawal, &self.qris, "edc_qris"),
+                    paid_out(5, 100_000, "cash_withdrawal"),
+                ],
+                [-100_000, 5_000, 5_000, 5_000],
+            ),
+            (
+                vec![sale(6, 4, deposit, &self.cash, "cash")],
+                [105_000, 5_000, 5_000, 5_000],
+            ),
+            (
+                vec![paid_out(7, 500_000, "bank_deposit")],
+                [-500_000, 0, 0, 0],
+            ),
+            (
+                vec![paid_out(8, 200_000, "stock_purchase")],
+                [-200_000, 0, 0, 0],
+            ),
+            (
+                vec![paid_out(9, 50_000, "expense")],
+                [-50_000, 0, 0, -50_000],
+            ),
+        ]
+    }
+
+    // The examples, the rent of each outlet on the first day and the wages of the whole business on
+    // the second.
+    async fn examples_and_entered_costs(&self) {
+        for (operations, _) in self.examples().await {
+            self.push(&self.till, &operations).await;
+        }
+        self.enter_cost(101, Some(1), DAY1, "rent", 2_000_000).await;
+        self.enter_cost(102, None, DAY2, "wages", 1_500_000).await;
+        self.enter_cost(103, Some(2), DAY1, "rent", 700_000).await;
+    }
+
+    async fn enter_cost(&self, n: u32, outlet: Option<u32>, date: &str, kind: &str, amount: i64) {
+        let body = json!({
+            "id": id(n),
+            "outletId": outlet.map(id),
+            "businessDate": date,
+            "kind": kind,
+            "amount": amount,
+        });
+        created(&self.f.post("/expenses", &self.owner, &body).await);
+    }
+
+    async fn profit_report(&self, query: &str, who: &SignedIn) -> Value {
+        ok(&self.f.get(&profit_path(query), who).await).clone()
+    }
+}
+
+// The date and the net profit of each row, and the net profit of all of them.
+fn net_profits(report: &Value) -> Value {
+    let rows: Vec<Value> = report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| json!([row["businessDate"], row["totals"]["netProfitAmount"]]))
+        .collect();
+    json!([rows, report["grandTotals"]["netProfitAmount"]])
+}
+
+#[tokio::test]
+async fn the_examples_of_the_owner_give_the_drawer_the_sales_and_the_profit() {
+    let s = shop().await;
+    let day = one_day(DAY1);
+    let mut sums = [1_000_000, 0, 0, 0];
+    for (operations, adds) in s.examples().await {
+        s.push(&s.till, &operations).await;
+        for (sum, add) in sums.iter_mut().zip(adds) {
+            *sum += add;
+        }
+        let shift = s.get(&format!("/shifts/{}/report", id(1001))).await;
+        let totals = &s.profit_report(&day, &s.owner).await["grandTotals"];
+        assert_eq!(
+            json!([
+                ok(&shift)["shift"]["expectedCash"],
+                totals["netSalesExcludingTaxAmount"],
+                totals["grossProfitAmount"],
+                totals["netProfitAmount"],
+            ]),
+            json!([sums[0], sums[1], sums[2].to_string(), sums[3].to_string()])
+        );
+    }
+    assert_eq!(sums[0], 361_000);
+
+    let report = s.profit_report(&day, &s.owner).await;
+    let totals = json!({
+        "netSalesExcludingTaxAmount": 16_000,
+        "costAmount": "2800",
+        "uncostedAmount": 0,
+        "grossProfitAmount": "13200",
+        "drawerExpenseAmount": 50_000,
+        "enteredExpenseAmount": 0,
+        "netProfitAmount": "-36800",
+    });
+    assert_eq!(
+        without_time(&report),
+        json!({
+            "businessDateFrom": DAY1,
+            "businessDateTo": DAY1,
+            "rows": [{ "businessDate": DAY1, "totals": totals }],
+            "grandTotals": totals,
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_entered_cost_counts_on_its_date_and_outlet() {
+    let s = shop().await;
+    s.examples_and_entered_costs().await;
+    let days = both_days();
+    assert_eq!(
+        net_profits(&s.profit_report(&days, &s.owner).await),
+        json!([[[DAY1, "-2736800"], [DAY2, "-1500000"]], "-4236800"])
+    );
+    let outlet = format!("{days}&outletId={}", id(1));
+    assert_eq!(
+        net_profits(&s.profit_report(&outlet, &s.owner).await),
+        json!([[[DAY1, "-2036800"]], "-2036800"])
+    );
+    for number in [101, 102, 103] {
+        ok(&s
+            .f
+            .delete(&format!("/expenses/{}", id(number)), &s.owner)
+            .await);
+    }
+    assert_eq!(
+        net_profits(&s.profit_report(&days, &s.owner).await),
+        json!([[[DAY1, "-36800"]], "-36800"])
+    );
+}
+
+#[tokio::test]
+async fn a_manager_of_one_outlet_does_not_see_the_costs_of_the_whole_business() {
+    let mut s = shop().await;
+    s.examples_and_entered_costs().await;
+    let manager =
+        s.f.add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str()])
+            .await;
+    let report = s.profit_report(&both_days(), &manager).await;
+    assert_eq!(report["grandTotals"]["enteredExpenseAmount"], 2_000_000);
+    assert_eq!(
+        net_profits(&report),
+        json!([[[DAY1, "-2036800"]], "-2036800"])
+    );
+}
+
+#[tokio::test]
+async fn a_cost_that_was_taken_back_does_not_lower_the_profit() {
+    let s = shop().await;
+    let expense = |sequence, kind| {
+        let record = s.ctx.movement(sequence, 1, kind, 500_000, "Listrik");
+        reasoned(record, "expense")
+    };
+    s.push(
+        &s.till,
+        &[
+            s.ctx.open(1, 1, 1_000_000),
+            expense(2, "pay_out"),
+            expense(3, "pay_in"),
+        ],
+    )
+    .await;
+    let report = s.profit_report(&one_day(DAY1), &s.owner).await;
+    assert_eq!(report["grandTotals"]["drawerExpenseAmount"], 0);
+    assert_eq!(net_profits(&report), json!([[[DAY1, "0"]], "0"]));
+}
+
+#[tokio::test]
+async fn a_drawer_cost_counts_on_the_date_of_its_shift() {
+    let s = shop().await;
+    // 23:30 on the first day in Jakarta, and 00:30 on the second.
+    let before = s.at("2025-06-01T16:30:00.000Z");
+    let after = s.at("2025-06-01T17:30:00.000Z");
+    let record = after.movement(2, 1, "pay_out", 300, "Parkir");
+    s.push(
+        &s.till,
+        &[before.open(1, 1, 0), reasoned(record, "expense")],
+    )
+    .await;
+    assert_eq!(
+        net_profits(&s.profit_report(&both_days(), &s.owner).await),
+        json!([[[DAY1, "-300"]], "-300"])
+    );
+}
+
+#[tokio::test]
+async fn the_gross_profit_equals_the_sales_summary() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "2800.5").await;
+    // A refund counts on the day it is made, so the sales are of today too.
+    s.ctx.at = s.f.at("-1 hour").await;
+    let now = &s.ctx.at;
+    s.sell(vec![
+        s.exclusive(now, 1),
+        s.of_item(now, 2, TEA, "Teh manis"),
+    ])
+    .await;
+    let (till, d) = s.second_till(2).await;
+    let outlet_two = bill(&s.ctx, &s.cash, 3, 2);
+    s.push(&till, &[d.open(1, 2, 0), d.sale(2, outlet_two)])
+        .await;
+    created(&s.refund(1, 1).await);
+
+    let yesterday: String =
+        s.f.scalar(&format!(
+            "select (business_date(now(), '{}') - 1)::text",
+            id(1)
+        ))
+        .await;
+    let days = format!(
+        "businessDateFrom={yesterday}&businessDateTo={}",
+        s.today().await
+    );
+    let gross = |totals: &Value| {
+        json!([
+            totals["costAmount"],
+            totals["grossProfitAmount"],
+            totals["uncostedAmount"],
+        ])
+    };
+    let summary = s.get(&summary_path(&days)).await;
+    let report = s.profit_report(&days, &s.owner).await;
+    // Three cups that cost 2800.5 were sold for 20000 each without the tax, after the refund of
+    // one. Nobody knows the cost of the tea.
+    let expected = json!(["8401.5", "51598.5", 40_000]);
+    assert_eq!(gross(&ok(&summary)["grandTotals"]), expected);
+    assert_eq!(gross(&report["grandTotals"]), expected);
+}
+
+#[tokio::test]
+async fn the_profit_report_needs_both_permissions() {
+    let mut s = shop().await;
+    let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let path = profit_path(&one_day(DAY1));
+    for permission in ["reports.view", "costs.view"] {
+        ok(&s.f.get(&path, &manager).await);
+        s.f.run(&format!(
+            "update role set permissions = array_remove(permissions, '{permission}')
+             where name = 'Manager'"
+        ))
+        .await;
+        denied(&s.f.get(&path, &manager).await);
+        s.f.run(&format!(
+            "update role set permissions = array_append(permissions, '{permission}')
+             where name = 'Manager'"
+        ))
+        .await;
+    }
+    let reply = send(&s.f.app, bearer(Method::GET, &path, &s.till.access)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
 }
 
 // ---- What leaves no figure -----------------------------------------------------------------
@@ -1988,6 +2291,7 @@ async fn a_range_of_more_than_93_days_or_a_reversed_one_is_refused() {
     let reversed = "businessDateFrom=2025-06-02&businessDateTo=2025-06-01";
     ok(&s.get(&summary_path(longest)).await);
     ok(&s.get(&items_path(longest)).await);
+    ok(&s.get(&profit_path(longest)).await);
     for report in ["sales_summary", "sales_refunds"] {
         assert_eq!(
             s.export(&export_path(report, longest)).await.status,
@@ -2000,6 +2304,7 @@ async fn a_range_of_more_than_93_days_or_a_reversed_one_is_refused() {
         export_path("sales_summary", too_long),
         export_path("item_sales", too_long),
         export_path("sales_refunds", too_long),
+        profit_path(too_long),
     ] {
         assert_error(
             &s.get(&path).await,
@@ -2014,6 +2319,7 @@ async fn a_range_of_more_than_93_days_or_a_reversed_one_is_refused() {
         export_path("sales_summary", reversed),
         export_path("item_sales", reversed),
         export_path("sales_refunds", reversed),
+        profit_path(reversed),
     ] {
         assert_error(
             &s.get(&path).await,
@@ -2146,6 +2452,7 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
             export_path("sales_refunds", &query),
             cash_summary_path(&query),
             cash_path(&query),
+            profit_path(&query),
         ] {
             out_of_scope(&s.f.get(&path, &manager).await);
         }
@@ -2196,6 +2503,7 @@ async fn a_tenant_reads_its_own_sales_only() {
     let mut s = Shop::month().await;
     let record = s.ctx.movement(7, 1, "pay_in", 300, "Kas");
     s.push(&s.till, &[record]).await;
+    s.enter_cost(101, None, DAY1, "wages", 1_500_000).await;
     sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
     let other = s.f.sign_in(OTHER_EMAIL).await;
     let day = both_days();
@@ -2217,6 +2525,8 @@ async fn a_tenant_reads_its_own_sales_only() {
     let cash = s.f.get(&cash_summary_path(&day), &other).await;
     assert_eq!(ok(&cash)["rows"], json!([]));
     assert_eq!(ok(&s.f.get(&cash_path(&day), &other).await), &json!([]));
+    let profit = s.profit_report(&day, &other).await;
+    assert_eq!(net_profits(&profit), json!([[], "0"]));
     // An outlet of the first tenant is no outlet of this one.
     out_of_scope(
         &s.f.get(&summary_path(&format!("{day}&outletId={}", id(1))), &other)
@@ -2239,6 +2549,7 @@ async fn a_read_only_tenant_still_reads_and_exports_the_reports() {
     let day = both_days();
     ok(&s.get(&summary_path(&day)).await);
     ok(&s.get(&items_path(&day)).await);
+    ok(&s.get(&profit_path(&day)).await);
     let cash = s.get(&cash_summary_path(&day)).await;
     assert_eq!(ok(&cash)["rows"][0]["payInAmount"], 300);
     let list = s.get(&cash_path(&day)).await;

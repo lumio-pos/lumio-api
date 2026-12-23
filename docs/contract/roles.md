@@ -40,14 +40,14 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `recipes.manage` | Create recipe versions. | yes | yes | no |
 | `stock.view` | Read stock levels, the ledger and counts. | yes | yes | no |
 | `stock.manage` | Record goods in, adjustments, waste and stock counts. | yes | yes | no |
-| `costs.view` | See cost and margin fields, and type the cost of an item. Without it every `Cost` field is null (`conventions.md`, "Cost fields"). | yes | yes | no |
+| `costs.view` | See cost and margin fields, and type the cost of an item. Without it every `Cost` field is null and `getProfitReport` is refused (`conventions.md`, "Cost fields"). | yes | yes | no |
 | `selling-settings.view` | Read tenders, bill settings, discounts, receipt settings and printers. | yes | yes | no |
 | `tenders.manage` | Create and edit tenders and the tenders of an outlet. | yes | yes | no |
 | `bill-settings.manage` | Edit the PBJT rate, the price mode and the outlet rate. | yes | yes | no |
 | `discounts.manage` | Create and edit preset discounts. | yes | yes | no |
 | `receipt-settings.manage` | Edit receipt and order ticket settings. | yes | yes | no |
 | `printers.manage` | Create, edit and delete printer records of a device. | yes | yes | no |
-| `reports.view` | Read the reports of the back office and the owner dashboard. | yes | yes | no |
+| `reports.view` | Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` too. | yes | yes | no |
 | `reports.export` | Export a report. | yes | yes | no |
 | `expenses.manage` | Enter, list and delete the costs of the shop that were not paid from the drawer. | yes | yes | no |
 | `staff.view` | Read staff profiles. | yes | yes | no |

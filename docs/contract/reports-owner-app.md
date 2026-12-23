@@ -4,7 +4,7 @@ Release 1, built. Error block `60`, so codes read `E-60nnnn`. Paths, the envelop
 
 ## Scope
 
-- Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row, except the cash summary, which adds up the range per reason (team item 21, working default). Which reports exist and which fields they carry is a proposal. The reports are the sales summary, the item sales, the cash summary and the list of cash records, plus the day-close report of the shifts area. No tender, hour or staff report. The cash summary and the list of cash records are settled by the session on 23 December 2026 (LUM-137).
+- Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row, except the cash summary, which adds up the range per reason (team item 21, working default). Which reports exist and which fields they carry is a proposal. The reports are the sales summary, the item sales, the cash summary, the list of cash records and the net profit, plus the day-close report of the shifts area. No tender, hour or staff report. The cash summary and the list of cash records are settled by the session on 23 December 2026 (LUM-137). The net profit is decided by the owner on 23 December 2026 (LUM-129).
 - Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant). Besides the sales summary and the item sales it exports a list of sales and refunds, one row for each sale line and refund line (C95). Settled by the session on 21 December 2026 (LUM-73).
 - Rollups: no endpoint. Daily rollup rows per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included. Settled by the session on 21 December 2026 (LUM-65): there is no rollup job. Each new sale adds itself to the rows of its outlet and business date, and each new refund to the rows of its own business date, in the transaction that stores it (`daily_sales_rollup` and `daily_item_sales_rollup`), so a sale that is stored is in the rows at once and a sale or refund that is seen twice counts once. A sale the server defers or refuses leaves no figure.
 - Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
@@ -75,6 +75,19 @@ What the profit does not show:
 - A sale stored before these fields existed, or by an older release after a rollback, counts as uncosted for the day and is in none of the three figures of an item. A refund of such a sale made later is costed, so its date shows a loss that did not happen.
 - A refund that an older release stores after a rollback counts as uncosted for the day, so it lowers neither the profit nor the cost of its sale. It is in none of the three figures of an item.
 - A `totals_mismatch` sale can make the day and its items differ.
+
+### Net profit
+
+Net profit is gross profit less the costs of the shop: the cash records with the reason `expense` and the costs entered in the web back office. Decided by the owner on 23 December 2026 (LUM-129). A sale without a known cost is not in it, so an `uncostedAmount` above 0 means that the real profit is not known in full.
+
+The rest of this section is settled by the session on 23 December 2026 (LUM-142). Each part counts on its own date and outlet:
+
+- Sales and refunds: as in the sales summary, so the gross profit is the same for the same query.
+- A cost paid from the drawer: the business date and the outlet of the shift, as in the day close and the cash reports. A record of a shift the server does not hold is left out until the shift arrives.
+- An entered cost: its `businessDate`, in full, at its outlet. A date with the rent shows a loss. Read a month and not a day.
+- A cost of the whole business: only when no `outletId` is given and the caller works in all outlets. It is never divided over the outlets, so the net profits of the outlets add up to more than that of the business by these costs.
+
+Only the reason `expense` lowers the profit. Buying stock counts through the cost of the goods, and a bank deposit, the money of the owner, change money and a cash withdrawal are not costs. A record with the reason `other` or without a reason, such as one of a till that sends none, does not lower the profit either. The cash reports show it.
 
 ### SalesSummaryRow
 
@@ -236,11 +249,40 @@ Settled by the session on 21 December 2026 (LUM-68): lengths count Unicode chara
 | outletId | string, uuid | required | | Outlet of the shift. |
 | movement | CashMovement | required | | The record, as in the shifts area. |
 
+### ProfitTotals
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| netSalesExcludingTaxAmount | integer, int64 | required | | Rupiah, sales less refunds, without PBJT and without money that only passes through. |
+| costAmount | string, decimal | required | pattern `^-?[0-9]+(\.[0-9]{1,4})?$` | Rupiah, as `SalesTotals.costAmount`. |
+| uncostedAmount | integer, int64 | required | | Rupiah of the sales whose cost is unknown. It is in no profit figure. |
+| grossProfitAmount | string, decimal | required | pattern as `costAmount` | `netSalesExcludingTaxAmount` minus `uncostedAmount` minus `costAmount`. |
+| drawerExpenseAmount | integer, int64 | required | | Rupiah, pay-outs less pay-ins with the reason `expense`. |
+| enteredExpenseAmount | integer, int64 | required | minimum 0 | Rupiah of the costs entered with `createExpense`. |
+| netProfitAmount | string, decimal | required | pattern as `costAmount` | `grossProfitAmount` minus `drawerExpenseAmount` minus `enteredExpenseAmount`. Below 0 is a loss. |
+
+### ProfitRow
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDate | string, date | required | | Business date. |
+| totals | ProfitTotals | required | | Totals of that date, all outlets added up. |
+
+### ProfitReport
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDateFrom | string, date | required | | First business date asked. |
+| businessDateTo | string, date | required | | Last business date asked, inclusive. |
+| rows | ProfitRow[] | required | sorted by businessDate | One row per date that has a sale, a refund or a cost. |
+| grandTotals | ProfitTotals | required | | Sum of the rows. |
+| dataAsOf | string, date-time | required | | As in `CashSummaryReport`. |
+
 ## Operations
 
 Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which named `GET /openapi.json` as the only one. Settled by the session on 21 December 2026 (LUM-65): the 200 of `exportReport` is built and is the second exception, named in `.claude/rules/openapi.md`, `README.md` and the description of the API. Its 4xx and 5xx are still `ErrorBody`.
 
-The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the five report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
+The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the six report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
 
 Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
@@ -328,6 +370,20 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Response: 200, `result` is `CashMovementReportRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`.
 - Errors: as `getSalesSummaryReport`, plus `invalid_query` for an unknown `reason` or `sort` value or a bad `page` or `pageSize`.
 - Rules, Settled by the session on 23 December 2026 (LUM-137): the records and their dates are those of `getCashSummaryReport`. Ties sort by `id` ascending, whatever the direction of the sort. There is no CSV of the cash records.
+
+### getProfitReport
+
+- Method and path: `GET /reports/profit`
+- Caller: web back office.
+- Permission: `reports.view` and `costs.view`. Without `costs.view` every profit figure would be null, so the report is refused.
+- Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above.
+- Response: 200, `result` is `ProfitReport`.
+- Errors: as `getSalesSummaryReport`.
+- Rules, settled by the session on 23 December 2026 (LUM-142):
+  - What counts, and on which date and outlet, is in "Net profit".
+  - The two reads run in one snapshot. The costs have no rollup, because there are a few a day and one can be entered or deleted for a past date.
+  - It works when the tenant is `read_only`. It runs under the statement limit of `report_tx` (C56). There is no CSV of it.
+  - The owner dashboard shows the gross profit only, because a cash record and an entered cost do not wake its stream.
 
 ### getOwnerDashboard
 

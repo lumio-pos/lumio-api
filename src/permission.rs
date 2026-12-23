@@ -166,7 +166,7 @@ impl Permission {
             Self::StockView => "Read stock levels, the ledger and counts.",
             Self::StockManage => "Record goods in, adjustments, waste and stock counts.",
             Self::CostsView => {
-                "See cost and margin fields, and type the cost of an item. Without it every cost field is null."
+                "See cost and margin fields, and type the cost of an item. Without it every cost field is null and the net profit report is refused."
             }
             Self::SellingSettingsView => {
                 "Read tenders, bill settings, discounts, receipt settings and printers."
@@ -176,7 +176,9 @@ impl Permission {
             Self::DiscountsManage => "Create and edit preset discounts.",
             Self::ReceiptSettingsManage => "Edit receipt and order ticket settings.",
             Self::PrintersManage => "Create, edit and delete printer records of a device.",
-            Self::ReportsView => "Read the reports of the back office and the owner dashboard.",
+            Self::ReportsView => {
+                "Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` too."
+            }
             Self::ReportsExport => "Export a report.",
             Self::ExpensesManage => {
                 "Enter, list and delete the costs of the shop that were not paid from the drawer."

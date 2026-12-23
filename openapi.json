@@ -19831,6 +19831,208 @@
         ]
       }
     },
+    "/reports/profit": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Get the net profit of a range of business dates",
+        "description": "Returns the gross profit, the costs of the shop and the net profit as one row for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, with the outlets added up, and the sum of all the rows. It needs `reports.view` and `costs.view`, and a user who lacks one of them gets 403 `E-110011`. It takes the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The net profit is the gross profit less the cash records with the reason `expense` and the costs entered with `createExpense`. No other cash record lowers it: goods bought for the shop count through the cost of the goods sold, and a bank deposit, the money of the owner, change money and a cash withdrawal are not costs. Sales, refunds and `grossProfitAmount` are those of `getSalesSummaryReport` for the same query. A sale whose cost is unknown is in `uncostedAmount` and in no profit, so above 0 the real profit is not known in full. A cost paid from the drawer counts on the business date and at the outlet of its shift, as in `getCashSummaryReport`, and one of a shift the server does not hold is left out until the shift arrives. An entered cost counts in full on its `businessDate`, so a date with the rent shows a loss: read a month and not a day. A cost of the whole business counts only without `outletId` and for a user who works in all outlets. It is never divided, so the net profits of the outlets add up to more than that of the business by these costs. A cost that is entered or deleted later changes the report of its date. A sale or a cash record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "getProfitReport",
+        "parameters": [
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "The first business date of the range, included, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "The last business date of the range, included, written `YYYY-MM-DD`. At most 92 days after `businessDateFrom`, so a range covers at most 93 days.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only this outlet. Absent covers every outlet the user works in.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profit report.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfitReportBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is missing, malformed or out of range (`E-100008`), the first date is after the last (`E-600001`), or the range is longer than 93 days (`E-600002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reversed": {
+                    "summary": "The first date is after the last.",
+                    "value": {
+                      "success": false,
+                      "message": "`businessDateFrom` is after `businessDateTo`.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600001",
+                          "field": "businessDateFrom",
+                          "message": "`businessDateFrom` is after `businessDateTo`."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tooLong": {
+                    "summary": "The range is longer than 93 days.",
+                    "value": {
+                      "success": false,
+                      "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600002",
+                          "field": "businessDateTo",
+                          "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission of the operation (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/reports/sales-summary": {
       "get": {
         "tags": [
@@ -38488,7 +38690,7 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a cashier device.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read the reports of the back office and the owner dashboard.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a cashier device.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null and the net profit report is refused.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read the reports of the back office and the owner dashboard. The net profit needs `costs.view` too.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
@@ -38884,6 +39086,334 @@
             ],
             "examples": [
               true
+            ]
+          }
+        }
+      },
+      "ProfitReport": {
+        "type": "object",
+        "description": "The net profit of a range of business dates.",
+        "required": [
+          "businessDateFrom",
+          "businessDateTo",
+          "rows",
+          "grandTotals",
+          "dataAsOf"
+        ],
+        "properties": {
+          "businessDateFrom": {
+            "type": "string",
+            "format": "date",
+            "description": "The first business date asked, included.",
+            "examples": [
+              "2026-12-01"
+            ]
+          },
+          "businessDateTo": {
+            "type": "string",
+            "format": "date",
+            "description": "The last business date asked, included.",
+            "examples": [
+              "2026-12-31"
+            ]
+          },
+          "dataAsOf": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the figures were read. A sale or a cash record that is still on a till that has not synced is not in them.",
+            "examples": [
+              "2026-12-21T02:00:00.000Z"
+            ]
+          },
+          "grandTotals": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfitTotals"
+              }
+            ],
+            "type": "object",
+            "description": "The sum of all the rows.",
+            "examples": [
+              {
+                "netSalesExcludingTaxAmount": 4760000,
+                "costAmount": "1904000",
+                "uncostedAmount": 0,
+                "grossProfitAmount": "2856000",
+                "drawerExpenseAmount": 50000,
+                "enteredExpenseAmount": 2000000,
+                "netProfitAmount": "806000"
+              }
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfitRow"
+            },
+            "description": "One row for each business date that has a sale, a refund or a cost, from the oldest. A date with none has no row.",
+            "examples": [
+              [
+                {
+                  "businessDate": "2026-12-20",
+                  "totals": {
+                    "netSalesExcludingTaxAmount": 4760000,
+                    "costAmount": "1904000",
+                    "uncostedAmount": 0,
+                    "grossProfitAmount": "2856000",
+                    "drawerExpenseAmount": 50000,
+                    "enteredExpenseAmount": 2000000,
+                    "netProfitAmount": "806000"
+                  }
+                }
+              ]
+            ]
+          }
+        }
+      },
+      "ProfitReportBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the net profit of a range of business dates.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfitReport"
+              }
+            ],
+            "type": "object",
+            "description": "The profit report.",
+            "examples": [
+              {
+                "businessDateFrom": "2026-12-01",
+                "businessDateTo": "2026-12-31",
+                "rows": [
+                  {
+                    "businessDate": "2026-12-20",
+                    "totals": {
+                      "netSalesExcludingTaxAmount": 4760000,
+                      "costAmount": "1904000",
+                      "uncostedAmount": 0,
+                      "grossProfitAmount": "2856000",
+                      "drawerExpenseAmount": 50000,
+                      "enteredExpenseAmount": 2000000,
+                      "netProfitAmount": "806000"
+                    }
+                  }
+                ],
+                "grandTotals": {
+                  "netSalesExcludingTaxAmount": 4760000,
+                  "costAmount": "1904000",
+                  "uncostedAmount": 0,
+                  "grossProfitAmount": "2856000",
+                  "drawerExpenseAmount": 50000,
+                  "enteredExpenseAmount": 2000000,
+                  "netProfitAmount": "806000"
+                },
+                "dataAsOf": "2026-12-21T02:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "ProfitRow": {
+        "type": "object",
+        "description": "The profit of one business date, all the outlets of the report added up.",
+        "required": [
+          "businessDate",
+          "totals"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date.",
+            "examples": [
+              "2026-12-20"
+            ]
+          },
+          "totals": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfitTotals"
+              }
+            ],
+            "type": "object",
+            "description": "The totals of the date.",
+            "examples": [
+              {
+                "netSalesExcludingTaxAmount": 4760000,
+                "costAmount": "1904000",
+                "uncostedAmount": 0,
+                "grossProfitAmount": "2856000",
+                "drawerExpenseAmount": 50000,
+                "enteredExpenseAmount": 2000000,
+                "netProfitAmount": "806000"
+              }
+            ]
+          }
+        }
+      },
+      "ProfitTotals": {
+        "type": "object",
+        "description": "What the shop earned on a group of business dates, less what it cost to run.",
+        "required": [
+          "netSalesExcludingTaxAmount",
+          "costAmount",
+          "uncostedAmount",
+          "grossProfitAmount",
+          "drawerExpenseAmount",
+          "enteredExpenseAmount",
+          "netProfitAmount"
+        ],
+        "properties": {
+          "costAmount": {
+            "type": "string",
+            "description": "Rupiah, up to 4 decimals: the cost of the goods sold, as `SalesTotals.costAmount`.",
+            "examples": [
+              "1904000"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "drawerExpenseAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of the costs paid from the drawers: the pay-outs less the pay-ins with the reason `expense`. Negative when more was put back than taken out.",
+            "examples": [
+              50000
+            ]
+          },
+          "enteredExpenseAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of the costs entered with `createExpense`.",
+            "examples": [
+              2000000
+            ],
+            "minimum": 0
+          },
+          "grossProfitAmount": {
+            "type": "string",
+            "description": "Rupiah, up to 4 decimals: `netSalesExcludingTaxAmount` minus `uncostedAmount` minus `costAmount`. Negative is a loss.",
+            "examples": [
+              "2856000"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "netProfitAmount": {
+            "type": "string",
+            "description": "Rupiah, up to 4 decimals: `grossProfitAmount` minus `drawerExpenseAmount` minus `enteredExpenseAmount`. Negative is a loss.",
+            "examples": [
+              "806000"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "netSalesExcludingTaxAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of the sales less the refunds, without PBJT and without the money that the shop only hands on.",
+            "examples": [
+              4760000
+            ]
+          },
+          "uncostedAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of `netSalesExcludingTaxAmount` whose cost is unknown. It is in no profit figure, so above 0 the profit is not known in full.",
+            "examples": [
+              0
             ]
           }
         }
@@ -50097,7 +50627,7 @@
     },
     {
       "name": "reports",
-      "description": "The reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills, which have no CSV. A range covers at most 93 days."
+      "description": "The reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills and the net profit, which have no CSV. A range covers at most 93 days."
     },
     {
       "name": "roles",
