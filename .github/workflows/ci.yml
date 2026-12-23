@@ -239,6 +239,7 @@ jobs:
           head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
           expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/x")" 200
           expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/x")" 413
+          expect "/docs: a body of 6 MiB and 1 byte" "$(code -X GET --data-binary @"$RUNNER_TEMP/body-over" "$site/docs")" 413
 
           # /docs is a file of Caddy: the page, with the policy of the Caddyfile, and no request to the API.
           reached=$(wc -l < "$UPSTREAM_LOG")
