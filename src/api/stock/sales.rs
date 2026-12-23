@@ -6,7 +6,8 @@
 //
 // A line sells whole units and a recipe or a modifier names thousandths of a unit, so a deduction
 // is exact in thousandths and nothing is rounded. Only the cost is, and it is rounded per movement,
-// so the cost of a line is the sum of the rows the ledger shows. Every sum runs in `i128`.
+// so the cost of a line that takes stock out is the sum of the rows the ledger shows. A line of an
+// item that is not stocked has a cost and no row. Every sum runs in `i128`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -40,8 +41,13 @@ struct Recipe {
 struct Catalogue {
     /// The recipe versions that have a line, by id. An unknown version and an empty one are not here.
     recipes: HashMap<Uuid, Recipe>,
-    /// The items among the ones a line sold and a delta changed, and whether each is stocked.
-    stocked: HashMap<Uuid, bool>,
+    /// The items among the ones a line sold and a delta changed.
+    items: HashMap<Uuid, KnownItem>,
+}
+
+struct KnownItem {
+    is_stocked: bool,
+    cost_e4: Option<i64>,
 }
 
 async fn read_catalogue(tx: &TenantTx, lines: &[SoldLine]) -> Result<Catalogue, DbErr> {
@@ -90,15 +96,24 @@ async fn read_catalogue(tx: &TenantTx, lines: &[SoldLine]) -> Result<Catalogue, 
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select id, is_stocked from item where tenant_id = $1 and id = any($2::uuid[])",
+            "select id, is_stocked, cost_e4 from item
+             where tenant_id = $1 and id = any($2::uuid[])",
             [tx.tenant_id().into(), named.into()],
         ))
         .await?;
-    let stocked = rows
+    let items = rows
         .iter()
-        .map(|row| Ok((row.try_get("", "id")?, row.try_get("", "is_stocked")?)))
+        .map(|row| {
+            Ok((
+                row.try_get("", "id")?,
+                KnownItem {
+                    is_stocked: row.try_get("", "is_stocked")?,
+                    cost_e4: row.try_get("", "cost_e4")?,
+                },
+            ))
+        })
         .collect::<Result<_, DbErr>>()?;
-    Ok(Catalogue { recipes, stocked })
+    Ok(Catalogue { recipes, items })
 }
 
 /// What one line takes out of stock.
@@ -107,18 +122,25 @@ struct Taken {
     version: Option<Uuid>,
     /// Thousandths per item, always above zero.
     amounts: BTreeMap<Uuid, i128>,
+    /// The cost that no movement carries, in ten-thousandths of a rupiah. None is unknown.
+    own_cost_e4: Option<i128>,
 }
 
 fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
     // A line of 0 or below is stored and flagged by the sale, and takes nothing out: a negative
     // quantity times a negative change would put stock back. A line whose item the tenant does not
     // hold is flagged too, and its options take nothing out with it.
-    if line.quantity <= 0 || !catalogue.stocked.contains_key(&line.item_id) {
+    let Some(sold) = catalogue
+        .items
+        .get(&line.item_id)
+        .filter(|_| line.quantity > 0)
+    else {
         return Taken {
             version: None,
             amounts: BTreeMap::new(),
+            own_cost_e4: None,
         };
-    }
+    };
     let quantity = i128::from(line.quantity);
     // A version that the server does not hold, that belongs to another item or that has no line
     // means the item has no recipe. Versions are made online and never deleted, so only a till
@@ -130,6 +152,7 @@ fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
             .is_some_and(|recipe| recipe.item_id == line.item_id)
     });
     let mut amounts: BTreeMap<Uuid, i128> = BTreeMap::new();
+    let mut own_cost_e4 = Some(0);
     match version.and_then(|id| catalogue.recipes.get(&id)) {
         // Whatever the sold item is: the ingredients are what leaves the shelf.
         Some(recipe) => {
@@ -137,20 +160,27 @@ fn take(line: &SoldLine, catalogue: &Catalogue) -> Taken {
                 *amounts.entry(*ingredient_id).or_default() += quantity * i128::from(*milli);
             }
         }
-        None if catalogue.stocked.get(&line.item_id) == Some(&true) => {
+        None if sold.is_stocked => {
             amounts.insert(line.item_id, quantity * UNIT_MILLI);
         }
-        None => {}
+        None => own_cost_e4 = sold.cost_e4.map(|cost| quantity * i128::from(cost)),
     }
-    // The ingredient of a delta that the tenant does not hold has no level to take it from.
+    // The ingredient of a delta that the tenant does not hold has no level to take it from. One that
+    // is added has an unknown cost, and one that is taken away was not in the line.
     for (ingredient_id, milli) in &line.deltas {
-        if catalogue.stocked.contains_key(ingredient_id) {
+        if catalogue.items.contains_key(ingredient_id) {
             *amounts.entry(*ingredient_id).or_default() += quantity * i128::from(*milli);
+        } else if *milli > 0 {
+            own_cost_e4 = None;
         }
     }
     // A change that outweighs the recipe leaves nothing to take out, and never puts stock back.
     amounts.retain(|_, amount| *amount > 0);
-    Taken { version, amounts }
+    Taken {
+        version,
+        amounts,
+        own_cost_e4,
+    }
 }
 
 /// The movements a sale writes, worked out from the levels the caller holds locked.
@@ -159,7 +189,7 @@ pub(in crate::api) struct Plan {
     movements: Vec<Value>,
     /// The item, its quantity on hand and its average cost once the sale is in.
     levels: Vec<(Uuid, i64, i64)>,
-    /// The cost of each line that moved stock, in ten-thousandths of a rupiah.
+    /// The cost of each line whose cost is known, in ten-thousandths of a rupiah.
     line_costs: HashMap<Uuid, i64>,
     too_big: bool,
 }
@@ -177,7 +207,7 @@ impl Plan {
         self.movements.len()
     }
 
-    /// The cost of the line, or none when it moved no stock or the sale is `too_big`.
+    /// The cost of the line, or none when it is unknown or the sale is `too_big`.
     pub(in crate::api) fn line_cost(&self, line_id: Uuid) -> Option<i64> {
         self.line_costs.get(&line_id).copied()
     }
@@ -229,7 +259,7 @@ impl Plan {
     ) -> Result<u64, DbErr> {
         let rows = serde_json::to_string(chunk)
             .map_err(|error| DbErr::Custom(format!("the movements of a sale: {error}")))?;
-        // The time and the business day are those of the sale, and the cost is the average at the
+        // The time and the business day are those of the sale, and the cost is the unit cost at the
         // time of this write. The rows go in as one JSON text, so a sale of many lines does not
         // reach the limit of parameters of a statement, and `n` makes the ids, which are the order
         // of the ledger within one instant, follow the order the plan ran in.
@@ -241,13 +271,14 @@ impl Plan {
                   average_cost_after_e4, is_negative_after, sale_id, sale_line_id,
                   recipe_version_id, staff_id, occurred_at, business_date)
              select s.tenant_id, s.outlet_id, r.item_id, 'sale', r.quantity_delta_milli,
-                    r.unit_cost_e4, r.unit_cost_e4, r.is_negative_after, s.id, r.sale_line_id,
-                    r.recipe_version_id, $4::uuid, s.sold_at, s.business_date
+                    r.unit_cost_e4, r.average_cost_after_e4, r.is_negative_after, s.id,
+                    r.sale_line_id, r.recipe_version_id, $4::uuid, s.sold_at, s.business_date
              from sale s,
                   jsonb_to_recordset($3::text::jsonb)
                       as r (n integer, sale_line_id uuid, item_id uuid,
                             quantity_delta_milli bigint, unit_cost_e4 bigint,
-                            is_negative_after boolean, recipe_version_id uuid)
+                            average_cost_after_e4 bigint, is_negative_after boolean,
+                            recipe_version_id uuid)
              where s.tenant_id = $1 and s.id = $2
              order by r.n",
                 [
@@ -282,29 +313,27 @@ pub(in crate::api) async fn plan(
         .iter()
         .flat_map(|(_, taken)| taken.amounts.keys().copied())
         .collect();
-    if item_ids.is_empty() {
-        return Ok(Plan::default());
-    }
-    let levels = ledger::lock_levels(tx, outlet_id, &item_ids).await?;
+    let levels = if item_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ledger::lock_levels(tx, outlet_id, &item_ids).await?
+    };
     price(&taken, &levels)
 }
 
 // The rows of the movements, in the order of the lines and then of the items, and the level of each
 // item after them all.
 fn price(taken: &[(Uuid, Taken)], levels: &HashMap<Uuid, Level>) -> Result<Plan, DbErr> {
-    // The quantity on hand and the average cost of each item, as the sale leaves them.
-    let mut running: HashMap<Uuid, (i64, i64)> = levels
+    // The level of each item, and its quantity on hand as the sale leaves it.
+    let mut running: HashMap<Uuid, (&Level, i64)> = levels
         .iter()
-        .map(|(item_id, level)| (*item_id, (level.on_hand_milli, level.average_cost_e4)))
+        .map(|(item_id, level)| (*item_id, (level, level.on_hand_milli)))
         .collect();
     let mut plan = Plan::default();
     for (line_id, taken) in taken {
-        if taken.amounts.is_empty() {
-            continue;
-        }
-        let mut cost: i128 = 0;
+        let mut cost = taken.own_cost_e4;
         for (item_id, amount) in &taken.amounts {
-            let (on_hand, average) = running.get_mut(item_id).ok_or_else(|| {
+            let (level, on_hand) = running.get_mut(item_id).ok_or_else(|| {
                 DbErr::Custom(format!(
                     "the level of item {item_id} is missing after its lock"
                 ))
@@ -319,26 +348,32 @@ fn price(taken: &[(Uuid, Taken)], levels: &HashMap<Uuid, Level>) -> Result<Plan,
             let Some(after) = ledger::on_hand_after(*on_hand, delta) else {
                 return Ok(Plan::too_big_to_hold());
             };
-            cost -= ledger::total_cost_e4(delta, *average);
+            let unit_cost = level.unit_cost_e4();
+            cost = cost
+                .zip(unit_cost)
+                .map(|(cost, unit_cost)| cost - ledger::total_cost_e4(delta, unit_cost));
             *on_hand = after;
             plan.movements.push(json!({
                 "n": plan.movements.len(),
                 "sale_line_id": line_id.to_string(),
                 "item_id": item_id.to_string(),
                 "quantity_delta_milli": delta,
-                "unit_cost_e4": *average,
+                "unit_cost_e4": unit_cost.unwrap_or(0),
+                "average_cost_after_e4": level.average_cost_e4,
                 "is_negative_after": after < 0,
                 "recipe_version_id": taken.version.map(|id| id.to_string()),
             }));
         }
-        let Ok(cost) = i64::try_from(cost) else {
-            return Ok(Plan::too_big_to_hold());
-        };
-        plan.line_costs.insert(*line_id, cost);
+        if let Some(cost) = cost {
+            let Ok(cost) = i64::try_from(cost) else {
+                return Ok(Plan::too_big_to_hold());
+            };
+            plan.line_costs.insert(*line_id, cost);
+        }
     }
     plan.levels = running
         .into_iter()
-        .map(|(item_id, (on_hand, average))| (item_id, on_hand, average))
+        .map(|(item_id, (level, on_hand))| (item_id, on_hand, level.average_cost_e4))
         .collect();
     Ok(plan)
 }
@@ -364,8 +399,23 @@ mod tests {
                     lines: vec![(BEANS, 18_000), (MILK, 200_000)],
                 },
             )]),
-            stocked: HashMap::from([(LATTE, false), (BEANS, true), (MILK, true), (SUGAR, false)]),
+            items: known(&[(LATTE, false), (BEANS, true), (MILK, true), (SUGAR, false)]),
         }
+    }
+
+    fn known(items: &[(Uuid, bool)]) -> HashMap<Uuid, KnownItem> {
+        items
+            .iter()
+            .map(|&(item_id, is_stocked)| {
+                (
+                    item_id,
+                    KnownItem {
+                        is_stocked,
+                        cost_e4: None,
+                    },
+                )
+            })
+            .collect()
     }
 
     fn line(quantity: i32, version: Option<Uuid>, deltas: &[(Uuid, i64)]) -> SoldLine {
@@ -388,6 +438,7 @@ mod tests {
             on_hand_milli,
             average_cost_e4,
             low_stock_threshold_milli: None,
+            typed_cost_e4: None,
         }
     }
 
@@ -416,7 +467,7 @@ mod tests {
     #[test]
     fn an_item_with_no_usable_recipe_takes_itself_when_it_is_stocked() {
         let catalogue = Catalogue {
-            stocked: HashMap::from([(LATTE, true)]),
+            items: known(&[(LATTE, true)]),
             ..catalogue()
         };
         let line = |version| line(2, version, &[]);
@@ -446,16 +497,21 @@ mod tests {
     #[test]
     fn an_unstocked_item_or_a_quantity_of_zero_or_below_takes_nothing_out() {
         assert_eq!(amounts(&line(2, None, &[])), []);
+        let mut catalogue = catalogue();
+        catalogue.items.get_mut(&LATTE).unwrap().cost_e4 = Some(28_000_000);
         for quantity in [0, -1, i32::MIN] {
             assert_eq!(
                 amounts(&line(quantity, Some(VERSION), &[(BEANS, -5_000)])),
                 []
             );
+            let taken = take(&line(quantity, None, &[]), &catalogue);
+            assert_eq!(taken.own_cost_e4, None);
         }
         // An item the tenant does not hold takes nothing out, and its options with it.
         let mut unknown = line(1, None, &[(BEANS, 5_000)]);
         unknown.item_id = Uuid::from_u128(77);
         assert_eq!(amounts(&unknown), []);
+        assert_eq!(take(&unknown, &catalogue).own_cost_e4, None);
         // An ingredient the tenant does not hold is skipped.
         assert_eq!(amounts(&line(1, None, &[(Uuid::from_u128(77), 5_000)])), []);
     }
@@ -539,11 +595,11 @@ mod tests {
             beans in 1_i64..=999_999_999_999,
             change in -999_999_999_999_i64..=999_999_999_999,
             on_hand in -999_999_999_999_999_i64..=999_999_999_999_999,
-            average in 0_i64..=9_999_999_999_999,
+            average in 1_i64..=9_999_999_999_999,
         ) {
             let catalogue = Catalogue {
                 recipes: HashMap::from([(VERSION, Recipe { item_id: LATTE, lines: vec![(BEANS, beans)] })]),
-                stocked: HashMap::from([(LATTE, false), (BEANS, true)]),
+                items: known(&[(LATTE, false), (BEANS, true)]),
             };
             let sold = line(quantity, Some(VERSION), &[(BEANS, change)]);
             let levels = HashMap::from([(BEANS, level(on_hand, average))]);

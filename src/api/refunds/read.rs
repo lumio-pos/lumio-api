@@ -309,7 +309,7 @@ pub(in crate::api) async fn list_refunds(
     operation_id = "getRefund",
     tag = crate::api::REFUNDS_TAG,
     summary = "Get a refund with its lines",
-    description = "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and for a line that took no stock out when it was sold. It works when the tenant is `read_only`.",
+    description = "Returns one refund with its lines, the tender it was paid back by, and the shift and device it names. A user needs `sales.view`. A refund that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-400002`. `tenderName` is the name the tender has now, and `itemName` is the name the item had when it was sold. `costAmount` of a line is null without `costs.view`, and when the cost of the sale line is unknown. It works when the tenant is `read_only`.",
     params(("refundId" = String, Path, format = "uuid", description = "The refund.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")),
     security(("session" = []), ("bearer" = [])),
     responses(

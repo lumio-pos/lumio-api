@@ -14,6 +14,7 @@ use crate::common::{
 
 const LATTE: u32 = 3001;
 const BREAD: u32 = 3002;
+const CAKE: u32 = 3003;
 const PLAIN: u32 = 3004;
 const BEANS: u32 = 3101;
 const MILK: u32 = 3102;
@@ -57,6 +58,7 @@ async fn shop() -> Shop {
     for (number, name, stocked, is_ingredient) in [
         (LATTE, "Latte", false, false),
         (BREAD, "Bread", true, false),
+        (CAKE, "Cake", false, false),
         (PLAIN, "Plain", true, false),
         (BEANS, "Beans", true, true),
         (MILK, "Milk", true, true),
@@ -156,6 +158,15 @@ impl Shop {
             .await
     }
 
+    async fn average(&mut self, item: u32) -> i64 {
+        self.f
+            .scalar(&format!(
+                "select average_cost_e4 from stock_level where item_id = '{}'",
+                id(item)
+            ))
+            .await
+    }
+
     async fn cost(&mut self, line_id: u32) -> String {
         self.f
             .scalar(&format!(
@@ -163,6 +174,22 @@ impl Shop {
                 id(line_id)
             ))
             .await
+    }
+
+    // Sells one line on the sale `n` and answers the cost of the line.
+    async fn cost_of(
+        &mut self,
+        n: u32,
+        item: u32,
+        quantity: i64,
+        version: Option<u32>,
+        deltas: &[(u32, &str)],
+    ) -> String {
+        let payload = sale(self, n, single(n, item, quantity, version, deltas));
+        let reply = self.sell(vec![payload]).await;
+        assert_eq!(statuses(&reply), ["applied"]);
+        assert_eq!(flags(&reply), [[""; 0]]);
+        self.cost(5000 + n).await
     }
 
     async fn sale_column(&mut self, n: u32, column: &str) -> String {
@@ -379,6 +406,101 @@ async fn a_deduction_the_ledger_cannot_hold_leaves_the_sale_stored_flagged_and_w
     assert_eq!(statuses(&again), ["applied"]);
     assert_eq!(flags(&again), [[""; 0]]);
     assert_eq!(s.movements().await, "");
+}
+
+#[tokio::test]
+async fn an_item_that_is_not_stocked_costs_what_was_typed() {
+    let mut s = shop().await;
+    assert_eq!(s.cost_of(1, CAKE, 1, None, &[]).await, "null");
+    s.f.type_cost(&s.owner, CAKE, "2800").await;
+    assert_eq!(s.cost_of(2, CAKE, 3, None, &[]).await, "84000000");
+    s.f.type_cost(&s.owner, CAKE, "3000").await;
+    assert_eq!(s.cost_of(3, CAKE, 1, None, &[]).await, "30000000");
+    s.f.type_cost(&s.owner, CAKE, "0").await;
+    assert_eq!(s.cost_of(4, CAKE, 1, None, &[]).await, "0");
+    // A new cost changes no sale that is stored, and none of them moved stock.
+    assert_eq!(s.cost(5001).await, "null");
+    assert_eq!(s.cost(5002).await, "84000000");
+    assert_eq!(s.movements().await, "");
+}
+
+#[tokio::test]
+async fn a_stocked_item_costs_the_typed_cost_until_goods_come_in() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "2800").await;
+    let opening = json!({
+        "id": id(2), "itemId": id(BREAD), "quantityDelta": "10", "reason": "opening_balance",
+        "note": null,
+    });
+    let path = format!("/outlets/{}/stock-adjustments", id(1));
+    created(&s.f.post(&path, &s.owner, &opening).await);
+
+    assert_eq!(s.cost_of(1, BREAD, 2, None, &[]).await, "56000000");
+    assert_eq!(s.movements().await, "Bread|-2000|28000000|false");
+    let average_after: i64 =
+        s.f.scalar("select average_cost_after_e4 from stock_movement where type = 'sale'")
+            .await;
+    assert_eq!(average_after, 0);
+    assert_eq!(s.average(BREAD).await, 0);
+
+    // 8 on hand at 2800 and 5 at 3000.
+    s.receive(3, &[(BREAD, "5", "3000")]).await;
+    assert_eq!(s.average(BREAD).await, 28_769_231);
+    assert_eq!(s.cost_of(2, BREAD, 1, None, &[]).await, "28769231");
+}
+
+#[tokio::test]
+async fn goods_sold_before_they_came_in_keep_the_typed_cost() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, BREAD, "2800").await;
+    assert_eq!(s.cost_of(1, BREAD, 5, None, &[]).await, "140000000");
+    s.receive(2, &[(BREAD, "10", "3000")]).await;
+    assert_eq!(s.on_hand(BREAD).await, "5000");
+    assert_eq!(s.average(BREAD).await, 30_000_000);
+    assert_eq!(s.cost(5001).await, "140000000");
+}
+
+#[tokio::test]
+async fn a_recipe_with_one_unknown_ingredient_has_no_cost() {
+    let mut s = shop().await;
+    let recipe = Some(LATTE_RECIPE);
+    // 18 of beans at 100, 200 of milk at 20 and 5 of sugar at 10. The cost of the latte itself does
+    // not count.
+    s.f.type_cost(&s.owner, LATTE, "9999").await;
+    assert_eq!(s.cost_of(1, LATTE, 1, recipe, &[]).await, "58500000");
+    let ice = [(ICE, "30")];
+    assert_eq!(s.cost_of(2, LATTE, 1, recipe, &ice).await, "null");
+    s.f.type_cost(&s.owner, ICE, "0.5").await;
+    assert_eq!(s.cost_of(3, LATTE, 1, recipe, &ice).await, "58650000");
+    // An ingredient the tenant does not hold.
+    let unknown = [(9998, "1")];
+    assert_eq!(s.cost_of(4, LATTE, 1, recipe, &unknown).await, "null");
+}
+
+#[tokio::test]
+async fn an_option_adds_its_ingredient_to_the_typed_cost() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, CAKE, "2800").await;
+    // 2 at 2800, and 4 of beans at 100.
+    let beans = [(BEANS, "2")];
+    assert_eq!(s.cost_of(1, CAKE, 2, None, &beans).await, "60000000");
+}
+
+#[tokio::test]
+async fn a_cost_too_large_to_keep_leaves_the_sale_without_costs() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, CAKE, "999999999.9999").await;
+    let lines = vec![
+        line(5001, 1, LATTE, 1, Some(LATTE_RECIPE), &[]),
+        line(5002, 2, CAKE, 2_000_000_000, None, &[]),
+    ];
+    let reply = s.sell(vec![sale(&s, 1, lines)]).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+    assert_eq!(flags(&reply), [["totals_mismatch"]]);
+    assert_eq!(s.sale_column(1, "flag_reasons").await, "{E-400014}");
+    assert_eq!(s.movements().await, "");
+    assert_eq!(s.cost(5001).await, "null");
+    assert_eq!(s.cost(5002).await, "null");
 }
 
 #[tokio::test]

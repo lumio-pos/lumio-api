@@ -160,6 +160,14 @@ impl Fixture {
         self.call(Method::PUT, path, who, Some(body)).await
     }
 
+    // Replaces the item with the same fields and this typed cost.
+    pub async fn type_cost(&self, who: &SignedIn, item: u32, cost: &str) {
+        let path = item_path(item);
+        let mut body = ok(&self.get(&path, who).await).clone();
+        body["costAmount"] = json!(cost);
+        ok(&self.put(&path, who, &body).await);
+    }
+
     pub async fn patch(&self, path: &str, who: &SignedIn, body: &Value) -> Reply {
         self.call(Method::PATCH, path, who, Some(body)).await
     }
@@ -315,7 +323,7 @@ pub fn item_path(number: u32) -> String {
 pub fn item(number: u32, name: &str) -> Value {
     json!({
         "id": id(number), "name": name, "categoryId": null, "barcode": null, "price": 8000,
-        "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
+        "costAmount": null, "unit": "pcs", "isStocked": false, "isIngredient": false, "isTaxed": true,
         "isActive": true, "saleKind": "goods", "modifierGroupIds": [], "unavailableOutletIds": [],
     })
 }

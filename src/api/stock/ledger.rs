@@ -44,6 +44,19 @@ pub(super) struct Level {
     pub(super) on_hand_milli: i64,
     pub(super) average_cost_e4: i64,
     pub(super) low_stock_threshold_milli: Option<i64>,
+    pub(super) typed_cost_e4: Option<i64>,
+}
+
+impl Level {
+    /// What one unit costs: the average, or the typed cost of the item while there is no average.
+    /// None is unknown.
+    pub(super) fn unit_cost_e4(&self) -> Option<i64> {
+        if self.average_cost_e4 > 0 {
+            Some(self.average_cost_e4)
+        } else {
+            self.typed_cost_e4
+        }
+    }
 }
 
 /// Takes the lock of the stock of an outlet until the transaction ends. It is held by the writers
@@ -92,11 +105,13 @@ pub(super) async fn lock_levels(
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select item_id, on_hand_milli, average_cost_e4, low_stock_threshold_milli
-             from stock_level
-             where tenant_id = $1 and outlet_id = $2 and item_id = any($3::uuid[])
-             order by item_id
-             for update",
+            "select l.item_id, l.on_hand_milli, l.average_cost_e4, l.low_stock_threshold_milli,
+                    i.cost_e4
+             from stock_level l
+             join item i on i.tenant_id = l.tenant_id and i.id = l.item_id
+             where l.tenant_id = $1 and l.outlet_id = $2 and l.item_id = any($3::uuid[])
+             order by l.item_id
+             for update of l",
             [tx.tenant_id().into(), outlet_id.into(), ids.into()],
         ))
         .await?;
@@ -108,6 +123,7 @@ pub(super) async fn lock_levels(
                     on_hand_milli: row.try_get("", "on_hand_milli")?,
                     average_cost_e4: row.try_get("", "average_cost_e4")?,
                     low_stock_threshold_milli: row.try_get("", "low_stock_threshold_milli")?,
+                    typed_cost_e4: row.try_get("", "cost_e4")?,
                 },
             ))
         })
@@ -328,6 +344,24 @@ mod tests {
         average_after_receipt(on_hand, average, received, cost)
             .ok()
             .unwrap()
+    }
+
+    #[test]
+    fn a_unit_costs_the_average_and_the_typed_cost_while_there_is_none() {
+        for (average_cost_e4, typed_cost_e4, expected) in [
+            (25_000_000, Some(28_000_000), Some(25_000_000)),
+            (0, Some(28_000_000), Some(28_000_000)),
+            (0, None, None),
+            (0, Some(0), Some(0)),
+        ] {
+            let level = Level {
+                on_hand_milli: 0,
+                average_cost_e4,
+                low_stock_threshold_milli: None,
+                typed_cost_e4,
+            };
+            assert_eq!(level.unit_cost_e4(), expected);
+        }
     }
 
     #[test]

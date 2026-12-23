@@ -162,7 +162,9 @@ impl Permission {
             Self::RecipesManage => "Create recipe versions.",
             Self::StockView => "Read stock levels, the ledger and counts.",
             Self::StockManage => "Record goods in, adjustments, waste and stock counts.",
-            Self::CostsView => "See cost and margin fields. Without it every cost field is null.",
+            Self::CostsView => {
+                "See cost and margin fields, and type the cost of an item. Without it every cost field is null."
+            }
             Self::SellingSettingsView => {
                 "Read tenders, bill settings, discounts, receipt settings and printers."
             }

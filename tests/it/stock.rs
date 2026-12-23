@@ -318,7 +318,45 @@ async fn a_receipt_on_zero_or_negative_stock_takes_the_price_paid() {
     assert_eq!(created(&zero)[0]["averageCostAfterAmount"], "3000");
 }
 
+#[tokio::test]
+async fn an_opening_stock_keeps_its_typed_cost_when_goods_come_in() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "2800").await;
+    for (number, item) in [(10, SUGAR), (11, MILK)] {
+        let opening = adjustment(number, item, "100", "opening_balance");
+        created(&f.post(&adjustments(1), &owner, &opening).await);
+    }
+    let goods = receipt(1, &[(SUGAR, "10", "3000"), (MILK, "10", "3000")]);
+    created(&f.post(&receipts(1), &owner, &goods).await);
+    // 100 at 2800 and 10 at 3000. The milk has no typed cost, so it takes the price paid.
+    assert_eq!(on_hand(&f, &owner, 1, SUGAR).await.1, "2818.1818");
+    assert_eq!(on_hand(&f, &owner, 1, MILK).await.1, "3000");
+}
+
 // ---- Adjustments and waste -----------------------------------------------------------------
+
+#[tokio::test]
+async fn waste_and_counts_cost_the_typed_cost_before_goods_come_in() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "1500").await;
+    let lost = f
+        .post(&waste(1), &owner, &wasted(10, SUGAR, "2", "damaged"))
+        .await;
+    let row = created(&lost);
+    assert_eq!(row["unitCostAmount"], "1500");
+    assert_eq!(row["totalCostAmount"], "-3000");
+    assert_eq!(row["averageCostAfterAmount"], "0");
+    // From -2 to 3.
+    let counted = f
+        .post(&counts(1), &owner, &count(COUNT_1, &[(SUGAR, "3")]))
+        .await;
+    let line = &created(&counted)["lines"][0];
+    assert_eq!(line["differenceCostAmount"], "7500");
+    assert_eq!(
+        on_hand(&f, &owner, 1, SUGAR).await,
+        ("3".into(), "0".into())
+    );
+}
 
 #[tokio::test]
 async fn adjustments_and_waste_use_the_average_cost_and_never_change_it() {
@@ -1934,7 +1972,7 @@ async fn an_item_with_no_level_yet_is_counted_from_zero() {
     let line = &created(&reply)["lines"][0];
     assert_eq!(line["expectedQuantity"], "0");
     assert_eq!(line["difference"], "4");
-    // The average of an item with no receipt is 0, so the difference costs nothing.
+    // The item has no receipt and no typed cost, so the difference costs 0.
     assert_eq!(line["differenceCostAmount"], "0");
     assert_eq!(
         on_hand(&f, &owner, 1, SUGAR).await,

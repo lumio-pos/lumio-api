@@ -177,6 +177,22 @@ async fn a_catalogue_write_stamps_each_record_once_in_the_nil_scope_and_only_whe
     assert_eq!(log.next(&mut f).await, lines(&["category 101 nil upsert"]));
 }
 
+#[tokio::test]
+async fn a_change_of_the_cost_stamps_no_till() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    let mut tea = item(201, "Tea");
+    created(&f.post(ITEMS, &owner, &tea).await);
+    let mut log = Log::of(&mut f).await;
+    tea["costAmount"] = json!("2800");
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert!(log.next(&mut f).await.is_empty());
+    tea["costAmount"] = json!("3000");
+    tea["price"] = json!(9000);
+    ok(&f.put(&item_path(201), &owner, &replace_of(&tea)).await);
+    assert_eq!(log.next(&mut f).await, lines(&["item 201 nil upsert"]));
+}
+
 fn of_entity<'a>(changes: &'a [Value], entity: &str) -> Vec<&'a Value> {
     changes
         .iter()

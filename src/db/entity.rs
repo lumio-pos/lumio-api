@@ -308,7 +308,7 @@ pub mod category {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// The price is in whole rupiah.
+// The price is in whole rupiah and the cost in ten-thousandths of a rupiah.
 pub mod item {
     use sea_orm::entity::prelude::*;
 
@@ -323,6 +323,7 @@ pub mod item {
         pub name: String,
         pub barcode: Option<String>,
         pub price: Option<i64>,
+        pub cost_e4: Option<i64>,
         pub unit: String,
         pub is_stocked: bool,
         pub is_ingredient: bool,

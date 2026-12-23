@@ -35,6 +35,7 @@ use super::{
     principal::Principal,
     query::ApiQuery,
     read_only::ensure_writable,
+    stock::{Costs, cost_field},
     subscription::utc_text,
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
@@ -223,6 +224,13 @@ pub(super) struct Item {
     /// List price in whole rupiah, as the tenant types it. Whether it includes PBJT is `isTaxInclusive` of the bill settings, and the API never converts it. Null only for an ingredient.
     #[schema(required = true, format = Int64, minimum = 0, examples(8000))]
     price: Option<i64>,
+    /// The cost a person typed for one unit, in rupiah with up to 4 decimals and no trailing zero. It counts in an outlet until goods are received there, and then the moving average counts. For a service it is what the supplier charges for one. `0` is known to cost nothing. Null means it is unknown, or that the caller lacks `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
+        examples("2800")
+    )]
+    cost_amount: Option<String>,
     /// The one unit the item is sold in, such as `pcs`. For an ingredient it is the unit of its quantities.
     #[schema(min_length = 1, max_length = 16, examples("glass"))]
     unit: String,
@@ -269,6 +277,7 @@ fn item_example() -> serde_json::Value {
         "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
         "barcode": "8991234567890",
         "price": 8000,
+        "costAmount": "2800",
         "unit": "glass",
         "isStocked": false,
         "isIngredient": false,
@@ -330,6 +339,9 @@ pub(super) struct ItemCreate {
     /// List price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.
     #[schema(format = Int64, minimum = 0, examples(8000))]
     price: Option<i64>,
+    /// The cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Absent or null means it is unknown.
+    #[schema(pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$", examples("2800"))]
+    cost_amount: Option<String>,
     /// The unit, 1 to 16 characters with the rules of `name`.
     #[schema(min_length = 1, max_length = 16, examples("glass"))]
     unit: String,
@@ -378,6 +390,14 @@ pub(super) struct ItemInput {
     /// New list price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.
     #[schema(format = Int64, minimum = 0, examples(9000))]
     price: Option<i64>,
+    /// New cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Null means it is unknown. From a user without `costs.view`, who reads null, null keeps the stored cost.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(
+        required = true,
+        pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
+        examples("3000")
+    )]
+    cost_amount: Option<String>,
     /// New unit, with the rules of `unit` in `createItem`.
     #[schema(min_length = 1, max_length = 16, examples("glass"))]
     unit: String,
@@ -539,6 +559,7 @@ impl Item {
         unavailable: &[Uuid],
         groups: &[Uuid],
         photo: Option<ItemPhoto>,
+        costs: Costs,
     ) -> Result<Self, ApiError> {
         Ok(Self {
             id: row.id.to_string(),
@@ -546,6 +567,7 @@ impl Item {
             category_id: row.category_id.map(|id| id.to_string()),
             barcode: row.barcode,
             price: row.price,
+            cost_amount: row.cost_e4.and_then(|e4| costs.show(e4.into())),
             unit: row.unit,
             is_stocked: row.is_stocked,
             is_ingredient: row.is_ingredient,
@@ -567,11 +589,12 @@ async fn stored_item(
     tx: &TenantTx,
     row: item::Model,
     urls: Option<&PhotoUrls>,
+    costs: Costs,
 ) -> Result<Item, ApiError> {
     let unavailable = unavailable_outlets_of(tx, row.id).await?;
     let groups = groups_of_item_id(tx, row.id).await?;
     let photo = photo_of_item(tx, row.id, urls).await?;
-    Item::new(row, &unavailable, &groups, photo)
+    Item::new(row, &unavailable, &groups, photo, costs)
 }
 
 /// The fields of an item that passed every check that needs no read, in the form that is stored.
@@ -580,6 +603,7 @@ struct Fields {
     category_id: Option<Uuid>,
     barcode: Option<String>,
     price: Option<i64>,
+    cost_e4: Option<i64>,
     unit: String,
     is_stocked: bool,
     is_ingredient: bool,
@@ -614,6 +638,17 @@ fn price_field(price: Option<i64>, is_ingredient: bool) -> Result<Option<i64>, R
         )),
         price => Ok(price),
     }
+}
+
+fn typed_cost_field(raw: String) -> Result<i64, Response> {
+    let cost_e4 = cost_field(&raw, "costAmount")?;
+    if cost_e4 < 0 {
+        return Err(invalid_field(
+            "costAmount",
+            "`costAmount` is 0 or more.".to_owned(),
+        ));
+    }
+    Ok(cost_e4)
 }
 
 // The ids of the list `field` in the order of the body, each once.
@@ -671,6 +706,7 @@ impl From<ItemCreate> for ItemInput {
             category_id: body.category_id,
             barcode: body.barcode,
             price: body.price,
+            cost_amount: body.cost_amount,
             unit: body.unit,
             is_stocked: body.is_stocked,
             is_ingredient: body.is_ingredient.unwrap_or(false),
@@ -693,6 +729,7 @@ impl ItemInput {
             .transpose()?;
         let barcode = self.barcode.map(barcode_field).transpose()?;
         let price = price_field(self.price, self.is_ingredient)?;
+        let cost_e4 = self.cost_amount.map(typed_cost_field).transpose()?;
         let unit = display_text(self.unit, "unit", UNIT_MAX)?;
         let modifier_group_ids = group_ids_field(&self.modifier_group_ids)?;
         let outlet_ids_as_sent = ids_field(&self.unavailable_outlet_ids, "unavailableOutletIds")?;
@@ -703,6 +740,7 @@ impl ItemInput {
             category_id,
             barcode,
             price,
+            cost_e4,
             unit,
             is_stocked: self.is_stocked,
             is_ingredient: self.is_ingredient,
@@ -725,7 +763,7 @@ impl ItemInput {
 
 impl Fields {
     // The one form of the values of an item, which the hash of a create and the audit entry of
-    // its `after` both use.
+    // its `after` both use. It holds no cost, because `audit.view` does not need `costs.view`.
     fn values(&self) -> serde_json::Value {
         let mut values = json!({
             "name": self.name,
@@ -1018,13 +1056,14 @@ pub(super) async fn list_items(
     let mut groups = groups_of_items(&tx, &ids).await?;
     let photos = photo_rows(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
+    let costs = Costs::of(&principal.session);
     let items = rows
         .into_iter()
         .map(|row| {
             let outlets = unavailable.remove(&row.id).unwrap_or_default();
             let item_groups = groups.remove(&row.id).unwrap_or_default();
             let photo = photo_of(photos.get(&row.id), urls.as_ref())?;
-            Item::new(row, &outlets, &item_groups, photo)
+            Item::new(row, &outlets, &item_groups, photo, costs)
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
     Ok(Json(ItemListBody::new(items, paging.meta(total))))
@@ -1036,7 +1075,7 @@ pub(super) async fn list_items(
     operation_id = "createItem",
     tag = super::CATALOGUE_TAG,
     summary = "Create an item",
-    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
+    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
     request_body(
         content = ItemCreate,
         description = "The new item.",
@@ -1046,6 +1085,7 @@ pub(super) async fn list_items(
             "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
             "barcode": "8991234567890",
             "price": 8000,
+            "costAmount": "2800",
             "unit": "glass",
             "isStocked": false,
             "isActive": true,
@@ -1075,22 +1115,31 @@ pub(super) async fn create_item(
 ) -> Result<(StatusCode, Json<ItemBody>), Response> {
     principal.require(Permission::CatalogueManage)?;
     let ApiJson(body) = body?;
+    if body.cost_amount.is_some() {
+        principal.require(Permission::CostsView)?;
+    }
     let id = body_uuid(&body.id, "id")?;
     let fields = ItemInput::from(body).check()?;
     principal.require_all_outlets()?;
+    let costs = Costs::of(&principal.session);
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
     let values = fields.values();
-    let hash = create::hash(&values);
+    let mut hashed = values.clone();
+    // Left out when it is unknown, as `saleKind` is for goods.
+    if let Some(cost_e4) = fields.cost_e4 {
+        hashed["costAmount"] = json!(cost_e4);
+    }
+    let hash = create::hash(&hashed);
     // A repeat is answered before the category, the outlets and the groups are checked, so it
     // stays a repeat when the item was archived, or its category, since.
     let (status, item) = match create::find::<item::Entity>(&tx, id, &hash).await? {
         Some(stored) => (
             StatusCode::OK,
-            stored_item(&tx, stored, urls.as_ref()).await?,
+            stored_item(&tx, stored, urls.as_ref(), costs).await?,
         ),
         None => {
             // The category before the item, as in `updateItem`.
@@ -1104,6 +1153,7 @@ pub(super) async fn create_item(
                 name: Set(fields.name.clone()),
                 barcode: Set(fields.barcode.clone()),
                 price: Set(fields.price),
+                cost_e4: Set(fields.cost_e4),
                 unit: Set(fields.unit.clone()),
                 is_stocked: Set(fields.is_stocked),
                 is_ingredient: Set(fields.is_ingredient),
@@ -1140,13 +1190,15 @@ pub(super) async fn create_item(
                         &fields.unavailable_outlet_ids,
                         &fields.modifier_group_ids,
                         None,
+                        costs,
                     )?;
                     (StatusCode::CREATED, item)
                 }
                 // Two first tries at once: the other one won the insert.
-                Created::Repeat(row) => {
-                    (StatusCode::OK, stored_item(&tx, row, urls.as_ref()).await?)
-                }
+                Created::Repeat(row) => (
+                    StatusCode::OK,
+                    stored_item(&tx, row, urls.as_ref(), costs).await?,
+                ),
             }
         }
     };
@@ -1186,7 +1238,7 @@ pub(super) async fn get_item(
         .map_err(database_error)?;
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
-    let item = stored_item(&tx, row, urls.as_ref()).await?;
+    let item = stored_item(&tx, row, urls.as_ref(), Costs::of(&principal.session)).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(item, Meta::default())))
 }
@@ -1197,7 +1249,7 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` and `saleKind` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item or turn a service into goods by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount, and reaches no till.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = ItemInput,
@@ -1207,6 +1259,7 @@ pub(super) async fn get_item(
             "categoryId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01",
             "barcode": "8991234567890",
             "price": 9000,
+            "costAmount": "3000",
             "unit": "glass",
             "isStocked": false,
             "isIngredient": false,
@@ -1239,6 +1292,9 @@ pub(super) async fn update_item(
 ) -> Result<Json<ItemBody>, Response> {
     principal.require(Permission::CatalogueManage)?;
     let ApiJson(body) = body?;
+    if body.cost_amount.is_some() {
+        principal.require(Permission::CostsView)?;
+    }
     let item_id = path_uuid(&item_id, "itemId")?;
     let fields = body.check()?;
     principal.require_all_outlets()?;
@@ -1317,6 +1373,12 @@ pub(super) async fn update_item(
             texts(&fields.unavailable_outlet_ids),
         );
     }
+    let reaches_till = !changes.is_empty();
+    // A caller without `costs.view` reads null, so its null does not mean unknown.
+    if principal.require(Permission::CostsView).is_ok() && fields.cost_e4 != row.cost_e4 {
+        changes.record("isCostChanged", false, true);
+        active.cost_e4 = Set(fields.cost_e4);
+    }
 
     let item = if changes.is_empty() {
         row
@@ -1366,8 +1428,8 @@ pub(super) async fn update_item(
             .await
             .map_err(database_error)?;
         // An item that was not on sale and stays off, such as an ingredient that stays one, is in
-        // no copy of a device. The stamp is the last statement.
-        if is_sellable(&row) || is_sellable(&updated) {
+        // no copy of a device, and no till holds the cost. The stamp is the last statement.
+        if reaches_till && (is_sellable(&row) || is_sellable(&updated)) {
             let action = if is_sellable(&updated) {
                 SyncChangeAction::Upsert
             } else {
@@ -1387,6 +1449,7 @@ pub(super) async fn update_item(
             &fields.unavailable_outlet_ids,
             &fields.modifier_group_ids,
             photo,
+            Costs::of(&principal.session),
         )?,
         Meta::default(),
     )))

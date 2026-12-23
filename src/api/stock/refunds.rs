@@ -6,8 +6,7 @@
 // A line puts back its share of each sale row: the rows of the line are divided by the units sold,
 // as the amount is (`refunds/amounts.rs`), so every unit of a line adds up to the whole row. A
 // share is exact in thousandths, because a sale row is the units sold times what one unit takes.
-// Only the cost is rounded, per row, so the cost of a refund line is the sum of the rows the ledger
-// shows. Every sum runs in `i128`.
+// Every sum runs in `i128`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -70,17 +69,9 @@ pub(in crate::api) struct Plan {
     rows: Vec<Value>,
     /// The item, its quantity on hand and its average cost, for the items that got stock back.
     levels: Vec<(Uuid, i64, i64)>,
-    /// The cost of each line that has rows, in ten-thousandths of a rupiah.
-    line_costs: HashMap<Uuid, i64>,
 }
 
 impl Plan {
-    /// The cost of the refunded quantity of the line, or none when the sale took no stock out for
-    /// it.
-    pub(in crate::api) fn line_cost(&self, line_id: Uuid) -> Option<i64> {
-        self.line_costs.get(&line_id).copied()
-    }
-
     /// Writes the rows and the new levels, which are locked by `plan`.
     pub(in crate::api) async fn write(
         &self,
@@ -261,7 +252,6 @@ pub(in crate::api) async fn plan(
         .map(|(item_id, level)| (*item_id, (level.on_hand_milli, level.average_cost_e4)))
         .collect();
     let mut plan = Plan::default();
-    let mut costs: HashMap<Uuid, i128> = HashMap::new();
     let mut changed: BTreeSet<Uuid> = BTreeSet::new();
     for part in &parts {
         let (on_hand, average) = running.get_mut(&part.item_id).ok_or_else(|| {
@@ -278,7 +268,9 @@ pub(in crate::api) async fn plan(
                 let after = ledger::on_hand_after(*on_hand, part.share_milli)
                     .ok_or_else(|| too_big("the quantity on hand", part.share_milli.into()))?;
                 // Below zero `average_after_receipt` would replace the average with the cost of the old sale.
-                let average_after = if *on_hand < 0 {
+                // A return never gives an item its first average, and a unit cost of 0 was unknown
+                // at the sale and would pull the average down.
+                let average_after = if *on_hand < 0 || *average == 0 || part.unit_cost_e4 == 0 {
                     *average
                 } else {
                     ledger::average_after_receipt(
@@ -301,8 +293,6 @@ pub(in crate::api) async fn plan(
             // The sale took the goods out already, so the level stays as it is.
             StockAction::Waste => ("waste", 0, Some(part.share_milli), *average, *on_hand),
         };
-        *costs.entry(part.line_id).or_default() +=
-            ledger::total_cost_e4(part.share_milli, part.unit_cost_e4);
         plan.rows.push(json!({
             "n": plan.rows.len(),
             "sale_line_id": part.line_id.to_string(),
@@ -318,10 +308,6 @@ pub(in crate::api) async fn plan(
         }));
         *on_hand = after;
         *average = average_after;
-    }
-    for (line_id, cost) in costs {
-        let cost = i64::try_from(cost).map_err(|_| too_big("the cost of a line", cost))?;
-        plan.line_costs.insert(line_id, cost);
     }
     plan.levels = running
         .into_iter()

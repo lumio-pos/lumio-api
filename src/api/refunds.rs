@@ -291,7 +291,7 @@ pub(in crate::api) struct RefundLine {
     amount: i64,
     #[schema(inline)]
     stock_action: StockAction,
-    /// The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: the sum of the cost of the stock rows the refund wrote for the line. Null without `costs.view`, and for a line that took no stock out when it was sold.
+    /// The cost of the refunded quantity in rupiah, with up to 4 decimals and no trailing zero: its share of the cost of the sale line, so the refunds of a line add up to that cost. Null without `costs.view`, and when the cost of the sale line is unknown.
     #[schema(
         required = true,
         pattern = "^[0-9]+(\\.[0-9]{1,4})?$",
