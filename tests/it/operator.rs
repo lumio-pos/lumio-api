@@ -34,7 +34,12 @@ const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
-const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
+const OPERATOR_FUNCTIONS: [&str; 4] = [
+    "operator_mark_invoice_paid",
+    "operator_tenant_outlets",
+    "operator_tenant_owners",
+    "operator_tenants",
+];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.
 // It cannot change or delete an entry of the log, make a second Owner role or change an email.
 const OPERATOR_TABLE_RIGHTS: [&str; 6] = [
