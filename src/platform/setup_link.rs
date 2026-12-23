@@ -20,7 +20,7 @@ pub(crate) struct NewSetupLink {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum SetupLinkError {
+pub enum SetupLinkError {
     #[error("the operating system gave no random bytes: {0}")]
     Random(#[from] SysError),
     #[error(transparent)]

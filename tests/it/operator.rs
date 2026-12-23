@@ -872,7 +872,16 @@ fn the_command_refuses_a_wrong_call_with_the_usage() {
         "--staff",
         "Rina",
     ];
-    let wrong: [Vec<&str>; 10] = [
+    const OWNER_LINK: [&str; 7] = [
+        "owner-link",
+        "--email",
+        "budi@lumio.test",
+        "--name",
+        "Budi",
+        "--staff",
+        "Rina",
+    ];
+    let wrong: [Vec<&str>; 12] = [
         vec![],
         vec!["pay-invoice"],
         VALID[..1].to_vec(),
@@ -886,6 +895,9 @@ fn the_command_refuses_a_wrong_call_with_the_usage() {
         [&VALID[..], &["--when", "now"]].concat(),
         [&VALID[..], &["extra"]].concat(),
         vec!["--invoice", "INV-1", "mark-invoice-paid"],
+        // No --staff, and a flag of the other command.
+        OWNER_LINK[..5].to_vec(),
+        [&OWNER_LINK[..], &["--invoice", "INV-1"]].concat(),
     ];
     for arguments in wrong {
         let output = admin(None, &arguments);

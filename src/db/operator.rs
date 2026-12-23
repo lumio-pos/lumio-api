@@ -15,7 +15,7 @@ use crate::display_name;
 pub(super) const OPERATOR_ROLE: &str = "lumio_operator";
 
 // How `pg_stat_activity` names the command, so an operator finds it.
-const APPLICATION_NAME: &str = "lumio-admin";
+pub(crate) const APPLICATION_NAME: &str = "lumio-admin";
 
 const NUMBER_LEN: RangeInclusive<usize> = 1..=32;
 const STAFF_LEN: RangeInclusive<usize> = 1..=100;

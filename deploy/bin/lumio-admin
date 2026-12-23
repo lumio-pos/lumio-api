@@ -2,6 +2,7 @@
 # Runs the lumio-admin command of the running release with the operator credential, as a transient
 # user, so the credential never reaches this shell or the command line. Sudo logs who ran it.
 # Usage: sudo lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your name>"
+#        sudo lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your name>"
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then

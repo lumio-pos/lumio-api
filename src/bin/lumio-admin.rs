@@ -1,83 +1,117 @@
 // The commands of Lumio staff, run on the server with the URL of the `lumio_operator` role.
 
-use std::{ffi::OsString, process::ExitCode};
+use std::{error::Error, ffi::OsString, process::ExitCode};
 
 use lumio_api::{
-    database_url,
-    db::operator::{MarkInvoicePaid, mark_invoice_paid},
+    ConfigError, OwnerLink, console_origin, create_owner_link, database_url,
+    db::{
+        DatabaseUrl,
+        operator::{MarkInvoicePaid, mark_invoice_paid},
+    },
 };
 
 const OPERATOR_DATABASE_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
-const USAGE: &str = "usage: lumio-admin mark-invoice-paid --invoice <number> --paid-on <YYYY-MM-DD> --staff <name> [--reference <text>]";
+const USAGE: &str = "\
+usage: lumio-admin mark-invoice-paid --invoice <number> --paid-on <YYYY-MM-DD> --staff <name> [--reference <text>]
+       lumio-admin owner-link --email <email> --name <name> --staff <name>";
 
-struct Arguments {
-    invoice: String,
-    paid_on: String,
-    staff: String,
-    reference: Option<String>,
+enum Command {
+    MarkInvoicePaid {
+        invoice: String,
+        paid_on: String,
+        staff: String,
+        reference: Option<String>,
+    },
+    OwnerLink {
+        email: String,
+        name: String,
+        staff: String,
+    },
 }
 
 // The command, then `--flag value` pairs, and anything else is a usage error. Parsed by hand
-// because one command with four flags does not need a crate.
-fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<Arguments> {
-    if arguments.next()?.to_str()? != "mark-invoice-paid" {
-        return None;
+// because two commands with a few flags do not need a crate.
+fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<Command> {
+    match arguments.next()?.to_str()? {
+        "mark-invoice-paid" => {
+            let names = ["--invoice", "--paid-on", "--staff", "--reference"];
+            let [invoice, paid_on, staff, reference] = flag_values(names, arguments)?;
+            Some(Command::MarkInvoicePaid {
+                invoice: invoice?,
+                paid_on: paid_on?,
+                staff: staff?,
+                reference,
+            })
+        }
+        "owner-link" => {
+            let names = ["--email", "--name", "--staff"];
+            let [email, name, staff] = flag_values(names, arguments)?;
+            Some(Command::OwnerLink {
+                email: email?,
+                name: name?,
+                staff: staff?,
+            })
+        }
+        _ => None,
     }
-    let (mut invoice, mut paid_on, mut staff, mut reference) = (None, None, None, None);
+}
+
+// The value of each flag, in the order of `names`. None when a flag is unknown, comes twice or has
+// no value.
+fn flag_values<const N: usize>(
+    names: [&str; N],
+    mut arguments: impl Iterator<Item = OsString>,
+) -> Option<[Option<String>; N]> {
+    let mut values = [const { None }; N];
     while let Some(flag) = arguments.next() {
         let value = arguments.next()?.into_string().ok()?;
-        let slot = match flag.to_str()? {
-            "--invoice" => &mut invoice,
-            "--paid-on" => &mut paid_on,
-            "--staff" => &mut staff,
-            "--reference" => &mut reference,
-            _ => return None,
-        };
-        if slot.replace(value).is_some() {
+        let index = names.iter().position(|name| flag == *name)?;
+        if values[index].replace(value).is_some() {
             return None;
         }
     }
-    Some(Arguments {
-        invoice: invoice?,
-        paid_on: paid_on?,
-        staff: staff?,
-        reference,
-    })
+    Some(values)
+}
+
+fn operator_database_url() -> Result<DatabaseUrl, ConfigError> {
+    database_url(OPERATOR_DATABASE_URL, |name| std::env::var_os(name))
+}
+
+async fn run(command: Command) -> Result<(), Box<dyn Error>> {
+    match command {
+        Command::MarkInvoicePaid {
+            invoice,
+            paid_on,
+            staff,
+            reference,
+        } => {
+            let request = MarkInvoicePaid::new(&invoice, &paid_on, &staff, reference.as_deref())?;
+            let marked = mark_invoice_paid(&operator_database_url()?, &request).await?;
+            println!(
+                "{invoice} paid: tenant {}, period {} to {}",
+                marked.tenant_id, marked.period_start, marked.period_end
+            );
+        }
+        Command::OwnerLink { email, name, staff } => {
+            let request = OwnerLink::new(&email, &name, &staff)?;
+            let origin = console_origin(|name| std::env::var_os(name))?;
+            let link = create_owner_link(&operator_database_url()?, &origin, &request).await?;
+            // The link is alone on standard output, so it can be read without the note.
+            println!("{}", link.url);
+            eprintln!("the link works once, until {}", link.expires_at);
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Some(arguments) = parse(std::env::args_os().skip(1)) else {
+    let Some(command) = parse(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let request = match MarkInvoicePaid::new(
-        &arguments.invoice,
-        &arguments.paid_on,
-        &arguments.staff,
-        arguments.reference.as_deref(),
-    ) {
-        Ok(request) => request,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let url = match database_url(OPERATOR_DATABASE_URL, |name| std::env::var_os(name)) {
-        Ok(url) => url,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match mark_invoice_paid(&url, &request).await {
-        Ok(marked) => {
-            println!(
-                "{} paid: tenant {}, period {} to {}",
-                arguments.invoice, marked.tenant_id, marked.period_start, marked.period_end
-            );
-            ExitCode::SUCCESS
-        }
+    match run(command).await {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE

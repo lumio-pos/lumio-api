@@ -19,6 +19,7 @@ use crate::{
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
 const DATABASE_URL: &str = "LUMIO_DATABASE_URL";
 const WEB_ORIGIN: &str = "LUMIO_WEB_ORIGIN";
+const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
 const ENVIRONMENT: &str = "LUMIO_ENV";
 const RESEND_API_KEY: &str = "LUMIO_RESEND_API_KEY";
 const MAIL_FROM: &str = "LUMIO_MAIL_FROM";
@@ -154,6 +155,15 @@ pub enum ConfigError {
     InvalidMinVersion { name: &'static str },
     #[error("LUMIO_WEB_ORIGIN must use https in production")]
     InsecureWebOrigin,
+    #[error("LUMIO_CONSOLE_ORIGIN is not set")]
+    MissingConsoleOrigin,
+    // The value is left out: it may hold credentials.
+    #[error(
+        "LUMIO_CONSOLE_ORIGIN must be an origin such as https://console.example.com, with no path, query or credentials"
+    )]
+    InvalidConsoleOrigin,
+    #[error("LUMIO_CONSOLE_ORIGIN must use https in production")]
+    InsecureConsoleOrigin,
     #[error("{name} is not set")]
     MissingDatabaseUrl { name: &'static str },
     #[error("{name} is not set, and the subscription has no default for it")]
@@ -186,6 +196,18 @@ pub fn database_url(
         .map_err(|_| ConfigError::NotUtf8 { name })?
         .parse()
         .map_err(|source| ConfigError::InvalidDatabaseUrl { name, source })
+}
+
+/// The origin of the console of Lumio staff, where a set-up link leads. The link is a credential, so
+/// only development may send it over plain http.
+pub fn console_origin(lookup: impl Fn(&str) -> Option<OsString>) -> Result<WebOrigin, ConfigError> {
+    let value =
+        optional_setting(CONSOLE_ORIGIN, &lookup)?.ok_or(ConfigError::MissingConsoleOrigin)?;
+    let origin = WebOrigin::parse(&value).ok_or(ConfigError::InvalidConsoleOrigin)?;
+    if !development(&lookup)? && !origin.as_str().starts_with("https://") {
+        return Err(ConfigError::InsecureConsoleOrigin);
+    }
+    Ok(origin)
 }
 
 // A variable that is set but empty counts as unset, as a blank line in an env file is meant.

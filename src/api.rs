@@ -101,7 +101,7 @@ use error::ApiError;
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
-pub(crate) use subscription::deletion_due;
+pub(crate) use subscription::{deletion_due, utc_text};
 
 const AUDIT_TAG: &str = "audit";
 const AUTH_TAG: &str = "auth";
