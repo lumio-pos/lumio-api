@@ -26,10 +26,11 @@
 # What every site of this VM shares. Another site is a file in /etc/caddy/sites, owned by the
 # repository of that site, and it imports both snippets.
 (lumio_tls) {
-	# The Cloudflare Origin CA certificate (SSL mode Full (strict)), so Caddy asks no ACME server
-	# and needs no port for a challenge. The origin pull client certificate is required: the
-	# Cloudflare ranges are shared by all its customers, and one of them could send a forged
-	# Cf-Connecting-Ip. Only a CA made for this zone is trusted, so only this zone passes.
+	# The Cloudflare Origin CA certificate (SSL mode Full (strict)). It has to name the host of
+	# every site, so that Caddy asks no ACME server and needs no port for a challenge. The origin
+	# pull client certificate is required: the Cloudflare ranges are shared by all its customers,
+	# and one of them could send a forged Cf-Connecting-Ip. Only a CA made for this zone is
+	# trusted, so only this zone passes.
 	tls /etc/caddy/origin.pem /etc/caddy/origin.key {
 		client_auth {
 			mode require_and_verify
