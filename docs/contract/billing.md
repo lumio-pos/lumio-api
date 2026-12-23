@@ -128,7 +128,7 @@ The amount to transfer is the invoice `total`.
 ### InvoiceLineKind (enum)
 
 - `outlet_period`: the outlets counted for the period the invoice covers.
-- `outlet_pro_rata`: one outlet added in the middle of an earlier period, for the whole days from `coveredFrom` to `coveredTo`. An outlet added during the trial has none. Owner decision of 18 December 2026.
+- `outlet_pro_rata`: one outlet added in the middle of an earlier period, for the whole days from `coveredFrom` to `coveredTo`. The days of the trial are never billed. Owner decision of 18 December 2026.
 
 ### InvoiceLine
 

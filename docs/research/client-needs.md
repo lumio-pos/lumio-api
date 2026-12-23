@@ -9,6 +9,12 @@ removed. The clients:
 - The web back office. Decided by the owner on 11 December 2026: in release 1 it is the full back office, where reports, outlets, catalogue, staff, devices and billing are managed. It is built with React and Meta's Astryx design system, by the web developer, in the repository `lumio-web`. Assessment: it is online-only and uses the back-office sessions of team choice 3. Its framework, build tool and hosting are still being researched.
 - The desktop cashier for Windows and Linux. Decided by the owner on 11 December 2026: it lives in the repository `lumio-desktop`, Claude Code sessions build it, and it is released after release 1. It is written in Rust with GPUI, the UI framework of the Zed editor, and the one repository holds both the Windows and the Linux cashier. Assessment: it uses the same sync contract as the Android cashier.
 
+These are the needs as listed before the API was built, kept for their reasons. Release 1 of the API
+is built and answers some of them in another way: no Google sign-in, no new session id at a role
+change, no key attestation, security level or platform at enrolment, and no resume by event id.
+Points called open below are mostly settled in `../contract/questions.md`. Build against
+`../../openapi.json` and `../contract/`, not against this file.
+
 Decided by the owner on 11 December 2026: the release split of the scope proposal is confirmed.
 Release 1 is the Android apps and the web back office, with multiple outlets per business, stock
 records, shift open and close, till close, roles and permissions, thermal receipt printing,
