@@ -64,7 +64,7 @@ The client sends the `id` (UUID) of every new record. A repeat with the same bod
 
 A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
 
-The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. Any authenticated call to a sync route counts as contact (C60). A revoked device is accepted by `pushOperations` and `refreshDeviceToken` only and gets 403 on every other route.
+The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. A sync call that answers 200 or 429 counts as contact, one that answers 400, 409 or 413 does not (C60, `sync.md`, "pushOperations", Contact). A revoked device is accepted by `pushOperations` and `refreshDeviceToken` only and gets 403 on every other route.
 
 | Operation | `active` | `locked` | `revoked` | Tenant `read_only` |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ The device credential has three states. Proposal (C109). A locked device is past
 | `listDevicePrinters` | yes | yes | 403 | yes |
 | `createDevicePrinter`, `updateDevicePrinter`, `deleteDevicePrinter` | yes | yes | 403 | `tenant_read_only` |
 
-A device sends `x-lumio-app` on `pullChanges`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
+A device sends `x-lumio-app` on `pullChanges` and `pushOperations`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
 
 `listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. Enrolment and the staff PIN operations are defined by blocks 16 and 17.
 

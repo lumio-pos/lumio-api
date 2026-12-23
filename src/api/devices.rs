@@ -48,7 +48,7 @@ pub(super) struct Device {
     /// When the current enrolment began.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     enrolled_at: String,
-    /// The last call of the device to a sync route. It starts at `enrolledAt`, and the device locks 7 days after it.
+    /// The last sync call of the device that counted as contact. It starts at `enrolledAt`, and the device locks 7 days after it.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     last_contact_at: String,
     /// The last push that left nothing unsent. Null before the first.
