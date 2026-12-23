@@ -356,6 +356,29 @@ async fn the_fourth_start_for_one_address_in_an_hour_answers_the_same_and_does_n
 }
 
 #[tokio::test]
+async fn a_start_that_fails_or_sends_nothing_does_not_spend_the_budget_of_the_address() {
+    let mut f = Fixture::new().await;
+    f.run("revoke execute on function identity_start_registration(text, text) from lumio_app")
+        .await;
+    for _ in 0..3 {
+        let reply = post_json(&f.app, START, json!({"email": EMAIL})).await;
+        assert!(reply.status.is_server_error(), "{}", reply.body);
+    }
+    f.run("grant execute on function identity_start_registration(text, text) to lumio_app")
+        .await;
+
+    // Three taps inside 2 minutes send one code.
+    for _ in 0..3 {
+        assert_ok(&post_json(&f.app, START, json!({"email": EMAIL})).await);
+    }
+    f.inbox.code().await;
+    f.inbox.assert_empty().await;
+    f.age().await;
+    assert_ok(&post_json(&f.app, START, json!({"email": EMAIL})).await);
+    f.inbox.code().await;
+}
+
+#[tokio::test]
 async fn the_fourth_reset_request_for_one_address_in_15_minutes_leaves_the_third_link_working() {
     let mut f = Fixture::new().await;
     common::sign_up(&f.app, &mut f.inbox, EMAIL).await;

@@ -71,7 +71,7 @@ pub(super) struct SessionCreate {
     operation_id = "startRegistration",
     tag = super::AUTH_TAG,
     summary = "Ask for a sign-up code by email",
-    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. An address gets at most 3 starts an hour: the next ones answer the same 200 and send nothing. A client address gets at most 20 requests an hour on this route and `confirmRegistration` together, and the next ones answer 429 `E-100007`. The emails go out after the answer. It stores no password.",
+    description = "Stores a hash of a new 6-digit code for the address and emails the code, which lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code and sends nothing, and a later repeat before the confirm replaces the code. When the address already has an account, no code is sent and the address is emailed a notice to sign in or reset its password instead, at most once in 2 minutes. The answer is the same in every case, so it does not tell which addresses have an account. After 100 wrong codes for one address in 24 hours, further starts for it send nothing and answer the same. An address gets at most 3 codes or notices an hour: the starts after that answer the same 200 and send nothing. A start that makes no new code or notice, or that fails, is not counted. A client address gets at most 20 requests an hour on this route and `confirmRegistration` together, and the next ones answer 429 `E-100007`. The emails go out after the answer. It stores no password.",
     request_body(
         content = RegistrationStart,
         description = "The address to register.",
@@ -98,11 +98,12 @@ pub(super) async fn start_registration(
     if !limiter.email_within_budget(EmailGroup::Start, &email, Instant::now()) {
         return Ok(Json(EmptySuccessBody::ok()));
     }
-    let outcome = identity
-        .start_registration(&email)
-        .await
-        .map_err(identity_error)?;
-    let message = match outcome {
+    let outcome = identity.start_registration(&email).await;
+    // Otherwise a person who taps again before the first mail arrives has no code left to ask for.
+    if matches!(outcome, Err(_) | Ok(StartOutcome::Dropped)) {
+        limiter.give_back_email(EmailGroup::Start, &email);
+    }
+    let message = match outcome.map_err(identity_error)? {
         StartOutcome::CodeStored(code) => Message::RegistrationCode { to: email, code },
         StartOutcome::AccountExists => Message::AccountExists { to: email },
         StartOutcome::Dropped => return Ok(Json(EmptySuccessBody::ok())),
