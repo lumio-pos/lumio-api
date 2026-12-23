@@ -37,7 +37,7 @@ use crate::{
     permission::Permission,
 };
 
-const NAME_MAX: usize = 60;
+pub(super) const NAME_MAX: usize = 60;
 
 /// A group of items on the cashier grid and in the back office. It applies in every outlet.
 #[derive(Serialize, ToSchema)]
@@ -65,6 +65,11 @@ pub(super) struct Category {
     /// When the category last changed.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     updated_at: String,
+}
+
+// The values of a new category, as its audit entry and its create hash hold them.
+pub(super) fn create_values(name: &str, sort_order: i32, is_active: bool) -> serde_json::Value {
+    json!({"name": name, "sortOrder": sort_order, "isActive": is_active})
 }
 
 fn category_example() -> serde_json::Value {
@@ -319,11 +324,7 @@ pub(super) async fn create_category(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let values = json!({
-        "name": name,
-        "sortOrder": sort_order,
-        "isActive": body.is_active,
-    });
+    let values = create_values(&name, sort_order, body.is_active);
     let hash = create::hash(&values);
     let row = category::ActiveModel {
         tenant_id: Set(tx.tenant_id()),

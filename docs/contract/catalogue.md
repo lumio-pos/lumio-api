@@ -100,6 +100,50 @@ How a till sells an item. The server keeps the value for the till and works out 
 
 Goods always sell at `price`, and a lower price is a discount. A till sells an `open_price` item only for a staff member whose role has `sales.manual-price`, checks it offline and refuses the item otherwise. Any staff member with `sales.sell` types the amount of a service. A service has `isTaxed`, `isStocked` and `isIngredient` false (`E-100005` on the field). A recipe of a service still takes its ingredients out of stock. Remove it with an empty recipe version. An outlet whose till does not know `saleKind` turns such items off with `unavailableOutletIds`. Decided by the owner on 23 December 2026 (LUM-129). The fee from the item and the refusal to sell are settled by the session on 23 December 2026 (LUM-133).
 
+### ItemImport
+
+Request body of `importItems`.
+
+| Field | Type and format | Required or nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `isDryRun` | `boolean` | required | | `true` answers what would happen and writes nothing. |
+| `rows` | `array` of `ItemImportRow` | required | 1 to 500 | The rows of the file. |
+
+### ItemImportRow
+
+Every field but `name` is optional. Absent or `null` means that the file does not say: an item that exists keeps its value, and a new item gets the default.
+
+| Field | Type and format | Constraints | Default of a new item |
+|---|---|---|---|
+| `name` | `string`, required | 1 to 120 chars, as `Item.name` | |
+| `barcode` | `string` | 1 to 64 printable ASCII characters, as `Item.barcode` | none |
+| `categoryName` | `string` | 1 to 60 chars, as `Category.name` | uncategorised |
+| `price` | `integer`, `int64` | min 0 | none: a new item needs it |
+| `costAmount` | `string`, decimal | 0 or more, as `Item.costAmount` | unknown |
+| `unit` | `string` | 1 to 16 chars | `pcs` |
+| `saleKind` | `string`, enum `ItemSaleKind` | | `goods` |
+| `isTaxed` | `boolean` | | `true`, and `false` for a service |
+| `isStocked` | `boolean` | | `false` |
+
+A `costAmount` of 0 is read as `null`, because another app can write 0 where nobody entered a cost, and a cost of 0 would count the whole price as profit. A cost that really is 0, as for a service, is typed in the item.
+
+A new item is active, is no ingredient, has no modifier group and is sold in every outlet.
+
+### ItemImportOutcome
+
+- `newCategories`: `array` of `string`, the categories the import makes, in the order of the rows, each as the first row that needs it writes it.
+- `rows`: `array` of `ItemImportRowOutcome`, in the order of the request.
+
+| Field of `ItemImportRowOutcome` | Type and format | Required or nullable | Meaning |
+|---|---|---|---|
+| `status` | `string`, enum `ItemImportStatus` | required | `created`, `updated`, `unchanged` or `skipped`. In a dry run it is what would happen. |
+| `itemId` | `uuid` | nullable | `null` for a skipped row, and for `created` in a dry run. |
+| `previousPrice` | `integer`, `int64` | nullable | The price before the import. `null` for a new item, a skipped row and an ingredient without a price. |
+| `isBelowCost` | `boolean` | nullable | `true` when the price after the import is below the typed cost. It is only a warning. `null` for a skipped row and without `costs.view`. |
+| `error` | `ErrorDetail` | nullable | Why the row was skipped. |
+
+The client adds up the counts.
+
 ### ItemPhoto
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
@@ -309,6 +353,37 @@ Every operation below:
 - Errors: `404` `E-210009`. `409` `E-210006` and `400` `E-210007` as in `createItem`.
 - Rules: a price change writes an audit entry with the old and the new price. Setting `isActive` to `true` again runs the barcode check again. A change of `unavailableOutletIds` is sent to the devices as `delete` or `upsert` changes (see the sync section). There is no delete route (C53). The audit entry `item.update` holds the changed fields with their old and new values, and for the outlets the old and new lists. A body that changes nothing is answered and writes no audit entry and no change. A change of the outlets or of `modifierGroupIds` alone does not move `updatedAt`, and a changed list is audited as `modifierGroupIds` with the old and the new list. A list that differs, in content or in order, is replaced whole. A changed cost is audited as `isCostChanged` with no amount, because `audit.view` does not need `costs.view`, and a change of the cost alone is sent to no device (LUM-135). The writes read the category under a shared lock first, then lock the item, and an archived category is `E-210005` on `categoryId` while the item is active. Because of that order the category is checked before the item is looked up, so an unknown item sent with a category that does not exist or is archived answers `E-210007` or `E-210005`, not `E-210009`. `E-210007` on `unavailableOutletIds.<n>` and `modifierGroupIds.<n>` counts `n` in the order of the body, not in the sorted order. Settled by the session on 20 December 2026 (LUM-54).
 - Status: Built (LUM-53). Settled by the session on 20 December 2026 (LUM-53).
+
+### importItems
+
+- Method and path: `POST /items/import`
+- Permission: `catalogue.manage`, and `costs.view` when a row has a `costAmount` that is not `null`, 0 included (`403` `E-110011`).
+- Request: body `ItemImport`.
+- Response: `200`, `result` is `ItemImportOutcome`, also when rows were skipped.
+- Errors: `403` `E-180002` for a user who does not work in every outlet, and `403` `E-100010` for a tenant in `read_only`, for a dry run too. `409` `E-210006` or `E-210003`: another person took a barcode or a category name while the import ran. Nothing is stored, and the same request can be sent again. It then finds that item or category.
+- A fault of the request refuses all of it with `400` `E-100005`. The `field` counts the rows from 0: `rows` (none or over 500), `rows.3.barcode` or `rows.3.price` for a malformed value, and `rows.7.barcode` or `rows.7.name` for a row that repeats the barcode, or the name without a barcode, of an earlier row. A wrong JSON type is on `_root`.
+- How a row finds its item:
+  1. With a `barcode`: the active item with exactly that barcode.
+  2. Without one: the active item that has no barcode and the same name, ignoring letter case.
+  3. None found: a new item.
+- An ingredient is found like any item, so its cost can be imported. An archived item is never found and never turned on. A row with a barcode does not find an item of the same name without one. It makes a second item, which the dry run shows as `created`.
+- A clash with what is stored skips that row and leaves the others. The first that fits:
+
+| Code | Field | When |
+|---|---|---|
+| `E-100005` | `name` | More than one active item without a barcode has this name. |
+| `E-100005` | `price` | A new item has no price. |
+| `E-100005` | `isTaxed`, `isStocked` or `isIngredient` | The row makes a service of an item that has the flag, or sends the flag for a service. |
+| `E-210005` | `categoryName` | The category is archived. |
+
+- Rules: a category that does not exist is made with `sortOrder` 0, and a skipped row makes none. All writes of a call are one transaction, with one audit entry for each record (`category.create`, `item.create`, `item.update`), as if each was written by its own operation. The change log is stamped once, the new categories before the items. An ingredient and a change of the cost alone are not stamped. The imports of a tenant run one after another, so a request that is sent again after a timeout makes nothing twice. One that waits over 5 seconds is `503` `E-100004`. Rows full of long names in other letters than ASCII can pass the 256 KiB of a body (`E-100006`), and the client then sends fewer rows.
+- For the client:
+  - The client sends one call after another, up to 500 rows each. A call does not see the rows of the others, so the client checks the whole file for repeated barcodes and names first.
+  - It runs all calls as a dry run first and shows the skipped rows, the new categories, the old and the new price and the rows below their cost. This is the guard against a wrong column.
+  - Before an import it offers the present items as a file with the same columns, made from `listItems`. That file is the way back for prices and for costs that were known. A cost that was unknown before is cleared in the item, and items that a wrong import made are archived, both by hand.
+  - It asks whether PBJT applies to the goods of the file, because `isTaxed` is `true` for a new item when the row does not say.
+- The import is made in the web back office only. A till never edits the catalogue.
+- Status: Built (LUM-138). Settled by the session on 23 December 2026 (LUM-138).
 
 ### uploadItemPhoto
 

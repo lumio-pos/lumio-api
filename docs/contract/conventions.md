@@ -58,7 +58,7 @@ Money, quantities and dates follow `../open-questions.md` items 18 and 21, and f
 
 ## Creating a record
 
-The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49).
+The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49). Two creates are exceptions. `createEnrolmentCode` takes no `id` (`devices.md`). For `importItems` the server makes the ids of the new items and categories, because a repeated import finds them by barcode or name. Settled by the session on 23 December 2026 (LUM-138).
 
 ## Credentials and permissions
 

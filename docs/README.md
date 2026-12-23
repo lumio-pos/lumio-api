@@ -16,7 +16,7 @@ behind both. Each file stands alone.
 - `research/client-needs.md`: what the Android cashier app, the owner app, the web back office and the later desktop cashier need from the API, by the release split the owner confirmed on 11 December 2026, and which first-slice details are still a proposal.
 - `contract/`: the rules of the release 1 HTTP contract, one file per area, all built. `openapi.json` stays the contract of what the code does.
 - `contract/conventions.md`: the rules the area files share: path prefix, envelope and errors, paging, names, device credentials, outlet scope, the read-only allow-list and the error blocks.
-- `contract/catalogue.md`: categories, items, product photos, modifier groups and recipe versions.
+- `contract/catalogue.md`: categories, items, the item import, product photos, modifier groups and recipe versions.
 - `contract/stock.md`: stock levels, the stock ledger, goods in, adjustments, waste, stock counts and low-stock alerts.
 - `contract/sync.md`: the push and pull operations of the operation log, the operation types and the sale payload.
 - `contract/shifts-till-close.md`: shifts, cash movements, the shift report, the day-close report and tender matching.

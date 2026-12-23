@@ -110,7 +110,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.
 /// - `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.
 /// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
-/// - `E-210005`: status 409, field `isActive` or `categoryId`. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
+/// - `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
 /// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
 /// - `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.
 /// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
@@ -812,6 +812,16 @@ impl ApiError {
             detail.field = field.clone();
         }
         (status, Json(body)).into_response()
+    }
+
+    /// The reason for one part of a request that is refused while the rest is served, such as a row
+    /// of an import.
+    pub(super) fn detail(self, field: &'static str, message: &'static str) -> ErrorDetail {
+        ErrorDetail {
+            code: self,
+            field: field.into(),
+            message: message.into(),
+        }
     }
 }
 

@@ -24,6 +24,7 @@ mod devices;
 mod devices_logs;
 mod expenses;
 mod invitations;
+mod item_import;
 mod item_photos;
 mod jobs;
 mod logs;

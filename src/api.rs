@@ -136,8 +136,9 @@ const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_REQUEST_ID_LEN: usize = 64;
 const REQUEST_ID_COMPONENT: &str = "RequestId";
 const CACHE_CONTROL_COMPONENT: &str = "CacheControl";
-/// Most bytes of a request body. The largest valid JSON body but that of `pushOperations` is a
-/// modifier group of about 125 KiB. Push, photos and browser errors set their own limit.
+/// Most bytes of a request body. The largest valid JSON body but that of `pushOperations` is an
+/// import of 500 items of about 212 KiB in plain ASCII. Push, photos and browser errors set their
+/// own limit.
 const BODY_LIMIT: usize = 256 * 1024;
 /// The same for a route that answers without a credential: a client with no account can hold as
 /// many of those bodies open as it can open connections.
@@ -385,6 +386,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(items::list_items, items::create_item))
         .routes(routes!(items::get_item, items::update_item))
+        .routes(routes!(items::import::import_items))
         // The limit sits on the path, and a DELETE has no body to limit.
         .routes(
             routes!(
@@ -657,6 +659,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<expenses::Expense>()
                 .schema_from::<categories::Category>()
                 .schema_from::<items::Item>()
+                .schema_from::<items::import::ItemImportRow>()
+                .schema_from::<items::import::ItemImportOutcome>()
+                .schema_from::<items::import::ItemImportRowOutcome>()
                 .schema_from::<item_photos::ItemPhoto>()
                 .schema_from::<item_photos::PhotoThumbnail>()
                 .schema_from::<item_photos::ItemPhotoFile>()
