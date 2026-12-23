@@ -49,7 +49,7 @@ const COST_PLACES: u32 = 4;
 /// Why stock moved.
 ///
 /// - `sale`: a paid sale took stock out. The change is negative.
-/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`.
+/// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is while the quantity on hand is below 0.
 /// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
 /// - `adjustment`: a manual correction. The change is positive or negative.
 /// - `waste`: stock was lost. The change is negative and there is always a reason.

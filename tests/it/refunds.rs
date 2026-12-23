@@ -381,6 +381,27 @@ async fn a_return_puts_the_goods_back_at_the_cost_of_the_sale_and_moves_the_aver
 }
 
 #[tokio::test]
+async fn a_return_below_zero_stock_keeps_the_average() {
+    let mut s = shop().await;
+    // More than the 100 in stock, then a receipt that leaves the level at -5.
+    let line = free_line(5001, 1, COFFEE, 110, None, &[]);
+    s.free(1, vec![line]).await;
+    let receipt = json!({
+        "id": id(2),
+        "reference": null,
+        "note": null,
+        "lines": [{"itemId": id(COFFEE), "quantity": "5", "unitCostAmount": "5000"}],
+    });
+    let path = format!("/outlets/{}/stock-receipts", id(1));
+    created(&s.f.post(&path, &s.owner, &receipt).await);
+
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    created(&s.refund(1, &body).await);
+    assert_eq!(s.on_hand(COFFEE).await, "-4000");
+    assert_eq!(s.average(COFFEE).await, "50000000");
+}
+
+#[tokio::test]
 async fn a_waste_refund_writes_the_loss_and_leaves_the_level() {
     let mut s = shop().await;
     s.bill(1).await;
