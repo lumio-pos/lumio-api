@@ -195,7 +195,7 @@ pub(in crate::api) struct StockCount {
         examples("-1650")
     )]
     total_difference_cost_amount: Option<String>,
-    /// How many devices of the outlet still held unsent operations when the count was applied, as their last push said. A sale made on such a device before the count and synced after it is taken off the stock after the count, so the count can be off by it.
+    /// How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale made on such a device before the count and synced after it is taken off the stock after the count, so the count can be off by it.
     #[schema(format = Int32, minimum = 0, examples(0))]
     pending_device_count: i32,
     #[schema(schema_with = found_lines)]
@@ -417,11 +417,13 @@ struct Found {
     difference_cost_e4: i64,
 }
 
-// The devices of the outlet that had unsent operations at their last push and can still send
-// them. A revoked device counts while its push window is open, because after that its operations
-// can never arrive and counting it would warn for ever. A till moved to another outlet counts
-// too, because its outbox keeps the operations of the outlet they were made in. The query leaves
-// out a device that has drained, and `push_closed` decides the rest.
+// The devices of the outlet that may hold unsent operations and can still send them: those that had
+// some at their last push, and those with an open shift here that have been quiet for two of the 15
+// minute pushes of an online till, because they may be selling offline. A revoked device counts
+// while its push window is open, because after that its operations can never arrive and counting it
+// would warn for ever. A till moved to another outlet counts too, because its outbox keeps the
+// operations of the outlet they were made in. `push_closed` drops a revoked device that has drained
+// or can no longer push.
 async fn pending_device_count(
     tx: &TenantTx,
     outlet_id: Uuid,
@@ -432,7 +434,12 @@ async fn pending_device_count(
             DbBackend::Postgres,
             "select d.revoked_at, d.drained_at
              from device d
-             where d.tenant_id = $1 and d.last_pending_operation_count > 0
+             where d.tenant_id = $1
+               and (d.last_pending_operation_count > 0
+                    or (d.last_sync_at < now() - interval '30 minutes'
+                        and exists (select 1 from shift h
+                                    where h.tenant_id = d.tenant_id and h.device_id = d.id
+                                      and h.outlet_id = $2 and h.status = 'open')))
                and (d.revoked_at is null or d.drained_at is null)
                and exists (select 1 from device_enrolment e
                            where e.tenant_id = d.tenant_id and e.device_id = d.id
@@ -503,7 +510,7 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet still held unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale that syncs later takes stock off afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = StockCountCreate,
