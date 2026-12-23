@@ -25,7 +25,7 @@ use tokio::{net::TcpListener, sync::Notify};
 use crate::common::{
     self, CHANGE, EMAIL, NEW_PASSWORD, PASSWORD, REFRESH, Reply, SIGN_OUT, SignedIn,
     assert_not_signed_in, bad_body, bearer,
-    device::Till,
+    device::{KEY_A, Till},
     fcm::{PUBLIC_KEY_DER, key_file},
     fixture::{AppTokens, Fixture, ITEMS, commit_later, created, id, item, ok},
     post_json, post_json_with, send, sign_up,
@@ -1022,6 +1022,36 @@ async fn a_person_gets_the_alerts_of_their_own_outlets_only() {
 
     w.open_shift(1).await;
     w.close_shift(1, 0).await;
+    w.run().await;
+    let mut got = w.google.sent();
+    got.sort();
+    assert_eq!(
+        got,
+        expected(&[
+            (MANAGER_PHONE, "shift_closed"),
+            (OWNER_PHONE, "shift_closed")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_close_of_a_moved_till_alerts_the_outlet_of_the_shift() {
+    let mut w = World::start().await;
+    w.owner_phone().await;
+    w.f.add_staff(MANAGER, "Manager", &[&id(1)]).await;
+    w.f.add_staff("citra@warungsiti.example", "Manager", &[&id(2)])
+        .await;
+    w.phone(MANAGER, MANAGER_PHONE).await;
+    w.phone("citra@warungsiti.example", "second-manager-phone")
+        .await;
+
+    w.open_shift(1).await;
+    let device = w.till.device.device.clone();
+    w.till = w.f.till_of(&w.owner, 2, &KEY_A, Some(&device)).await;
+    w.ctx.base = 500;
+    w.ctx.epoch = w.till.device.epoch.clone();
+    w.next = 1;
+    assert_eq!(statuses(&w.close_shift(1, 0).await), ["applied"]);
     w.run().await;
     let mut got = w.google.sent();
     got.sort();

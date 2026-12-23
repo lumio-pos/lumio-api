@@ -53,7 +53,7 @@ pub(in crate::api) struct DeviceEnrol {
         )
     )]
     public_key: String,
-    /// The id the till held before. Required when the code was made for a device, and then it must be that device. Ignored when the code is for a new device.
+    /// The id the till held before. A till that holds unsent operations always sends it, and needs a code made for that device. Required when the code was made for a device, and then it must be that device. With a code for a new device, the id of a device of the tenant that is not revoked answers `E-170002`, and any other id is ignored.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -162,6 +162,7 @@ response_examples!(
 struct Checked {
     target: EnrolmentTarget,
     key: DevicePublicKey,
+    body_device: Option<Uuid>,
 }
 
 async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Response> {
@@ -189,7 +190,11 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
     if !verify_enrolment_proof(&body.proof, &key, &body.code) {
         return Err(ApiError::InvalidPublicKey.into());
     }
-    Ok(Checked { target, key })
+    Ok(Checked {
+        target,
+        key,
+        body_device,
+    })
 }
 
 #[utoipa::path(
@@ -198,7 +203,7 @@ async fn check(identity: &Identity, body: &DeviceEnrol) -> Result<Checked, Respo
     operation_id = "enrolDevice",
     tag = crate::api::DEVICES_TAG,
     summary = "Enrol a till with an enrolment code",
-    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
+    description = "Enrols the till that holds the code, in the outlet of the code, and returns its credential. It needs no sign-in: the code is the credential, and the tenant, the outlet and the device come from it, never from the body. The checks run in this order and the first failure answers: the shape of the body (`E-100005`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. An unknown handle, a wrong secret, an expired, used or ended code, a code of the wrong shape and a code whose device was revoked after it was made all answer `E-170002` with the same text. Each wrong secret for a live code adds 1 to its count, and the fifth ends the code, whatever else the request carried. A code that names a device needs the same `deviceId` in the body, else `E-170002`, which is not counted. A code for a new device with the `deviceId` of a device of the tenant that is not revoked answers `E-170002` too, checked after the outlet and not counted, and stays usable, because that till needs a code made for its device. The proof is verified with `publicKey`, and a failure is `E-170003`. The code is spent only when the enrolment succeeds: `E-170003`, `E-170006` and `E-180004` leave it usable. Of two enrolments with one code at the same time, one succeeds. A new device gets the first free letter of the outlet, the name `Till` and the letter, and a new epoch. A device that enrols again gets a new key and a new epoch in the outlet of the code, keeps its name and, in the same outlet, its letter, and loses its old tokens at once. The history of its earlier enrolments is kept. The write is recorded as `device.enrol` or `device.reenrol`, by the device. A client address gets at most 20 requests an hour on this route, and the next ones answer 429 `E-100007`. A tenant in `read_only` can enrol.",
     request_body(
         content = DeviceEnrol,
         description = "The code, the public key of the till and the proof.",
@@ -224,7 +229,11 @@ pub(in crate::api) async fn enrol_device(
     body: Result<ApiJson<DeviceEnrol>, Response>,
 ) -> Result<(StatusCode, Json<DeviceEnrolmentBody>), Response> {
     let ApiJson(body) = body?;
-    let Checked { target, key } = check(&identity, &body).await?;
+    let Checked {
+        target,
+        key,
+        body_device,
+    } = check(&identity, &body).await?;
     let now = TimeDateTimeWithTimeZone::now_utc();
 
     let tx = TenantTx::begin(&database, target.tenant_id)
@@ -255,7 +264,21 @@ pub(in crate::api) async fn enrol_device(
                 .filter(|row| row.revoked_at.is_none())
                 .ok_or(ApiError::InvalidEnrolmentCode)?,
         ),
-        None => None,
+        None => {
+            // The till of a live device may hold operations of its epoch, which only that device
+            // can book.
+            if let Some(id) = body_device
+                && device::Entity::find_by_id((tx.tenant_id(), id))
+                    .filter(device::Column::RevokedAt.is_null())
+                    .one(&tx)
+                    .await
+                    .map_err(database_error)?
+                    .is_some()
+            {
+                return Err(ApiError::InvalidEnrolmentCode.into());
+            }
+            None
+        }
     };
     // The update waits for a concurrent enrolment with the same code and then finds it spent, so
     // exactly one of them succeeds. Everything below rolls the spend back when it fails.
@@ -313,7 +336,11 @@ pub(in crate::api) async fn enrol_device(
                     tracing::error!(device_id = %earlier.id, "a device that was locked is not there after its update");
                     ApiError::Internal
                 })?;
-            (row, "device.reenrol", Some(earlier.outlet_id))
+            let before = json!({
+                "outletId": earlier.outlet_id.to_string(),
+                "deviceLetter": earlier.device_letter,
+            });
+            (row, "device.reenrol", Some(before))
         }
     };
 
@@ -337,7 +364,7 @@ pub(in crate::api) async fn enrol_device(
         action,
         "device",
         row.id,
-        before.map(|outlet_id: Uuid| json!({"outletId": outlet_id.to_string()})),
+        before,
         Some(json!({
             "outletId": target.outlet_id.to_string(),
             "deviceLetter": row.device_letter,

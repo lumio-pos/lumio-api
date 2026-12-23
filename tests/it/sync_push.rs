@@ -205,6 +205,27 @@ async fn a_revoked_device_pushes_until_it_confirms_an_empty_outbox() {
 }
 
 #[tokio::test]
+async fn an_idle_ping_does_not_confirm_a_revoke_the_device_has_not_heard_of() {
+    let mut s = shop().await;
+    let device = s.till.device.device.clone();
+    let epoch = s.till.device.epoch.clone();
+    ok(&s.f.push(&s.till, &[], 0).await);
+    ok(&s.f.post(&revoke_path(&device), &s.owner, &json!({})).await);
+
+    // This answer is the first that says `revoked`, so the till may still hold something.
+    let reply = s.f.push(&s.till, &[], 0).await;
+    assert_eq!(ok(&reply)["deviceState"]["status"], "revoked");
+    assert_eq!(s.f.drained_at(&device).await, None);
+    let reply = s.f.push(&s.till, &[op(&epoch, 1, 1)], 0).await;
+    assert_eq!(statuses(&reply), ["applied"]);
+
+    ok(&s.f.push(&s.till, &[], 0).await);
+    assert!(s.f.drained_at(&device).await.is_some());
+    let reply = s.f.push(&s.till, &[], 0).await;
+    assert_error(&reply, StatusCode::FORBIDDEN, "E-170005", "_root");
+}
+
+#[tokio::test]
 async fn a_revoked_device_is_refused_when_the_week_after_the_revoke_is_over() {
     let mut s = shop().await;
     let device = s.till.device.device.clone();

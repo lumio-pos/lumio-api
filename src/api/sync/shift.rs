@@ -680,7 +680,7 @@ pub(super) async fn close(
     lock_shift(tx, close.shift_id).await?;
     let held = tx
         .query_one_raw(statement(
-            "select status, close_source,
+            "select status, close_source, outlet_id,
                     coalesce(close_source = $7 and device_id = $3
                              and closed_at = $4::timestamptz and closed_by = $5
                              and counted_cash = $6, false) as repeat
@@ -723,7 +723,7 @@ pub(super) async fn close(
     // The count of a close that lost to the first one is not applied.
     let apply = !closed || source.as_deref() == Some(ShiftCloseSource::BackOffice.name());
     let mut after = close.payload();
-    match &status {
+    match &held {
         None => {
             raised.flag_for(ShiftFlag::UnknownReference, FlagReason::ShiftUnknown);
             keep_orphan(
@@ -737,7 +737,9 @@ pub(super) async fn close(
             )
             .await?;
         }
-        Some(_) => {
+        Some(row) => {
+            // The till may have moved since it opened the shift.
+            let shift_outlet: Uuid = row.try_get("", "outlet_id")?;
             if closed {
                 raised.flag(ShiftFlag::OpsAfterClose);
             }
@@ -761,7 +763,7 @@ pub(super) async fn close(
                 // A repeat, a second close and the close of a shift that a manager closed are
                 // not the first close, so each shift raises the alert at most once.
                 if !closed {
-                    push::enqueue(tx, PushAlertType::ShiftClosed, outlet_id).await?;
+                    push::enqueue(tx, PushAlertType::ShiftClosed, shift_outlet).await?;
                 }
             }
             raise(tx, close.shift_id, &raised).await?;

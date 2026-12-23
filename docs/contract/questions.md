@@ -134,7 +134,7 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | C66 | How Lumio staff mark an invoice paid (C7 is decided: bank transfer, Lumio staff mark it) | Option A: an operator command on the server, outside the HTTP contract, run by named Lumio staff, with an audit row. Option B, an HTTP operation behind a platform credential, would also need a platform sign-in designed. Recommended: A. | A adds no route and no new credential to secure. No source defines a platform sign-in, and Lumio staff are not tenant users. |
 | C67 | Sale arithmetic check at ingest | Check and flag. Never quarantine for arithmetic. | Never drop a sale. |
 | C68 | Clock rule for `soldAt` | Accept. Store device time and receive time. Flag a time in the future or older than the lock. | `backend-architecture.md` (keep both times). |
-| C69 | Revoked device push | Push only, no pull, until the device reports an empty outbox, for at most 7 days. Wipe after that push. | `client-needs.md` "Pushes from blocked devices". |
+| C69 | Revoked device push | Push only, no pull, until the device reports an empty outbox, for at most 7 days. Wipe after that push. Settled by the session on 23 December 2026 (LUM-120): the empty outbox counts only after the device was answered `revoked` (`sync.md`, "pushOperations"). | `client-needs.md` "Pushes from blocked devices". |
 | C70 | Sale line cost | Filled by the server at ingest. | STK draft; the device has no cost. |
 | C71 | Stock count draft | One submit. | STK draft; simplest. |
 | C72 | Printed refund number | None. The refund slip carries the original receipt number. | Simplest. |

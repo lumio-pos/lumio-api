@@ -82,7 +82,7 @@ Returned once, by `createEnrolmentCode`. No other operation shows it.
 |---|---|---|---|---|
 | `code` | string | required | 1 to 32 characters | The enrolment code, as typed. A wrong shape is `E-170002`, not `invalid_body`. |
 | `publicKey` | string | required | standard base64 of 91 bytes | The EC P-256 public key of the till, as an X.509 SubjectPublicKeyInfo in DER, which is what Android `PublicKey.getEncoded()` returns. The 91 bytes are the fixed 26-byte prefix `3059301306072a8648ce3d020106082a8648ce3d030107034200` and the 65-byte uncompressed point `04 \|\| X \|\| Y`. The point must lie on the curve. It is written on one line, with no line break or space, as Android `Base64.NO_WRAP` does. Settled by the session on 20 December 2026 (LUM-48). |
-| `deviceId` | string, uuid | optional | | The id the till held before. Required when the code was made for a device. |
+| `deviceId` | string, uuid | optional | | The id the till held before. A till that holds unsent operations always sends it. Required when the code was made for a device. |
 | `proof` | string | required | compact JWS, at most 1024 characters | Signed with the new key, header as in "The device proof", payload {"code": <the code as typed>, "iat": <seconds>}. |
 
 ### DeviceEnrolment
@@ -158,7 +158,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `outletId` (uuid). Body `EnrolmentCodeCreate`.
 - Response: 201, `result` is `EnrolmentCode`.
 - Errors: 403 `E-170005` the device is revoked. 403 `E-180002`. 403 `tenant_read_only` (new device only). 404 `E-170001` the `deviceId`. 404 `E-180001`. 409 `E-170006`. 409 `E-180004`.
-- Rules: there is no client-made `id` and no replay, because the server keeps only a hash of the secret and shows the code once, so each call makes a new code. This is the one create of this folder that does not follow "Creating a record". An older live code of the same outlet stays valid, except that a new code for a device ends every earlier live code for the same device. The call is refused with `E-170006` when the code would need a new letter, which is a new device or a device that moves to another outlet, and all 26 letters of the outlet are taken by devices that are not revoked.
+- Rules: there is no client-made `id` and no replay, because the server keeps only a hash of the secret and shows the code once, so each call makes a new code. This is the one create of this folder that does not follow "Creating a record". An older live code of the same outlet stays valid, except that a new code for a device ends every earlier live code for the same device. The call is refused with `E-170006` when the code would need a new letter, which is a new device or a device that moves to another outlet, and all 26 letters of the outlet are taken by devices that are not revoked. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter. Settled by the session on 23 December 2026 (LUM-120).
 - Status: Proposal (C80, C122, PRD LUM-A-33 story 10).
 
 ### enrolDevice
@@ -168,7 +168,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: body `DeviceEnrol`.
 - Response: 201, `result` is `DeviceEnrolment`.
 - Errors: 400 `E-170002` `code`. 400 `E-170003` `publicKey`. 409 `E-170006`. 409 `E-180004`. 429 `rate_limited`.
-- Rules: the checks run in this order and the first failure answers: the shape of the body (`invalid_body`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. When the code names a device, the body's `deviceId` must equal it, else `E-170002`, and that failure does not count toward the 5 tries. A code whose device was revoked after the code was made answers `E-170002`. The proof is verified with `publicKey`, after the key check, and a failure is `E-170003`, which leaves the code usable. The code is spent only when the enrolment succeeds, so `E-170003`, `E-170006` and `E-180004` leave it usable, and only a wrong secret is counted. It makes in one transaction:
+- Rules: the checks run in this order and the first failure answers: the shape of the body (`invalid_body`), the code (`E-170002`), the key (`E-170003`), then the letter and the outlet. When the code names a device, the body's `deviceId` must equal it, else `E-170002`, and that failure does not count toward the 5 tries. A code for a new device with a `deviceId` that is a device of the tenant and not revoked answers `E-170002` too: a till that holds unsent operations needs a code made for its device, because a new device could not book them. It is checked after the outlet, is not counted and leaves the code usable. A revoked device, an id of another tenant and no `deviceId` enrol as new. Settled by the session on 23 December 2026 (LUM-120). A code whose device was revoked after the code was made answers `E-170002`. The proof is verified with `publicKey`, after the key check, and a failure is `E-170003`, which leaves the code usable. The code is spent only when the enrolment succeeds, so `E-170003`, `E-170006` and `E-180004` leave it usable, and only a wrong secret is counted. It makes in one transaction:
   - For a new device: the device row in the outlet of the code, `deviceLetter` the first letter `A` to `Z` that no device that is not revoked holds in that outlet, the name `Till <letter>`, a new `deviceEpoch`, `lastContactAt` equal to `enrolledAt`, and the credential.
   - For the device named by the code: a new key, a new `deviceEpoch`, the outlet of the code, `enrolledAt` and `lastContactAt` set to now, the credential, and the old credential deleted. The old access token and refresh token stop working at once. Its name stays. It keeps its letter when the outlet is the same, and takes the first free letter of the new outlet otherwise. The history of the old epoch, with its outlet, is kept, so the operations the till queued under it are still booked to that outlet (`sync.md`, C115).
   - The audit entry.
@@ -183,7 +183,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Response: 200, `result` is `DeviceTokens`.
 - Errors: 401 `E-170004`. 403 `E-170005`. 429 `rate_limited`.
 - Rules: a refresh token works once. A valid call returns a new pair, with a new `refreshTokenId`, and ends the old access token. A second call with the same token within 60 seconds, with a valid proof, returns one more pair, once only, and the pair issued by the first use stops working, so a lost response does not strand the till. A later use with a valid proof is a reuse: it revokes every token of the family, the access tokens included, keeps the revocation, and answers `E-170004`. The till then enrols again with a new code, and keeps its outbox (C115). A used refresh token counts as a reuse until its own expiry. After that its row is removed and the token answers as unknown, `E-170004`, and the family stays. Settled by the session on 20 December 2026 (LUM-47). An unknown token, an expired one, a bad proof and a proof made for another device all answer `E-170004`. A refresh is not a contact for the 7-day limit (C60).
-- A revoked device may refresh while it may still push, which is until it sends an empty batch after its outbox is empty, or until 7 days after `revokedAt` (C69), and the credential stops working after it. The tokens it gets work for `pushOperations` only. The proof is checked first. When it is valid and the device is revoked and past that window, the answer is `E-170005`, so only a holder of the key learns the state. A device whose credential an enrolment replaced has no token any more and gets `E-170004`.
+- A revoked device may refresh while it may still push, which is until it confirms an empty outbox (`sync.md`, "pushOperations"), or until 7 days after `revokedAt` (C69), and the credential stops working after it. The tokens it gets work for `pushOperations` only. The proof is checked first. When it is valid and the device is revoked and past that window, the answer is `E-170005`, so only a holder of the key learns the state. A device whose credential an enrolment replaced has no token any more and gets `E-170004`.
 - Status: Proposal (C81, C69, C123, PRD LUM-A-33 story 15).
 
 ### listDevices
@@ -237,7 +237,7 @@ The actions this area writes. The entry shape is `AuditEvent` in `roles.md`. A d
 |---|---|---|
 | `enrolment_code.create` | `enrolment_code` | `createEnrolmentCode`, with the outlet, the device and the expiry only |
 | `device.enrol` | `device` | `enrolDevice` for a new device, with the outlet and the letter |
-| `device.reenrol` | `device` | `enrolDevice` for a device that enrols again, with the old and the new outlet |
+| `device.reenrol` | `device` | `enrolDevice` for a device that enrols again, with the old and the new outlet and letter |
 | `device.update` | `device` | `updateDevice` |
 | `device.revoke` | `device` | `revokeDevice`, the first call only |
 
@@ -246,7 +246,7 @@ Proposal (C88, C114).
 ### Error codes for block 17
 
 - `E-170001`: status 404. Device not found. A device of another tenant, or in an outlet outside the caller's scope, is not found either.
-- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended. The causes are not told apart.
+- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or it does not fit the `deviceId` the till sent (`enrolDevice`). The causes are not told apart.
 - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format above, or the proof does not verify with it.
 - `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.
 - `E-170005`: status 403. The device is revoked.

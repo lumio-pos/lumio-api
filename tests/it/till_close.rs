@@ -574,8 +574,10 @@ async fn a_revoked_device_is_listed_until_it_pushes_an_empty_outbox() {
     ok(&s.f.revoke(&s.till.device.device, &s.owner).await);
     assert_eq!(s.report(DAY).await["devices"].as_array().unwrap().len(), 1);
 
-    let reply = s.f.push(&s.till, &[], 0).await;
-    ok(&reply);
+    // The first empty outbox after the revoke is only answered `revoked`, and the next confirms it.
+    ok(&s.f.push(&s.till, &[], 0).await);
+    assert_eq!(s.report(DAY).await["devices"].as_array().unwrap().len(), 1);
+    ok(&s.f.push(&s.till, &[], 0).await);
     assert_eq!(s.report(DAY).await["devices"], json!([]));
 }
 
