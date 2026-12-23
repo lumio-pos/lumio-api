@@ -551,7 +551,7 @@ pub(in crate::api) async fn get_sale(
     caller.require_view()?;
     let sale_id = path_uuid(&sale_id, "saleId")?;
 
-    let tx = TenantTx::begin(&database, caller.tenant_id())
+    let tx = TenantTx::begin_snapshot(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
     let row = sale::Entity::find_by_id((tx.tenant_id(), sale_id))
