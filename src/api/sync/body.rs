@@ -176,7 +176,7 @@ pub(in crate::api) struct DeviceItem {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")
     )]
     category_id: Option<String>,
-    /// The one barcode of the item. Null means none.
+    /// The one barcode of the item. Null means none. After a barcode moved from one item to another, two items of the till can hold it until the next page or the next pull, so the till keeps no unique rule on it.
     #[schema(
         required = true,
         min_length = 1,
