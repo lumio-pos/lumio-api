@@ -1,12 +1,13 @@
-// The tables of Lumio staff and the command that makes the first Owner
-// (`docs/contract/platform.md`, "First Owner and an Owner without access"), through the built
-// binary. The rights on the tables are checked in `operator.rs` and `database.rs`.
+// The tables of Lumio staff (`docs/contract/platform.md`): the command that makes the first Owner,
+// through the built binary, the purge of the log and the end of all access after a restore. The
+// rights on the tables are checked in `operator.rs` and `database.rs`.
 
 use std::{
     process::{Command, Output, Stdio},
     time::Duration,
 };
 
+use lumio_api::Runner;
 use serde_json::{Value, json};
 
 use crate::common::{TestDb, run, scalar};
@@ -277,4 +278,48 @@ async fn two_commands_at_once_leave_one_account_with_the_link_of_the_last() {
         scalar::<i64>(&mut superuser, "select count(*) from platform_audit").await,
         2
     );
+}
+
+#[tokio::test]
+async fn the_hourly_purge_deletes_a_log_entry_after_3_years_and_not_before() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "insert into platform_audit (actor, action, at)
+         select actor, 'staff.sign_out', now() - interval '3 years' + due_in
+         from (values ('an hour over', interval '-1 hour'), ('an hour left', interval '1 hour'))
+              as entry (actor, due_in)",
+    )
+    .await;
+
+    Runner::purge(test_db.database()).run_once().await;
+
+    let left: Vec<String> = sqlx::query_scalar("select actor from platform_audit")
+        .fetch_all(&mut superuser)
+        .await
+        .unwrap();
+    assert_eq!(left, ["an hour left"]);
+}
+
+// A restore brings back the access of a person who was removed after the restore point.
+#[tokio::test]
+async fn the_file_for_after_a_restore_ends_every_session_and_link_of_lumio_staff() {
+    let test_db = TestDb::start().await;
+    let mut superuser = test_db.connect("postgres").await;
+    token_of(&owner_link(&test_db, EMAIL, "Budi").output().unwrap());
+    run(
+        &mut superuser,
+        "insert into platform_session (token_hash, staff_id, csrf_token, idle_expires_at, expires_at)
+         select sha256('token'), id, repeat('a', 64), now() + interval '1 hour',
+                now() + interval '1 hour'
+         from platform_staff",
+    )
+    .await;
+
+    run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
+
+    let live = "select (select count(*) from platform_session)
+                     + (select count(*) from platform_setup_link where expires_at > now())";
+    assert_eq!(scalar::<i64>(&mut superuser, live).await, 0);
 }
