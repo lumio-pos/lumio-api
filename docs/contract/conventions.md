@@ -99,7 +99,7 @@ The device operations follow the table above. `enrolDevice` and `refreshDeviceTo
 
 ## Cost fields
 
-Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111).
+Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111). The same holds for `grossProfitAmount` and `uncostedAmount`. An export leaves these cells empty. Settled by the session on 23 December 2026 (LUM-141).
 
 ## Caching
 

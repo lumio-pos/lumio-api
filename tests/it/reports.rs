@@ -17,11 +17,14 @@ use tower::ServiceExt;
 use crate::common::{
     Reply, SignedIn, assert_error, bearer, denied,
     device::{KEY_B, Till},
-    fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
+    fixture::{
+        Fixture, ITEMS, PROFIT_FIELDS, column, commit_later, created, id, ingredient, item, ok,
+        profit,
+    },
     invalid_query, out_of_scope, query_refused, send, sign_up,
     sync::{
-        COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, statuses, sync_post,
-        till_shop,
+        COFFEE, Ctx, bill, cash_and_qris, changed, free_line, free_sale, paid_sale, plain_line,
+        statuses, sync_post, till_shop,
     },
 };
 use crate::shifts::reasoned;
@@ -274,6 +277,10 @@ impl Shop {
     // A refund of one coffee of the sale `n` in the QRIS tender, which the owner makes in the back
     // office. It is dated by the clock of the server.
     async fn refund(&self, n: u32, refund: u32) -> Reply {
+        self.refund_as(n, refund, "return_to_stock").await
+    }
+
+    async fn refund_as(&self, n: u32, refund: u32, action: &str) -> Reply {
         let body = json!({
             "id": id(8000 + refund),
             "reason": "customer_returned",
@@ -281,7 +288,7 @@ impl Shop {
             "lines": [{
                 "saleLineId": id(5000 + n),
                 "quantity": 1,
-                "stockAction": "return_to_stock",
+                "stockAction": action,
             }],
             "tenderId": self.qris,
             "referenceNumber": "RF-1",
@@ -294,6 +301,21 @@ impl Shop {
                 &body,
             )
             .await
+    }
+
+    // Pushes the first shift and the sales.
+    async fn sell(&self, sales: Vec<Value>) {
+        let mut operations = vec![self.ctx.open(1, 1, 0)];
+        for (sequence, sale) in (2..).zip(sales) {
+            operations.push(self.ctx.sale(sequence, sale));
+        }
+        self.push(&self.till, &operations).await;
+    }
+
+    async fn profit(&self, day: &str) -> Value {
+        let summary = self.get(&summary_path(&one_day(day))).await;
+        let items = self.get(&items_path(&one_day(day))).await;
+        profit(&ok(&summary)["grandTotals"], ok(&items))
     }
 
     async fn today(&mut self) -> String {
@@ -355,7 +377,7 @@ fn one_day(day: &str) -> String {
     format!("businessDateFrom={day}&businessDateTo={day}")
 }
 
-// The totals of a row, with the figure that the report works out.
+// The totals of a row, with the figures that the report works out. No item has a cost.
 fn totals(
     count: i64,
     items: i64,
@@ -374,6 +396,9 @@ fn totals(
         "refundAmount": refund.0,
         "refundTaxAmount": refund.1,
         "passThroughAmount": 0,
+        "costAmount": "0",
+        "grossProfitAmount": "0",
+        "uncostedAmount": total - tax - (refund.0 - refund.1),
     })
 }
 
@@ -533,12 +558,14 @@ async fn the_summary_equals_the_stored_sales_and_a_refund_counts_on_its_own_date
     let repeated = ok(&s.get(&summary_path(&one_day(&today))).await).clone();
     assert_eq!(without_time(&repeated), without_time(&refunded));
 
-    // A refund of the second sale adds to the same row, and the item sales take no refund off.
+    // A refund of the second sale adds to the same row. It takes nothing off the quantity, the
+    // amount and the discount of the item sales.
     created(&s.refund(2, 2).await);
     let (amount, tax) = s.refunded().await;
     let second = ok(&s.get(&summary_path(&one_day(&today))).await).clone();
     assert_eq!(second["rows"][0]["totals"]["refundAmount"], amount);
     assert_eq!(second["rows"][0]["totals"]["refundTaxAmount"], tax);
+    assert_eq!(s.profit(&today).await, json!(["0", "0", tax - amount]));
     let items = s
         .get(&items_path(&format!("{}&pageSize=200", both_days())))
         .await;
@@ -868,6 +895,191 @@ async fn a_cash_refund_and_a_record_of_an_unknown_shift_are_in_no_cash_report() 
     assert_eq!(ok(&list)[0]["movement"]["note"], "Early");
 }
 
+// ---- The gross profit ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_gross_profit_is_the_income_less_the_cost_in_both_price_settings() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    s.sell(vec![s.exclusive(AT1, 1), s.inclusive(AT1, 2)]).await;
+    // Two cups each, for 40000 and 36364 without the tax.
+    assert_eq!(s.profit(DAY1).await, json!(["32000", "44364", 0]));
+}
+
+#[tokio::test]
+async fn an_inclusive_sale_gives_each_item_its_own_share_of_the_tax() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "1000").await;
+    s.f.type_cost(&s.owner, TEA, "500").await;
+    let mut lines = vec![
+        plain_line(5001, 1, COFFEE, 1, 3_000),
+        plain_line(5002, 2, TEA, 1, 1_000),
+    ];
+    for line in &mut lines {
+        line["taxRatePercent"] = json!("10");
+    }
+    let sale = changed(
+        paid_sale(&s.ctx, 1, lines, &s.cash, "cash"),
+        &[
+            ("/isTaxInclusive", json!(true)),
+            ("/taxAmount", json!(364)),
+            (
+                "/taxes",
+                json!([{
+                    "taxType": "pbjt", "ratePercent": "10", "baseAmount": 3_636, "amount": 364,
+                }]),
+            ),
+        ],
+    );
+    s.sell(vec![sale]).await;
+    // The tax is 273 and 91.
+    let items = s.get(&items_path(&one_day(DAY1))).await;
+    assert_eq!(column(ok(&items), "grossProfitAmount"), ["1727", "409"]);
+    assert_eq!(s.profit(DAY1).await, json!(["1500", "2136", 0]));
+}
+
+#[tokio::test]
+async fn an_unknown_cost_is_never_profit() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "2800").await;
+    let lines = vec![
+        plain_line(5001, 1, COFFEE, 1, 3_500),
+        plain_line(5002, 2, TEA, 1, 10_000),
+    ];
+    s.sell(vec![paid_sale(&s.ctx, 1, lines, &s.cash, "cash")])
+        .await;
+    assert_eq!(s.profit(DAY1).await, json!(["2800", "700", 10_000]));
+}
+
+#[tokio::test]
+async fn a_refund_to_stock_gives_the_cost_back_and_waste_does_not() {
+    for (action, expected) in [
+        ("return_to_stock", json!(["-8000", "-12000", 0])),
+        ("waste", json!(["0", "-20000", 0])),
+    ] {
+        let mut s = shop().await;
+        s.f.type_cost(&s.owner, COFFEE, "8000").await;
+        s.sell(vec![s.exclusive(AT1, 1)]).await;
+        created(&s.refund_as(1, 1, action).await);
+        let today = s.today().await;
+        assert_eq!(s.profit(&today).await, expected);
+        let items = s.get(&items_path(&one_day(&today))).await;
+        assert_eq!(ok(&items)[0]["quantity"], 0);
+        assert_eq!(ok(&items)[0]["itemName"], "Es kopi susu");
+        assert_eq!(s.profit(DAY1).await, json!(["16000", "24000", 0]));
+    }
+}
+
+#[tokio::test]
+async fn a_free_item_that_goes_back_to_stock_returns_its_cost() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    let free = free_sale(&s.ctx, 7, vec![free_line(5007, 1, COFFEE, 1, None, &[])]);
+    s.sell(vec![free]).await;
+    assert_eq!(created(&s.refund(7, 1).await)["totalAmount"], 0);
+    let today = s.today().await;
+    assert_eq!(s.profit(&today).await, json!(["-8000", "8000", 0]));
+}
+
+#[tokio::test]
+async fn a_fraction_of_a_rupiah_is_kept() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "2800.5").await;
+    let lines = vec![plain_line(5001, 1, COFFEE, 3, 3_500)];
+    s.sell(vec![paid_sale(&s.ctx, 1, lines, &s.cash, "cash")])
+        .await;
+    assert_eq!(s.profit(DAY1).await, json!(["8401.5", "2098.5", 0]));
+}
+
+#[tokio::test]
+async fn a_cost_sum_past_64_bits_still_stores_the_sale() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "999999999.9999").await;
+    let line = |id, position| free_line(id, position, COFFEE, 900_000, None, &[]);
+    s.sell(vec![free_sale(
+        &s.ctx,
+        1,
+        vec![line(5001, 1), line(5002, 2)],
+    )])
+    .await;
+    assert_eq!(
+        s.profit(DAY1).await,
+        json!(["1799999999999820", "-1799999999999820", 0])
+    );
+}
+
+#[tokio::test]
+async fn a_sale_the_rollup_did_not_cost_is_uncosted() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    s.sell(vec![s.exclusive(AT1, 1)]).await;
+    // As a release before the profit stores the day.
+    s.f.run("update daily_sales_rollup set costed_amount = 0, cost_e4 = 0")
+        .await;
+    let report = s.get(&summary_path(&one_day(DAY1))).await;
+    assert_eq!(
+        ok(&report)["grandTotals"],
+        totals(1, 44_000, 4_000, 4_000, 44_000, (0, 0))
+    );
+}
+
+#[tokio::test]
+async fn a_reader_without_costs_view_sees_no_cost_and_no_profit() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    s.sell(vec![
+        s.exclusive(AT1, 1),
+        s.of_item(AT1, 2, TEA, "Teh manis"),
+    ])
+    .await;
+    assert_eq!(s.profit(DAY1).await, json!(["16000", "24000", 40_000]));
+    let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    s.f.run(
+        "update role set permissions = array_remove(permissions, 'costs.view')
+         where name = 'Manager'",
+    )
+    .await;
+    let day = one_day(DAY1);
+    let hidden = |mut row: Value| {
+        for field in PROFIT_FIELDS {
+            row[field] = Value::Null;
+        }
+        row
+    };
+
+    let seen = ok(&s.get(&summary_path(&day)).await).clone();
+    let summary = ok(&s.f.get(&summary_path(&day), &manager).await).clone();
+    let expected = hidden(seen["grandTotals"].clone());
+    assert_eq!(summary["grandTotals"], expected);
+    assert_eq!(summary["rows"][0]["totals"], expected);
+    let seen = ok(&s.get(&items_path(&day)).await).clone();
+    let items = ok(&s.f.get(&items_path(&day), &manager).await).clone();
+    let expected: Vec<Value> = seen
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(hidden)
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(items, json!(expected));
+
+    let file = s
+        .download(&export_path("sales_summary", &day), &manager)
+        .await;
+    assert_eq!(
+        file.records()[1..],
+        [summary_record(&summary["rows"][0], "Kedai 1")]
+    );
+    assert!(file.records()[1].ends_with(",0,,,"));
+    let file = s.download(&export_path("item_sales", &day), &manager).await;
+    let records: Vec<String> = expected
+        .iter()
+        .map(|row| item_record(row, "Kedai 1"))
+        .collect();
+    assert_eq!(file.records()[1..], records);
+}
+
 // ---- What leaves no figure -----------------------------------------------------------------
 
 // An item whose recipe has 100 ingredients, so each line of it writes 100 stock movements.
@@ -1035,6 +1247,17 @@ async fn two_pushes_of_one_outlet_in_opposite_orders_never_deadlock() {
 
 // ---- The CSV file --------------------------------------------------------------------------
 
+// The last three cells of a rollup row. A figure that the reader may not see is an empty cell.
+fn profit_cells(row: &Value) -> [String; 3] {
+    let text = |field: &str| row[field].as_str().unwrap_or_default().to_owned();
+    let uncosted = row["uncostedAmount"].as_i64();
+    [
+        text("costAmount"),
+        text("grossProfitAmount"),
+        uncosted.map_or_else(String::new, |amount| amount.to_string()),
+    ]
+}
+
 // The record of a row of the summary, as the file writes it.
 fn summary_record(row: &Value, outlet_name: &str) -> String {
     let t = &row["totals"];
@@ -1051,6 +1274,7 @@ fn summary_record(row: &Value, outlet_name: &str) -> String {
         t["refundAmount"].to_string(),
         t["refundTaxAmount"].to_string(),
         t["passThroughAmount"].to_string(),
+        profit_cells(t).join(","),
     ]
     .join(",")
 }
@@ -1066,6 +1290,7 @@ fn item_record(row: &Value, outlet_name: &str) -> String {
         row["itemsAmount"].to_string(),
         row["discountAmount"].to_string(),
         row["passThroughAmount"].to_string(),
+        profit_cells(row).join(","),
     ]
     .join(",")
 }
@@ -1087,7 +1312,8 @@ async fn the_csv_file_holds_the_rows_of_the_report() {
     );
     let mut expected = vec![
         "businessDate,outletId,outletName,salesCount,itemsAmount,discountAmount,taxAmount,\
-         totalAmount,salesExcludingTaxAmount,refundAmount,refundTaxAmount,passThroughAmount"
+         totalAmount,salesExcludingTaxAmount,refundAmount,refundTaxAmount,passThroughAmount,\
+         costAmount,grossProfitAmount,uncostedAmount"
             .to_owned(),
     ];
     for row in summary["rows"].as_array().unwrap() {
@@ -1124,7 +1350,7 @@ async fn the_csv_file_holds_the_rows_of_the_report() {
     );
     let mut expected = vec![
         "businessDate,outletId,outletName,itemId,itemName,quantity,itemsAmount,discountAmount,\
-         passThroughAmount"
+         passThroughAmount,costAmount,grossProfitAmount,uncostedAmount"
             .to_owned(),
     ];
     for row in ok(&items).as_array().unwrap() {
@@ -1165,12 +1391,12 @@ async fn the_csv_file_quotes_what_needs_it_and_never_leaves_a_formula() {
     let mut found = Vec::new();
     for record in &records[1..] {
         let row = cells(record);
-        assert_eq!(row.len(), 9, "{record}");
+        assert_eq!(row.len(), 12, "{record}");
         // The comma and the quotes of the outlet name are quoted and doubled in every record.
         assert_eq!(row[2], "Kedai, \"Satu\"");
         assert!(record.contains(",\"Kedai, \"\"Satu\"\"\","), "{record}");
         // The numbers keep their digits and are never quoted.
-        assert!(record.ends_with(",2,44000,4000,0"), "{record}");
+        assert!(record.ends_with(",2,44000,4000,0,0,0,40000"), "{record}");
         found.push(row[4].clone());
     }
     assert_eq!(
@@ -1504,7 +1730,7 @@ async fn the_list_writes_a_flagged_sale_as_stored() {
     // The item sales hold the same figures.
     let items = s.export(&export_path("item_sales", &query)).await;
     let item = cells(items.records()[1]);
-    assert_eq!(item[5..], ["0", "-1000", "-500", "0"]);
+    assert_eq!(item[5..], ["0", "-1000", "-500", "0", "0", "0", "-550"]);
 }
 
 #[tokio::test]

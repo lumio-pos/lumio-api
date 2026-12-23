@@ -138,7 +138,7 @@ struct Line {
     is_pass_through: bool,
 }
 
-fn number(value: Option<i64>) -> Cell<'static> {
+pub(super) fn number(value: Option<i64>) -> Cell<'static> {
     value.map_or(Cell::Text(""), Cell::Number)
 }
 

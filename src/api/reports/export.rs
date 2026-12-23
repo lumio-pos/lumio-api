@@ -16,7 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, mpsc::error::SendTimeou
 use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 
 use super::{
-    ReportKind,
+    ReportKind, cost_and_profit,
     csv::{self, BYTE_ORDER_MARK, Cell},
     lines,
     query::{ITEM_COLUMNS, ItemLine, RANGE_FILTER, SUMMARY_COLUMNS, SummaryLine, range_values},
@@ -25,6 +25,7 @@ use super::{
 use crate::{
     api::{
         error::{ApiError, database_error, export_busy},
+        stock::Costs,
         till_close::report_tx,
     },
     db::Database,
@@ -42,7 +43,7 @@ const SLOT_WAIT: Duration = Duration::from_secs(30);
 /// than this on every chunk ends its own download, so it cannot hold the slot for everyone.
 const CHUNK_WAIT: Duration = Duration::from_secs(60);
 
-const SUMMARY_HEADER: [&str; 12] = [
+const SUMMARY_HEADER: [&str; 15] = [
     "businessDate",
     "outletId",
     "outletName",
@@ -55,9 +56,12 @@ const SUMMARY_HEADER: [&str; 12] = [
     "refundAmount",
     "refundTaxAmount",
     "passThroughAmount",
+    "costAmount",
+    "grossProfitAmount",
+    "uncostedAmount",
 ];
 
-const ITEM_HEADER: [&str; 9] = [
+const ITEM_HEADER: [&str; 12] = [
     "businessDate",
     "outletId",
     "outletName",
@@ -67,6 +71,9 @@ const ITEM_HEADER: [&str; 9] = [
     "itemsAmount",
     "discountAmount",
     "passThroughAmount",
+    "costAmount",
+    "grossProfitAmount",
+    "uncostedAmount",
 ];
 
 /// The exports in progress in this process, which is at most one.
@@ -111,6 +118,7 @@ pub(super) struct Export {
     pub(super) outlet_ids: Vec<Uuid>,
     pub(super) database: Database,
     pub(super) tenant_id: Uuid,
+    pub(super) costs: Costs,
 }
 
 // Where the next chunk starts: the values of the key of the last row written, which is the
@@ -196,7 +204,7 @@ impl Export {
         let mut text = String::new();
         let mut last = None;
         for row in &rows {
-            last = Some(self.kind.write_row(row, &mut text)?);
+            last = Some(self.kind.write_row(row, self.costs, &mut text)?);
         }
         Ok(Chunk {
             text,
@@ -285,13 +293,20 @@ impl ReportKind {
     }
 
     // Writes the row as a record and returns its key. The line is read as the report reads it.
-    fn write_row(self, row: &QueryResult, out: &mut String) -> Result<After, ApiError> {
+    fn write_row(
+        self,
+        row: &QueryResult,
+        costs: Costs,
+        out: &mut String,
+    ) -> Result<After, ApiError> {
         let outlet_name: String = row.try_get("", "outlet_name").map_err(database_error)?;
         match self {
             Self::SalesSummary => {
                 let line = SummaryLine::from_query_result(row, "").map_err(database_error)?;
                 let totals = &line.totals;
                 let date = line.business_date.to_string();
+                let [cost, profit] = cost_and_profit(costs, totals.costed_amount, totals.cost_e4)
+                    .map(Option::unwrap_or_default);
                 csv::record(
                     out,
                     &[
@@ -307,6 +322,9 @@ impl ReportKind {
                         Cell::Number(totals.refund_amount),
                         Cell::Number(totals.refund_tax_amount),
                         Cell::Number(totals.pass_through_amount),
+                        Cell::Decimal(&cost),
+                        Cell::Decimal(&profit),
+                        lines::number(costs.show_amount(totals.uncosted()?)),
                     ],
                 );
                 Ok(vec![line.business_date.into(), line.outlet_id.into()])
@@ -314,6 +332,8 @@ impl ReportKind {
             Self::ItemSales => {
                 let line = ItemLine::from_query_result(row, "").map_err(database_error)?;
                 let date = line.business_date.to_string();
+                let [cost, profit] = cost_and_profit(costs, line.costed_amount, line.cost_e4)
+                    .map(Option::unwrap_or_default);
                 csv::record(
                     out,
                     &[
@@ -326,6 +346,9 @@ impl ReportKind {
                         Cell::Number(line.items_amount),
                         Cell::Number(line.discount_amount),
                         Cell::Number(line.pass_through_amount),
+                        Cell::Decimal(&cost),
+                        Cell::Decimal(&profit),
+                        lines::number(costs.show_amount(line.uncosted_amount)),
                     ],
                 );
                 Ok(vec![

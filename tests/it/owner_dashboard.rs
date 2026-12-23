@@ -15,7 +15,7 @@ use crate::common::{
     self, APP_SIGN_IN, EMAIL, PASSWORD, SignedIn, assert_not_signed_in, bearer, capture_logs,
     denied,
     device::Till,
-    fixture::{Fixture, ITEMS, created, id, item, ok},
+    fixture::{Fixture, ITEMS, PROFIT_FIELDS, created, id, item, ok},
     http_client, post_json, request, send, sign_up,
     sync::{
         COFFEE, Ctx, bill, cash_and_qris, changed, paid_sale, service_lines, statuses, till_shop,
@@ -132,6 +132,9 @@ fn bills(count: i64, refunds: i64) -> Value {
         "refundAmount": 22_000 * refunds,
         "refundTaxAmount": 2_000 * refunds,
         "passThroughAmount": 0,
+        "costAmount": "0",
+        "grossProfitAmount": "0",
+        "uncostedAmount": 40_000 * count - 20_000 * refunds,
     })
 }
 
@@ -591,6 +594,37 @@ async fn only_the_owner_app_with_the_permission_reads_the_dashboard() {
 }
 
 #[tokio::test]
+async fn the_dashboard_and_its_stream_hide_profit_without_costs_view() {
+    let mut s = Shop::start().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000").await;
+    s.sell(1).await;
+    s.f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    s.f.run(
+        "update role set permissions = array_remove(permissions, 'costs.view')
+         where name = 'Manager'",
+    )
+    .await;
+    let served = s.serve().await;
+    for (email, shown) in [
+        (EMAIL, [json!("16000"), json!("24000"), json!(0)]),
+        (MANAGER_EMAIL, [Value::Null, Value::Null, Value::Null]),
+    ] {
+        let token = s.app_token(email).await;
+        let snapshot = ok(&s.snapshot(&token).await).clone();
+        let event = served.stream(&token).await.dashboard().await;
+        for dashboard in [snapshot, event] {
+            for totals in [
+                &dashboard["allOutlets"],
+                &outlet(&dashboard, "Kedai Pusat")["totals"],
+            ] {
+                assert_eq!(totals["totalAmount"], 44_000);
+                assert_eq!(PROFIT_FIELDS.map(|field| totals[field].clone()), shown);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_while_it_sells() {
     let mut s = Shop::start().await;
     let token = s.app_token(EMAIL).await;
@@ -664,7 +698,8 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 2, "itemsAmount": 10_000, "discountAmount": 1_000, "taxAmount": 900,
             "totalAmount": 9_900, "salesExcludingTaxAmount": 9_000, "refundAmount": 100,
-            "refundTaxAmount": 10, "passThroughAmount": 0,
+            "refundTaxAmount": 10, "passThroughAmount": 0, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 8_910,
         })
     );
     assert_eq!(outlet(result, "Kedai Cabang")["totals"]["salesCount"], 3);
@@ -675,7 +710,8 @@ async fn each_outlet_shows_its_own_business_date_and_an_archived_outlet_only_whi
         json!({
             "salesCount": 6, "itemsAmount": 17_500, "discountAmount": 1_000, "taxAmount": 1_536,
             "totalAmount": 17_400, "salesExcludingTaxAmount": 15_864, "refundAmount": 100,
-            "refundTaxAmount": 10, "passThroughAmount": 0,
+            "refundTaxAmount": 10, "passThroughAmount": 0, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 15_774,
         })
     );
     assert_eq!(snapshot.body["meta"], json!({}));

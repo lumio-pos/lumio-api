@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use self::{
-    query::{ItemLine, SummaryLine, past_range},
+    query::{CostSum, ItemLine, SummaryLine, past_range},
     range::DateRange,
 };
 use super::{
@@ -28,6 +28,7 @@ use super::{
     paging::Paging,
     principal::Principal,
     query::ApiQuery,
+    stock::Costs,
     subscription::utc_text,
     till_close::report_tx,
 };
@@ -80,6 +81,23 @@ pub(in crate::api) struct SalesTotals {
     /// Rupiah of these sales that the shop only hands on, such as the amount of a top-up, less what came back in the refunds of the group. It is in none of the other amounts. Negative when more came back than was handed on.
     #[schema(format = Int64, examples(300_000))]
     pass_through_amount: i64,
+    /// Rupiah, up to 4 decimals: the cost of the goods sold, as it was at the time of each sale, less the cost of the goods that went back to stock in the refunds of the group. Goods that a refund wrote off as waste keep their cost. A sale line whose cost is unknown adds nothing. Negative when more cost came back than was sold. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("1904000")
+    )]
+    cost_amount: Option<String>,
+    /// Rupiah, up to 4 decimals: `salesExcludingTaxAmount` less the refunds without PBJT (`refundAmount` minus `refundTaxAmount`), less `uncostedAmount` and less `costAmount`. Negative when the group made a loss. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("2856000")
+    )]
+    gross_profit_amount: Option<String>,
+    /// Rupiah of the sales less the refunds, without PBJT, whose cost is unknown. It is not in `grossProfitAmount`, so above 0 the profit is not known in full. Negative when more of it was refunded than sold. Null without `costs.view`.
+    #[schema(required = true, format = Int64, examples(0))]
+    uncosted_amount: Option<i64>,
 }
 
 pub(in crate::api) fn totals_example() -> Value {
@@ -93,6 +111,9 @@ pub(in crate::api) fn totals_example() -> Value {
         "refundAmount": 44_000,
         "refundTaxAmount": 4_000,
         "passThroughAmount": 300_000,
+        "costAmount": "1904000",
+        "grossProfitAmount": "2856000",
+        "uncostedAmount": 0,
     })
 }
 
@@ -207,6 +228,23 @@ pub(in crate::api) struct ItemSalesRow {
     /// Rupiah of the item that the shop only hands on, less what came back in the refunds made on the date. It is not in `itemsAmount`. A date on which only such money came back has a row with a `quantity` of 0.
     #[schema(format = Int64, examples(0))]
     pass_through_amount: i64,
+    /// Rupiah, up to 4 decimals: the cost of the units sold, less the cost of the units that went back to stock in the refunds made on the date, as `SalesTotals.costAmount`. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("729600")
+    )]
+    cost_amount: Option<String>,
+    /// Rupiah, up to 4 decimals: the sales of the item less its refunds made on the date, without PBJT, less `uncostedAmount` and less `costAmount`. Negative when the item made a loss. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("1094400")
+    )]
+    gross_profit_amount: Option<String>,
+    /// Rupiah of the sales of the item less its refunds made on the date, without PBJT, whose cost is unknown. It is not in `grossProfitAmount`. Negative when more of it was refunded than sold. Null without `costs.view`.
+    #[schema(required = true, format = Int64, examples(0))]
+    uncosted_amount: Option<i64>,
 }
 
 fn item_example() -> Value {
@@ -219,6 +257,9 @@ fn item_example() -> Value {
         "itemsAmount": 1_920_000,
         "discountAmount": 96_000,
         "passThroughAmount": 0,
+        "costAmount": "729600",
+        "grossProfitAmount": "1094400",
+        "uncostedAmount": 0,
     })
 }
 
@@ -367,8 +408,17 @@ fn outlets_of(session: &Session, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, A
     }
 }
 
+// The cost and the gross profit, which is the income whose cost is known less that cost. The one
+// place of the formula. Both sides are in ten-thousandths of a rupiah.
+fn cost_and_profit(costs: Costs, costed_amount: i64, cost_e4: CostSum) -> [Option<String>; 2] {
+    let profit_e4 = i128::from(costed_amount) * 10_000 - cost_e4.0;
+    [cost_e4.0, profit_e4].map(|e4| costs.show(e4))
+}
+
 impl SalesTotals {
-    pub(in crate::api) fn of(totals: &Totals) -> Result<Self, ApiError> {
+    pub(in crate::api) fn of(totals: &Totals, costs: Costs) -> Result<Self, ApiError> {
+        let [cost_amount, gross_profit_amount] =
+            cost_and_profit(costs, totals.costed_amount, totals.cost_e4);
         Ok(Self {
             sales_count: i32::try_from(totals.sales_count).map_err(|_| past_range())?,
             items_amount: totals.items_amount,
@@ -379,6 +429,9 @@ impl SalesTotals {
             refund_amount: totals.refund_amount,
             refund_tax_amount: totals.refund_tax_amount,
             pass_through_amount: totals.pass_through_amount,
+            cost_amount,
+            gross_profit_amount,
+            uncosted_amount: costs.show_amount(totals.uncosted()?),
         })
     }
 }
@@ -386,6 +439,7 @@ impl SalesTotals {
 fn summary_report(
     range: DateRange,
     lines: &[SummaryLine],
+    costs: Costs,
     data_as_of: TimeDateTimeWithTimeZone,
 ) -> Result<SalesSummaryReport, ApiError> {
     let rows = lines
@@ -394,7 +448,7 @@ fn summary_report(
             Ok(SalesSummaryRow {
                 business_date: line.business_date.to_string(),
                 outlet_id: line.outlet_id.to_string(),
-                totals: SalesTotals::of(&line.totals)?,
+                totals: SalesTotals::of(&line.totals, costs)?,
             })
         })
         .collect::<Result<_, ApiError>>()?;
@@ -402,12 +456,14 @@ fn summary_report(
         business_date_from: range.from,
         business_date_to: range.to,
         rows,
-        grand_totals: SalesTotals::of(&sum_totals(lines.iter().map(|line| &line.totals))?)?,
+        grand_totals: SalesTotals::of(&sum_totals(lines.iter().map(|line| &line.totals))?, costs)?,
         data_as_of: utc_text(data_as_of),
     })
 }
 
-fn item_row(line: ItemLine) -> ItemSalesRow {
+fn item_row(line: ItemLine, costs: Costs) -> ItemSalesRow {
+    let [cost_amount, gross_profit_amount] =
+        cost_and_profit(costs, line.costed_amount, line.cost_e4);
     ItemSalesRow {
         business_date: line.business_date.to_string(),
         outlet_id: line.outlet_id.to_string(),
@@ -417,6 +473,9 @@ fn item_row(line: ItemLine) -> ItemSalesRow {
         items_amount: line.items_amount,
         discount_amount: line.discount_amount,
         pass_through_amount: line.pass_through_amount,
+        cost_amount,
+        gross_profit_amount,
+        uncosted_amount: costs.show_amount(line.uncosted_amount),
     }
 }
 
@@ -426,7 +485,7 @@ fn item_row(line: ItemLine) -> ItemSalesRow {
     operation_id = "getSalesSummaryReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Get the sales summary of a range of business dates",
-    description = "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in six cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale or a refund of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, the money that only passes through, which the tender totals hold, and a refund that the server could not store, whose cash is only in the cash refunds of its shift. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. `grossProfitAmount` is the sales without PBJT and after refunds, less the cost of the goods as it was at the time of the sale, so a later cost changes no past figure. A sale line whose cost is unknown is in `uncostedAmount` and never in the profit. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in six cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale or a refund of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, the money that only passes through, which the tender totals hold, and a refund that the server could not store, whose cash is only in the cash refunds of its shift. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(ReportQuery),
     security(("session" = [])),
     responses(
@@ -455,7 +514,7 @@ pub(in crate::api) async fn get_sales_summary_report(
     let tx = report_tx(&database, session.tenant_id).await?;
     let lines = query::summary_lines(&tx, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let report = summary_report(range, &lines, data_as_of)?;
+    let report = summary_report(range, &lines, Costs::of(session), data_as_of)?;
     Ok(Json(SalesSummaryReportBody::new(report, Meta::default())))
 }
 
@@ -465,7 +524,7 @@ pub(in crate::api) async fn get_sales_summary_report(
     operation_id = "listItemSalesReport",
     tag = crate::api::REPORTS_TAG,
     summary = "List what each item sold in a range of business dates",
-    description = "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`, and refunds are taken off `passThroughAmount` only. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`. Refunds are not taken off `quantity`, `itemsAmount` and `discountAmount`. `passThroughAmount`, `costAmount`, `grossProfitAmount` and `uncostedAmount` are after the refunds made on the date, so the lines add up to the summary, and a date on which an item was only refunded has a line with a `quantity` of 0. The last three are null without `costs.view`. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(ItemSalesQuery),
     security(("session" = [])),
     responses(
@@ -494,7 +553,11 @@ pub(in crate::api) async fn list_item_sales_report(
     let tx = report_tx(&database, session.tenant_id).await?;
     let (lines, total) = query::item_lines(&tx, paging, &order_by, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let rows = lines.into_iter().map(item_row).collect();
+    let costs = Costs::of(session);
+    let rows = lines
+        .into_iter()
+        .map(|line| item_row(line, costs))
+        .collect();
     Ok(Json(ItemSalesListBody::new(rows, paging.meta(total))))
 }
 
@@ -504,7 +567,7 @@ pub(in crate::api) async fn list_item_sales_report(
     operation_id = "exportReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Export a report of a range of business dates as a CSV file",
-    description = "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and for a refund that a till pushed, and the clock of the server for a refund of `createRefund`, in UTC with milliseconds. A cell with no value is empty. `isPassThrough` is `true` for a line of money that the shop only hands on. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows with `isPassThrough` `false` add up to the lines of `listItemSalesReport`. `refundAmount` of `getSalesSummaryReport` is the `amount` of the refund rows without those with `isPassThrough` `true` and `return_to_stock`. `passThroughAmount` is the `amount` of the sale rows with `isPassThrough` `true`, less those refund rows. A pushed refund that paid back more than `createRefund` gives for the units that were left counts there only up to that amount, and the rest is in `refundAmount`. Money is whole rupiah. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
+    description = "Downloads the report named by `report` for the same query as `getSalesSummaryReport`, for `item_sales` every line of `listItemSalesReport` with no paging, and for `sales_refunds` a list of every line of every sale and every refund in the range, one row each. It needs `reports.export` and the session cookie of the back office, and a bearer token answers 401. The file is UTF-8 with a byte order mark, so Excel reads the letters right, with commas between cells and a CRLF after every record, the last one included. On a PC whose list separator is a semicolon, as with the Indonesian region, a double-click puts each row in one cell, so the client tells the user to open the file with Data, From Text/CSV. The first record names the columns, and the others are the rows of the report in the order `businessDate`, `outletId` and, for the item sales, `itemId`. For the sales summary and the item sales each row has the fields of the JSON row and one more, `outletName`, the name the outlet has now, after `outletId`. For the sales summary a row also has `salesExcludingTaxAmount`, and there is no row for the sum. In both the cells of `costAmount`, `grossProfitAmount` and `uncostedAmount` are empty without `costs.view`. The `sales_refunds` list has no JSON report, and its rows are in the order `businessDate`, `outletId`, `occurredAt`, then the sale rows before the refund rows of the same instant, then the id of the sale or the refund and `saleLineId`, so every row has one place. Its `rowType` is `sale_line` or `refund_line`. A sale row has the line as stored: `itemsAmount`, `discountAmount` (order discounts included) and `amount`, the total of the line with PBJT. A flagged sale is written as the till sent it, so its figures can be 0 or negative. A refund row has the `amount` paid back, which is never negative, with `reason` and `stockAction`, and no `itemsAmount` or `discountAmount`. A refund is on the business date on which it was made, whatever the date of its sale, and `occurredAt` is the clock of the till for a sale and for a refund that a till pushed, and the clock of the server for a refund of `createRefund`, in UTC with milliseconds. A cell with no value is empty. `isPassThrough` is `true` for a line of money that the shop only hands on. For the same query, the `quantity`, `itemsAmount` and `discountAmount` of the sale rows with `isPassThrough` `false` add up to the lines of `listItemSalesReport`. `refundAmount` of `getSalesSummaryReport` is the `amount` of the refund rows without those with `isPassThrough` `true` and `return_to_stock`. `passThroughAmount` is the `amount` of the sale rows with `isPassThrough` `true`, less those refund rows. A pushed refund that paid back more than `createRefund` gives for the units that were left counts there only up to that amount, and the rest is in `refundAmount`. Money is whole rupiah, except `costAmount` and `grossProfitAmount`, which have up to 4 decimals. A cell that holds a comma, a quote or a line break is quoted and its quotes doubled, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front and is quoted, so a spreadsheet never runs it as a formula. A number cell is never changed. `Content-Disposition` names the file with the report, the dates and the `outletId` when there is one. The response is not an envelope. A `report` that is not listed, a missing parameter, a bad date and an `outletId` that is not a UUID answer 400 `E-100008`, `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, a range of more than 93 days answers 400 `E-600002`, and an `outletId` the user does not work in, an unknown one included, answers 403 `E-180002`. Those and the failures before the file begins are an `ErrorBody`. The file is sent as it is read, in chunks, while sales keep arriving, so the rows can come from slightly different moments. A sale on a till that has not synced is missing, and it joins its own business date when it arrives. The server makes one export at a time, so a second waits up to 30 seconds for the first to end and then answers 503 `E-600003` with `Retry-After`. A client that stops reading for 60 seconds ends its own download and frees the slot. A failure after the file has begun, and that stop, end the connection before the body is complete, and the client must treat a download that ends that way as broken. It works when the tenant is `read_only`.",
     params(
         ("report" = ReportKind, Path, description = "Which report to export.", example = "sales_summary"),
         ReportQuery,
@@ -557,6 +620,7 @@ pub(in crate::api) async fn export_report(
         outlet_ids,
         database,
         tenant_id: session.tenant_id,
+        costs: Costs::of(session),
     }
     .start(&budget)
     .await?;

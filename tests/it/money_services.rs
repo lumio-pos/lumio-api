@@ -1,6 +1,7 @@
 // The services that hand money on, such as a top-up (`docs/contract/sync.md`, "Money that only
 // passes through"): only the fee is sales, and the reports show the money apart. The till sells on
-// a past day and a refund is made today, so the two are on days of their own.
+// a past day and refunds on the next one, and the back office refunds today, so each is on a day of
+// its own.
 
 use axum::{
     body::{Body, to_bytes},
@@ -12,10 +13,10 @@ use tower::ServiceExt;
 use crate::common::{
     SignedIn,
     device::Till,
-    fixture::{Fixture, ITEMS, column, created, id, item, ok},
+    fixture::{Fixture, ITEMS, column, created, id, item, ok, profit},
     sync::{
-        Ctx, cash_and_qris, changed, flags, paid_sale, plain_line, service_lines, statuses,
-        till_shop,
+        Ctx, cash_and_qris, changed, flags, paid_sale, plain_line, pushed_refund, service_lines,
+        statuses, till_shop,
     },
 };
 
@@ -26,6 +27,8 @@ const NOODLES: u32 = 3004;
 // 10:00 in Jakarta on this business date, which the outlet cuts at midnight.
 const DAY: &str = "2025-06-01";
 const SOLD: &str = "2025-06-01T03:00:00.000Z";
+const DAY2: &str = "2025-06-02";
+const REFUNDED: &str = "2025-06-02T03:00:00.000Z";
 const FLOAT: i64 = 1_000_000;
 
 struct Shop {
@@ -147,6 +150,17 @@ impl Shop {
             .unwrap()
     }
 
+    // The till pays back lines of the sale 1 in cash on DAY2 and does not know that the back office
+    // refunded units of them. Each line is (line id number, quantity, amount).
+    async fn refund_on_the_till(&self, lines: &[(u32, i32, i64)]) {
+        let refund = changed(
+            pushed_refund(&self.ctx, 2, 1, lines, &self.cash, "cash"),
+            &[("/refundedAt", json!(REFUNDED))],
+        );
+        let flags = self.push(self.ctx.refund(3, refund)).await;
+        assert_eq!(flags, ["clock_out_of_range", "quantity_exceeded"]);
+    }
+
     async fn get(&self, path: &str) -> Value {
         ok(&self.f.get(path, &self.owner).await).clone()
     }
@@ -168,6 +182,10 @@ impl Shop {
             range(day)
         ))
         .await
+    }
+
+    async fn profit(&self, day: &str) -> Value {
+        profit(&self.totals(day).await, &self.item_rows(day).await)
     }
 
     async fn shift_report(&self) -> Value {
@@ -206,7 +224,7 @@ impl Shop {
             .map(|tender| number(tender, "netAmount"))
             .sum();
         let mut split = 0;
-        for day in [DAY, &self.today] {
+        for day in [DAY, DAY2, &self.today] {
             let totals = self.totals(day).await;
             split += number(&totals, "totalAmount") - number(&totals, "refundAmount")
                 + number(&totals, "passThroughAmount");
@@ -279,7 +297,8 @@ async fn the_examples_of_the_owner_give_the_drawer_and_the_sales_the_owner_wrote
         json!({
             "salesCount": 4, "itemsAmount": 16_000, "discountAmount": 0, "taxAmount": 0,
             "totalAmount": 16_000, "salesExcludingTaxAmount": 16_000, "refundAmount": 0,
-            "refundTaxAmount": 0, "passThroughAmount": 300_000,
+            "refundTaxAmount": 0, "passThroughAmount": 300_000, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 16_000,
         })
     );
     // The most money first, and ties by the item.
@@ -344,13 +363,13 @@ async fn the_examples_of_the_owner_give_the_drawer_and_the_sales_the_owner_wrote
 
     let summary = s.records("sales_summary", DAY).await;
     assert_eq!(summary.len(), 2);
-    assert!(summary[1].ends_with(",4,16000,0,0,16000,16000,0,0,300000"));
+    assert!(summary[1].ends_with(",4,16000,0,0,16000,16000,0,0,300000,0,0,16000"));
     let items = s.records("item_sales", DAY).await;
     let ends = [
-        ",1,2500,0,100000",
-        ",1,5000,0,100000",
-        ",1,5000,0,100000",
-        ",1,3500,0,0",
+        ",1,2500,0,100000,0,0,2500",
+        ",1,5000,0,100000,0,0,5000",
+        ",1,5000,0,100000,0,0,5000",
+        ",1,3500,0,0,0,0,3500",
     ];
     assert_eq!(items.len(), 1 + ends.len());
     for (record, end) in items[1..].iter().zip(ends) {
@@ -400,7 +419,8 @@ async fn an_order_discount_and_the_tax_never_touch_the_money_passed_on() {
         json!({
             "salesCount": 1, "itemsAmount": 6_000, "discountAmount": 1_000, "taxAmount": 292,
             "totalAmount": 5_292, "salesExcludingTaxAmount": 5_000, "refundAmount": 0,
-            "refundTaxAmount": 0, "passThroughAmount": 100_000,
+            "refundTaxAmount": 0, "passThroughAmount": 100_000, "costAmount": "0",
+            "grossProfitAmount": "0", "uncostedAmount": 5_000,
         })
     );
     s.payments_are_the_sales_and_the_money_passed_on().await;
@@ -515,16 +535,86 @@ async fn money_that_is_gone_counts_as_a_loss_and_stays_passed_on() {
     s.sell(2, s.top_up()).await;
     assert_eq!(s.refund(&[5001, 5501], "waste", &s.cash).await, 102_500);
     assert_eq!(split(&s.totals(&s.today).await), [102_500, 0]);
-    let passed_on: i64 = s
-        .item_rows(&s.today)
-        .await
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| number(row, "passThroughAmount"))
-        .sum();
-    assert_eq!(passed_on, 0);
+    let rows = s.item_rows(&s.today).await;
+    assert_eq!(column(&rows, "itemId"), [id(TOP_UP)]);
+    assert_eq!(rows[0]["quantity"], 0);
+    assert_eq!(rows[0]["passThroughAmount"], 0);
+    // The admin cost is unknown, so the fee that is paid back is no loss.
+    assert_eq!(s.profit(&s.today).await, json!(["0", "-100000", -2_500]));
     s.payments_are_the_sales_and_the_money_passed_on().await;
+}
+
+#[tokio::test]
+async fn a_failed_service_gives_its_cost_back() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, TOP_UP, "1000").await;
+    s.sell(2, s.top_up()).await;
+    s.refund(&[5001, 5501], "return_to_stock", &s.cash).await;
+    assert_eq!(s.profit(DAY).await, json!(["1000", "1500", 0]));
+    assert_eq!(s.profit(&s.today).await, json!(["-1000", "-1500", 0]));
+    assert_eq!(split(&s.totals(&s.today).await), [2_500, -100_000]);
+}
+
+#[tokio::test]
+async fn money_that_is_gone_is_a_loss_in_full() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, TOP_UP, "1000").await;
+    s.sell(2, s.top_up()).await;
+    s.refund(&[5001, 5501], "waste", &s.cash).await;
+    assert_eq!(s.profit(DAY).await, json!(["1000", "1500", 0]));
+    assert_eq!(s.profit(&s.today).await, json!(["0", "-102500", 0]));
+}
+
+#[tokio::test]
+async fn two_tills_that_refund_one_failed_top_up_lose_the_money_once() {
+    let s = shop().await;
+    s.f.type_cost(&s.owner, TOP_UP, "0").await;
+    s.sell(2, s.top_up()).await;
+    s.refund(&[5001, 5501], "return_to_stock", &s.cash).await;
+    s.refund_on_the_till(&[(5001, 1, 100_000), (5501, 1, 2_500)])
+        .await;
+    assert_eq!(split(&s.totals(&s.today).await), [2_500, -100_000]);
+    assert_eq!(s.profit(&s.today).await, json!(["0", "-2500", 0]));
+    assert_eq!(split(&s.totals(DAY2).await), [102_500, 0]);
+    assert_eq!(s.profit(DAY2).await, json!(["0", "-102500", 0]));
+
+    // With the sale, which earned 2500 and passed 100000 on.
+    let mut sums = [0, 0, 0];
+    for day in [DAY, DAY2, &s.today] {
+        let totals = s.totals(day).await;
+        let [refunded, passed_on] = split(&totals);
+        let gross = totals["grossProfitAmount"].as_str().unwrap();
+        for (sum, add) in sums
+            .iter_mut()
+            .zip([refunded, passed_on, gross.parse().unwrap()])
+        {
+            *sum += add;
+        }
+    }
+    assert_eq!(sums, [105_000, 0, -102_500]);
+    s.payments_are_the_sales_and_the_money_passed_on().await;
+}
+
+#[tokio::test]
+async fn a_second_refund_of_goods_without_a_cost_is_a_loss() {
+    let s = shop().await;
+    let goods = vec![plain_line(5001, 1, NOODLES, 1, 10_000)];
+    s.sell(2, s.cash_sale(1, goods)).await;
+    s.refund(&[5001], "return_to_stock", &s.cash).await;
+    s.refund_on_the_till(&[(5001, 1, 10_000)]).await;
+    assert_eq!(s.profit(&s.today).await, json!(["0", "0", -10_000]));
+    assert_eq!(s.profit(DAY2).await, json!(["0", "-10000", 0]));
+}
+
+#[tokio::test]
+async fn a_refund_of_more_units_than_were_left_loses_only_the_units_above() {
+    let s = shop().await;
+    let goods = vec![plain_line(5001, 1, NOODLES, 3, 10_000)];
+    s.sell(2, s.cash_sale(1, goods)).await;
+    s.refund(&[5001], "return_to_stock", &s.cash).await;
+    s.refund_on_the_till(&[(5001, 3, 30_000)]).await;
+    assert_eq!(s.profit(&s.today).await, json!(["0", "0", -10_000]));
+    assert_eq!(s.profit(DAY2).await, json!(["0", "-10000", -20_000]));
 }
 
 #[tokio::test]
