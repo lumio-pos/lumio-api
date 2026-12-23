@@ -10,6 +10,7 @@ use utoipa::{
 pub enum Permission {
     SalesSell,
     SalesManualDiscount,
+    SalesManualPrice,
     SalesView,
     SalesRefund,
     ShiftsOpen,
@@ -46,9 +47,10 @@ pub enum Permission {
 }
 
 /// Every permission, in the order of the table in `docs/contract/roles.md`.
-pub const ALL: [Permission; 35] = [
+pub const ALL: [Permission; 36] = [
     Permission::SalesSell,
     Permission::SalesManualDiscount,
+    Permission::SalesManualPrice,
     Permission::SalesView,
     Permission::SalesRefund,
     Permission::ShiftsOpen,
@@ -96,6 +98,7 @@ impl Permission {
         match self {
             Self::SalesSell => "sales.sell",
             Self::SalesManualDiscount => "sales.manual-discount",
+            Self::SalesManualPrice => "sales.manual-price",
             Self::SalesView => "sales.view",
             Self::SalesRefund => "sales.refund",
             Self::ShiftsOpen => "shifts.open",
@@ -138,6 +141,9 @@ impl Permission {
             Self::SalesSell => "Take a sale on a cashier device. Checked on the device.",
             Self::SalesManualDiscount => {
                 "Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`."
+            }
+            Self::SalesManualPrice => {
+                "Type the price of an item whose sale kind is `open_price`. Checked on the device."
             }
             Self::SalesView => "List and read synced sales.",
             Self::SalesRefund => "Refund a sale, in the back office or on a device that is online.",
@@ -210,7 +216,7 @@ impl PartialSchema for Permission {
             .schema_type(Type::String)
             .enum_values(Some(ALL.map(Permission::name)))
             .description(Some(format!(
-                "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n{meanings}"
+                "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n{meanings}"
             )))
             .examples(["sales.sell"])
             .into()

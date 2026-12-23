@@ -7220,7 +7220,7 @@
           "catalogue"
         ],
         "summary": "Create an item",
-        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
+        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`.",
         "operationId": "createItem",
         "parameters": [
           {
@@ -7243,6 +7243,7 @@
                 "unit": "glass",
                 "isStocked": false,
                 "isActive": true,
+                "saleKind": "goods",
                 "modifierGroupIds": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
                 ],
@@ -7671,7 +7672,7 @@
           "catalogue"
         ],
         "summary": "Replace an item or archive it",
-        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` is needed: leaving it out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
+        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds` and `saleKind` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item or turn a service into goods by mistake. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price.",
         "operationId": "updateItem",
         "parameters": [
           {
@@ -7706,6 +7707,7 @@
                 "isIngredient": false,
                 "isTaxed": true,
                 "isActive": true,
+                "saleKind": "goods",
                 "modifierGroupIds": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
                 ],
@@ -28930,6 +28932,7 @@
           "unit",
           "isStocked",
           "isTaxed",
+          "saleKind",
           "isActive",
           "modifierGroupIds",
           "currentRecipeVersionId",
@@ -29038,6 +29041,19 @@
               8000
             ],
             "minimum": 0
+          },
+          "saleKind": {
+            "type": "string",
+            "description": "How a till sells an item.\n\n- `goods`: at its `price`.\n- `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion. Only a staff member whose role has `sales.manual-price` sells it.\n- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.\n- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.",
+            "enum": [
+              "goods",
+              "open_price",
+              "pass_through",
+              "cash_withdrawal"
+            ],
+            "examples": [
+              "goods"
+            ]
           },
           "thumbnails": {
             "type": "array",
@@ -32510,6 +32526,7 @@
           "isIngredient",
           "isTaxed",
           "isActive",
+          "saleKind",
           "modifierGroupIds",
           "unavailableOutletIds",
           "currentRecipeVersionId",
@@ -32669,6 +32686,19 @@
             ],
             "minimum": 0
           },
+          "saleKind": {
+            "type": "string",
+            "description": "How a till sells an item.\n\n- `goods`: at its `price`.\n- `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion. Only a staff member whose role has `sales.manual-price` sells it.\n- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.\n- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.",
+            "enum": [
+              "goods",
+              "open_price",
+              "pass_through",
+              "cash_withdrawal"
+            ],
+            "examples": [
+              "goods"
+            ]
+          },
           "unavailableOutletIds": {
             "type": "array",
             "items": {
@@ -32812,6 +32842,7 @@
                 "isIngredient": false,
                 "isTaxed": true,
                 "isActive": true,
+                "saleKind": "goods",
                 "modifierGroupIds": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
                 ],
@@ -32910,7 +32941,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether PBJT applies to the item. Absent means true.",
+            "description": "Whether PBJT applies to the item. Absent means true, and false for a service.",
             "examples": [
               true
             ]
@@ -32954,6 +32985,19 @@
             ],
             "minimum": 0
           },
+          "saleKind": {
+            "type": "string",
+            "description": "How a till sells the item, with the values of `saleKind` in `Item`. Absent means `goods`.",
+            "enum": [
+              "goods",
+              "open_price",
+              "pass_through",
+              "cash_withdrawal"
+            ],
+            "examples": [
+              "goods"
+            ]
+          },
           "unavailableOutletIds": {
             "type": "array",
             "items": {
@@ -32992,6 +33036,7 @@
           "isIngredient",
           "isTaxed",
           "isActive",
+          "saleKind",
           "modifierGroupIds",
           "unavailableOutletIds"
         ],
@@ -33087,6 +33132,19 @@
               9000
             ],
             "minimum": 0
+          },
+          "saleKind": {
+            "type": "string",
+            "description": "How a till sells an item.\n\n- `goods`: at its `price`.\n- `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion. Only a staff member whose role has `sales.manual-price` sells it.\n- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.\n- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.",
+            "enum": [
+              "goods",
+              "open_price",
+              "pass_through",
+              "cash_withdrawal"
+            ],
+            "examples": [
+              "goods"
+            ]
           },
           "unavailableOutletIds": {
             "type": "array",
@@ -33222,6 +33280,7 @@
                   "isIngredient": false,
                   "isTaxed": true,
                   "isActive": true,
+                  "saleKind": "goods",
                   "modifierGroupIds": [
                     "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
                   ],
@@ -35699,10 +35758,11 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
+          "sales.manual-price",
           "sales.view",
           "sales.refund",
           "shifts.open",
@@ -38973,7 +39033,7 @@
           "listUnitPrice": {
             "type": "integer",
             "format": "int64",
-            "description": "The catalogue price of one unit at the time of sale, in rupiah, from -10000000000000 to 10000000000000.",
+            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. From -10000000000000 to 10000000000000.",
             "examples": [
               20000
             ],
@@ -39176,7 +39236,7 @@
           "listUnitPrice": {
             "type": "integer",
             "format": "int64",
-            "description": "The catalogue price of one unit at the time of sale, in rupiah.",
+            "description": "The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item.",
             "examples": [
               20000
             ]
@@ -45140,7 +45200,7 @@
                     "cashRefund": null
                   }
                 ],
-                "nextCursor": "v6.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+                "nextCursor": "v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
                 "hasMore": false,
                 "serverTime": "2026-12-20T09:00:00.000Z",
                 "deviceState": {
@@ -45466,7 +45526,7 @@
             "type": "string",
             "description": "Store it in the same local transaction as `changes`, and send it as `cursor` in the next call.",
             "examples": [
-              "v6.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
+              "v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
             ],
             "maxLength": 512,
             "minLength": 1

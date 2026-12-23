@@ -781,6 +781,20 @@ impl Drop for TestDb {
 
 impl TestDb {
     pub async fn start() -> Self {
+        Self::create(&format!(" template {TEMPLATE}")).await
+    }
+
+    // A database that stops at the migration `version`, for a test of what a later one does to
+    // the rows that exist.
+    pub async fn migrated_to(version: i64) -> Self {
+        let test_db = Self::create("").await;
+        let mut owner = test_db.connect("lumio_owner").await;
+        sqlx::migrate!().run_to(version, &mut owner).await.unwrap();
+        owner.close().await.unwrap();
+        test_db
+    }
+
+    async fn create(options: &str) -> Self {
         let server = SERVER.get_or_init(Server::start).await;
         let name = format!(
             "lumio_test_{}",
@@ -789,7 +803,7 @@ impl TestDb {
         let mut maintenance = server.connect("postgres", "postgres").await;
         run(
             &mut maintenance,
-            &format!("create database {name} template {TEMPLATE}"),
+            &format!("create database {name}{options}"),
         )
         .await;
         maintenance.close().await.unwrap();

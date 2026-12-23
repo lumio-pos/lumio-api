@@ -185,7 +185,7 @@ pub(in crate::api) struct SaleLine {
     /// Units sold, a whole number from 1. A number below 1 is kept as sent and flags the sale `totals_mismatch`.
     #[schema(format = Int32, examples(2))]
     quantity: i32,
-    /// The catalogue price of one unit at the time of sale, in rupiah, from -10000000000000 to 10000000000000.
+    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item. From -10000000000000 to 10000000000000.
     #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(20_000))]
     list_unit_price: i64,
     #[schema(schema_with = modifiers_schema)]

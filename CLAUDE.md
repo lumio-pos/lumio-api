@@ -73,6 +73,11 @@ Decided on 22 December 2026:
 - HTTP and HTTPS reach the VM only from Cloudflare. SSH stays open as above. The domain `lumiopos.com` is active on Cloudflare, and `api.lumiopos.com` points at the VM through Cloudflare's proxy. Settled by the session (LUM-104): SSL mode Full (strict) with a Cloudflare Origin CA certificate, required origin pull client certificates from a CA made for this zone only, and the client address from `Cf-Connecting-Ip`, trusted from Cloudflare's ranges only (`docs/runbook.md`, `docs/stack.md` layer 16).
 - The API has its own host, `api.lumiopos.com`, so no path starts with `/api`: `https://api.lumiopos.com/health/ready`, and the same for every route, `/openapi.json` included. The web back office keeps one origin with the API in the browser, under `/api` (decided for `lumio-web` on 22 December 2026). The proxy of the web host removes the prefix before it calls this API, and the web client sets `/api` as its base URL, so `Sec-Fetch-Site: same-origin`, the `__Host-` cookie and the origin check stay as they are. The web host is not set up yet.
 
+Decided on 23 December 2026:
+
+- A cashier may not type a price. An item whose price is typed at the sale is sold by staff whose role has `sales.manual-price`, which the Owner and Manager templates have and the Cashier template does not. The till checks it offline (LUM-129).
+- A top-up, a transfer, a cash deposit and a cash withdrawal are items with a sale kind. Any cashier types the amount (LUM-129). The fee is the price of the item. Settled by the session (LUM-133).
+
 ## Not decided
 
 Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.

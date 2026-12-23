@@ -79,7 +79,7 @@ pub(in crate::api) struct SaleLineDetail {
     /// Units sold, a whole number.
     #[schema(format = Int32, examples(2))]
     quantity: i32,
-    /// The catalogue price of one unit at the time of sale, in rupiah.
+    /// The price of one unit at the time of sale, in rupiah: the catalogue price, or the typed price of an `open_price` item.
     #[schema(format = Int64, examples(20_000))]
     list_unit_price: i64,
     #[schema(schema_with = modifiers_schema)]

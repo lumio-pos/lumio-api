@@ -19,8 +19,9 @@ use crate::{
         discounts::Discount,
         envelope::array_result,
         error::{ApiError, database_error},
+        fields::stored_name,
         item_photos::{PhotoThumbnail, photo_rows, thumbnails_of, thumbnails_schema},
-        items::{group_ids_schema, groups_of_items},
+        items::{ItemSaleKind, group_ids_schema, groups_of_items},
         modifier_groups::deltas_of,
         outlets, printers,
         quantity::{self, IngredientQuantity, quantities_schema},
@@ -197,6 +198,8 @@ pub(in crate::api) struct DeviceItem {
     /// True when PBJT applies to the item.
     #[schema(examples(true))]
     is_taxed: bool,
+    #[schema(inline)]
+    sale_kind: ItemSaleKind,
     /// Always true: an archived item is sent as a delete.
     #[schema(examples(true))]
     is_active: bool,
@@ -618,6 +621,7 @@ impl DeviceItem {
             unit: row.unit,
             is_stocked: row.is_stocked,
             is_taxed: row.is_taxed,
+            sale_kind: stored_name("sale kind", &row.sale_kind)?,
             is_active: row.is_active,
             modifier_group_ids: group_ids.iter().map(Uuid::to_string).collect(),
             current_recipe_version_id: row.current_recipe_version_id.map(|id| id.to_string()),

@@ -345,6 +345,14 @@ The VM keeps three releases. An older one is still on its GitHub Release.
 
 `sudo /opt/lumio/deploy/bin/rollback` swaps `current` and `previous`, restarts the API and waits for ready. It runs no migration, and the API never checks migrations (only `lumio-migrate` applies them), so an older binary starts against a newer schema. Whether it works depends on the schema alone. The rule (assessment): a migration works with the previous binary, or it ships over two releases, so a release can be rolled back. A release with a migration the previous binary cannot live with is never deployed in one step. To go forward again, run `rollback` once more. A rollback leaves the installed units, the Caddyfile and the PostgreSQL and pgBackRest files as they are. When the release you leave changed one of them under `deploy/`, install the older copy from the `deploy/` folder of the release you return to, as in first-time step 6 (the units, Caddy, journald and pgBackRest), step 7 (fail2ban) and step 9 (PostgreSQL), then `systemctl daemon-reload`. A change to `lumio.conf` under `postgresql/` needs `systemctl restart postgresql@18-main`, which ends every open connection, a change under `fail2ban/` needs `systemctl restart fail2ban`, and a change to the Caddyfile needs `systemctl reload caddy`. The page of `/docs` goes back with the release, so without the older Caddyfile it can stay blank.
 
+A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` (added by LUM-133), run:
+
+```
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_remove(permissions, 'sales.manual-price'), version = version + 1 where not is_owner and 'sales.manual-price' = any (permissions)"
+```
+
+Before you go forward again, run the `update role` statement of `migrations/20261223000030_add_item_sale_kind.sql` by hand as `postgres`. The migration counts as applied and does not run again.
+
 ## Backup
 
 `lumio-backup.timer` runs `lumio-backup.service` at 02:00 Jakarta time as the `postgres` user, with a delay of up to 10 minutes. `Persistent=true` runs a missed night when the VM comes back. The script makes a full backup on Sunday (Jakarta) and a differential one on the other days, then `pgbackrest check`. A backup waits for the next spread checkpoint to begin, so a run takes a few minutes even on a tiny database. One timer carries both, so a catch-up after downtime cannot start two backups that fight over the lock. Four fulls are kept (4 weeks, assessment). WAL goes to the repository all day with `archive_timeout = 300`.

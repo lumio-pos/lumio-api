@@ -13,7 +13,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix".
 - Discounts: no ceiling, a manager creates them, a cashier picks from them, a manual discount is a role permission. Basis: owner decision 17 December 2026. The record fields are a proposal (O1.SEL). The employee discount is a proposal (O6): `requiresBeneficiary` on the discount.
 - Receipt settings per outlet (header, footer, paper width), the order ticket switch per outlet, and printer records per device. No printing on the server. Basis: owner decision 11 December 2026 for the ticket and its switch. The settings shape is assessment (`client-needs.md`, "Receipt and printer settings"), so a proposal (O1.SEL).
 - Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. Automatic promotions, such as time windows or buy-two-get-one rules, wait for a later phase.
-- PBJT is set per item. Each item has the flag `isTaxed`, on by default, and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
+- PBJT is set per item. Each item has the flag `isTaxed`, on by default and off for a service (`ItemSaleKind` in `catalogue.md`), and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
 - Settings are edited online in the web back office. Devices read them through sync. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
 
 ## Resources
@@ -74,7 +74,7 @@ Overrides of `BillSettings` for one outlet. A null field means "use the tenant v
 
 The two price modes come from the owner decision of 18 December 2026 (C4). The steps and formulas are proposals (C97). The device computes the bill and the server stores it as sent.
 
-1. Line amount: item price as the tenant entered it, plus modifiers, 0 when that is below 0, times quantity (items area).
+1. Line amount: item price as the tenant entered it, or the price typed for an `open_price` item, plus modifiers, 0 when that is below 0, times quantity (items area).
 2. Discounts: line discounts, then order discounts, one after another, each on what the earlier ones left (discounts have no ceiling, so a bill can reach 0). An order discount is spread before tax across all lines, so lines of items that are not taxed take their share too. The split rule is in `sync.md`, "SaleLine". A line carries at most 5 discounts, its shares of order discounts included, so the till lets a cashier pick no more.
 3. PBJT, by `isTaxInclusive`, on the lines whose item has `isTaxed` true. A line of an item with `isTaxed` false carries no tax and adds nothing to the base. The amount after discounts below means the sum over the taxed lines only:
    - `false`, PBJT on top: the base is the amount after discounts. PBJT is the base times `pbjtRate`. It is added, so the bill total is the untaxed lines plus the base plus PBJT.
