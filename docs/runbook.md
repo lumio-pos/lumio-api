@@ -26,7 +26,7 @@ It has two disks. The system disk is a Premium SSD of 32 GiB. The data disk `lum
 |---|---|---|
 | `/etc/lumio/api.env` | root, 0600 | Every site value of the API, secrets included (next table). Read by systemd as root. |
 | `/etc/lumio/owner.env` | root, 0600 | `LUMIO_OWNER_DATABASE_URL`. Read only by `deploy`, for `lumio-migrate`. |
-| `/etc/lumio/operator.env` | root, 0600 | `LUMIO_OPERATOR_DATABASE_URL`. Read only by `lumio-admin`. |
+| `/etc/lumio/operator.env` | root, 0600 | `LUMIO_OPERATOR_DATABASE_URL`, and `LUMIO_CONSOLE_ORIGIN`, the origin of the console of Lumio staff. Read only by `lumio-admin`. |
 | `/etc/lumio/caddy.env` | root, 0600 | `LUMIO_API_HOST`, the host name Caddy serves. |
 | `/etc/caddy/origin.pem` | root, 0644 | The Cloudflare Origin CA certificate of the API host (first-time step 12). Public. |
 | `/etc/caddy/origin.key` | root:caddy, 0640 | Its private key. Only root and Caddy read it. |
@@ -207,6 +207,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
 11. **Site values (owner).** Append the other variables of the `api.env` table to `/etc/lumio/api.env`. Then:
     ```
     echo 'LUMIO_API_HOST=api.example.com' > /etc/lumio/caddy.env
+    echo 'LUMIO_CONSOLE_ORIGIN=https://console.example.com' >> /etc/lumio/operator.env
     umask 022
     ```
     Install the Firebase key as `/etc/lumio/fcm-service-account.json` (root, 0600), then `install -m 644 $D/systemd/lumio-api.service.d/fcm.conf -t /etc/systemd/system/lumio-api.service.d`. Without the key, leave `fcm.conf` out: the API starts with push off and logs a warning, but a unit with a missing credential file does not start at all.
@@ -247,7 +248,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
     ```
 15. **First backup and the smoke test.** `systemctl start lumio-backup.service`, then the "Smoke test" below.
 16. **Automatic deploys (owner).** Publishing a GitHub Release deploys it ("Deploy"). Settled by the session on 22 December 2026 (LUM-107), so the owner can overturn it. The commands run on your own machine after `az login` and `gh auth login`, as an admin of the repository. The session ran them on 22 December 2026 with the owner's approval. `<subscription id>` is the subscription of the VM. The sources are checked 22 December 2026.
-    - **Who may sign in.** GitHub Free gives a private repository no protected environments and no branch protection (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>), so with an environment name in the subject anyone who may push could reach the VM. The repository customises the subject instead, so that only a release published by the owner signs in (<https://docs.github.com/en/actions/reference/security/oidc>). Code pushed unseen to `develop` or `main` still goes out with the next release that the owner publishes. A run started again keeps the person who started it first as its actor, so the files of a published release must not change afterwards. Immutable releases stop that (<https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases>, <https://docs.github.com/en/rest/repos/repos#enable-immutable-releases>).
+    - **Who may sign in.** The repository customises the subject, so that only a release published by the owner signs in (<https://docs.github.com/en/actions/reference/security/oidc>). An environment name in the subject would be safe only in a public repository: GitHub Free gives a private one no protected environments and no branch protection (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>), so anyone who may push could reach the VM. Code pushed unseen to `develop` or `main` still goes out with the next release that the owner publishes. A run started again keeps the person who started it first as its actor, so the files of a published release must not change afterwards. Immutable releases stop that (<https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases>, <https://docs.github.com/en/rest/repos/repos#enable-immutable-releases>).
       ```
       gh api --method PUT repos/lumio-pos/lumio-api/actions/oidc/customization/sub \
         -F use_default=false -f 'include_claim_keys[]=repo' -f 'include_claim_keys[]=event_name' -f 'include_claim_keys[]=actor_id'
@@ -418,7 +419,7 @@ sudo -u postgres pgbackrest --stanza=lumio check
 sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --dbname=lumio < /root/lumio-X.Y.Z/db/after_restore.sql
 ```
 
-That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Wait for the loop to end before `check` and before `set_password` below. An error that repeats for minutes means PostgreSQL is not up: read its log in `/var/log/postgresql`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"), and the invoice numbers, so that a number a tenant already saw is not issued again. Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. Settled by the session on 22 December 2026 (LUM-111).
+That replays every archived WAL. For a point in time, add `--type=time --target='2027-01-20 10:00:00+07' --target-action=promote`. Wait for the loop to end before `check` and before `set_password` below. An error that repeats for minutes means PostgreSQL is not up: read its log in `/var/log/postgresql`. Then do first-time steps 10 (only from `set_password` on: the restored cluster already has the roles and databases) to 14 (the monitors exist, so only `heartbeats.env` and the timers), with step 12 reduced to the A record, which now points at the new public IP address, and the three files of `/etc/caddy`, from the owner's password manager or made again as in step 12. The last command moves the change counters ahead, so that no till misses a change after the restore (`docs/contract/sync.md`, "Restore"), and the invoice numbers, so that a number a tenant already saw is not issued again. It also ends every access of Lumio staff, because the restore brings back people who were removed since. Run it before the first deploy of first-time step 13, which starts the API, and again after each restore. The tarball of v0.1.0 does not have the file yet, so with that release take it from the repository. The command then ends with the error that `platform_session` does not exist, because that release has no table of Lumio staff. The counters and the invoice numbers are moved by then. Settled by the session on 22 December 2026 (LUM-111).
 
 A new VM needs the role assignment of first-time step 16 again. With another name, also change `.github/workflows/deploy.yml`, which names the VM `lumio`. That takes effect with the release that carries it.
 
@@ -430,6 +431,7 @@ After a restore:
 - A till sends the operations of the lost minutes again after its next pull (`docs/contract/sync.md`, "pullChanges", "Restore"). It keeps them for 14 days (`contract/questions.md`, row 12).
 - The operations of a till that enrolled again after the restore point are quarantined (`E-200003`) and are in no report: look for them in `sync_quarantine`. A till that enrolled for the first time after it needs a code for a new device. What it had not sent is quarantined the same way, and what it had sent stays on the till only.
 - A payment entered after the restore point is undone, so the shop can be in `read_only` again. Look up each transfer on the bank statement as in "lumio-admin" and run `mark-invoice-paid` again for each invoice that is still `open`. When the number no longer exists, replace the `where` condition of the query with `i.buyer_name = '<shop name>'` and use the open invoice of that shop, which the hourly job issues again if it was lost. When the command then says that the transfer date is before the invoice was issued, pass its `issued_on`.
+- Nobody of Lumio staff has access to the console. Run `owner-link` for yourself ("lumio-admin"), remove again everybody who was removed after the restore point, check the roles, then send the others a new link.
 - Run the smoke test.
 
 ### One tenant's data, while production runs
@@ -475,6 +477,8 @@ sudo -u postgres psql -X --dbname=lumio -c "select i.number, i.status, i.buyer_n
 ```
 
 It lists every invoice of that shop, so the open one shows also when the transfer names an older number. Mark an invoice paid only when it is `open`, its `buyer_name` is the shop that paid and its `total`, which includes any pro rata lines (LUM-75), is the amount transferred.
+
+`sudo /opt/lumio/deploy/bin/lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your own name>"` makes the first Owner of the console of Lumio staff, and gives an Owner without access a new start. It ends every access that the person had and prints one set-up link, which works once and for 24 hours. The link is a credential: open it at once and put it in no chat. The command needs `LUMIO_CONSOLE_ORIGIN` in `operator.env` (first-time step 11). The rules are in `docs/contract/platform.md`, "First Owner and an Owner without access".
 
 ## Alerts
 

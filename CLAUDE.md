@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one, except where "Decided on 19 December 2026" below says otherwise. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`) and later the desktop cashier (`lumio-desktop`).
+The stateless HTTP API of Lumio, a multi-tenant cloud point of sale for retail and counter-service F&B in Indonesia. Claude Code sessions build it milestone by milestone, one pull request per milestone, and the owner merges each one, except where "Decided on 19 December 2026" below says otherwise. Its clients are the Android cashier and owner apps (`lumio-android`), the web back office (`lumio-web`), the console of Lumio staff (`lumio-console`) and later the desktop cashier (`lumio-desktop`).
 
 @CONTRIBUTING.md
 
@@ -85,6 +85,17 @@ Decided on 23 December 2026:
 - There is no exchange tender and no change of a payment method. A till does both with a refund and a new sale (LUM-129).
 - Reports show gross profit: sales without PBJT, after refunds, less the cost of the goods. An unknown cost is never profit and is shown apart (LUM-129). The definition is settled by the session (LUM-141).
 - Net profit is gross profit less the cash records with the reason `expense` and the costs entered in the web back office (LUM-129).
+- Lumio staff get a console of their own for shops, billing and support (LUM-153). Its first slice is built next: the sign-in and the roles of the staff, the list of shops, the invoices and marking one paid. The contract is `docs/contract/platform.md`.
+- The console has a repository of its own, `lumio-console`, and is served at `console.lumiopos.com`. That repository is public, because GitHub Actions is free for public repositories (LUM-153).
+- Every staff member of Lumio signs in to the console with a second factor (LUM-153).
+- Owner is the only built-in role of the console. The Owner makes every other role and picks what it may do. Managing staff and roles stays with the Owner role and cannot be given to another one (LUM-153).
+- Lumio staff see the sales of a shop only after the shop allows it. This binds the Owner of the console too (LUM-153).
+- The log of what Lumio staff do is kept for 3 years (LUM-153).
+- A change of staff or roles in the console holds no written reason in the first slice. Only a payment has one, its transfer reference. Settled by the session (LUM-153).
+
+Decided on 24 December 2026:
+
+- This repository is to be public, with its history, because GitHub Actions is free for public repositories. So no secret, no address of the server, no bank detail and no name or email of a real person goes into a file, a commit, a pull request or the log of a workflow.
 
 ## Not decided
 
