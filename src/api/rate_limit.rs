@@ -66,6 +66,11 @@ const ENROLMENT: Budget = Budget::new(20, HOUR);
 // owner app: it is still half a try a second for anyone guessing a 256-bit token.
 const DEVICE_REFRESH: Budget = Budget::new(300, Duration::from_secs(10 * 60));
 
+// The few staff of Lumio sign in to the console a few times a day. 20 in 10 minutes leaves room for
+// typing errors and for the first day of a new colleague, and one address still gets less than 3,000
+// tries a day (assessment).
+const PLATFORM_ACCESS: Budget = Budget::new(20, Duration::from_secs(10 * 60));
+
 // One mailbox gets at most 3 sign-up emails an hour. 72 codes a day then give at most 5 + 71 = 76
 // wrong codes (5 on the first code, then 1 per code), so a third party cannot reach the 100 wrong
 // codes in 24 hours that drops sign-ups for someone else's address.
@@ -121,12 +126,13 @@ enum Group {
     Enrolment,
     DeviceRefresh,
     BrowserErrors,
+    PlatformAccess,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
 // tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 9] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -179,6 +185,16 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 8] = [
         BROWSER_ERRORS,
         Method::POST,
         &["/browser-errors"],
+    ),
+    (
+        Group::PlatformAccess,
+        PLATFORM_ACCESS,
+        Method::POST,
+        &[
+            "/platform/auth/sign-in",
+            "/platform/auth/setup/start",
+            "/platform/auth/setup",
+        ],
     ),
 ];
 
@@ -262,9 +278,9 @@ struct Tables {
     browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device and browser error
-/// routes, for the PIN checks of a device and for the browser error reports of the whole service,
-/// kept in memory in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error and
+/// console access routes, for the PIN checks of a device and for the browser error reports of the
+/// whole service, kept in memory in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 

@@ -29,7 +29,8 @@ pub use photos::{
     PhotoClientError, PhotoConfig, PhotoContainerUrl, PhotoSas, PhotoStorage, PhotoStorageError,
 };
 pub use platform::{
-    Console, CreatedOwnerLink, InvalidOwnerLink, OwnerLink, OwnerLinkError, create_owner_link,
+    Console, ConsoleKey, CreatedOwnerLink, InvalidOwnerLink, OwnerLink, OwnerLinkError,
+    create_owner_link,
 };
 pub use push::{FCM_ENDPOINT, FcmClient, FcmServiceAccount, ServiceAccountError};
 pub use server::serve;

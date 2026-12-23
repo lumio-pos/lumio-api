@@ -143,6 +143,9 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.
+/// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
+/// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
+/// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -352,6 +355,12 @@ pub enum ApiError {
     DashboardStreamsFull,
     #[serde(rename = "E-600005")]
     ExpenseNotFound,
+    #[serde(rename = "E-700001")]
+    PlatformSignInRefused,
+    #[serde(rename = "E-700002")]
+    InvalidSetupLink,
+    #[serde(rename = "E-700003")]
+    InvalidSetupCode,
 }
 
 /// One reason the request failed.
@@ -734,6 +743,18 @@ impl ApiError {
                 "The owner dashboard has as many open streams as the service allows. Retry after the time in the Retry-After header.",
             ),
             Self::ExpenseNotFound => (StatusCode::NOT_FOUND, "The expense is not found."),
+            Self::PlatformSignInRefused => (
+                StatusCode::UNAUTHORIZED,
+                "The email, the password or the code is wrong, or the account is locked.",
+            ),
+            Self::InvalidSetupLink => (
+                StatusCode::BAD_REQUEST,
+                "The set-up link is unknown, used, replaced or expired. Ask an Owner for a new link.",
+            ),
+            Self::InvalidSetupCode => (
+                StatusCode::BAD_REQUEST,
+                "The code is wrong or its 30 seconds are over. Type the code the app shows now.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -744,9 +765,9 @@ impl ApiError {
             Self::InvalidEmail => "email",
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
-            Self::InvalidCode | Self::InvalidEnrolmentCode => "code",
+            Self::InvalidCode | Self::InvalidEnrolmentCode | Self::InvalidSetupCode => "code",
             Self::InvalidPublicKey => "publicKey",
-            Self::InvalidResetToken | Self::InvalidInvitation => "token",
+            Self::InvalidResetToken | Self::InvalidInvitation | Self::InvalidSetupLink => "token",
             Self::InvalidCurrentPassword => "currentPassword",
             Self::InvalidCursor => "cursor",
             Self::InvalidPin | Self::PinTooEasy => "pin",

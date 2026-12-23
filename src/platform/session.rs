@@ -3,7 +3,10 @@ use sea_orm::{
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 
-use crate::{db::platform::PlatformDatabase, identity::SessionToken};
+use crate::{
+    db::platform::PlatformDatabase,
+    identity::{CsrfToken, IdentityError, SessionToken},
+};
 
 /// The signed-in member of the Lumio staff. The person and the role are read afresh for every
 /// request, so a change of either applies at the next one.
@@ -67,4 +70,33 @@ pub(crate) async fn delete(tx: &impl ConnectionTrait, token: &SessionToken) -> R
         ))
         .await?;
     Ok(deleted.rows_affected() > 0)
+}
+
+/// Starts a session of the person and removes those of theirs that have ended. The caller holds the
+/// lock on the staff row, so a new set-up link ends this session or stops the sign-in.
+pub(crate) async fn create(
+    tx: &impl ConnectionTrait,
+    staff_id: Uuid,
+) -> Result<SessionToken, IdentityError> {
+    let token = SessionToken::generate()?;
+    let csrf_token = CsrfToken::generate()?;
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "delete from platform_session
+         where staff_id = $1 and (idle_expires_at <= now() or expires_at <= now())",
+        [staff_id.into()],
+    ))
+    .await?;
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "insert into platform_session (token_hash, staff_id, csrf_token, idle_expires_at, expires_at)
+         values ($1, $2, $3, now() + interval '30 minutes', now() + interval '8 hours')",
+        [
+            token.hash().into(),
+            staff_id.into(),
+            csrf_token.as_str().into(),
+        ],
+    ))
+    .await?;
+    Ok(token)
 }
