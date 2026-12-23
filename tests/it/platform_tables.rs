@@ -9,6 +9,7 @@ use std::{
 
 use lumio_api::Runner;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 use crate::common::{TestDb, run, scalar};
 
@@ -302,24 +303,57 @@ async fn the_hourly_purge_deletes_a_log_entry_after_3_years_and_not_before() {
     assert_eq!(left, ["an hour left"]);
 }
 
-// A restore brings back the access of a person who was removed after the restore point.
+// What somebody signs in to the console with, or is kept out by.
+async fn access(superuser: &mut PgConnection) -> Vec<String> {
+    sqlx::query_scalar(
+        "select kind from (
+             select 'session' as kind from platform_session
+             union all select 'link' from platform_setup_link
+             union all select 'recovery code' from platform_recovery_code
+             union all select 'password' from platform_staff where password_hash is not null
+             union all select 'second factor' from platform_staff
+                 where num_nonnulls(totp_seed, totp_last_step) > 0
+             union all select 'lock' from platform_staff
+                 where failed_sign_ins > 0 or locked_until is not null
+         ) as access order by kind",
+    )
+    .fetch_all(superuser)
+    .await
+    .unwrap()
+}
+
+// A restore brings back people who were removed since, so nobody keeps access.
 #[tokio::test]
-async fn the_file_for_after_a_restore_ends_every_session_and_link_of_lumio_staff() {
+async fn after_a_restore_nobody_has_access_until_the_command_makes_a_link() {
     let test_db = TestDb::start().await;
     let mut superuser = test_db.connect("postgres").await;
     token_of(&owner_link(&test_db, EMAIL, "Budi").output().unwrap());
     run(
         &mut superuser,
-        "insert into platform_session (token_hash, staff_id, csrf_token, idle_expires_at, expires_at)
-         select sha256('token'), id, repeat('a', 64), now() + interval '1 hour',
-                now() + interval '1 hour'
-         from platform_staff",
+        "update platform_staff
+         set password_hash = 'hash', totp_seed = sha256('seed'), totp_last_step = 1,
+             failed_sign_ins = 5, locked_until = now() + interval '1 hour';
+         insert into platform_session (token_hash, staff_id, csrf_token, idle_expires_at, expires_at)
+             select sha256('token'), id, repeat('a', 64), now() + interval '1 hour',
+                    now() + interval '1 hour'
+             from platform_staff;
+         insert into platform_recovery_code (staff_id, code_hash)
+             select id, sha256('code') from platform_staff",
     )
     .await;
+    let everything = [
+        "link",
+        "lock",
+        "password",
+        "recovery code",
+        "second factor",
+        "session",
+    ];
+    assert_eq!(access(&mut superuser).await, everything);
 
     run(&mut superuser, include_str!("../../db/after_restore.sql")).await;
+    assert_eq!(access(&mut superuser).await, Vec::<String>::new());
 
-    let live = "select (select count(*) from platform_session)
-                     + (select count(*) from platform_setup_link where expires_at > now())";
-    assert_eq!(scalar::<i64>(&mut superuser, live).await, 0);
+    token_of(&owner_link(&test_db, EMAIL, "Budi").output().unwrap());
+    assert_eq!(access(&mut superuser).await, ["link"]);
 }
