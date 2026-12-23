@@ -47,7 +47,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `discounts.manage` | Create and edit preset discounts. | yes | yes | no |
 | `receipt-settings.manage` | Edit receipt and order ticket settings. | yes | yes | no |
 | `printers.manage` | Create, edit and delete printer records of a device. | yes | yes | no |
-| `reports.view` | Read sales reports and the owner dashboard. | yes | yes | no |
+| `reports.view` | Read the reports of the back office and the owner dashboard. | yes | yes | no |
 | `reports.export` | Export a report. | yes | yes | no |
 | `expenses.manage` | Enter, list and delete the costs of the shop that were not paid from the drawer. | yes | yes | no |
 | `staff.view` | Read staff profiles. | yes | yes | no |

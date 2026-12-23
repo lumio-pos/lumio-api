@@ -463,6 +463,8 @@ fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reports::get_sales_summary_report))
         .routes(routes!(reports::list_item_sales_report))
         .routes(routes!(reports::export_report))
+        .routes(routes!(reports::cash::get_cash_summary_report))
+        .routes(routes!(reports::cash::list_cash_movement_report))
         .routes(routes!(expenses::list_expenses, expenses::create_expense))
         .routes(routes!(expenses::delete_expense))
         .routes(routes!(owner_dashboard::get_owner_dashboard))
@@ -595,7 +597,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(REPORTS_TAG)
-                .description(Some("The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. A range covers at most 93 days."))
+                .description(Some("The reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills, which have no CSV. A range covers at most 93 days."))
                 .build(),
             TagBuilder::new()
                 .name(ROLES_TAG)
@@ -696,6 +698,9 @@ fn base_document() -> OpenApi {
                 .schema_from::<reports::SalesSummaryReport>()
                 .schema_from::<reports::ItemSalesRow>()
                 .schema_from::<reports::ReportKind>()
+                .schema_from::<reports::cash::CashSummaryRow>()
+                .schema_from::<reports::cash::CashSummaryReport>()
+                .schema_from::<reports::cash::CashMovementReportRow>()
                 .schema_from::<owner_dashboard::OwnerDashboardOutlet>()
                 .schema_from::<owner_dashboard::OwnerDashboard>()
                 .schema_from::<owner_dashboard::OwnerDashboardEventName>()

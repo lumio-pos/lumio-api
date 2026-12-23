@@ -4,8 +4,8 @@ Release 1, built. Error block `60`, so codes read `E-60nnnn`. Paths, the envelop
 
 ## Scope
 
-- Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row (team item 21, working default). Which reports exist and which fields they carry is a proposal. Proposal (O1.REP): two reports, sales summary and item sales, plus the day-close report of the shifts area. No tender, hour or staff report yet.
-- Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant). Besides the two reports it exports a list of sales and refunds, one row for each sale line and refund line (C95). Settled by the session on 21 December 2026 (LUM-73).
+- Report endpoints of the web back office: take plain business dates and an optional outlet, apply the outlet cut-off on the server, return a business date per row, except the cash summary, which adds up the range per reason (team item 21, working default). Which reports exist and which fields they carry is a proposal. The reports are the sales summary, the item sales, the cash summary and the list of cash records, plus the day-close report of the shifts area. No tender, hour or staff report. The cash summary and the list of cash records are settled by the session on 23 December 2026 (LUM-137).
+- Report export (Fixed 10 December 2026: "reports and export stay available" to a lapsed, read-only tenant). Besides the sales summary and the item sales it exports a list of sales and refunds, one row for each sale line and refund line (C95). Settled by the session on 21 December 2026 (LUM-73).
 - Rollups: no endpoint. Daily rollup rows per tenant, outlet and business date (team item 6, `research/client-needs.md`, "Rollups, day close and stale devices") feed the reports. The contract shows them only as `dataAsOf` on report and dashboard bodies. Proposal (C57): the rollup row of the current business date is updated at ingest, so reports and the dashboard read one source and today is included. Settled by the session on 21 December 2026 (LUM-65): there is no rollup job. Each new sale adds itself to the rows of its outlet and business date, and each new refund to the row of its own business date, in the transaction that stores it (`daily_sales_rollup` and `daily_item_sales_rollup`), so a sale that is stored is in the rows at once and a sale or refund that is seen twice counts once. A sale the server defers or refuses leaves no figure.
 - Owner dashboard for the read-only owner phone app (Fixed 10 December 2026): totals per outlet and for all outlets, as a snapshot and as a live stream. The stream is SSE with a semaphore cap, bearer token only (team items 15 and 27, working defaults).
 - Push alerts: token registration endpoints for the owner app (team item 24, working default A). The sender is a background job, not an endpoint. Three alerts: shift closed, low stock, device silent too long.
@@ -166,11 +166,39 @@ No page contents, no form values, no session identifiers (`research/client-needs
 
 Settled by the session on 21 December 2026 (LUM-68): lengths count Unicode characters, as a JSON Schema `maxLength` does, not bytes and not UTF-16 units, so a client that cuts by `String.length` always passes. `occurredAt` is checked for its shape only, as the sync times are, so a date that does not exist, such as month 13, passes and is only logged. A field the schema does not name is ignored and never logged. Each failed rule answers 400 `E-100005` with the field in `field`.
 
+### CashSummaryRow
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| reason | CashMovementReason | required, nullable | | Reason of the records. Null for records without a reason. |
+| payInCount | integer, int32 | required | minimum 0 | Records of cash put in. |
+| payInAmount | integer, int64 | required | | Rupiah put in. |
+| payOutCount | integer, int32 | required | minimum 0 | Records of cash taken out. |
+| payOutAmount | integer, int64 | required | | Rupiah taken out. |
+| netAmount | integer, int64 | required | | `payInAmount` minus `payOutAmount`. |
+
+### CashSummaryReport
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDateFrom | string, date | required | | First business date asked. |
+| businessDateTo | string, date | required | | Last business date asked, inclusive. |
+| rows | CashSummaryRow[] | required | in the order of `CashMovementReason`, null last | One row per reason that has a record. |
+| dataAsOf | string, date-time | required | | The time taken just before the snapshot of the read. Records on a till that has not synced are not in the rows. |
+
+### CashMovementReportRow
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| businessDate | string, date | required | | Business date of the shift of the record. |
+| outletId | string, uuid | required | | Outlet of the shift. |
+| movement | CashMovement | required | | The record, as in the shifts area. |
+
 ## Operations
 
 Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which named `GET /openapi.json` as the only one. Settled by the session on 21 December 2026 (LUM-65): the 200 of `exportReport` is built and is the second exception, named in `.claude/rules/openapi.md`, `README.md` and the description of the API. Its 4xx and 5xx are still `ErrorBody`.
 
-The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the three report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
+The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the five report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
 
 Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
@@ -231,6 +259,32 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
   - A refund has the outlet of its sale because the code that makes it copies it, and the database does not enforce it. A refund path that comes later must keep it, because the list filters refunds by the outlet of the refund.
   - A spreadsheet with Indonesian regional settings can read `10.5` in `taxRatePercent` as text. The contract writes a rate with a dot everywhere.
 - Status: Proposal.
+
+### getCashSummaryReport
+
+- Method and path: `GET /reports/cash-summary`
+- Caller: web back office.
+- Permission: as `getSalesSummaryReport`.
+- Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above.
+- Response: 200, `result` is `CashSummaryReport`.
+- Errors: as `getSalesSummaryReport`.
+- Rules, Settled by the session on 23 December 2026 (LUM-137):
+  - A cash record counts on the business date and at the outlet of its shift, as in the day close, so the pay-ins and pay-outs of all reasons add up to `payIns` and `payOuts` of the same days.
+  - Cash refunds are not here, because the sales reports hold the refunds.
+  - A record of a shift the server does not hold is left out until the shift arrives, as in the day close.
+  - Amounts are added as sent, a flagged amount below 1 included.
+  - The net is shown because a record that was taken back leaves two opposite records.
+  - It works when the tenant is `read_only`, and it does not need `costs.view`, because holders of `shifts.view` see the same records already. It runs under the statement limit of `report_tx` (C56). It reads the records themselves, with no rollup.
+
+### listCashMovementReport
+
+- Method and path: `GET /reports/cash-movements`
+- Caller: web back office.
+- Permission: as `getSalesSummaryReport`.
+- Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `reason` (`CashMovementReason`, optional); `sort` (enum `createdAt`, `-createdAt`; default `-createdAt`); `page` and `pageSize`.
+- Response: 200, `result` is `CashMovementReportRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`.
+- Errors: as `getSalesSummaryReport`, plus `invalid_query` for an unknown `reason` or `sort` value or a bad `page` or `pageSize`.
+- Rules, Settled by the session on 23 December 2026 (LUM-137): the records and their dates are those of `getCashSummaryReport`. Ties sort by `id` ascending, whatever the direction of the sort. There is no CSV of the cash records.
 
 ### getOwnerDashboard
 
