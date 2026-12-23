@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{db::Database, identity::Session, permission::Permission};
 
+pub(in crate::api) mod cash;
 mod csv;
 mod export;
 mod lines;

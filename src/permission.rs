@@ -176,7 +176,7 @@ impl Permission {
             Self::DiscountsManage => "Create and edit preset discounts.",
             Self::ReceiptSettingsManage => "Edit receipt and order ticket settings.",
             Self::PrintersManage => "Create, edit and delete printer records of a device.",
-            Self::ReportsView => "Read sales reports and the owner dashboard.",
+            Self::ReportsView => "Read the reports of the back office and the owner dashboard.",
             Self::ReportsExport => "Export a report.",
             Self::ExpensesManage => {
                 "Enter, list and delete the costs of the shop that were not paid from the drawer."

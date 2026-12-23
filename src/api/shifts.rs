@@ -462,7 +462,7 @@ impl CashMovementKind {
 /// - `float_added`: change money added to the drawer.
 /// - `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.
 /// - `other`: anything else.
-#[derive(Clone, Copy, Serialize, ToSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("float_added"))]
 pub(in crate::api) enum CashMovementReason {
@@ -582,7 +582,7 @@ impl CashMovement {
     }
 }
 
-fn movement_example() -> Value {
+pub(in crate::api) fn movement_example() -> Value {
     json!({
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",

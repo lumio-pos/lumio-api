@@ -30,7 +30,7 @@ pub(in crate::api) struct Totals {
 
 // A sum that no real range reaches, which is a fault of the data and not of the request.
 pub(super) fn past_range() -> ApiError {
-    tracing::error!("a figure of a sales report does not fit 64 bits");
+    tracing::error!("a figure of a report does not fit its type");
     ApiError::Internal
 }
 

@@ -1,5 +1,5 @@
-// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`
-// (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
+// `getSalesSummaryReport`, `listItemSalesReport`, `exportReport`, `getCashSummaryReport` and
+// `listCashMovementReport` (`docs/contract/reports-owner-app.md`). Every sale is made by pushing it through `pushOperations`,
 // as a till does, and every refund through `createRefund`, so the figures under test are the ones
 // the server keeps as it stores them, and each is checked against a direct sum over the stored
 // rows. A past business date has a fixed instant, so no test depends on the day it runs on.
@@ -24,6 +24,7 @@ use crate::common::{
         till_shop,
     },
 };
+use crate::shifts::reasoned;
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
 const CASHIER_EMAIL: &str = "agus@warungsiti.example";
@@ -324,6 +325,26 @@ fn items_path(query: &str) -> String {
 
 fn export_path(report: &str, query: &str) -> String {
     format!("/reports/{report}/export?{query}")
+}
+
+fn cash_summary_path(query: &str) -> String {
+    format!("/reports/cash-summary?{query}")
+}
+
+fn cash_path(query: &str) -> String {
+    format!("/reports/cash-movements?{query}")
+}
+
+// The sums of one reason: how many records and how much went in, then out.
+fn cash_row(reason: Value, pay_in: (i64, i64), pay_out: (i64, i64)) -> Value {
+    json!({
+        "reason": reason,
+        "payInCount": pay_in.0,
+        "payInAmount": pay_in.1,
+        "payOutCount": pay_out.0,
+        "payOutAmount": pay_out.1,
+        "netAmount": pay_in.1 - pay_out.1,
+    })
 }
 
 fn both_days() -> String {
@@ -679,6 +700,171 @@ async fn a_refund_a_till_makes_counts_like_one_of_the_back_office() {
         report["rows"][0]["totals"],
         totals(0, 0, 0, 0, 0, (amount, tax))
     );
+}
+
+// ---- The cash records ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_cash_summary_adds_up_each_reason_with_the_net() {
+    let s = shop().await;
+    let c = &s.ctx;
+    let record = |sequence, kind, amount| c.movement(sequence, 1, kind, amount, "Kas");
+    s.push(
+        &s.till,
+        &[
+            c.open(1, 1, 1_000_000),
+            reasoned(record(2, "pay_out", 200_000), "stock_purchase"),
+            reasoned(record(3, "pay_out", 500_000), "expense"),
+            reasoned(record(4, "pay_in", 500_000), "expense"),
+            reasoned(record(5, "pay_out", 50_000), "expense"),
+            record(6, "pay_in", 10_000),
+        ],
+    )
+    .await;
+
+    let report = ok(&s.get(&cash_summary_path(&one_day(DAY1))).await).clone();
+    assert_eq!(report["businessDateFrom"], DAY1);
+    assert_eq!(report["businessDateTo"], DAY1);
+    assert!(report["dataAsOf"].is_string());
+    assert_eq!(
+        report["rows"],
+        json!([
+            cash_row(json!("stock_purchase"), (0, 0), (1, 200_000)),
+            cash_row(json!("expense"), (1, 500_000), (2, 550_000)),
+            cash_row(Value::Null, (1, 10_000), (0, 0)),
+        ])
+    );
+
+    // The day close of the same day holds 510000 in and 750000 out, the sums of the rows.
+    let close = s
+        .get(&format!("/outlets/{}/day-close-reports/{DAY1}", id(1)))
+        .await;
+    let breakdown = &ok(&close)["cash"]["breakdown"];
+    assert_eq!(breakdown["payIns"], 510_000);
+    assert_eq!(breakdown["payOuts"], 750_000);
+}
+
+#[tokio::test]
+async fn a_cash_record_counts_on_the_date_of_its_shift() {
+    let s = shop().await;
+    // 23:30 on the first day in Jakarta, and 00:30 on the second.
+    let before = s.at("2025-06-01T16:30:00.000Z");
+    let after = s.at("2025-06-01T17:30:00.000Z");
+    s.push(
+        &s.till,
+        &[
+            before.open(1, 1, 0),
+            after.movement(2, 1, "pay_out", 300, "Parkir"),
+        ],
+    )
+    .await;
+
+    let list = s.get(&cash_path(&one_day(DAY1))).await;
+    assert_eq!(ok(&list)[0]["businessDate"], DAY1);
+    assert_eq!(ok(&list)[0]["outletId"], id(1));
+    assert_eq!(
+        ok(&list)[0]["movement"]["createdAt"],
+        "2025-06-01T17:30:00.000Z"
+    );
+    let summary = s.get(&cash_summary_path(&one_day(DAY1))).await;
+    assert_eq!(ok(&summary)["rows"][0]["payOutAmount"], 300);
+    assert_eq!(ok(&s.get(&cash_path(&one_day(DAY2))).await), &json!([]));
+    let summary = s.get(&cash_summary_path(&one_day(DAY2))).await;
+    assert_eq!(ok(&summary)["rows"], json!([]));
+}
+
+#[tokio::test]
+async fn the_cash_list_has_the_note_and_filters_by_reason() {
+    let s = shop().await;
+    let paid = |sequence, when, note, reason| {
+        let record = s.at(when).movement(sequence, 1, "pay_out", 1_000, note);
+        reasoned(record, reason)
+    };
+    s.push(
+        &s.till,
+        &[
+            s.ctx.open(1, 1, 100_000),
+            paid(
+                2,
+                "2025-06-01T03:01:00.000Z",
+                "Toko Sinar",
+                "stock_purchase",
+            ),
+            paid(3, "2025-06-01T03:02:00.000Z", "Bu Ani", "stock_purchase"),
+            paid(4, "2025-06-01T03:03:00.000Z", "Pak Budi", "stock_purchase"),
+            paid(5, "2025-06-01T03:04:00.000Z", "Listrik", "expense"),
+        ],
+    )
+    .await;
+
+    let day = one_day(DAY1);
+    let notes = |reply: &Reply| -> Vec<Value> {
+        ok(reply)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["movement"]["note"].clone())
+            .collect()
+    };
+    let query = format!("{day}&reason=stock_purchase&pageSize=2");
+    let list = s.get(&cash_path(&query)).await;
+    assert_eq!(notes(&list), ["Pak Budi", "Bu Ani"]);
+    assert_eq!(list.body["meta"]["total"], 3);
+    let next = s.get(&cash_path(&format!("{query}&page=2"))).await;
+    assert_eq!(notes(&next), ["Toko Sinar"]);
+    let oldest = s.get(&cash_path(&format!("{day}&sort=createdAt"))).await;
+    assert_eq!(
+        notes(&oldest),
+        ["Toko Sinar", "Bu Ani", "Pak Budi", "Listrik"]
+    );
+    invalid_query(&s.get(&cash_path(&format!("{day}&reason=parking"))).await);
+    invalid_query(&s.get(&cash_path(&format!("{day}&sort=amount"))).await);
+}
+
+#[tokio::test]
+async fn a_cash_refund_and_a_record_of_an_unknown_shift_are_in_no_cash_report() {
+    let s = shop().await;
+    let c = &s.ctx;
+    s.push(
+        &s.till,
+        &[
+            c.open(1, 1, 100_000),
+            c.sale(2, s.exclusive(AT1, 1)),
+            c.movement(3, 2, "pay_in", 300, "Early"),
+        ],
+    )
+    .await;
+    let refund = json!({
+        "id": id(8001),
+        "reason": "customer_returned",
+        "note": null,
+        "lines": [{
+            "saleLineId": id(5001),
+            "quantity": 1,
+            "stockAction": "return_to_stock",
+        }],
+        "tenderId": s.cash,
+        "referenceNumber": null,
+        "shiftId": id(1001),
+    });
+    let path = format!("/sales/{}/refunds", id(4001));
+    created(&s.f.post(&path, &s.owner, &refund).await);
+
+    // The shift of the refund opened on the first day, and the shift of the pay-in is not here yet.
+    let day = one_day(DAY1);
+    let summary = s.get(&cash_summary_path(&day)).await;
+    assert_eq!(ok(&summary)["rows"], json!([]));
+    assert_eq!(ok(&s.get(&cash_path(&day)).await), &json!([]));
+
+    s.push(&s.till, &[c.open(4, 2, 0)]).await;
+    let summary = s.get(&cash_summary_path(&day)).await;
+    assert_eq!(
+        ok(&summary)["rows"],
+        json!([cash_row(Value::Null, (1, 300), (0, 0))])
+    );
+    let list = s.get(&cash_path(&day)).await;
+    assert_eq!(list.body["meta"]["total"], 1);
+    assert_eq!(ok(&list)[0]["movement"]["note"], "Early");
 }
 
 // ---- What leaves no figure -----------------------------------------------------------------
@@ -1670,6 +1856,12 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
         s.f.add_staff(MANAGER_EMAIL, "Manager", &[id(1).as_str()])
             .await;
     let cashier = s.f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
+    // Shift 1 belongs to the first outlet and shift 2 to the second, and the first till sends both.
+    let records = [
+        s.ctx.movement(7, 1, "pay_in", 300, "Kas"),
+        s.ctx.movement(8, 2, "pay_in", 500, "Kas"),
+    ];
+    s.push(&s.till, &records).await;
     let day = both_days();
     let paths = [
         summary_path(&day),
@@ -1677,6 +1869,8 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
         export_path("sales_summary", &day),
         export_path("item_sales", &day),
         export_path("sales_refunds", &day),
+        cash_summary_path(&day),
+        cash_path(&day),
     ];
 
     // The manager works in the first outlet only: without `outletId` the rows are its own.
@@ -1699,6 +1893,18 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     assert_eq!(file.status, StatusCode::OK);
     assert_eq!(file.records().len(), 7);
     assert!(line_rows(&file).iter().all(|row| row[OUTLET_ID] == id(1)));
+    let cash = s.f.get(&paths[5], &manager).await;
+    assert_eq!(
+        ok(&cash)["rows"],
+        json!([cash_row(Value::Null, (1, 300), (0, 0))])
+    );
+    assert_eq!(s.f.get(&paths[6], &manager).await.body["meta"]["total"], 1);
+    let cash = s.get(&paths[5]).await;
+    assert_eq!(
+        ok(&cash)["rows"],
+        json!([cash_row(Value::Null, (2, 800), (0, 0))])
+    );
+    assert_eq!(s.get(&paths[6]).await.body["meta"]["total"], 2);
 
     // Another outlet and an unknown one are the same refusal, in every operation.
     for outlet in [id(2), id(900)] {
@@ -1708,6 +1914,8 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
             items_path(&query),
             export_path("sales_summary", &query),
             export_path("sales_refunds", &query),
+            cash_summary_path(&query),
+            cash_path(&query),
         ] {
             out_of_scope(&s.f.get(&path, &manager).await);
         }
@@ -1731,6 +1939,8 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     .await;
     ok(&s.f.get(&paths[0], &manager).await);
     ok(&s.f.get(&paths[1], &manager).await);
+    ok(&s.f.get(&paths[5], &manager).await);
+    ok(&s.f.get(&paths[6], &manager).await);
     denied(&s.f.get(&paths[2], &manager).await);
     denied(&s.f.get(&paths[3], &manager).await);
     denied(&s.f.get(&paths[4], &manager).await);
@@ -1741,6 +1951,8 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
     .await;
     denied(&s.f.get(&paths[0], &manager).await);
     denied(&s.f.get(&paths[1], &manager).await);
+    denied(&s.f.get(&paths[5], &manager).await);
+    denied(&s.f.get(&paths[6], &manager).await);
 
     // The bearer token of a till is no session of the back office.
     for path in &paths {
@@ -1752,6 +1964,8 @@ async fn the_reports_follow_the_role_and_the_outlets_of_the_reader() {
 #[tokio::test]
 async fn a_tenant_reads_its_own_sales_only() {
     let mut s = Shop::month().await;
+    let record = s.ctx.movement(7, 1, "pay_in", 300, "Kas");
+    s.push(&s.till, &[record]).await;
     sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
     let other = s.f.sign_in(OTHER_EMAIL).await;
     let day = both_days();
@@ -1770,6 +1984,9 @@ async fn a_tenant_reads_its_own_sales_only() {
         .await;
     assert_eq!(file.status, StatusCode::OK);
     assert_eq!(file.records(), [LINES_HEADER]);
+    let cash = s.f.get(&cash_summary_path(&day), &other).await;
+    assert_eq!(ok(&cash)["rows"], json!([]));
+    assert_eq!(ok(&s.f.get(&cash_path(&day), &other).await), &json!([]));
     // An outlet of the first tenant is no outlet of this one.
     out_of_scope(
         &s.f.get(&summary_path(&format!("{day}&outletId={}", id(1))), &other)
@@ -1785,11 +2002,17 @@ async fn a_tenant_reads_its_own_sales_only() {
 #[tokio::test]
 async fn a_read_only_tenant_still_reads_and_exports_the_reports() {
     let mut s = Shop::month().await;
+    let record = s.ctx.movement(7, 1, "pay_in", 300, "Kas");
+    s.push(&s.till, &[record]).await;
     s.f.run("update subscription set trial_ends_at = now() - interval '8 days'")
         .await;
     let day = both_days();
     ok(&s.get(&summary_path(&day)).await);
     ok(&s.get(&items_path(&day)).await);
+    let cash = s.get(&cash_summary_path(&day)).await;
+    assert_eq!(ok(&cash)["rows"][0]["payInAmount"], 300);
+    let list = s.get(&cash_path(&day)).await;
+    assert_eq!(ok(&list)[0]["movement"]["amount"], 300);
     for report in ["sales_summary", "item_sales", "sales_refunds"] {
         let file = s.export(&export_path(report, &day)).await;
         assert_eq!(file.status, StatusCode::OK);

@@ -18885,6 +18885,468 @@
         ]
       }
     },
+    "/reports/cash-movements": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "List the cash records of a range of business dates",
+        "description": "Returns one page of the pay-ins and pay-outs of the tills, with their notes, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `reason` or a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. `reason` filters before the page is cut. The order is `sort`, then `id`. `meta.total` is the number of records that match, over all pages. The records are those that `getCashSummaryReport` adds up, on the same business dates, so cash refunds are not listed. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "listCashMovementReport",
+        "parameters": [
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "The first business date of the range, included, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "The last business date of the range, included, written `YYYY-MM-DD`. At most 92 days after `businessDateFrom`, so a range covers at most 93 days.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only this outlet. Absent covers every outlet the user works in.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Only the records with this reason.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Why cash moved in or out of a drawer.\n\n- `stock_purchase`: goods bought for the shop to sell. The name of the seller goes in the note.\n- `expense`: a cost of the shop, such as electricity. The only reason that lowers the net profit.\n- `bank_deposit`: cash taken to the bank of the shop.\n- `owner_withdrawal`: cash the owner took.\n- `float_added`: change money added to the drawer.\n- `cash_withdrawal`: cash handed to a customer who paid for it by transfer or QRIS.\n- `other`: anything else.",
+              "enum": [
+                "stock_purchase",
+                "expense",
+                "bank_deposit",
+                "owner_withdrawal",
+                "float_added",
+                "cash_withdrawal",
+                "other"
+              ],
+              "examples": [
+                "float_added"
+              ]
+            },
+            "example": "stock_purchase"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`createdAt`, or `-createdAt` for the newest first. Default `-createdAt`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-createdAt"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many records a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of cash records.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashMovementReportListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is missing, malformed or out of range (`E-100008`), the first date is after the last (`E-600001`), or the range is longer than 93 days (`E-600002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reversed": {
+                    "summary": "The first date is after the last.",
+                    "value": {
+                      "success": false,
+                      "message": "`businessDateFrom` is after `businessDateTo`.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600001",
+                          "field": "businessDateFrom",
+                          "message": "`businessDateFrom` is after `businessDateTo`."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tooLong": {
+                    "summary": "The range is longer than 93 days.",
+                    "value": {
+                      "success": false,
+                      "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600002",
+                          "field": "businessDateTo",
+                          "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission of the operation (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/reports/cash-summary": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Get the cash records of a range of business dates by reason",
+        "description": "Returns the cash that the tills recorded as put in and taken out of their drawers, added up by reason, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A record counts on the business date and at the outlet of its shift, whatever its own time, as in `getDayCloseReport`, so the pay-ins and pay-outs of all reasons add up to `payIns` and `payOuts` of the same days. A wrong record is taken back by the opposite one, so `netAmount` is what the reason really moved. Cash refunds are not here, because the sales reports hold the refunds. A record of a shift the server does not hold is left out until the shift arrives, and a record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "getCashSummaryReport",
+        "parameters": [
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "The first business date of the range, included, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "The last business date of the range, included, written `YYYY-MM-DD`. At most 92 days after `businessDateFrom`, so a range covers at most 93 days.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only this outlet. Absent covers every outlet the user works in.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The cash summary.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashSummaryReportBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is missing, malformed or out of range (`E-100008`), the first date is after the last (`E-600001`), or the range is longer than 93 days (`E-600002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reversed": {
+                    "summary": "The first date is after the last.",
+                    "value": {
+                      "success": false,
+                      "message": "`businessDateFrom` is after `businessDateTo`.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600001",
+                          "field": "businessDateFrom",
+                          "message": "`businessDateFrom` is after `businessDateTo`."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tooLong": {
+                    "summary": "The range is longer than 93 days.",
+                    "value": {
+                      "success": false,
+                      "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600002",
+                          "field": "businessDateTo",
+                          "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission of the operation (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/reports/item-sales": {
       "get": {
         "tags": [
@@ -27708,6 +28170,437 @@
         "examples": [
           "float_added"
         ]
+      },
+      "CashMovementReportListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of cash records.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CashMovementReportRow"
+            },
+            "description": "The records of the page.",
+            "examples": [
+              [
+                {
+                  "businessDate": "2026-12-20",
+                  "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
+                  "movement": {
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
+                    "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                    "kind": "pay_in",
+                    "amount": 10000,
+                    "note": "Change for the parking attendant",
+                    "reason": "float_added",
+                    "createdBy": {
+                      "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                      "name": "Siti"
+                    },
+                    "createdAt": "2026-12-20T10:15:00.000Z",
+                    "receivedAt": "2026-12-20T10:15:02.000Z"
+                  }
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "CashMovementReportRow": {
+        "type": "object",
+        "description": "A cash record of a till, with the business date and the outlet of its shift.",
+        "required": [
+          "businessDate",
+          "outletId",
+          "movement"
+        ],
+        "properties": {
+          "businessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date of the shift of the record.",
+            "examples": [
+              "2026-12-20"
+            ]
+          },
+          "movement": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CashMovement"
+              }
+            ],
+            "type": "object",
+            "description": "The record.",
+            "examples": [
+              {
+                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e20",
+                "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
+                "kind": "pay_in",
+                "amount": 10000,
+                "note": "Change for the parking attendant",
+                "reason": "float_added",
+                "createdBy": {
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "name": "Siti"
+                },
+                "createdAt": "2026-12-20T10:15:00.000Z",
+                "receivedAt": "2026-12-20T10:15:02.000Z"
+              }
+            ]
+          },
+          "outletId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The outlet of the shift.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "CashSummaryReport": {
+        "type": "object",
+        "description": "The cash records of a range of business dates, added up by reason.",
+        "required": [
+          "businessDateFrom",
+          "businessDateTo",
+          "rows",
+          "dataAsOf"
+        ],
+        "properties": {
+          "businessDateFrom": {
+            "type": "string",
+            "format": "date",
+            "description": "The first business date asked, included.",
+            "examples": [
+              "2026-12-01"
+            ]
+          },
+          "businessDateTo": {
+            "type": "string",
+            "format": "date",
+            "description": "The last business date asked, included.",
+            "examples": [
+              "2026-12-31"
+            ]
+          },
+          "dataAsOf": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the figures were read. A record that is still on a till that has not synced is not in them.",
+            "examples": [
+              "2026-12-21T02:00:00.000Z"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CashSummaryRow"
+            },
+            "description": "One row for each reason that has a record, in the order of `CashMovementReason`, with the records without a reason last.",
+            "examples": [
+              [
+                {
+                  "reason": "expense",
+                  "payInCount": 1,
+                  "payInAmount": 500000,
+                  "payOutCount": 2,
+                  "payOutAmount": 550000,
+                  "netAmount": -50000
+                }
+              ]
+            ]
+          }
+        }
+      },
+      "CashSummaryReportBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns the cash records of a range of business dates by reason.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CashSummaryReport"
+              }
+            ],
+            "type": "object",
+            "description": "The cash summary.",
+            "examples": [
+              {
+                "businessDateFrom": "2026-12-01",
+                "businessDateTo": "2026-12-31",
+                "rows": [
+                  {
+                    "reason": "expense",
+                    "payInCount": 1,
+                    "payInAmount": 500000,
+                    "payOutCount": 2,
+                    "payOutAmount": 550000,
+                    "netAmount": -50000
+                  }
+                ],
+                "dataAsOf": "2026-12-21T02:00:00.000Z"
+              }
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
+      "CashSummaryRow": {
+        "type": "object",
+        "description": "The cash put in and taken out for one reason.",
+        "required": [
+          "reason",
+          "payInCount",
+          "payInAmount",
+          "payOutCount",
+          "payOutAmount",
+          "netAmount"
+        ],
+        "properties": {
+          "netAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`payInAmount` minus `payOutAmount`.",
+            "examples": [
+              -50000
+            ]
+          },
+          "payInAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah put in, as the tills sent the amounts.",
+            "examples": [
+              500000
+            ]
+          },
+          "payInCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Records of cash put in.",
+            "examples": [
+              1
+            ],
+            "minimum": 0
+          },
+          "payOutAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah taken out, as the tills sent the amounts.",
+            "examples": [
+              550000
+            ]
+          },
+          "payOutCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Records of cash taken out.",
+            "examples": [
+              2
+            ],
+            "minimum": 0
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CashMovementReason"
+              }
+            ],
+            "description": "The reason of the records. Null for the records without a reason.",
+            "examples": [
+              "expense"
+            ]
+          }
+        }
       },
       "Category": {
         "type": "object",
@@ -36878,7 +37771,7 @@
       },
       "Permission": {
         "type": "string",
-        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read sales reports and the owner dashboard.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
+        "description": "The name of one permission, `<area>.<action>`. A new permission comes with a release of the API, never from a tenant. A client skips a name it does not know.\n\n- `sales.sell`: Take a sale on a cashier device. Checked on the device.\n- `sales.manual-discount`: Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`.\n- `sales.manual-price`: Type the price of an item whose sale kind is `open_price`. Checked on the device.\n- `sales.view`: List and read synced sales.\n- `sales.refund`: Refund a sale, in the back office or on a device that is online.\n- `shifts.open`: Open a shift. Checked on the device.\n- `shifts.close`: Close a shift. Checked on the device.\n- `shifts.cash-movement`: Record a cash in or cash out inside a shift. Checked on the device.\n- `shifts.view`: List and read shifts and the shift report.\n- `shifts.force-close`: Close a shift from the back office.\n- `day-close-reports.view`: Read day-close reports and the non-cash payment lists.\n- `catalogue.view`: Read categories, items and modifier groups.\n- `catalogue.manage`: Create and edit categories, items, photos and modifier groups.\n- `recipes.manage`: Create recipe versions.\n- `stock.view`: Read stock levels, the ledger and counts.\n- `stock.manage`: Record goods in, adjustments, waste and stock counts.\n- `costs.view`: See cost and margin fields, and type the cost of an item. Without it every cost field is null.\n- `selling-settings.view`: Read tenders, bill settings, discounts, receipt settings and printers.\n- `tenders.manage`: Create and edit tenders and the tenders of an outlet.\n- `bill-settings.manage`: Edit the PBJT rate, the price mode and the outlet rate.\n- `discounts.manage`: Create and edit preset discounts.\n- `receipt-settings.manage`: Edit receipt and order ticket settings.\n- `printers.manage`: Create, edit and delete printer records of a device.\n- `reports.view`: Read the reports of the back office and the owner dashboard.\n- `reports.export`: Export a report.\n- `expenses.manage`: Enter, list and delete the costs of the shop that were not paid from the drawer.\n- `staff.view`: Read staff profiles.\n- `staff.manage`: Create, edit, deactivate and delete staff profiles, set PINs, assign roles and outlets, invite to the back office.\n- `devices.view`: Read devices.\n- `devices.manage`: Create enrolment codes, rename and revoke devices.\n- `outlets.view`: Read outlets and legal entities.\n- `outlets.manage`: Create, edit and archive outlets and legal entities, rename the tenant.\n- `roles.view`: Read permissions and roles.\n- `roles.manage`: Create, edit and delete roles. Held by the Owner role only.\n- `billing.view`: Read the subscription, the price and invoices. Web only.\n- `billing.manage`: Change the billing interval. Web only.\n- `audit.view`: Read the audit log of the tenant, all outlets.",
         "enum": [
           "sales.sell",
           "sales.manual-discount",
@@ -48147,7 +49040,7 @@
     },
     {
       "name": "reports",
-      "description": "The sales reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. A range covers at most 93 days."
+      "description": "The reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills, which have no CSV. A range covers at most 93 days."
     },
     {
       "name": "roles",

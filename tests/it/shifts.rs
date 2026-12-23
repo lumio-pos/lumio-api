@@ -537,7 +537,7 @@ async fn an_id_held_with_other_values_is_a_clash_and_the_same_values_change_noth
 
 // ---- Cash reasons --------------------------------------------------------------------------
 
-fn reasoned(movement: Value, reason: impl Into<Value>) -> Value {
+pub(crate) fn reasoned(movement: Value, reason: impl Into<Value>) -> Value {
     with(movement, "cashMovementCreate", "reason", reason.into())
 }
 
