@@ -146,6 +146,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
 /// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
 /// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
+/// - `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -361,6 +362,8 @@ pub enum ApiError {
     InvalidSetupLink,
     #[serde(rename = "E-700003")]
     InvalidSetupCode,
+    #[serde(rename = "E-700011")]
+    PlatformTenantNotFound,
 }
 
 /// One reason the request failed.
@@ -755,6 +758,7 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The code is wrong or its 30 seconds are over. Type the code the app shows now.",
             ),
+            Self::PlatformTenantNotFound => (StatusCode::NOT_FOUND, "The tenant is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
     }

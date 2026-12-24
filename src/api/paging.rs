@@ -90,7 +90,7 @@ impl Paging {
     /// subquery survives the wrapper that a generic paginator puts around it.
     pub(super) async fn fetch_sql<M>(
         self,
-        tx: &TenantTx,
+        tx: &impl ConnectionTrait,
         from_where: &str,
         order_by: &str,
         mut values: Vec<Value>,
@@ -180,6 +180,17 @@ impl Sort {
             Order::Asc
         };
         select.order_by(sort_key(column), order).order_by_asc(id)
+    }
+
+    /// The order of `apply` for `Paging::fetch_sql`, over a statement with the columns `name` and
+    /// `created_at`.
+    pub(super) fn order_by(self, id: &str) -> String {
+        let column = match self.field {
+            SortField::Name => "lower(name)",
+            SortField::CreatedAt => "created_at",
+        };
+        let direction = if self.descending { "desc" } else { "asc" };
+        format!("{column} {direction}, {id}")
     }
 }
 

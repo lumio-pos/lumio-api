@@ -112,8 +112,13 @@ const IDENTITY_TABLES: [&str; 11] = [
     "registration_failure",
     "reset_token",
 ];
-// The commands of Lumio staff, which only lumio_operator may execute.
-const OPERATOR_FUNCTIONS: [&str; 1] = ["operator_mark_invoice_paid"];
+// What Lumio staff do with the data of tenants, which only lumio_operator may execute.
+const OPERATOR_FUNCTIONS: [&str; 4] = [
+    "operator_mark_invoice_paid",
+    "operator_tenant_outlets",
+    "operator_tenant_owners",
+    "operator_tenants",
+];
 const IDENTITY_FUNCTIONS: [&str; 40] = [
     "identity_accept_invitation",
     "identity_billing_due_tenants",

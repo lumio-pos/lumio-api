@@ -7,6 +7,7 @@ mod principal;
 mod session;
 mod setup;
 mod sign_in;
+mod tenants;
 
 use axum::{
     extract::{DefaultBodyLimit, FromRef, FromRequestParts},
@@ -27,6 +28,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(session::delete_platform_session))
         .routes(routes!(audit_entries::list_platform_audit_entries))
         .routes(routes!(audit_actors::list_platform_audit_actors))
+        .routes(routes!(tenants::list_platform_tenants))
+        .routes(routes!(tenants::get_platform_tenant))
         .merge(public_router())
 }
 
@@ -75,6 +78,10 @@ fn schemas() -> OpenApi {
                 .schema_from::<session::PlatformSession>()
                 .schema_from::<setup::PlatformSetup>()
                 .schema_from::<setup::PlatformSetupResult>()
+                .schema_from::<tenants::PlatformTenant>()
+                .schema_from::<tenants::PlatformTenantDetail>()
+                .schema_from::<tenants::PlatformTenantOutlet>()
+                .schema_from::<tenants::PlatformTenantOwner>()
                 .build(),
         ))
         .build()
