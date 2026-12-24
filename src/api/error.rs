@@ -67,6 +67,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-110014`: status 409. The email of the invitation already has an account.
 /// - `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.
 /// - `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.
+/// - `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.
 /// - `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.
 /// - `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.
 /// - `E-130001`: status 403. The Owner role cannot be edited or deleted.
@@ -217,6 +218,8 @@ pub enum ApiError {
     InvitationNotFound,
     #[serde(rename = "E-110016")]
     StaffNotInvitable,
+    #[serde(rename = "E-110017")]
+    InvalidTurnstileToken,
     #[serde(rename = "E-120001")]
     BillingWebOnly,
     #[serde(rename = "E-120002")]
@@ -493,6 +496,10 @@ impl ApiError {
             Self::InvalidCode => (
                 StatusCode::BAD_REQUEST,
                 "The code is wrong, expired or tried too often. Ask for a new code.",
+            ),
+            Self::InvalidTurnstileToken => (
+                StatusCode::BAD_REQUEST,
+                "The sign-up check failed. Get a new token from the widget and send the request again.",
             ),
             Self::WrongCredentials => (
                 StatusCode::UNAUTHORIZED,
@@ -850,6 +857,7 @@ impl ApiError {
             Self::InvalidEmail => "email",
             Self::InvalidPassword => "password",
             Self::InvalidBusinessName => "businessName",
+            Self::InvalidTurnstileToken => "turnstileToken",
             Self::InvalidCode | Self::InvalidEnrolmentCode | Self::InvalidSetupCode => "code",
             Self::InvalidPublicKey => "publicKey",
             Self::InvalidResetToken | Self::InvalidInvitation | Self::InvalidSetupLink => "token",

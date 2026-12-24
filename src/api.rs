@@ -98,6 +98,7 @@ use crate::{
     photos::{PhotoStorage, PhotoUrls},
     platform::Console,
     push::{PushAlertPayload, PushAlertType},
+    turnstile::Turnstile,
 };
 use error::ApiError;
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
@@ -156,6 +157,7 @@ struct AppState {
     database: Database,
     identity: Identity,
     mailer: Mailer,
+    turnstile: Option<Turnstile>,
     limiter: RateLimiter,
     min_versions: MinVersions,
     push_budget: sync::budget::PushBudget,
@@ -188,6 +190,12 @@ impl FromRef<AppState> for Identity {
 impl FromRef<AppState> for Mailer {
     fn from_ref(state: &AppState) -> Self {
         state.mailer.clone()
+    }
+}
+
+impl FromRef<AppState> for Option<Turnstile> {
+    fn from_ref(state: &AppState) -> Self {
+        state.turnstile.clone()
     }
 }
 
@@ -256,6 +264,8 @@ pub struct AppParts {
     pub database: Database,
     pub web_origin: WebOrigin,
     pub mail: MailTransport,
+    /// None: `startRegistration` checks no Turnstile token.
+    pub turnstile: Option<Turnstile>,
     pub pin_iterations: PinIterations,
     pub min_versions: MinVersions,
     pub photos: Option<PhotoStorage>,
@@ -280,6 +290,7 @@ pub fn app(parts: AppParts) -> Router {
                 identity: Identity::new(parts.database.clone(), parts.pin_iterations),
                 database: parts.database,
                 mailer: Mailer::new(parts.mail, parts.web_origin),
+                turnstile: parts.turnstile,
                 limiter: limiter.clone(),
                 min_versions: parts.min_versions,
                 push_budget: sync::budget::PushBudget::new(),

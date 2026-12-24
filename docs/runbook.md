@@ -48,6 +48,7 @@ Database passwords are 64 hex characters from `openssl rand -hex 32`, so no file
 | `LUMIO_WEB_ORIGIN` | `https://app.example.com` |
 | `LUMIO_RESEND_API_KEY` | the Resend key (secret) |
 | `LUMIO_MAIL_FROM` | `Lumio <no-reply@example.com>` |
+| `LUMIO_TURNSTILE_SECRET_KEY` | the secret key of the Turnstile widget (secret). Unset until `lumio-web` shows the widget ("Turnstile") |
 | `LUMIO_PHOTO_CONTAINER_URL` | `https://<account>.blob.core.windows.net/photos` |
 | `LUMIO_PHOTO_CONTAINER_SAS` | the container SAS of `photos`, without the leading `?` (secret) |
 | `LUMIO_PLAN_MONTHLY_PER_OUTLET`, `LUMIO_PLAN_YEARLY_PER_OUTLET` | whole rupiah |
@@ -60,6 +61,17 @@ Database passwords are 64 hex characters from `openssl rand -hex 32`, so no file
 Set the last three, the settings of the console of Lumio staff, together: all three or none. Without them the console is off, and its routes answer 404. A mistake in one of them switches off the console and not the API: startup logs an `ERROR` line that names the setting ("Alerts").
 
 The unit sets `LUMIO_ENV=production`, `LUMIO_BIND_ADDR=127.0.0.1:8080` and `RUST_LOG=info` itself. `LUMIO_PIN_ITERATIONS` and `TOKIO_WORKER_THREADS` stay unset. `LUMIO_FCM_SERVICE_ACCOUNT_FILE` comes from the drop-in `fcm.conf`, which points into the credentials directory of the unit, so the key is readable by the API alone. The README, "Run", describes every variable.
+
+### Turnstile
+
+`startRegistration` checks a Cloudflare Turnstile token when `LUMIO_TURNSTILE_SECRET_KEY` is set (LUM-285). Turn it on in this order, because a server with the key refuses a sign-up page that sends no token:
+
+1. Release the API with this setting unset. It accepts `turnstileToken` and ignores it.
+2. In the Cloudflare dashboard open Turnstile and add a widget for the host name of the web back office (`LUMIO_WEB_ORIGIN` without `https://`). It gives a site key and a secret key.
+3. Release `lumio-web` with the widget and the site key.
+4. Add `LUMIO_TURNSTILE_SECRET_KEY=<secret key>` to `/etc/lumio/api.env`, run `systemctl restart lumio-api`, and do a real sign-up.
+
+To turn it off, remove the line and restart. While Cloudflare cannot be asked, or refuses the key, sign-ups go on unchecked and every one logs `Turnstile could not check a sign-up`, which raises the journal alert.
 
 ## First-time setup
 

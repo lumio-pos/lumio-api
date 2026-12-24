@@ -7,6 +7,7 @@ pub mod fcm;
 pub mod fixture;
 pub mod platform;
 pub mod sync;
+pub mod turnstile;
 
 use std::{
     cell::RefCell,
@@ -146,6 +147,7 @@ pub fn app_parts(database: Database) -> AppParts {
         database,
         web_origin: WebOrigin::parse(WEB_ORIGIN).unwrap(),
         mail: MailTransport::log(),
+        turnstile: None,
         pin_iterations: PinIterations::new(PIN_ITERATIONS).unwrap(),
         min_versions: MinVersions::default(),
         photos: None,
@@ -259,11 +261,17 @@ pub fn resend_to(endpoint: &str) -> MailTransport {
 // For tests that read the emails: the app sends through the real Resend transport to a stand-in on
 // loopback, and every email it sends arrives in the inbox, as the text Resend would get.
 pub async fn app_with_inbox(database: Database) -> (Router, Inbox) {
+    app_with_inbox_of(app_parts(database)).await
+}
+
+// As `app_with_inbox`, for a test that sets other parts of the app too.
+pub async fn app_with_inbox_of(parts: AppParts) -> (Router, Inbox) {
     let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
-    (
-        app_with_transport(database, resend_to(&endpoint)),
-        Inbox(requests),
-    )
+    let app = app_of(AppParts {
+        mail: resend_to(&endpoint),
+        ..parts
+    });
+    (app, Inbox(requests))
 }
 
 // Mail is sent in a task after the answer, so a mail may arrive a moment later and a missing one

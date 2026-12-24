@@ -15,6 +15,7 @@ use crate::{
     photos::{PhotoConfig, PhotoContainerUrl, PhotoSas},
     platform::ConsoleKey,
     push::{FcmServiceAccount, ServiceAccountError},
+    turnstile::TurnstileSecret,
 };
 
 const BIND_ADDR: &str = "LUMIO_BIND_ADDR";
@@ -37,6 +38,7 @@ const BANK_ACCOUNT_HOLDER: &str = "LUMIO_BANK_ACCOUNT_HOLDER";
 const CONSOLE_ORIGIN: &str = "LUMIO_CONSOLE_ORIGIN";
 const OPERATOR_DATABASE_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const CONSOLE_KEY: &str = "LUMIO_CONSOLE_KEY";
+const TURNSTILE_SECRET_KEY: &str = "LUMIO_TURNSTILE_SECRET_KEY";
 
 // Caddy on the same VM is the only client, so loopback keeps the API off the network.
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
@@ -47,6 +49,8 @@ pub struct Config {
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
     pub mail: MailConfig,
+    /// None when no secret key is set: `startRegistration` then has no challenge.
+    pub turnstile: Option<TurnstileSecret>,
     /// None only in development: item photos are off, and `uploadItemPhoto` answers 503.
     pub photos: Option<PhotoConfig>,
     /// None when no key file is set: push alerts are off in any environment, and the API says so
@@ -147,6 +151,9 @@ pub enum ConfigError {
     // The value is left out: it is the secret.
     #[error("LUMIO_RESEND_API_KEY must be printable ASCII with no spaces")]
     InvalidResendApiKey,
+    // The value is left out: it is the secret.
+    #[error("LUMIO_TURNSTILE_SECRET_KEY must be printable ASCII with no spaces")]
+    InvalidTurnstileSecret,
     #[error(
         "LUMIO_PHOTO_CONTAINER_URL and LUMIO_PHOTO_CONTAINER_SAS are not set, and production has no other way to store item photos"
     )]
@@ -286,6 +293,14 @@ fn mail_config(
         (None, true) => Ok(MailConfig::Log),
         (None, false) => Err(ConfigError::MissingResendApiKey),
     }
+}
+
+fn turnstile_config(
+    lookup: &impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<TurnstileSecret>, ConfigError> {
+    optional_setting(TURNSTILE_SECRET_KEY, lookup)?
+        .map(|key| TurnstileSecret::parse(key).ok_or(ConfigError::InvalidTurnstileSecret))
+        .transpose()
 }
 
 // Both or neither: one without the other cannot work, so it fails at startup in every
@@ -460,6 +475,7 @@ impl Config {
             return Err(ConfigError::InsecureWebOrigin);
         }
         let mail = mail_config(development, &lookup)?;
+        let turnstile = turnstile_config(&lookup)?;
         let photos = photo_config(development, &lookup)?;
         let fcm = fcm_config(development, &lookup)?;
         let pin_iterations = pin_iterations(&lookup)?;
@@ -474,6 +490,7 @@ impl Config {
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
             mail,
+            turnstile,
             photos,
             fcm,
             pin_iterations,

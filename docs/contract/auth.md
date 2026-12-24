@@ -117,9 +117,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `POST /auth/sign-up/email`
 - Security: none.
-- Request: body `RegistrationStart`.
+- Request: body `RegistrationStart`: `email`, and `turnstileToken` (optional string, at most 2048 characters), the token of the Cloudflare Turnstile widget.
 - Response: 200, `result` is `null` (`EmptySuccessBody`).
-- Errors: 400 `E-110001` `email`. 403 `E-110007`.
+- Errors: 400 `E-110001` `email`. 400 `E-110017` `turnstileToken`. 403 `E-110007`.
+- Challenge (LUM-285): it is on when the server has `LUMIO_TURNSTILE_SECRET_KEY`. Off, `turnstileToken` is ignored. On, a token that is missing, `null`, empty, over 2048 characters, not printable ASCII without spaces, not valid, expired or used answers `E-110017`. The client gets a new token from the widget and sends again. A token lives 5 minutes and works once. The token is checked after the per-client limit and the shape of `email`, and before the per-address budget and the database, so a caller without a token spends the budget of no address and the answer says nothing about accounts. When the check cannot be made (Cloudflare does not answer within 5 seconds, answers an error, or refuses the server's secret key), the sign-up goes on and the server logs an `ERROR`, because the per-client limit and the mail budget still hold (settled by the session on 24 December 2026).
 - Rules: the answer is the same whether or not the email has an account, so the route does not tell which emails exist. When an account exists, that address is emailed a notice to sign in or reset the password, and no code is sent. Otherwise the server stores the email and a hash of a 6-digit code and emails the code. Both emails go out after the answer. A send that fails is logged with its cause, never the address or the code, and is not retried. A send still running when the service stops is lost without a log line. Either way the user starts again, which replaces the code. The code lives 10 minutes. A repeat less than 2 minutes after the last code keeps that code, issues no new one and sends no mail, and a later repeat before the confirm replaces the code. The 2 minutes are counted from the time the stored code was issued, on the database clock. The same holds for the row stored for an address that already has an account, so the notice mail goes out at most once in 2 minutes. The answer is the same 200 and the call does the same writes in every case, so neither the answer nor its time shows which case it was. This per-address throttle exists so nobody can flood an address with mail (settled by the session on 19 December 2026). The count of wrong codes and the 100-in-24-hours rule are not changed by it. After 100 failed codes for one email in 24 hours, further starts for it are silently dropped with the same answer. It hashes nothing and stores no password. No tenant exists yet.
 - Status: Decided for the fields and the email (owner decision of 10 December 2026, PRD LUM-A-29 story 1). Working default for the code lifetime (item 23).
 
@@ -290,8 +291,9 @@ Proposal (C88, C114).
 - `E-110014`: status 409. The email of the invitation already has an account.
 - `E-110015`: status 404. Invitation not found.
 - `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.
+- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already.
 
-`E-110001` to `E-110009` come from LUM-A-29 8.5, which writes `E-100005` where this folder writes `invalid_body`. `E-110010` to `E-110016` are proposals.
+`E-110001` to `E-110009` come from LUM-A-29 8.5, which writes `E-100005` where this folder writes `invalid_body`. `E-110010` to `E-110016` are proposals. `E-110017` is from LUM-285.
 
 ## Open questions
 

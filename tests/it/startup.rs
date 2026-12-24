@@ -192,3 +192,18 @@ async fn the_console_is_on_with_its_three_settings_and_off_with_none() {
     assert_eq!(api.get(GET_PLATFORM_SESSION).await, StatusCode::NOT_FOUND);
     assert_eq!(api.end("WARN").len(), 1);
 }
+
+#[test]
+fn startup_warns_once_when_sign_up_has_no_challenge() {
+    let secret = ("LUMIO_TURNSTILE_SECRET_KEY", "0x4_startup_s3cret");
+    for (settings, expected) in [(Vec::new(), 1), (vec![secret], 0)] {
+        let api = Api::start(settings);
+        let warnings = api
+            .log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("sign-up has no challenge"))
+            .count();
+        assert_eq!(warnings, expected, "{}", api.log);
+        assert!(!api.log.contains(secret.1), "{}", api.log);
+    }
+}

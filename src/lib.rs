@@ -13,6 +13,7 @@ mod photos;
 mod platform;
 mod push;
 mod server;
+mod turnstile;
 mod window;
 
 pub use api::{ApiJson, AppParts, app, openapi_json};
@@ -34,3 +35,4 @@ pub use platform::{
 };
 pub use push::{FCM_ENDPOINT, FcmClient, FcmServiceAccount, ServiceAccountError};
 pub use server::serve;
+pub use turnstile::{TURNSTILE_ENDPOINT, Turnstile, TurnstileClientError, TurnstileSecret};

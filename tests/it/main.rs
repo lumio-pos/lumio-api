@@ -72,3 +72,4 @@ mod sync_stamps;
 mod till_close;
 mod till_refunds;
 mod till_refunds_logs;
+mod turnstile;
