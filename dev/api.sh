@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the API of this checkout with its own PostgreSQL and a demo shop: api.sh start|stop|reset.
+# Runs the API of this checkout with its own PostgreSQL and a demo shop until Ctrl-C.
+# dev/api.sh [--reset], where --reset starts from an empty database.
 # macOS has bash 3.2 and BSD tools, so nothing newer is used here.
 # The single quoted texts with $ are jq programs.
 # shellcheck disable=SC2016
@@ -7,9 +8,10 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIR=$ROOT/target/dev
-BIN=${CARGO_TARGET_DIR:-$ROOT/target}/debug
-CONTAINER=lumio-dev-db
-VOLUME=lumio-dev-db
+# Two checkouts must not share a container or its data.
+SUM=$(printf %s "$ROOT" | cksum | cut -d ' ' -f 1)
+CONTAINER=lumio-dev-db-$SUM
+VOLUME=$CONTAINER
 PORT=${LUMIO_DEV_PORT:-8080}
 DB_PORT=${LUMIO_DEV_DB_PORT:-15432}
 WEB_ORIGIN=${LUMIO_DEV_WEB_ORIGIN:-http://localhost:5173}
@@ -25,6 +27,10 @@ CASHIER_PIN=583920
 
 COOKIE=
 CSRF=
+# Where api() writes the response headers, which only the sign-in reads.
+HEADERS=/dev/null
+API_PID=
+TAIL_PID=
 
 die() {
     echo "$*" >&2
@@ -43,27 +49,8 @@ busy() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# True when the API of the pid file still runs. After a reboot the pid can belong to another
-# program, so its command must be the API binary itself and not only mention it.
-running() {
-    [ -f "$DIR/api.pid" ] || return 1
-    read -r API_PID API_PORT <"$DIR/api.pid" || return 1
-    case $(ps -p "$API_PID" -o command= 2>/dev/null) in
-        */debug/lumio-api) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-stop_api() {
-    if running; then
-        kill "$API_PID"
-        while kill -0 "$API_PID" 2>/dev/null; do sleep 0.2; done
-    fi
-    rm -f "$DIR/api.pid"
-}
-
 ready() {
-    curl -fs --noproxy '*' -m 5 -o /dev/null "http://127.0.0.1:$1/health/ready"
+    curl -fs --noproxy '*' -m 5 -o /dev/null "http://127.0.0.1:$PORT/health/ready"
 }
 
 sql() {
@@ -79,7 +66,7 @@ shop_outlet() {
 # api <method> <path> [body]: the answer goes to BODY, and any status but 2xx ends the script.
 api() {
     local reply status
-    reply=$(curl -sS --noproxy '*' -m 60 -X "$1" "http://127.0.0.1:$API_PORT$2" -D "$DIR/headers" \
+    reply=$(curl -sS --noproxy '*' -m 60 -X "$1" "http://127.0.0.1:$PORT$2" -D "$HEADERS" \
         -H 'Content-Type: application/json' -H "Cookie: $COOKIE" -H "x-csrf-token: $CSRF" \
         ${3:+--data "$3"} -w '\n%{http_code}') || die "$1 $2 got no answer. The log is $DIR/api.log"
     status=${reply##*$'\n'}
@@ -109,10 +96,11 @@ create() {
 }
 
 sign_in() {
+    local HEADERS=$DIR/headers
     api POST /auth/sign-in/email "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}"
     CSRF=$(result .csrfToken)
-    COOKIE=$(grep -i '^set-cookie:' "$DIR/headers" | head -n 1 | sed 's/^[^:]*: *//; s/;.*//')
-    rm -f "$DIR/headers"
+    COOKIE=$(grep -i '^set-cookie:' "$HEADERS" | head -n 1 | sed 's/^[^:]*: *//; s/;.*//')
+    rm -f "$HEADERS"
 }
 
 category() {
@@ -132,17 +120,13 @@ stock() {
 }
 
 make_shop() {
-    local code outlet tenders roles name kind role pin shelf price cost barcode order
+    local outlet tenders roles name kind role pin shelf price cost barcode order
     local drinks food daily coffee services beans milk sugar cup size extras noodles
 
     api POST /auth/sign-up/email "{\"email\":\"$EMAIL\"}"
-    # Nothing sends the code and only its hash is stored, so every code is tried against it.
-    code=$(sql lumio <<SQL
-select lpad(g::text, 6, '0') from generate_series(0, 999999) g, pending_registration p
-where p.email = '$EMAIL' and identity_code_hash(p.email, lpad(g::text, 6, '0')) = p.code_hash limit 1
-SQL
-    )
-    api POST /auth/verify-email "{\"email\":\"$EMAIL\",\"code\":\"$code\",\"password\":\"$PASSWORD\",\"businessName\":\"Toko Demo\"}"
+    # Nothing sends the code and only its hash is stored, so a known one is planted.
+    echo "update pending_registration set code_hash = identity_code_hash(email, '000000') where email = '$EMAIL'" | sql lumio
+    api POST /auth/verify-email "{\"email\":\"$EMAIL\",\"code\":\"000000\",\"password\":\"$PASSWORD\",\"businessName\":\"Toko Demo\"}"
     sign_in
 
     create /outlets '{name: "Outlet Pusat", timeZone: "Asia/Jakarta"}'
@@ -190,11 +174,6 @@ LIST
     STOCK='[]'
     order=1
     while IFS='|' read -r name shelf price cost; do
-        case $shelf in
-            drinks) shelf=$drinks ;;
-            food) shelf=$food ;;
-            *) shelf=$daily ;;
-        esac
         # Barcodes that start with 2 are for use inside a shop, so they name no real product.
         printf -v barcode '2000000000%03d' "$order"
         item "$name" "$shelf" "$price" "{\"barcode\":\"$barcode\",\"isStocked\":true}"
@@ -202,18 +181,18 @@ LIST
         [ "$name" = "Mi Instan Goreng" ] && noodles=$ID
         order=$((order + 1))
     done <<LIST
-Air Mineral 600 ml|drinks|4000|2500
-Teh Kemasan 350 ml|drinks|6000|4000
-Susu UHT Cokelat 250 ml|drinks|7500|5500
-Minuman Isotonik 500 ml|drinks|8000|6000
-Mi Instan Goreng|food|3500|2800
-Mi Instan Kuah Ayam|food|3500|2700
-Biskuit Kelapa|food|10000|7500
-Keripik Singkong|food|12000|8000
-Cokelat Batang|food|15000|11000
-Sabun Mandi|daily|5000|3500
-Pasta Gigi 120 g|daily|14000|10500
-Tisu Wajah|daily|11000|8000
+Air Mineral 600 ml|$drinks|4000|2500
+Teh Kemasan 350 ml|$drinks|6000|4000
+Susu UHT Cokelat 250 ml|$drinks|7500|5500
+Minuman Isotonik 500 ml|$drinks|8000|6000
+Mi Instan Goreng|$food|3500|2800
+Mi Instan Kuah Ayam|$food|3500|2700
+Biskuit Kelapa|$food|10000|7500
+Keripik Singkong|$food|12000|8000
+Cokelat Batang|$food|15000|11000
+Sabun Mandi|$daily|5000|3500
+Pasta Gigi 120 g|$daily|14000|10500
+Tisu Wajah|$daily|11000|8000
 LIST
 
     item "Es Teh Manis" "$drinks" 5000 '{"costAmount":"1500"}'
@@ -259,110 +238,112 @@ LIST
 }
 
 print_shop() {
-    local outlet
-    outlet=$(shop_outlet)
-    [ -n "$COOKIE" ] || sign_in
-    api POST "/outlets/$outlet/enrolment-codes" '{}'
+    local shop
+    shop=$(shop_outlet)
     cat <<TEXT
 
-API             http://127.0.0.1:$API_PORT
+API             http://127.0.0.1:$PORT
 Owner           $EMAIL / $PASSWORD
 Manager         $MANAGER, PIN $MANAGER_PIN
 Cashier         $CASHIER, PIN $CASHIER_PIN
-Enrolment code  $(result .code), ends $(result .expiresAt)
 TEXT
+    # A shop that was changed by hand can refuse either call, which must not stop the API.
+    (
+        sign_in
+        api POST "/outlets/$shop/enrolment-codes" '{}'
+        echo "Enrolment code  $(result .code), ends $(result .expiresAt)"
+    ) || true
 }
 
-# A start that fails must not leave the API or the database running. The trap is removed when the
-# start succeeds, because bash 3.2 can lose the exit status that would tell the two apart.
-undo_start() {
-    stop_api
+# Runs on every way out, so nothing of this script stays behind.
+# shellcheck disable=SC2329 # the trap calls it
+cleanup() {
+    trap '' INT TERM HUP
+    if [ -n "$TAIL_PID" ]; then kill "$TAIL_PID" 2>/dev/null || true; fi
+    if [ -n "$API_PID" ]; then
+        kill "$API_PID" 2>/dev/null || true
+        wait "$API_PID" 2>/dev/null || true
+    fi
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-}
-
-start() {
-    local tries
-    need docker cargo curl jq
-    mkdir -p "$DIR"
-    if running && ready "$API_PORT" && [ -n "$(shop_outlet 2>/dev/null)" ]; then
-        echo "The API already runs."
-        print_shop
-        return
-    fi
-    stop_api
-    ! busy "$PORT" || die "Port $PORT is in use. Set LUMIO_DEV_PORT to another one."
-    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-    ! busy "$DB_PORT" || die "Port $DB_PORT is in use. Set LUMIO_DEV_DB_PORT to another one."
-
-    (cd "$ROOT" && cargo build --locked --bins) || die "The build failed."
-
-    trap undo_start EXIT
-    docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -p "127.0.0.1:$DB_PORT:5432" \
-        -v "$VOLUME:/var/lib/postgresql" postgres:18.7 >/dev/null || die "The database container did not start."
-    # Over TCP, because the server that sets up a new volume listens on the socket only.
-    tries=0
-    until docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres; do
-        tries=$((tries + 1))
-        [ "$tries" -lt 120 ] || die "PostgreSQL did not start. See: docker logs $CONTAINER"
-        sleep 0.5
-    done
-
-    if [ -z "$(shop_outlet)" ]; then
-        echo "set client_min_messages = warning; drop database if exists lumio with (force)" | sql postgres
-        echo "create database lumio" | sql postgres
-    fi
-    sql lumio <"$ROOT/db/bootstrap.sql"
-    echo "alter role lumio_owner password '$DB_PASSWORD'; alter role lumio_app password '$DB_PASSWORD'" | sql lumio
-    LUMIO_OWNER_DATABASE_URL="postgres://lumio_owner:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" \
-        "$BIN/lumio-migrate" >"$DIR/migrate.log" 2>&1 || {
-        tail -n 20 "$DIR/migrate.log" >&2
-        die "The migration failed. 'dev/api.sh reset' starts with an empty database."
-    }
-
-    LUMIO_ENV=development LUMIO_BIND_ADDR="127.0.0.1:$PORT" LUMIO_WEB_ORIGIN="$WEB_ORIGIN" \
-        LUMIO_DATABASE_URL="postgres://lumio_app:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" \
-        LUMIO_PLAN_MONTHLY_PER_OUTLET=100000 LUMIO_PLAN_YEARLY_PER_OUTLET=1000000 \
-        LUMIO_BANK_NAME="Bank Demo" LUMIO_BANK_ACCOUNT_NUMBER=0000000000 LUMIO_BANK_ACCOUNT_HOLDER="Lumio Demo" \
-        nohup "$BIN/lumio-api" >"$DIR/api.log" 2>&1 </dev/null &
-    API_PID=$!
-    API_PORT=$PORT
-    echo "$API_PID $API_PORT" >"$DIR/api.pid"
-    tries=0
-    until ready "$PORT"; do
-        tries=$((tries + 1))
-        if [ "$tries" -ge 60 ] || ! kill -0 "$API_PID" 2>/dev/null; then
-            tail -n 20 "$DIR/api.log" >&2
-            die "The API did not start. The log is $DIR/api.log"
-        fi
-        sleep 0.5
-    done
-
-    if [ -z "$(shop_outlet)" ]; then
-        echo "Making the demo shop."
-        make_shop
-    fi
-    print_shop
-    trap - EXIT
-}
-
-stop() {
-    local stopped=
-    need docker
-    if running; then stopped=yes; fi
-    stop_api
-    if [ -n "$(docker rm -f "$CONTAINER" 2>/dev/null)" ]; then stopped=yes; fi
-    if [ -n "$stopped" ]; then echo "Stopped. The data stays."; else echo "Nothing runs."; fi
 }
 
 case ${1:-} in
-    start) start ;;
-    stop) stop ;;
-    reset)
-        need docker cargo curl jq
-        stop
-        docker volume rm -f "$VOLUME" >/dev/null
-        rm -rf "$DIR"
-        start
-        ;;
-    *) die "Use: dev/api.sh start|stop|reset" ;;
+    "" | --reset) ;;
+    *) die "Use: dev/api.sh [--reset]" ;;
 esac
+need docker cargo curl jq
+
+[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != true ] ||
+    die "This checkout runs already. If no terminal shows it, remove it: docker rm -f $CONTAINER"
+docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+if [ "${1:-}" = --reset ]; then
+    docker volume rm -f "$VOLUME" >/dev/null
+fi
+! busy "$PORT" || die "Port $PORT is in use. Set LUMIO_DEV_PORT to another one."
+! busy "$DB_PORT" || die "Port $DB_PORT is in use. Set LUMIO_DEV_DB_PORT to another one."
+
+# Created before the trap is set: a second run that loses the race for the name removes nothing.
+docker create --name "$CONTAINER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -p "127.0.0.1:$DB_PORT:5432" \
+    -v "$VOLUME:/var/lib/postgresql" postgres:18.7 >/dev/null || die "The database container was not made."
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+docker start "$CONTAINER" >/dev/null || die "The database container did not start."
+
+# cargo knows the folder, also when CARGO_TARGET_DIR or its config moves it.
+BIN=$(cd "$ROOT" && cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug
+(cd "$ROOT" && cargo build --locked --bin lumio-api --bin lumio-migrate) || die "The build failed."
+
+# Over TCP, because the server that sets up a new volume listens on the socket only.
+tries=0
+until docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || die "PostgreSQL did not start. See: docker logs $CONTAINER"
+    sleep 0.5
+done
+
+shop=$(shop_outlet)
+if [ -z "$shop" ]; then
+    echo "set client_min_messages = warning; drop database if exists lumio with (force)" | sql postgres
+    echo "create database lumio" | sql postgres
+fi
+sql lumio <"$ROOT/db/bootstrap.sql"
+echo "alter role lumio_owner password '$DB_PASSWORD'; alter role lumio_app password '$DB_PASSWORD'" | sql lumio
+LUMIO_OWNER_DATABASE_URL="postgres://lumio_owner:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" "$BIN/lumio-migrate" ||
+    die "The migration failed. 'dev/api.sh --reset' starts with an empty database."
+
+mkdir -p "$DIR"
+# A clean environment, so that no key in this shell reaches a real mail or check service.
+env -i PATH="$PATH" HOME="${HOME:-}" \
+    LUMIO_ENV=development LUMIO_BIND_ADDR="127.0.0.1:$PORT" LUMIO_WEB_ORIGIN="$WEB_ORIGIN" \
+    LUMIO_DATABASE_URL="postgres://lumio_app:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" \
+    LUMIO_PLAN_MONTHLY_PER_OUTLET=100000 LUMIO_PLAN_YEARLY_PER_OUTLET=1000000 \
+    LUMIO_BANK_NAME="Bank Demo" LUMIO_BANK_ACCOUNT_NUMBER=0000000000 LUMIO_BANK_ACCOUNT_HOLDER="Lumio Demo" \
+    "$BIN/lumio-api" >"$DIR/api.log" 2>&1 </dev/null &
+API_PID=$!
+tries=0
+until ready; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 60 ] || ! kill -0 "$API_PID" 2>/dev/null; then
+        tail -n 20 "$DIR/api.log" >&2
+        die "The API did not start."
+    fi
+    sleep 0.5
+done
+
+if [ -z "$shop" ]; then
+    echo "Making the demo shop."
+    make_shop
+fi
+# The trial would end and leave the shop read only some weeks after it was made.
+echo "update subscription set trial_ends_at = now() + interval '30 days'
+    where tenant_id = (select tenant_id from account where email = '$EMAIL')" | sql lumio
+print_shop
+
+printf '\nThe log of the API follows. Ctrl-C stops it and keeps the data.\n'
+tail -n +1 -f "$DIR/api.log" &
+TAIL_PID=$!
+# wait, unlike a command in the foreground, lets a signal through at once.
+wait "$API_PID" || true
+sleep 1
+die "The API stopped."

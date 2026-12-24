@@ -139,14 +139,13 @@ with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as t
 For work on a client of the API. It needs Docker, Rust, `curl` and `jq`, on macOS or Linux.
 
 ```
-dev/api.sh start
-dev/api.sh stop
-dev/api.sh reset
+dev/api.sh
+dev/api.sh --reset
 ```
 
-`start` runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only. The first time it makes a shop with products, staff, a discount and an offer. It prints the sign-in of the owner, the PINs of the manager and the cashier, and an enrolment code for a till. A second `start` prints them again with a new code. `stop` keeps the data, and `reset` deletes it and starts again. The pid and the log are in `target/dev/`.
+It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. The first run makes a shop with products, staff, a discount and an offer. Every run prints the sign-in of the owner, the PINs of the manager and the cashier, and a new enrolment code for a till, and sets the end of the trial 30 days ahead. `--reset` deletes the data first.
 
-`LUMIO_DEV_PORT`, `LUMIO_DEV_DB_PORT` and `LUMIO_DEV_WEB_ORIGIN` change the two ports and the web origin, `http://localhost:5173` by default. No photo storage, mail or push is set up.
+`LUMIO_DEV_PORT`, `LUMIO_DEV_DB_PORT` and `LUMIO_DEV_WEB_ORIGIN` change the two ports and the web origin, `http://localhost:5173` by default. No other `LUMIO_` variable of the shell reaches the API, and no photo storage, mail or push is set up.
 
 ## Deploy
 
