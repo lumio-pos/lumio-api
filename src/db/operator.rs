@@ -1,6 +1,7 @@
-// The commands of Lumio staff, which run outside the API and its tenant transactions. Each one is a
-// SECURITY DEFINER function that lumio_operator may execute and nothing else, so a leaked operator
-// password reaches those functions and no table.
+// What Lumio staff do with the data of a tenant, outside the API and its tenant transactions. Each
+// action is a SECURITY DEFINER function that lumio_operator may execute. Of the tables the role
+// reaches only the platform_* ones (`src/platform.rs`), so a leaked operator password opens those
+// and the functions, and no table of a tenant.
 
 use std::ops::RangeInclusive;
 
@@ -11,10 +12,10 @@ use thiserror::Error;
 use super::{DatabaseUrl, refuse_rls_bypass};
 use crate::display_name;
 
-const OPERATOR_ROLE: &str = "lumio_operator";
+pub(super) const OPERATOR_ROLE: &str = "lumio_operator";
 
 // How `pg_stat_activity` names the command, so an operator finds it.
-const APPLICATION_NAME: &str = "lumio-admin";
+pub(crate) const APPLICATION_NAME: &str = "lumio-admin";
 
 const NUMBER_LEN: RangeInclusive<usize> = 1..=32;
 const STAFF_LEN: RangeInclusive<usize> = 1..=100;

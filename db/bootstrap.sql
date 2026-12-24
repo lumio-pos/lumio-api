@@ -9,8 +9,9 @@ begin
     if not exists (select from pg_roles where rolname = 'lumio_app') then
         create role lumio_app login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
     end if;
-    -- The role of the lumio-admin command. It owns nothing and gets no table: the migrations grant
-    -- it execute on the functions of the operator commands.
+    -- The role of Lumio staff, for the lumio-admin command and, once the API serves them, the
+    -- platform routes. It owns nothing: the migrations grant it the operator functions and the
+    -- platform tables, and no table of a tenant.
     if not exists (select from pg_roles where rolname = 'lumio_operator') then
         create role lumio_operator login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
     end if;

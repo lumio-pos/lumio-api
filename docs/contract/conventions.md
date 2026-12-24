@@ -125,3 +125,4 @@ Error codes are `E-<block><serial>`, as in `src/api/error.rs`. Proposal (C51).
 | 22 | Stock |
 | 40 | Sales and refunds |
 | 60 | Reports, expenses, owner dashboard, push tokens and browser errors |
+| 70 | Platform console |

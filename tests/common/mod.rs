@@ -16,7 +16,7 @@ use std::{
         Arc, Mutex, Once,
         atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -596,6 +596,21 @@ pub async fn run(superuser: &mut PgConnection, sql: &str) {
         .execute(superuser)
         .await
         .unwrap();
+}
+
+// Returns once `count` statements on this database wait for a lock. The API ends a statement after
+// 5 seconds, so it gives up before that.
+pub async fn until_waiting(superuser: &mut PgConnection, count: i64) {
+    let waiting = "select count(*) from pg_stat_activity
+         where wait_event_type = 'Lock' and datname = current_database()";
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while scalar::<i64>(superuser, waiting).await < count {
+        assert!(
+            Instant::now() < deadline,
+            "{count} statements do not wait for a lock"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 // One PostgreSQL server for the whole run of the `it` binary, started by the first test that needs

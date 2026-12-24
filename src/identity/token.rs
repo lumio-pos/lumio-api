@@ -121,6 +121,13 @@ secret_token!(
 );
 
 secret_token!(
+    /// The secret in the set-up link of a member of the Lumio staff. Only its hash is stored, and
+    /// one set-up uses it up. `Debug` hides it, so no log line can print it. `as_str` is for the
+    /// link, the only place the raw token leaves the identity layer.
+    hash_only SetupToken
+);
+
+secret_token!(
     /// The value a browser sends in `x-csrf-token`, bound to one session. `Debug` hides it.
     CsrfToken
 );

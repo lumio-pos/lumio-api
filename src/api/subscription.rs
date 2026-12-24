@@ -291,7 +291,7 @@ pub(crate) fn deletion_due(row: &subscription::Model, now: TimeDateTimeWithTimeZ
 
 // The same text the identity functions write (`identity_utc_text`): UTC with milliseconds. Done here
 // because `status` works on the stored instants, and `identity_utc_text` has no grant for `lumio_app`.
-pub(super) fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
+pub(crate) fn utc_text(time: TimeDateTimeWithTimeZone) -> String {
     let time = time.to_utc();
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",

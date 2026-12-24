@@ -25,7 +25,7 @@ psql --dbname=lumio
 \password lumio_operator
 ```
 
-`lumio_operator` is the role of the `lumio-admin` command of Lumio staff (see "Lumio staff"). It owns nothing and can run one function. A database set up before it existed runs `db/bootstrap.sql` again before the next `lumio-migrate`, because the migration that grants the role its function fails without it.
+`lumio_operator` is the role of Lumio staff: of the `lumio-admin` command and, once the API serves them, of the platform routes. It owns nothing, runs the `operator_*` functions and reaches the platform tables, and no table of a tenant. A database set up before it existed runs `db/bootstrap.sql` again before the next `lumio-migrate`, because the migration that grants the role its function fails without it.
 
 Apply the migrations in `migrations/` before starting the API, and again after every update.
 They are built into the `lumio-migrate` binary:
@@ -50,6 +50,14 @@ LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/
 ```
 
 `--paid-on` is the date of the bank statement, a date in WIB. `--staff` names the person who runs the command and goes into the audit row. `--reference` is optional. On success the command prints one line with the tenant and the period it now has paid. The refusals and the rules are under "Mark invoice paid" in `docs/contract/billing.md`.
+
+The first Owner of the console of Lumio staff, and an Owner without access, get a set-up link from the server:
+
+```
+LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/lumio LUMIO_CONSOLE_ORIGIN=https://console.example.com cargo run --bin lumio-admin -- owner-link --email owner@example.com --name "Budi" --staff "Rina"
+```
+
+`LUMIO_CONSOLE_ORIGIN` is the origin of the console: scheme, host and optional port, no path, and `https` unless `LUMIO_ENV` is `development`. `--name` is the name of the Owner, and `--staff` again the person who runs it. The command gives the address the Owner role, ends every access that the person had and prints one link, which works once and for 24 hours. The link is a credential, so open it at once. It opens nothing until the console is served, so wait with the command until then. The rules are under "First Owner and an Owner without access" in `docs/contract/platform.md`.
 
 ## Run
 
