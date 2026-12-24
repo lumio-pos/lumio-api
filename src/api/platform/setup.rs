@@ -16,6 +16,7 @@ use utoipa::{
     openapi::{ObjectBuilder, Schema, Type, schema::ArrayBuilder},
 };
 
+use super::ConsoleMissing;
 use crate::{
     api::{
         client_key::client_key,
@@ -106,6 +107,7 @@ success_body!(
         (status = OK, description = "The link can be used, and the secret is new.", body = PlatformSetupBody),
         (status = BAD_REQUEST, response = inline(StartSetupInvalid)),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimited),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -250,6 +252,7 @@ success_body!(
         (status = OK, description = "The set-up is finished, and the person can sign in.", body = PlatformSetupResultBody),
         (status = BAD_REQUEST, response = inline(CompleteSetupInvalid)),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = INTERNAL_SERVER_ERROR, response = Internal),

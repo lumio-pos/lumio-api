@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use super::session::PlatformSessionBody;
+use super::{ConsoleMissing, session::PlatformSessionBody};
 use crate::{
     api::{
         auth::InvalidSignInRequest,
@@ -69,6 +69,7 @@ pub(super) struct PlatformSessionCreate {
         (status = BAD_REQUEST, response = inline(InvalidSignInRequest)),
         (status = UNAUTHORIZED, response = inline(PlatformSignInRefused)),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = TOO_MANY_REQUESTS, response = RateLimitedOrBusy),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
