@@ -90,7 +90,7 @@ jobs:
           sudo install -d -o "$(id -un)" /etc/caddy
           cd "$RUNNER_TEMP"
           key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
-          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext subjectAltName=DNS:api.example.test \
+          openssl req -x509 "${key[@]}" -days 1 -subj /CN=origin -addext 'subjectAltName=DNS:*.example.test' \
             -keyout /etc/caddy/origin.key -out /etc/caddy/origin.pem
           for ca in pull other; do
             openssl req -x509 "${key[@]}" -days 1 -subj "/CN=$ca CA" -keyout "$ca-ca.key" -out "$ca-ca.pem"
@@ -99,6 +99,7 @@ jobs:
               -extfile <(printf 'basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n') -out "$ca.pem"
           done
           cp pull-ca.pem /etc/caddy/origin-pull-ca.pem
+      # There is no /etc/caddy/sites yet, so this also proves that the file needs no other site.
       - name: Validate the Caddyfile
         run: LUMIO_API_HOST=api.example.test caddy validate --adapter caddyfile --config deploy/caddy/Caddyfile
       # The policy of /docs names the sha256 of the one inline script of the page, and the page names
@@ -137,6 +138,20 @@ jobs:
           # Two peers: the first address of the Cloudflare list, and one that is not Cloudflare's.
           sudo ip addr add 173.245.48.1/32 dev lo
           sudo ip addr add 192.0.2.10/32 dev lo
+          # The sites listen on port 443 as on the VM, and here Caddy runs as a normal user.
+          sudo sysctl -q net.ipv4.ip_unprivileged_port_start=443
+          # Another site of this VM, as its own repository would install one.
+          mkdir /etc/caddy/sites
+          cat > /etc/caddy/sites/console.caddy <<'CADDY'
+          console.example.test {
+            import lumio_tls
+            handle_path /api/* {
+              import lumio_api
+            }
+          }
+          CADDY
+          # And one that forgets lumio_tls.
+          printf 'bare.example.test {\n\timport lumio_api\n}\n' > /etc/caddy/sites/bare.caddy
           cat > "$RUNNER_TEMP/upstream.py" <<'PY'
           import http.server
           import os
@@ -149,6 +164,7 @@ jobs:
                       log.write(self.path + "\n")
                   body = self.headers.get("X-Forwarded-For", "").encode()
                   self.send_response(200)
+                  self.send_header("X-Got-Host", self.headers.get("Host", ""))
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
@@ -164,7 +180,7 @@ jobs:
           export UPSTREAM_LOG="$RUNNER_TEMP/upstream.log"
           : > "$UPSTREAM_LOG"
           python3 "$RUNNER_TEMP/upstream.py" &
-          LUMIO_API_HOST=api.example.test:2443 caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
+          LUMIO_API_HOST=api.example.test caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
           trap 'kill $(jobs -p)' EXIT
 
           expect() {
@@ -173,7 +189,7 @@ jobs:
               exit 1
             fi
           }
-          site=https://api.example.test:2443
+          site=https://api.example.test
           cloudflare=173.245.48.1
           # One request from a peer address, with a client certificate of the named CA or none.
           request() {
@@ -183,7 +199,7 @@ jobs:
             if [[ $ca != none ]]; then
               cert=(--cert "$RUNNER_TEMP/$ca.pem" --key "$RUNNER_TEMP/$ca.key")
             fi
-            curl -sS --resolve api.example.test:2443:127.0.0.1 --cacert /etc/caddy/origin.pem \
+            curl -sS --resolve '*:443:127.0.0.1' --cacert /etc/caddy/origin.pem \
               --interface "$peer" "${cert[@]}" "$@"
           }
           # What the API sees as X-Forwarded-For when the peer names a client, and the client
@@ -199,16 +215,18 @@ jobs:
           expect "Cloudflare peer, client inside the Cloudflare ranges" "$(forwarded "$cloudflare" 104.26.1.2)" 104.26.1.2
           expect "peer outside the Cloudflare ranges" "$(forwarded 192.0.2.10 203.0.113.9)" 192.0.2.10
 
-          reached=$(wc -l < "$UPSTREAM_LOG")
-          if request "$cloudflare" none --fail -o /dev/null "$site/health/ready"; then
-            echo "no client certificate: the request was served" >&2
-            exit 1
-          fi
-          if request "$cloudflare" other --fail -o /dev/null "$site/health/ready"; then
-            echo "client certificate of another CA: the request was served" >&2
-            exit 1
-          fi
-          expect "requests that reached the API after two refused handshakes" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          # Caddy has to end the connection, so that nothing of the request reaches the API.
+          refused() {
+            local reached
+            reached=$(wc -l < "$UPSTREAM_LOG")
+            if request "$cloudflare" "$2" -o /dev/null "$3/health/ready"; then
+              echo "$1: the request was answered" >&2
+              exit 1
+            fi
+            expect "$1: requests that reached the API" "$(wc -l < "$UPSTREAM_LOG")" "$reached"
+          }
+          refused "no client certificate" none "$site"
+          refused "client certificate of another CA" other "$site"
 
           code() { request "$cloudflare" pull -o /dev/null -w '%{http_code}' "$@"; }
           # Caddy proxies every path as it is, with no prefix cut and no 404 of its own.
@@ -221,6 +239,7 @@ jobs:
           head -c $((6 * 1024 * 1024 + 1)) /dev/zero > "$RUNNER_TEMP/body-over"
           expect "a 6 MiB body" "$(code --data-binary @"$RUNNER_TEMP/body-6mib" "$site/x")" 200
           expect "a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$site/x")" 413
+          expect "/docs: a body of 6 MiB and 1 byte" "$(code -X GET --data-binary @"$RUNNER_TEMP/body-over" "$site/docs")" 413
 
           # /docs is a file of Caddy: the page, with the policy of the Caddyfile, and no request to the API.
           reached=$(wc -l < "$UPSTREAM_LOG")
@@ -240,6 +259,17 @@ jobs:
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /docs/x
           expect "/openapi.json" "$(code "$site/openapi.json")" 200
           expect "the path the API got for it" "$(tail -n 1 "$UPSTREAM_LOG")" /openapi.json
+
+          # What the two snippets give the other site.
+          other=https://console.example.test/api
+          expect "other site: the Host the API got" \
+            "$(request "$cloudflare" pull --fail -o /dev/null -w '%header{x-got-host}' "$other/health/ready")" console.example.test
+          expect "other site: a forged X-Forwarded-For" "$(site=$other forwarded "$cloudflare" 203.0.113.9)" 203.0.113.9
+          refused "other site, no client certificate" none "$other"
+          expect "other site: a body of 6 MiB and 1 byte" "$(code --data-binary @"$RUNNER_TEMP/body-over" "$other/x")" 413
+          expect "site without lumio_tls" "$(code https://bare.example.test/health/ready)" 200
+          refused "site without lumio_tls, no client certificate" none https://bare.example.test
+          refused "host that no site serves" pull https://unserved.example.test
 
   restore-drill:
     runs-on: ubuntu-24.04
