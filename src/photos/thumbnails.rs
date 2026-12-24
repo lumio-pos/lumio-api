@@ -56,7 +56,7 @@ impl PhotoFormat {
         }
     }
 
-    fn image_format(self) -> ImageFormat {
+    pub(super) fn image_format(self) -> ImageFormat {
         match self {
             Self::Jpeg => ImageFormat::Jpeg,
             Self::Png => ImageFormat::Png,

@@ -6,6 +6,8 @@
 // A part that is cut off is copied as far as it goes when a viewer needs it, because the decoder
 // accepts some cut off files and the thumbnail job is what finds them out.
 
+use std::iter;
+
 use image::{ImageDecoder, ImageError, metadata::Orientation};
 
 use super::thumbnails::{PhotoFormat, decoder};
@@ -15,12 +17,16 @@ const PNG_KEPT: [&[u8; 4]; 13] = [
     b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
     b"bKGD", b"pHYs", b"cICP",
 ];
-const WEBP_KEPT: [&[u8; 4]; 7] = [
-    b"VP8X", b"ICCP", b"ANIM", b"ANMF", b"ALPH", b"VP8 ", b"VP8L",
-];
 // The bits of the first byte of a `VP8X` chunk that say an `EXIF` or `XMP ` chunk follows.
 const VP8X_EXIF: u8 = 0x08;
 const VP8X_XMP: u8 = 0x04;
+// `RIFF`, the size of what follows, and `WEBP`.
+const WEBP_HEADER: usize = 12;
+// The place, the size and the timing of a frame, in front of its own chunks.
+const ANMF_HEADER: usize = 16;
+// More than the largest block that `orientation_tiff` ends up in, so the copy of a file of some
+// MiB is never moved to a larger buffer.
+const EXIF_ROOM: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StripError {
@@ -33,13 +39,30 @@ pub(crate) enum StripError {
 /// The file without its metadata. An orientation other than upright is kept, in an EXIF block that
 /// holds nothing else.
 pub(crate) fn strip_metadata(bytes: &[u8], format: PhotoFormat) -> Result<Vec<u8>, StripError> {
-    let orientation = decoder(bytes, format)?.orientation()?;
+    let orientation = orientation(bytes, format)?;
     let exif = (orientation != Orientation::NoTransforms).then(|| orientation_tiff(orientation));
     match format {
         PhotoFormat::Jpeg => jpeg(bytes, exif.as_deref()),
         PhotoFormat::Png => png(bytes, exif.as_deref()),
         PhotoFormat::Webp => webp(bytes, exif.as_deref()),
     }
+}
+
+// The decoder misses the block of a PNG that comes after the image data and the one of a WebP that
+// starts as it does in a JPEG. Viewers turn both, so they are read here.
+fn orientation(bytes: &[u8], format: PhotoFormat) -> Result<Orientation, ImageError> {
+    let block = match format {
+        PhotoFormat::Jpeg => return decoder(bytes, format)?.orientation(),
+        PhotoFormat::Png => png_chunks(bytes.get(PNG_SIGNATURE.len()..).unwrap_or_default())
+            .find(|(kind, _)| kind == b"eXIf"),
+        PhotoFormat::Webp => riff_chunks(bytes.get(WEBP_HEADER..).unwrap_or_default())
+            .find(|(kind, _)| kind == b"EXIF"),
+    };
+    let tiff = block.and_then(|(_, chunk)| chunk.get(8..));
+    Ok(tiff
+        .map(|tiff| tiff.strip_prefix(b"Exif\0\0").unwrap_or(tiff))
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms))
 }
 
 // A little-endian TIFF header and one directory with the Orientation entry, which is what EXIF is.
@@ -54,7 +77,8 @@ fn orientation_tiff(orientation: Orientation) -> Vec<u8> {
 // scan the compressed data of that scan. Bytes that belong to no segment are dropped.
 fn jpeg(bytes: &[u8], exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
     let mut rest = bytes.strip_prefix(b"\xff\xd8").ok_or(StripError::Layout)?;
-    let mut out = b"\xff\xd8".to_vec();
+    let mut out = Vec::with_capacity(bytes.len() + EXIF_ROOM);
+    out.extend_from_slice(b"\xff\xd8");
     while let Some(start) = rest.iter().position(|byte| *byte == 0xff) {
         rest = &rest[start..];
         // Any number of `FF` may stand before a code.
@@ -70,7 +94,7 @@ fn jpeg(bytes: &[u8], exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
                 out.extend_from_slice(&[0xff, code]);
                 break;
             }
-            // Markers without a length.
+            // Markers without a length. The data of a scan goes on after a restart.
             0x01 | 0xd0..=0xd8 => {
                 out.extend_from_slice(&[0xff, code]);
                 rest = after;
@@ -84,17 +108,20 @@ fn jpeg(bytes: &[u8], exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
                     return Err(StripError::Layout);
                 }
                 let (segment, next) = after.split_at(length.min(after.len()));
-                if keeps_segment(code, segment.get(2..).unwrap_or_default()) {
+                let payload = segment.get(2..).unwrap_or_default();
+                if code == 0xe0 {
+                    push_jfif(&mut out, payload);
+                } else if keeps_segment(code, payload) {
                     out.extend_from_slice(&[0xff, code]);
                     out.extend_from_slice(segment);
                 }
                 rest = next;
-                if code == 0xda {
-                    let (scan, next) = rest.split_at(scan_length(rest));
-                    out.extend_from_slice(scan);
-                    rest = next;
-                }
             }
+        }
+        if matches!(code, 0xd0..=0xd7 | 0xda) {
+            let (scan, next) = rest.split_at(scan_length(rest));
+            out.extend_from_slice(scan);
+            rest = next;
         }
     }
     if let Some(tiff) = exif {
@@ -103,23 +130,35 @@ fn jpeg(bytes: &[u8], exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
     Ok(out)
 }
 
-// Of the application segments only the ones that change how the picture looks: the JFIF header,
-// the colour profile and the colour transform of Adobe. A comment is dropped too.
+// The tables, frames and scans of the picture, and of the application segments the ones that change
+// how it looks: the colour profile and the colour transform of Adobe.
 fn keeps_segment(code: u8, payload: &[u8]) -> bool {
     match code {
-        0xe0 => payload.starts_with(b"JFIF\0"),
+        0xc8 => false,
+        0xc0..=0xcf | 0xda..=0xdd => true,
         0xe2 => payload.starts_with(b"ICC_PROFILE\0"),
         0xee => payload.starts_with(b"Adobe"),
-        0xe1..=0xef | 0xfe => false,
-        _ => true,
+        _ => false,
     }
 }
 
-// The compressed data ends before the next marker. In it `FF 00` is a data byte and `FF D0` to
-// `FF D7` restart the decoder, and `FF FF` is fill.
+// The JFIF header without its thumbnail, which may show more than the picture does after a crop.
+fn push_jfif(out: &mut Vec<u8>, payload: &[u8]) {
+    if let Some(head) = payload.first_chunk::<12>()
+        && head.starts_with(b"JFIF\0")
+    {
+        out.extend_from_slice(b"\xff\xe0\x00\x10");
+        out.extend_from_slice(head);
+        out.extend_from_slice(&[0, 0]);
+    }
+}
+
+// The compressed data ends before the next marker. In it `FF 00` is a data byte, `FF D0` to `FF D7`
+// restart the decoder and `FF FF` is fill. A code below `C0` marks nothing after a scan, so it is
+// damage, and a decoder finds its way back only when the bytes stay where they are.
 fn scan_length(data: &[u8]) -> usize {
     data.windows(2)
-        .position(|pair| pair[0] == 0xff && !matches!(pair[1], 0x00 | 0xd0..=0xd7 | 0xff))
+        .position(|pair| pair[0] == 0xff && matches!(pair[1], 0xc0..=0xcf | 0xd8..=0xfe))
         .unwrap_or(data.len())
 }
 
@@ -138,15 +177,24 @@ fn insert_app1(out: &mut Vec<u8>, tiff: &[u8]) {
     out.splice(at..at, segment);
 }
 
-// A PNG file is a signature and chunks of a length, a type, the data and a checksum.
-fn png(bytes: &[u8], mut exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
-    let mut rest = bytes
-        .strip_prefix(PNG_SIGNATURE)
-        .ok_or(StripError::Layout)?;
-    let mut out = PNG_SIGNATURE.to_vec();
-    while let Some(&[a, b, c, d, kind @ ..]) = rest.first_chunk::<8>() {
+// The chunks of a PNG file, each with its type: a length, the type, the data and a checksum.
+fn png_chunks(mut rest: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    iter::from_fn(move || {
+        let &[a, b, c, d, kind @ ..] = rest.first_chunk::<8>()?;
         let data = u32::from_be_bytes([a, b, c, d]) as usize;
         let (chunk, next) = rest.split_at(data.saturating_add(12).min(rest.len()));
+        rest = next;
+        Some((kind, chunk))
+    })
+}
+
+fn png(bytes: &[u8], mut exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
+    let rest = bytes
+        .strip_prefix(PNG_SIGNATURE)
+        .ok_or(StripError::Layout)?;
+    let mut out = Vec::with_capacity(bytes.len() + EXIF_ROOM);
+    out.extend_from_slice(PNG_SIGNATURE);
+    for (kind, chunk) in png_chunks(rest) {
         if PNG_KEPT.contains(&&kind) {
             // A decoder looks for the orientation before the image data only.
             if &kind == b"IDAT"
@@ -159,7 +207,6 @@ fn png(bytes: &[u8], mut exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
                 break;
             }
         }
-        rest = next;
     }
     Ok(out)
 }
@@ -182,51 +229,79 @@ fn crc32(bytes: &[u8]) -> u32 {
     })
 }
 
-// A WebP file is a `RIFF` header with the size of what follows, then chunks of a type, a length and
-// the data, padded to an even length. `EXIF` comes after the image data and needs a `VP8X` chunk
-// that announces it.
+// The chunks of a RIFF list, each with its type: the type, a length and the data. The padding to an
+// even length is not part of what is given.
+fn riff_chunks(mut rest: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    iter::from_fn(move || {
+        let &[a, b, c, d, e, f, g, h] = rest.first_chunk::<8>()?;
+        let data = u32::from_le_bytes([e, f, g, h]) as usize;
+        let (chunk, next) = rest.split_at(data.saturating_add(8).min(rest.len()));
+        rest = next.get(data % 2..).unwrap_or_default();
+        Some(([a, b, c, d], chunk))
+    })
+}
+
+fn push_riff_chunk(out: &mut Vec<u8>, chunk: &[u8]) {
+    out.extend_from_slice(chunk);
+    if chunk.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+// The size in the header is not read, because some encoders leave it at zero and the decoder takes
+// their files. `EXIF` comes after the image data and needs a `VP8X` chunk that announces it.
 fn webp(bytes: &[u8], exif: Option<&[u8]>) -> Result<Vec<u8>, StripError> {
-    let Some((&[b'R', b'I', b'F', b'F', a, b, c, d, b'W', b'E', b'B', b'P'], rest)) =
-        bytes.split_first_chunk::<12>()
+    let Some((&[b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P'], rest)) =
+        bytes.split_first_chunk::<WEBP_HEADER>()
     else {
         return Err(StripError::Layout);
     };
-    // The size counts the `WEBP` that is read above.
-    let size = (u32::from_le_bytes([a, b, c, d]) as usize).saturating_sub(4);
-    let mut rest = &rest[..size.min(rest.len())];
-    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
-    let mut announced = false;
-    while let Some(&[a, b, c, d, e, f, g, h]) = rest.first_chunk::<8>() {
-        let kind = [a, b, c, d];
-        let data = u32::from_le_bytes([e, f, g, h]) as usize;
-        let (chunk, next) = rest.split_at(data.saturating_add(8).min(rest.len()));
-        if WEBP_KEPT.contains(&&kind) {
-            let start = out.len();
-            out.extend_from_slice(chunk);
-            if &kind == b"VP8X"
-                && let Some(flags) = out.get_mut(start + 8)
-            {
-                *flags &= !(VP8X_EXIF | VP8X_XMP);
-                if exif.is_some() {
-                    *flags |= VP8X_EXIF;
-                    announced = true;
+    let mut out = Vec::with_capacity(bytes.len() + EXIF_ROOM);
+    out.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+    let mut announced = None;
+    for (kind, chunk) in riff_chunks(rest) {
+        match &kind {
+            b"VP8X" => {
+                let flags_at = out.len() + 8;
+                push_riff_chunk(&mut out, chunk);
+                if let Some(flags) = out.get_mut(flags_at) {
+                    *flags &= !(VP8X_EXIF | VP8X_XMP);
+                    if exif.is_some() {
+                        *flags |= VP8X_EXIF;
+                    }
+                    announced = exif;
                 }
             }
-            if chunk.len() % 2 == 1 {
-                out.push(0);
-            }
+            b"ANMF" => push_frame(&mut out, chunk),
+            b"ICCP" | b"ANIM" | b"ALPH" | b"VP8 " | b"VP8L" => push_riff_chunk(&mut out, chunk),
+            _ => {}
         }
-        rest = next.get(data % 2..).unwrap_or_default();
     }
-    if let Some(tiff) = exif.filter(|_| announced) {
+    if let Some(tiff) = announced {
         out.extend_from_slice(b"EXIF");
         out.extend_from_slice(&(tiff.len() as u32).to_le_bytes());
         out.extend_from_slice(tiff);
     }
-    // At most the upload and the 34 bytes of the EXIF chunk.
+    // At most the upload and `EXIF_ROOM`.
     let size = (out.len() - 8) as u32;
     out[4..8].copy_from_slice(&size.to_le_bytes());
     Ok(out)
+}
+
+// A frame of an animation holds chunks of its own, and the format allows unknown ones there too.
+fn push_frame(out: &mut Vec<u8>, chunk: &[u8]) {
+    let Some((header, chunks)) = chunk.split_at_checked(8 + ANMF_HEADER) else {
+        return;
+    };
+    let start = out.len();
+    out.extend_from_slice(header);
+    for (kind, chunk) in riff_chunks(chunks) {
+        if matches!(&kind, b"ALPH" | b"VP8 " | b"VP8L") {
+            push_riff_chunk(out, chunk);
+        }
+    }
+    let size = (out.len() - start - 8) as u32;
+    out[start + 4..start + 8].copy_from_slice(&size.to_le_bytes());
 }
 
 #[cfg(test)]
@@ -234,7 +309,7 @@ mod tests {
     use std::io::Cursor;
 
     use image::{
-        ImageEncoder, ImageFormat, Rgb, RgbImage,
+        ImageEncoder, Rgb, RgbImage,
         codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
     };
     use proptest::{collection::vec, prelude::*};
@@ -250,8 +325,7 @@ mod tests {
 
     // An EXIF block with an orientation and the marker behind its directory.
     fn exif(orientation: u8) -> Vec<u8> {
-        let mut tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
-        tiff.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let mut tiff = orientation_tiff(Orientation::from_exif(orientation).unwrap());
         tiff.extend_from_slice(MARKER);
         tiff
     }
@@ -344,12 +418,7 @@ mod tests {
         let mut decoder = decoder(bytes, format).unwrap();
         let orientation = decoder.orientation().unwrap();
         let profile = decoder.icc_profile().unwrap();
-        let image_format = match format {
-            PhotoFormat::Jpeg => ImageFormat::Jpeg,
-            PhotoFormat::Png => ImageFormat::Png,
-            PhotoFormat::Webp => ImageFormat::WebP,
-        };
-        let pixels = image::load(Cursor::new(bytes), image_format)
+        let pixels = image::load(Cursor::new(bytes), format.image_format())
             .unwrap()
             .into_bytes();
         (pixels, orientation, profile)
@@ -400,6 +469,103 @@ mod tests {
         assert_eq!(jpeg(&file, None).unwrap(), file);
         let cut = &file[..file.len() - 3];
         assert_eq!(jpeg(cut, None).unwrap(), cut);
+    }
+
+    #[test]
+    fn a_jpeg_loses_reserved_segments_and_the_thumbnail_of_its_header() {
+        let file = [
+            b"\xff\xd8".to_vec(),
+            segment(
+                0xe0,
+                &with_marker(b"JFIF\0\x01\x02\x01\0\x48\0\x48\x02\x02"),
+            ),
+            segment(0xf0, MARKER),
+            segment(0x02, MARKER),
+            segment(0xda, b"scan"),
+            b"\x01\xff\xd9".to_vec(),
+        ]
+        .concat();
+        let expected = [
+            b"\xff\xd8".to_vec(),
+            segment(0xe0, b"JFIF\0\x01\x02\x01\0\x48\0\x48\0\0"),
+            segment(0xda, b"scan"),
+            b"\x01\xff\xd9".to_vec(),
+        ]
+        .concat();
+        assert_eq!(jpeg(&file, None).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_damaged_scan_keeps_the_data_after_the_damage() {
+        let file = [
+            b"\xff\xd8".to_vec(),
+            segment(0xda, b"scan"),
+            b"\x01\xff\x5c\xf0\xf0\x02\xff\xd0\x03\xff\xd9".to_vec(),
+        ]
+        .concat();
+        assert_eq!(jpeg(&file, None).unwrap(), file);
+        // A code that may follow a scan ends it, and the data goes on at the next restart.
+        let file = b"\xff\xd8\xff\xda\0\x02\x01\xff\xe3\0\x02\xff\xd1\x03\xff\xd9";
+        let kept = b"\xff\xd8\xff\xda\0\x02\x01\xff\xd1\x03\xff\xd9";
+        assert_eq!(jpeg(file, None).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_png_with_its_orientation_after_the_image_keeps_it() {
+        let mut file = PNG_SIGNATURE.to_vec();
+        push_png_chunk(&mut file, b"IDAT", b"pixels");
+        push_png_chunk(&mut file, b"eXIf", &exif(6));
+        push_png_chunk(&mut file, b"IEND", b"");
+        let mut expected = PNG_SIGNATURE.to_vec();
+        push_png_chunk(
+            &mut expected,
+            b"eXIf",
+            &orientation_tiff(Orientation::Rotate90),
+        );
+        push_png_chunk(&mut expected, b"IDAT", b"pixels");
+        push_png_chunk(&mut expected, b"IEND", b"");
+        assert_eq!(strip_metadata(&file, PhotoFormat::Png).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_webp_with_no_size_or_a_jpeg_style_block_is_kept_whole() {
+        let mut file = webp_file(6);
+        let whole = strip_metadata(&file, PhotoFormat::Webp).unwrap();
+        file[4..8].fill(0);
+        assert_eq!(strip_metadata(&file, PhotoFormat::Webp).unwrap(), whole);
+
+        let vp8x = webp_chunk(b"VP8X", &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let block = [b"Exif\0\0".as_slice(), &exif(6)].concat();
+        let file = [
+            b"RIFF\0\0\0\0WEBP".to_vec(),
+            vp8x,
+            webp_chunk(b"EXIF", &block),
+        ]
+        .concat();
+        let stripped = strip_metadata(&file, PhotoFormat::Webp).unwrap();
+        assert!(!holds(&stripped, MARKER));
+        assert!(holds(&stripped, &orientation_tiff(Orientation::Rotate90)));
+    }
+
+    #[test]
+    fn a_frame_of_an_animated_webp_loses_its_metadata() {
+        let frame = |chunks: &[Vec<u8>]| {
+            let data = [vec![7; ANMF_HEADER], chunks.concat()].concat();
+            [
+                b"RIFF\0\0\0\0WEBP".to_vec(),
+                webp_chunk(b"ANIM", b"loops!"),
+                webp_chunk(b"ANMF", &data),
+            ]
+            .concat()
+        };
+        let pixels = webp_chunk(b"VP8L", b"pixel");
+        let file = frame(&[
+            pixels.clone(),
+            webp_chunk(b"EXIF", MARKER),
+            webp_chunk(b"junk", MARKER),
+        ]);
+        let stripped = webp(&file, None).unwrap();
+        assert_eq!(stripped[12..], frame(&[pixels])[12..]);
     }
 
     #[test]

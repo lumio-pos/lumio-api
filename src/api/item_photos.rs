@@ -422,16 +422,19 @@ pub(super) async fn upload_item_photo(
         .0
         .try_acquire_owned()
         .map_err(|_| ApiError::PhotoStorageUnavailable)?;
-    let bytes = read_body(request).await?;
-    if bytes.len() > MAX_FILE_BYTES {
+    let upload = read_body(request).await?;
+    if upload.len() > MAX_FILE_BYTES {
         return Err(ApiError::PayloadTooLarge.into());
     }
-    let format = inspect(&bytes).map_err(|error| match error {
+    let format = inspect(&upload).map_err(|error| match error {
         InspectError::Unreadable => ApiError::PhotoUnreadable,
         InspectError::TooLarge => ApiError::PhotoTooLarge,
     })?;
     // The file is served on a public URL, so where and with what it was taken does not go with it.
-    let bytes = Bytes::from(strip_metadata(&bytes, format).map_err(|_| ApiError::PhotoUnreadable)?);
+    let bytes =
+        Bytes::from(strip_metadata(&upload, format).map_err(|_| ApiError::PhotoUnreadable)?);
+    // Not needed any more, and the calls to the database and the storage may take seconds.
+    drop(upload);
 
     let tenant_id = principal.session.tenant_id;
     let upload_id = reserve_upload(&database, tenant_id, item_id).await?;
