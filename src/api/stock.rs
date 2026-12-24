@@ -254,6 +254,9 @@ pub(super) struct StockMovement {
     /// The name of the item now, not when the stock moved.
     #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
     item_name: String,
+    /// The unit of the item now, such as `pcs`, `g` or `ml`.
+    #[schema(min_length = 1, examples("g"))]
+    unit: String,
     #[serde(rename = "type")]
     #[schema(inline)]
     kind: StockMovementType,
@@ -333,6 +336,9 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b03")
     )]
     sale_line_id: Option<String>,
+    /// The name of the product on the sale line, as it was sold. A row of an ingredient or of an option holds the name of the line too. Set on every row that has a `saleLineId`, and null on every other row.
+    #[schema(required = true, min_length = 1, examples("Iced coffee"))]
+    sold_item_name: Option<String>,
     /// The recipe version the sale line used. Null when the row has none.
     #[schema(
         required = true,
@@ -382,6 +388,7 @@ fn movement_example() -> Value {
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
         "itemName": "Sugar",
+        "unit": "g",
         "type": "goods_in",
         "quantityDelta": "10",
         "wastedQuantity": null,
@@ -395,6 +402,7 @@ fn movement_example() -> Value {
         "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
         "saleId": null,
         "saleLineId": null,
+        "soldItemName": null,
         "recipeVersionId": null,
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
         "refundId": null,
@@ -426,10 +434,15 @@ success_body!(
     )
 );
 
-/// The movement of a ledger row. `items` holds the item of the row, whose name the response shows.
+/// The names on the sale lines that a page of movements names, by sale and line.
+type SoldNames = HashMap<(Uuid, Uuid), String>;
+
+/// The movement of a ledger row. `items` holds the item of the row, whose name and unit the
+/// response shows, and `sold` the name on its sale line.
 fn movement_of(
     row: &stock_movement::Model,
     items: &HashMap<Uuid, ItemInfo>,
+    sold: &SoldNames,
     costs: Costs,
 ) -> Result<StockMovement, ApiError> {
     let kind = StockMovementType::from_name(&row.kind)
@@ -452,6 +465,7 @@ fn movement_of(
         outlet_id: row.outlet_id.to_string(),
         item_id: row.item_id.to_string(),
         item_name: item.name.clone(),
+        unit: item.unit.clone(),
         kind,
         quantity_delta: quantity_text(row.quantity_delta_milli),
         wasted_quantity: row.wasted_quantity_milli.map(quantity_text),
@@ -465,6 +479,10 @@ fn movement_of(
         document_id: row.document_id.map(|id| id.to_string()),
         sale_id: row.sale_id.map(|id| id.to_string()),
         sale_line_id: row.sale_line_id.map(|id| id.to_string()),
+        sold_item_name: row
+            .sale_id
+            .zip(row.sale_line_id)
+            .and_then(|key| sold.get(&key).cloned()),
         recipe_version_id: row.recipe_version_id.map(|id| id.to_string()),
         staff_id: row.staff_id.map(|id| id.to_string()),
         refund_id: row.refund_id.map(|id| id.to_string()),
@@ -503,7 +521,7 @@ response_examples!(
 
 response_examples!(
     StockMissing,
-    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
     [
         (
             "outletMissing",
@@ -513,6 +531,23 @@ response_examples!(
         (
             "itemMissing",
             "The item does not exist.",
+            ApiError::StockItemNotFound
+        ),
+    ]
+);
+
+response_examples!(
+    StockLevelMissing,
+    "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`).",
+    [
+        (
+            "outletMissing",
+            "The outlet does not exist.",
+            ApiError::OutletNotFound
+        ),
+        (
+            "itemMissing",
+            "The item does not exist or has no level.",
             ApiError::StockItemNotFound
         ),
     ]

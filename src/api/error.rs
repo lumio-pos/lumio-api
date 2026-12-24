@@ -125,7 +125,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
 /// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
-/// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
+/// - `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.
 /// - `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.
 /// - `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.
 /// - `E-220004`: status 400, the field names which. A unit cost is negative.
@@ -730,7 +730,7 @@ impl ApiError {
             ),
             Self::StockItemNotFound => (
                 StatusCode::NOT_FOUND,
-                "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
             ),
             Self::ItemNotStocked => (
                 StatusCode::CONFLICT,

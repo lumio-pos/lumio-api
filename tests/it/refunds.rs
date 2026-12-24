@@ -276,6 +276,12 @@ async fn two_partial_refunds_never_pass_the_line_total() {
     assert_eq!(sale["refunds"].as_array().unwrap().len(), 1);
     assert_eq!(sale["refunds"][0]["id"], id(8001));
     assert_eq!(sale["refunds"][0]["totalAmount"], 22_000);
+    let listed = s.f.get(REFUNDS, &s.owner).await;
+    for row in [&sale["refunds"][0], &ok(&listed)[0]] {
+        assert_eq!(row["staffName"], first["staffName"]);
+        assert_eq!(row["tenderId"], s.cash);
+        assert_eq!(row["tenderName"], "Tunai");
+    }
 
     let second = s.refund(1, &refund(2, &line, &cash, Some(1))).await;
     assert_eq!(created(&second)["totalAmount"], 22_000);

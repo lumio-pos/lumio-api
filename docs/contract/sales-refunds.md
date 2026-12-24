@@ -112,6 +112,9 @@ Server fields on each line of `Sale`:
 | `taxAmount` | integer, int64 | required | >= 0 | PBJT inside `totalAmount`. The server takes it from the tax of the refunded lines in the same proportion as their amounts (C97). |
 | `staffId` | string, uuid | required | | Staff member who refunded. |
 | `flags` | array of `RefundFlag` | required | | Problems the server flagged on a pushed refund, in alphabetical order. Empty when none, and always for `createRefund`. |
+| `staffName` | string | required | | Name of the staff member at the refund. |
+| `tenderId` | string, uuid | required | | Tender record paid back. |
+| `tenderName` | string | required | | Tender name now. |
 
 ### Refund
 
@@ -121,10 +124,7 @@ Everything in `RefundSummary`, plus:
 |---|---|---|---|---|
 | `shiftId` | string, uuid | nullable | | Shift whose cash or totals the refund moved. Null for a non-cash refund without a shift. |
 | `deviceId` | string, uuid | nullable | | Cashier device that made the refund. Null when the back office did. |
-| `staffName` | string | required | | Name of the staff member at the refund. |
 | `note` | string | nullable | max 500 chars | Free text. `createRefund` requires it when `reason` is `other`. |
-| `tenderId` | string, uuid | required | | Tender record paid back. |
-| `tenderName` | string | required | | Tender name now. |
 | `referenceNumber` | string | nullable | max 64 chars | Reference of the pay-back, for matching. |
 | `lines` | array of `RefundLine` | required | min 1 | Refunded lines. |
 
@@ -161,10 +161,10 @@ Everything in `RefundSummary`, plus:
 | `quantity` | integer, int32 | required | minimum 1, at most what remains | Quantity to refund, a whole number. |
 | `stockAction` | `StockAction` | required | | Stock effect of this line. |
 
-The client sends quantities, never amounts. Proposal (C27): the server computes each line amount as the line `totalAmount` times the refunded quantity over the sold quantity, rounded half up to whole rupiah, and the last remaining quantity takes the rest, so the lines of all refunds never add up to more than the line `totalAmount`.
+The client sends quantities, never amounts. Proposal (C27): the server computes each line amount from the running total of the line, so the lines of all refunds never add up to more than the line `totalAmount`.
 
   Settled by the session on 21 December 2026 (LUM-63), as the following points:
-  - The amount is a running total, not a share rounded alone. With `T` the line `totalAmount`, `Q` the units sold, `p` the units refunded before and `q` the units of this refund, `A(k)` is `T * k / Q` rounded half up, and the amount of the refund line is `A(p + q) - A(p)`. It is never negative, `A(Q)` is `T`, and so the refunds of a line add up to the line total exactly, however the quantity is split. The draft rule (round each share, the last quantity takes the rest) could make the last refund negative: a line of 2 sold in 4, refunded one at a time, gives 1, 1, 1 and then -1.
+  - The amount is a running total, not a share rounded alone. With `T` the line `totalAmount`, `Q` the units sold, `p` the units refunded before and `q` the units of this refund, `A(k)` is `T * k / Q` rounded half up, and the amount of the refund line is `A(p + q) - A(p)`. It is never negative, `A(Q)` is `T`, and so the refunds of a line add up to the line total exactly, however the quantity is split. For example, 3 units for 10.000 refunded one by one are 3.333, 3.334 and 3.333. The draft rule (round each share, the last quantity takes the rest) could make the last refund negative: a line of 2 sold in 4, refunded one at a time, gives 1, 1, 1 and then -1.
   - A line that was free (`totalAmount` 0, for example a 100 percent discount) can be refunded: its amount is 0, the refund `totalAmount` may be 0, and the stock still moves. A refund that pays back 0 in cash writes no cash movement and does not change the shift, and it still names a shift, the one rule for every cash refund.
   - Only the quantity of the line limits a refund. A line of a flagged sale whose `quantity` is 0 or less has nothing to refund, so any quantity on it is 409 `E-400004`. A negative `totalAmount` counts as 0. The amount follows the lines and never `totalAmount` of the sale, so a sale flagged `totals_mismatch` whose lines add up to more than the customer paid can be refunded for more than was paid: the flag is the owner's warning, and a manager can still take goods back.
   - The tax of a refund line (C97) is worked out from the running amount the same way, `round_half_up(A(k) * X / T)` for `X` the tax inside the line, so it is never above the amount of its line and all refunds of a line take out `X` exactly. `X` is the line `totalAmount` less `netAmount` for a taxed line of a bill that added the tax on top. For a bill whose prices held the tax, the tax of the sale is split over the taxed lines by their `netAmount` with the largest remainder of `sync.md` ("Split across lines"), and `X` is held to 0 up to `T`. An untaxed line has 0. In the second case the split is the server's and may differ by a rupiah from the till's own rounding. It changes only `taxAmount`, never the amount paid back. The line `totalAmount` is stored on the sale with the price mode it was billed with (`isTaxInclusive`), so a refund never reads the current tenant switch. The refund `taxAmount` is the tax inside the refunded line amounts, in the same proportion.

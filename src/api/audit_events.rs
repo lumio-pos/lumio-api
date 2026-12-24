@@ -59,7 +59,7 @@ pub(super) struct AuditEvent {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca3")
     )]
     actor_device_id: Option<String>,
-    /// What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`.
+    /// What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. `staff.lock` says that a till reported a locked PIN, or that wrong PINs in `createRefund` locked one for good: `entityType` is `staff`, `entityId` the locked profile, `actorDeviceId` the till, `actorStaffId` and `before` null, and `after` `{"event": "timed_lock" or "hard_lock", "applied": true or false}`. `applied` is true only when the entry locked the profile for good, so it is false for every `timed_lock` and for a report that changed nothing. `at` is when the server received the report or locked the profile.
     #[schema(examples("role.update"))]
     action: String,
     /// The kind of record, in snake_case.
@@ -142,8 +142,8 @@ pub(super) struct AuditEventListQuery {
     /// Only entries before this instant, written as an RFC 3339 date-time with its zone.
     #[param(format = DateTime, example = "2026-12-20T00:00:00Z")]
     to: Option<String>,
-    /// Only entries of this kind of record.
-    #[param(example = "role")]
+    /// Only entries of these kinds of record: one kind, or up to 10 separated by commas.
+    #[param(example = "role,staff")]
     entity_type: Option<String>,
     /// Only entries of this record.
     #[param(format = "uuid", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb1")]
@@ -157,7 +157,13 @@ pub(super) struct AuditEventListQuery {
     /// Only entries of this action, such as `role.update`.
     #[param(example = "role.update")]
     action: Option<String>,
+    /// Leaves out the entries of this action, such as `sale.create`.
+    #[param(example = "sale.create")]
+    exclude_action: Option<String>,
 }
+
+// The most kinds `entityType` takes.
+const ENTITY_TYPES_MAX: usize = 10;
 
 // What a page reads. `before` and `after` come as text, which `entity::audit_event` explains.
 #[derive(FromQueryResult)]
@@ -271,7 +277,7 @@ async fn check_instants(
     operation_id = "listAuditEvents",
     tag = super::AUDIT_TAG,
     summary = "List the audit log of the tenant",
-    description = "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+    description = "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. `entityType` takes up to 10 kinds separated by commas, and an empty part or more than 10 answer 400 `E-100008`. `excludeAction` leaves one action out. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
     params(AuditEventListQuery),
     security(("session" = [])),
     responses(
@@ -303,7 +309,14 @@ pub(super) async fn list_audit_events(
         select = select.filter(Expr::col(audit_event::Column::At).lt(instant_bound(to, "to")?));
     }
     if let Some(entity_type) = text_param(query.entity_type.as_deref(), "entityType")? {
-        select = select.filter(audit_event::Column::EntityType.eq(entity_type));
+        let kinds: Vec<&str> = entity_type.split(',').collect();
+        if kinds.len() > ENTITY_TYPES_MAX || kinds.contains(&"") {
+            return Err(invalid_query(
+                "entityType",
+                format!("`entityType` is 1 to {ENTITY_TYPES_MAX} kinds separated by commas."),
+            ));
+        }
+        select = select.filter(audit_event::Column::EntityType.is_in(kinds));
     }
     if let Some(entity_id) = &query.entity_id {
         select = select.filter(audit_event::Column::EntityId.eq(path_uuid(entity_id, "entityId")?));
@@ -318,6 +331,9 @@ pub(super) async fn list_audit_events(
     }
     if let Some(action) = text_param(query.action.as_deref(), "action")? {
         select = select.filter(audit_event::Column::Action.eq(action));
+    }
+    if let Some(action) = text_param(query.exclude_action.as_deref(), "excludeAction")? {
+        select = select.filter(audit_event::Column::Action.ne(action));
     }
     let select = paging.page(
         select,

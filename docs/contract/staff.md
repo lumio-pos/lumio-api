@@ -184,10 +184,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /staff`
 - Permission: `staff.view`.
-- Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `outletId`, `isActive`.
+- Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `outletId`, `isActive`, `search` (1 to 120 characters).
 - Response: 200, `result` is an array of `Staff`, offset paging.
-- Errors: 403 `E-180002`.
-- Rules: `outletId` keeps the profiles that work in that outlet, a profile with `hasAllOutlets` included. The list holds only what the caller may see ("Visibility"), and `meta.total` counts only those. Ties sort by `id`.
+- Errors: `invalid_query`, 403 `E-180002`.
+- Rules: `outletId` keeps the profiles that work in that outlet, a profile with `hasAllOutlets` included. The list holds only what the caller may see ("Visibility"), and `meta.total` counts only those. `search` keeps the profiles whose name holds the text, ignoring letter case. Ties sort by `id`.
 - Status: Proposal (PRD LUM-A-33 story 4).
 
 ### getStaff
@@ -272,6 +272,8 @@ The actions this area writes. The entry shape is `AuditEvent` in `roles.md`. A h
 | `staff.delete` | `staff` | `deleteStaff` |
 | `staff.pin_set` | `staff` | `setStaffPin`, with `isPinSet` and `lockState` only |
 | `staff.lock` | `staff` | `pushOperations` on every `staff_lock.report`, applied or not (Settled by the session on 20 December 2026, LUM-49), and `createRefund` at the tenth wrong PIN |
+
+The entry `staff.lock` has `entityId` the locked profile, `actorDeviceId` the till, `actorStaffId` and `before` null, and `after` `{"event": "timed_lock" or "hard_lock", "applied": true or false}`. `applied` is true only when the entry locked the profile for good, so it is false for every `timed_lock` and for a report that changed nothing. `at` is when the server received the report or locked the profile.
 
 A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C114).
 

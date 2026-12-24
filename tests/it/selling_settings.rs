@@ -50,7 +50,7 @@ async fn sign_up_makes_the_cash_tender_and_the_bill_settings() {
     let tenders: String = f
         .scalar("select string_agg(kind || '/' || name || '/' || is_active::text, ',') from tender")
         .await;
-    assert_eq!(tenders, "cash/Cash/true");
+    assert_eq!(tenders, "cash/Tunai/true");
     let hash_is_null: bool = f.scalar("select create_hash is null from tender").await;
     assert!(hash_is_null);
     let settings: String = f
@@ -615,7 +615,7 @@ async fn a_tender_is_made_after_the_others_and_at_no_outlet() {
     assert_eq!(f.count("outlet_tender").await, 1);
     assert_eq!(
         tender_names(&f, &owner, "").await,
-        ["Cash", "BCA EDC", "Mandiri", "QRIS Toko"]
+        ["Tunai", "BCA EDC", "Mandiri", "QRIS Toko"]
     );
     assert_eq!(selected(&f, &owner, 1).await.len(), 1);
 }
@@ -637,7 +637,7 @@ async fn createtender_refuses_cash_a_name_in_use_and_what_the_schema_does_not_al
         assert_error(&reply, StatusCode::BAD_REQUEST, "E-140002", "kind");
     }
     // A name is compared ignoring letter case, also against the cash tender.
-    for name in ["bca edc", "BCA EDC", "cash", "CASH"] {
+    for name in ["bca edc", "BCA EDC", "tunai", "TUNAI"] {
         let body = json!({"id": id(110), "kind": "edc_qris", "name": name});
         let reply = f.post(TENDERS, &owner, &body).await;
         assert_error(&reply, StatusCode::CONFLICT, "E-140001", "name");
@@ -882,7 +882,7 @@ async fn a_tender_is_renamed_moved_and_turned_off_and_a_change_that_changes_noth
     assert_eq!(f.audit_entries("tender.update").await, 2);
 
     // The name is unique ignoring letter case, in the tenant only.
-    for name in ["qris", "Cash", "QRIS"] {
+    for name in ["qris", "Tunai", "QRIS"] {
         let reply = f
             .patch(&tender_path(101), &owner, &json!({"name": name}))
             .await;
@@ -931,12 +931,12 @@ async fn the_cash_tender_can_be_renamed_and_moved_and_never_turned_off() {
     let path = format!("{TENDERS}/{cash}");
 
     let renamed = ok(&f
-        .patch(&path, &owner, &json!({"name": "Tunai", "sortOrder": 3}))
+        .patch(&path, &owner, &json!({"name": "Laci", "sortOrder": 3}))
         .await)
     .clone();
     assert_eq!(
         (&renamed["name"], &renamed["kind"], &renamed["sortOrder"]),
-        (&json!("Tunai"), &json!("cash"), &json!(3))
+        (&json!("Laci"), &json!("cash"), &json!(3))
     );
     // Turning it on is no change, and turning it off is refused whatever else the body holds.
     assert_eq!(
@@ -953,7 +953,7 @@ async fn the_cash_tender_can_be_renamed_and_moved_and_never_turned_off() {
     let cash_row: String = f
         .scalar("select name || '/' || is_active::text from tender where kind = 'cash'")
         .await;
-    assert_eq!(cash_row, "Tunai/true");
+    assert_eq!(cash_row, "Laci/true");
     assert_eq!(selected(&f, &owner, 1).await, [cash]);
 }
 
@@ -984,24 +984,27 @@ async fn the_list_of_tenders_is_sorted_filtered_and_paged() {
 
     assert_eq!(
         tender_names(&f, &owner, "?sort=name").await,
-        ["BCA EDC", "Cash", "Mandiri", "QRIS Toko"]
+        ["BCA EDC", "Mandiri", "QRIS Toko", "Tunai"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?sort=-name").await,
-        ["QRIS Toko", "Mandiri", "Cash", "BCA EDC"]
+        ["Tunai", "QRIS Toko", "Mandiri", "BCA EDC"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?sort=-sortOrder").await[..2],
         ["QRIS Toko", "BCA EDC"]
     );
-    assert_eq!(tender_names(&f, &owner, "?sort=createdAt").await[0], "Cash");
+    assert_eq!(
+        tender_names(&f, &owner, "?sort=createdAt").await[0],
+        "Tunai"
+    );
     assert_eq!(
         tender_names(&f, &owner, "?isActive=false").await,
         ["Mandiri"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?isActive=true&sort=name").await,
-        ["BCA EDC", "Cash", "QRIS Toko"]
+        ["BCA EDC", "QRIS Toko", "Tunai"]
     );
     assert_eq!(
         tender_names(&f, &owner, "?kind=edc_card").await,
@@ -1017,7 +1020,7 @@ async fn the_list_of_tenders_is_sorted_filtered_and_paged() {
     let page = f
         .get(&format!("{TENDERS}?sort=name&page=2&pageSize=2"), &owner)
         .await;
-    assert_eq!(column(ok(&page), "name"), ["Mandiri", "QRIS Toko"]);
+    assert_eq!(column(ok(&page), "name"), ["QRIS Toko", "Tunai"]);
     assert_eq!(page.body["meta"]["page"], 2);
     assert_eq!(page.body["meta"]["pageSize"], 2);
     assert_eq!(page.body["meta"]["total"], 4);
@@ -1054,7 +1057,7 @@ async fn an_outlet_accepts_the_tenders_of_its_list_in_the_order_given() {
 
     let wanted = json!({"tenderIds": [id(102), cash, id(101)]});
     let reply = f.put(&outlet_tenders(1), &owner, &wanted).await;
-    assert_eq!(column(ok(&reply), "name"), ["Mandiri", "Cash", "BCA EDC"]);
+    assert_eq!(column(ok(&reply), "name"), ["Mandiri", "Tunai", "BCA EDC"]);
     assert_eq!(reply.body["meta"], json!({}));
     assert_eq!(
         f.audit_values("outlet_tenders.replace").await,
@@ -1069,7 +1072,7 @@ async fn an_outlet_accepts_the_tenders_of_its_list_in_the_order_given() {
     assert_eq!(entity, format!("outlet_tenders/{}", id(1)));
 
     let list = f.get(&outlet_tenders(1), &owner).await;
-    assert_eq!(column(ok(&list), "name"), ["Mandiri", "Cash", "BCA EDC"]);
+    assert_eq!(column(ok(&list), "name"), ["Mandiri", "Tunai", "BCA EDC"]);
     assert_eq!(list.body["meta"]["total"], 3);
     let page = f
         .get(&format!("{}?page=2&pageSize=2", outlet_tenders(1)), &owner)
@@ -1308,7 +1311,7 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
         changes[0]["outlet"]["tenders"],
         json!([
             {"id": id(101), "kind": "edc_card", "name": "BCA EDC"},
-            {"id": cash, "kind": "cash", "name": "Cash"},
+            {"id": cash, "kind": "cash", "name": "Tunai"},
             {"id": id(102), "kind": "bank_transfer", "name": "Mandiri"},
         ])
     );
@@ -1340,16 +1343,12 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
     assert_eq!(changes[0]["outlet"]["tenders"][2]["name"], "Mandiri VA");
     assert!(outlet_changes(f, &s.second, &two).await.0.is_empty());
     ok(&f
-        .patch(
-            &format!("{TENDERS}/{cash}"),
-            owner,
-            &json!({"name": "Tunai"}),
-        )
+        .patch(&format!("{TENDERS}/{cash}"), owner, &json!({"name": "Kas"}))
         .await);
     let (changes, one) = outlet_changes(f, &s.first, &one).await;
-    assert_eq!(changes[0]["outlet"]["tenders"][1]["name"], "Tunai");
+    assert_eq!(changes[0]["outlet"]["tenders"][1]["name"], "Kas");
     let (changes, two) = outlet_changes(f, &s.second, &two).await;
-    assert_eq!(changes[0]["outlet"]["tenders"][0]["name"], "Tunai");
+    assert_eq!(changes[0]["outlet"]["tenders"][0]["name"], "Kas");
 
     // A tender that is turned off leaves the tills of the outlets that held it.
     ok(&f
@@ -1362,7 +1361,7 @@ async fn the_tills_hear_of_the_tenders_of_their_outlet_only() {
         .iter()
         .map(|tender| tender["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Tunai", "Mandiri VA"]);
+    assert_eq!(names, ["Kas", "Mandiri VA"]);
     let (changes, _) = outlet_changes(f, &s.second, &two).await;
     assert_eq!(changes[0]["outlet"]["tenders"].as_array().unwrap().len(), 1);
 }

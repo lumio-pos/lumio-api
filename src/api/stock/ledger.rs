@@ -243,6 +243,7 @@ pub(in crate::api) async fn clock_at(
 /// What a stock write needs of a catalogue item.
 pub(super) struct ItemInfo {
     pub(super) name: String,
+    pub(super) unit: String,
     pub(super) is_stocked: bool,
 }
 
@@ -254,11 +255,12 @@ pub(super) async fn items(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, String, bool)> = item::Entity::find()
+    let rows: Vec<(Uuid, String, String, bool)> = item::Entity::find()
         .select_only()
         .columns([
             item::Column::Id,
             item::Column::Name,
+            item::Column::Unit,
             item::Column::IsStocked,
         ])
         .filter(item::Column::Id.is_in(ids.iter().copied()))
@@ -268,7 +270,14 @@ pub(super) async fn items(
         .map_err(database_error)?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, is_stocked)| (id, ItemInfo { name, is_stocked }))
+        .map(|(id, name, unit, is_stocked)| {
+            let info = ItemInfo {
+                name,
+                unit,
+                is_stocked,
+            };
+            (id, info)
+        })
         .collect())
 }
 

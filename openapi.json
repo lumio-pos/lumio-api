@@ -12,7 +12,7 @@
           "audit"
         ],
         "summary": "List the audit log of the tenant",
-        "description": "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+        "description": "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. `entityType` takes up to 10 kinds separated by commas, and an empty part or more than 10 answer 400 `E-100008`. `excludeAction` leaves one action out. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
         "operationId": "listAuditEvents",
         "parameters": [
           {
@@ -63,12 +63,12 @@
           {
             "name": "entityType",
             "in": "query",
-            "description": "Only entries of this kind of record.",
+            "description": "Only entries of these kinds of record: one kind, or up to 10 separated by commas.",
             "required": false,
             "schema": {
               "type": "string"
             },
-            "example": "role"
+            "example": "role,staff"
           },
           {
             "name": "entityId",
@@ -112,6 +112,16 @@
               "type": "string"
             },
             "example": "role.update"
+          },
+          {
+            "name": "excludeAction",
+            "in": "query",
+            "description": "Leaves out the entries of this action, such as `sale.create`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "sale.create"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -14878,7 +14888,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -14897,13 +14907,13 @@
                     "summary": "The item does not exist.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -15259,7 +15269,7 @@
           "stock"
         ],
         "summary": "Record a stock count of an outlet",
-        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
         "operationId": "createStockCount",
         "parameters": [
           {
@@ -15507,7 +15517,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -15526,13 +15536,13 @@
                     "summary": "The item does not exist.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -15804,13 +15814,13 @@
                     "summary": "The count is not in this outlet.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -16233,7 +16243,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -16249,16 +16259,16 @@
                 },
                 "examples": {
                   "itemMissing": {
-                    "summary": "The item does not exist.",
+                    "summary": "The item does not exist or has no level.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -16525,7 +16535,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -16544,13 +16554,13 @@
                     "summary": "The item does not exist.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -17226,7 +17236,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -17245,13 +17255,13 @@
                     "summary": "The item does not exist.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -18106,7 +18116,7 @@
             }
           },
           "404": {
-            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist, belongs to another tenant, or has no stock level in the outlet (`E-220001`). The `field` of an item names it.",
+            "description": "The outlet does not exist or belongs to another tenant (`E-180001`), or the item does not exist or belongs to another tenant (`E-220001`). The `field` of an item names it.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -18125,13 +18135,13 @@
                     "summary": "The item does not exist.",
                     "value": {
                       "success": false,
-                      "message": "The item or the stock count is not found, or the item has no stock level in this outlet.",
+                      "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet.",
                       "meta": {},
                       "errors": [
                         {
                           "code": "E-220001",
                           "field": "itemId",
-                          "message": "The item or the stock count is not found, or the item has no stock level in this outlet."
+                          "message": "The item or the stock count is not found, or the item has no stock level to read in this outlet."
                         }
                       ],
                       "result": null
@@ -28107,7 +28117,7 @@
           "staff"
         ],
         "summary": "List the staff profiles the user can see",
-        "description": "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. The order is `sort`, then `id`.",
+        "description": "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. `search` keeps the profiles whose name holds that text, ignoring letter case. The order is `sort`, then `id`.",
         "operationId": "listStaff",
         "parameters": [
           {
@@ -28165,6 +28175,18 @@
               "type": "boolean"
             },
             "example": true
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "1 to 120 characters. Only the profiles whose name holds this text, ignoring letter case.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "example": "agus"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -32256,7 +32278,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`.",
+            "description": "What happened, as `<entityType>.<verb>`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. `staff.lock` says that a till reported a locked PIN, or that wrong PINs in `createRefund` locked one for good: `entityType` is `staff`, `entityId` the locked profile, `actorDeviceId` the till, `actorStaffId` and `before` null, and `after` `{\"event\": \"timed_lock\" or \"hard_lock\", \"applied\": true or false}`. `applied` is true only when the entry locked the profile for good, so it is false for every `timed_lock` and for a report that changed nothing. `at` is when the server received the report or locked the profile.",
             "examples": [
               "role.update"
             ]
@@ -34196,7 +34218,8 @@
                   "cashDifference": -5000,
                   "flags": [
                     "ops_after_close"
-                  ]
+                  ],
+                  "forceCloseNote": null
                 }
               ]
             ]
@@ -34398,7 +34421,8 @@
                     "cashDifference": -5000,
                     "flags": [
                       "ops_after_close"
-                    ]
+                    ],
+                    "forceCloseNote": null
                   }
                 ],
                 "devices": [
@@ -34436,6 +34460,7 @@
           "isComplete",
           "openShiftCount",
           "pendingDeviceCount",
+          "pendingDeviceNames",
           "cashDifference",
           "tenderTotals"
         ],
@@ -34483,6 +34508,23 @@
               0
             ],
             "minimum": 0
+          },
+          "pendingDeviceNames": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "The name of one device.",
+              "examples": [
+                "Till B"
+              ],
+              "minLength": 1
+            },
+            "description": "The names now of the devices that `pendingDeviceCount` counts, in the order of `DayCloseReport.devices`.",
+            "examples": [
+              [
+                "Till B"
+              ]
+            ]
           },
           "tenderTotals": {
             "type": "array",
@@ -34606,6 +34648,7 @@
                   "isComplete": true,
                   "openShiftCount": 0,
                   "pendingDeviceCount": 0,
+                  "pendingDeviceNames": [],
                   "cashDifference": -5000,
                   "tenderTotals": [
                     {
@@ -34904,6 +34947,7 @@
           "enrolledAt",
           "lastContactAt",
           "lastSyncAt",
+          "pendingOperationCount",
           "revokedAt",
           "createdAt",
           "updatedAt"
@@ -34978,6 +35022,15 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "pendingOperationCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many operations the device still held after its last push, as that push said, and those the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.",
+            "examples": [
+              0
+            ],
+            "minimum": 0
           },
           "revokedAt": {
             "type": [
@@ -35117,6 +35170,7 @@
                 "enrolledAt": "2026-12-20T09:00:00.000Z",
                 "lastContactAt": "2026-12-20T09:00:00.000Z",
                 "lastSyncAt": null,
+                "pendingOperationCount": 0,
                 "revokedAt": null,
                 "createdAt": "2026-12-20T09:00:00.000Z",
                 "updatedAt": "2026-12-20T09:00:00.000Z"
@@ -35212,6 +35266,7 @@
                 "enrolledAt": "2026-12-20T09:00:00.000Z",
                 "lastContactAt": "2026-12-20T09:00:00.000Z",
                 "lastSyncAt": null,
+                "pendingOperationCount": 0,
                 "revokedAt": null,
                 "createdAt": "2026-12-20T09:00:00.000Z",
                 "updatedAt": "2026-12-20T09:00:00.000Z"
@@ -35362,6 +35417,7 @@
                   "enrolledAt": "2026-12-20T09:00:00.000Z",
                   "lastContactAt": "2026-12-20T09:00:00.000Z",
                   "lastSyncAt": null,
+                  "pendingOperationCount": 0,
                   "revokedAt": null,
                   "createdAt": "2026-12-20T09:00:00.000Z",
                   "updatedAt": "2026-12-20T09:00:00.000Z"
@@ -35656,6 +35712,7 @@
                   "enrolledAt": "2026-12-20T09:00:00.000Z",
                   "lastContactAt": "2026-12-20T09:00:00.000Z",
                   "lastSyncAt": null,
+                  "pendingOperationCount": 0,
                   "revokedAt": null,
                   "createdAt": "2026-12-20T09:00:00.000Z",
                   "updatedAt": "2026-12-20T09:00:00.000Z"
@@ -37970,7 +38027,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -48648,7 +48705,10 @@
                   "totalAmount": 22000,
                   "taxAmount": 2000,
                   "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
-                  "flags": []
+                  "flags": [],
+                  "staffName": "Siti",
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai"
                 }
               ]
             ]
@@ -48693,7 +48753,10 @@
           "totalAmount",
           "taxAmount",
           "staffId",
-          "flags"
+          "flags",
+          "staffName",
+          "tenderId",
+          "tenderName"
         ],
         "properties": {
           "businessDate": {
@@ -48786,6 +48849,14 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "staffName": {
+            "type": "string",
+            "description": "The name of the staff member when the refund was made.",
+            "examples": [
+              "Siti"
+            ],
+            "minLength": 1
+          },
           "taxAmount": {
             "type": "integer",
             "format": "int64",
@@ -48794,6 +48865,23 @@
               2000
             ],
             "minimum": 0
+          },
+          "tenderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tender the money went back by.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "tenderName": {
+            "type": "string",
+            "description": "The name the tender has now.",
+            "examples": [
+              "Tunai"
+            ],
+            "minLength": 1
           },
           "totalAmount": {
             "type": "integer",
@@ -49479,7 +49567,10 @@
                   "totalAmount": 22000,
                   "taxAmount": 2000,
                   "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
-                  "flags": []
+                  "flags": [],
+                  "staffName": "Siti",
+                  "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+                  "tenderName": "Tunai"
                 }
               ]
             ]
@@ -51868,7 +51959,8 @@
           "closeSource",
           "countedCash",
           "cashDifference",
-          "flags"
+          "flags",
+          "forceCloseNote"
         ],
         "properties": {
           "businessDate": {
@@ -51991,6 +52083,18 @@
                 "ops_after_close"
               ]
             ]
+          },
+          "forceCloseNote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason the manager gave when closing the shift from the back office. Null while open and when `closeSource` is `device`.",
+            "examples": [
+              "The till was lost"
+            ],
+            "maxLength": 200,
+            "minLength": 1
           },
           "id": {
             "type": "string",
@@ -52226,7 +52330,8 @@
                 "cashDifference": -5000,
                 "flags": [
                   "ops_after_close"
-                ]
+                ],
+                "forceCloseNote": null
               }
             ]
           },
@@ -52375,7 +52480,8 @@
                   "cashDifference": -5000,
                   "flags": [
                     "ops_after_close"
-                  ]
+                  ],
+                  "forceCloseNote": null
                 },
                 "cashBreakdown": {
                   "cashSales": 300000,
@@ -52576,7 +52682,8 @@
                   "cashDifference": -5000,
                   "flags": [
                     "ops_after_close"
-                  ]
+                  ],
+                  "forceCloseNote": null
                 }
               ]
             ]
@@ -52778,7 +52885,8 @@
                 "cashDifference": -5000,
                 "flags": [
                   "ops_after_close"
-                ]
+                ],
+                "forceCloseNote": null
               }
             ]
           },
@@ -52955,7 +53063,8 @@
                   "cashDifference": -5000,
                   "flags": [
                     "ops_after_close"
-                  ]
+                  ],
+                  "forceCloseNote": null
                 },
                 "cashBreakdown": {
                   "cashSales": 300000,
@@ -53918,6 +54027,7 @@
           "businessDate",
           "totalDifferenceCostAmount",
           "pendingDeviceCount",
+          "lineCount",
           "lines"
         ],
         "properties": {
@@ -53954,6 +54064,16 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "lineCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many items the count holds, also in the list, where `lines` is empty.",
+            "examples": [
+              1
+            ],
+            "maximum": 500,
+            "minimum": 1
           },
           "lines": {
             "type": "array",
@@ -54123,6 +54243,7 @@
                 "businessDate": "2026-12-21",
                 "totalDifferenceCostAmount": "-1650",
                 "pendingDeviceCount": 0,
+                "lineCount": 1,
                 "lines": [
                   {
                     "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
@@ -54407,6 +54528,7 @@
                   "businessDate": "2026-12-21",
                   "totalDifferenceCostAmount": "-1650",
                   "pendingDeviceCount": 0,
+                  "lineCount": 1,
                   "lines": []
                 }
               ]
@@ -54781,6 +54903,7 @@
           "outletId",
           "itemId",
           "itemName",
+          "unit",
           "type",
           "quantityDelta",
           "wastedQuantity",
@@ -54794,6 +54917,7 @@
           "documentId",
           "saleId",
           "saleLineId",
+          "soldItemName",
           "recipeVersionId",
           "staffId",
           "refundId",
@@ -54986,6 +55110,17 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "soldItemName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the product on the sale line, as it was sold. A row of an ingredient or of an option holds the name of the line too. Set on every row that has a `saleLineId`, and null on every other row.",
+            "examples": [
+              "Iced coffee"
+            ],
+            "minLength": 1
+          },
           "staffId": {
             "type": [
               "string",
@@ -55023,6 +55158,14 @@
             "examples": [
               "goods_in"
             ]
+          },
+          "unit": {
+            "type": "string",
+            "description": "The unit of the item now, such as `pcs`, `g` or `ml`.",
+            "examples": [
+              "g"
+            ],
+            "minLength": 1
           },
           "unitCostAmount": {
             "type": [
@@ -55149,6 +55292,7 @@
                 "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
                 "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                 "itemName": "Sugar",
+                "unit": "g",
                 "type": "goods_in",
                 "quantityDelta": "10",
                 "wastedQuantity": null,
@@ -55162,6 +55306,7 @@
                 "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
                 "saleId": null,
                 "saleLineId": null,
+                "soldItemName": null,
                 "recipeVersionId": null,
                 "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                 "refundId": null,
@@ -55283,6 +55428,7 @@
                   "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
                   "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                   "itemName": "Sugar",
+                  "unit": "g",
                   "type": "goods_in",
                   "quantityDelta": "10",
                   "wastedQuantity": null,
@@ -55296,6 +55442,7 @@
                   "documentId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
                   "saleId": null,
                   "saleLineId": null,
+                  "soldItemName": null,
                   "recipeVersionId": null,
                   "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
                   "refundId": null,

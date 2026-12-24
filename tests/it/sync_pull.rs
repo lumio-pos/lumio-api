@@ -167,7 +167,7 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(outlet["isTaxInclusive"], false);
     assert_eq!(
         outlet["tenders"],
-        json!([{"id": cash, "kind": "cash", "name": "Cash"}])
+        json!([{"id": cash, "kind": "cash", "name": "Tunai"}])
     );
 
     let with_pin = local.body("staff_profile", &id(10));

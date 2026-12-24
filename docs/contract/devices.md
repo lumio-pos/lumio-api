@@ -46,6 +46,7 @@ Worked out on every read, from the stored `revokedAt` and the last contact. Basi
 | `enrolledAt` | string, date-time | required | read-only | When the current enrolment began. |
 | `lastContactAt` | string, date-time | required | read-only | The last sync call that counted as contact (`sync.md`, "pushOperations", Contact), written at most once a minute (C60). Starts at `enrolledAt`. The device locks 7 days after it. |
 | `lastSyncAt` | string, date-time | nullable | read-only | The last push that left nothing unsent (`sync.md`, `pendingOperationCount`). `null` before the first. |
+| `pendingOperationCount` | integer, int32 | required | min 0, read-only | Operations the device still held after its last push, as that push said, and those the push skipped (`sync.md`). 0 before the first push, so 0 says nothing while `lastSyncAt` is null. |
 | `revokedAt` | string, date-time | nullable | read-only | When it was revoked. `null` unless `state` is `revoked`. |
 | `createdAt` | string, date-time | required | read-only | When the device first enrolled. |
 | `updatedAt` | string, date-time | required | read-only | |

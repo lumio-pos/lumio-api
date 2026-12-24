@@ -119,7 +119,7 @@ One entry of the audit log. The log is written, never edited or deleted. Every w
 | `at` | string, date-time | required | read-only | When the write happened, UTC. |
 | `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call. |
 | `actorDeviceId` | string, uuid | nullable | read-only | The device the call came from. At least one of the two actor fields is set. |
-| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. Each area names its actions with its operations. |
+| `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. Each area names its actions with its operations. The entry `staff.lock` is described in `staff.md`, "Audit actions". |
 | `entityType` | string | required | read-only | Kind of record, snake_case, such as `role` or `staff`. |
 | `entityId` | string, uuid | required | read-only | The record. |
 | `before` | object | nullable | read-only | The changed fields before the write. Null when the entry holds no earlier values, as for a create. |
@@ -198,9 +198,9 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /audit-events`
 - Permission: `audit.view`.
-- Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`.
+- Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `entityType`, `entityId` (uuid), `actorStaffId` (uuid), `actorDeviceId` (uuid), `action`, `excludeAction`. `entityType` takes one kind or up to 10 separated by commas, and `excludeAction` leaves one action out.
 - Response: 200, `result` is an array of `AuditEvent`, cursor paging.
-- Rules: the audit log is tenant-wide: `audit.view` reads the entries of all outlets, whatever the outlet scope of the caller. Newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and. A malformed cursor is `invalid_cursor`.
+- Rules: the audit log is tenant-wide: `audit.view` reads the entries of all outlets, whatever the outlet scope of the caller. Newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. There is no `sort`. Each filter is an exact match and the filters combine with and, `action` and `excludeAction` too. An empty part of `entityType`, or more than 10, is `invalid_query`. A malformed cursor is `invalid_cursor`.
 - Status: Proposal (C88). Cursor paging because the log is long (`conventions.md`, "Paging and sorting").
 
 ### Error codes for block 13

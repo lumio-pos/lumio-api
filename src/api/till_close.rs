@@ -13,7 +13,13 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use utoipa::{IntoParams, ToSchema, openapi::Schema};
+use utoipa::{
+    IntoParams, ToSchema,
+    openapi::{
+        ObjectBuilder, Schema, Type,
+        schema::{ArrayBuilder, SchemaType},
+    },
+};
 
 use super::{
     business_dates::{MAX_RANGE_DAYS, check_date, check_order},
@@ -232,11 +238,29 @@ pub(super) struct DayCloseSummary {
     /// How many listed devices have `mayHavePendingSales`.
     #[schema(minimum = 0, examples(0))]
     pending_device_count: i64,
+    #[schema(schema_with = pending_names)]
+    pending_device_names: Vec<String>,
     /// The cash difference of the day, `countedCash` minus `expectedCash`, in rupiah, as in `DayCloseCashSummary`. Null while a shift of the day is open, and when one was closed without a count.
     #[schema(required = true, format = Int64, examples(-5000))]
     cash_difference: Option<i64>,
     #[schema(schema_with = summary_tenders)]
     tender_totals: Vec<TenderTotal>,
+}
+
+fn pending_names() -> Schema {
+    ArrayBuilder::new()
+        .items(
+            ObjectBuilder::new()
+                .schema_type(SchemaType::new(Type::String))
+                .min_length(Some(1))
+                .description(Some("The name of one device."))
+                .examples([json!("Till B")]),
+        )
+        .description(Some(
+            "The names now of the devices that `pendingDeviceCount` counts, in the order of `DayCloseReport.devices`.",
+        ))
+        .examples([json!(["Till B"])])
+        .into()
 }
 
 fn summary_tenders() -> Schema {
@@ -253,6 +277,7 @@ fn summary_example() -> Value {
         "isComplete": true,
         "openShiftCount": 0,
         "pendingDeviceCount": 0,
+        "pendingDeviceNames": [],
         "cashDifference": -5000,
         "tenderTotals": [tender_total_example()],
     })

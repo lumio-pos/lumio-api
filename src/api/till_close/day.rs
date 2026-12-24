@@ -253,6 +253,12 @@ pub(super) async fn summary(
         is_complete: facts.is_complete(),
         open_shift_count: facts.open_shift_count,
         pending_device_count: facts.pending_device_count,
+        pending_device_names: facts
+            .devices
+            .into_iter()
+            .filter(|device| device.may_have_pending_sales)
+            .map(|device| device.device_name)
+            .collect(),
         cash_difference: facts.cash.cash_difference,
         tender_totals: facts.tender_totals,
     })

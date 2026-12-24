@@ -14,7 +14,7 @@ use axum::{
 use sea_orm::{
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, Order, QueryFilter, QueryOrder,
-    Statement,
+    QuerySelect, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
 use serde::{Deserialize, Serialize};
@@ -199,6 +199,9 @@ pub(in crate::api) struct StockCount {
     /// How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count can be off by it.
     #[schema(format = Int32, minimum = 0, examples(0))]
     pending_device_count: i32,
+    /// How many items the count holds, also in the list, where `lines` is empty.
+    #[schema(format = Int32, minimum = 1, maximum = 500, examples(1))]
+    line_count: i32,
     #[schema(schema_with = found_lines)]
     lines: Vec<StockCountLine>,
 }
@@ -221,6 +224,7 @@ fn count_example(lines: Value) -> Value {
         "businessDate": "2026-12-21",
         "totalDifferenceCostAmount": "-1650",
         "pendingDeviceCount": 0,
+        "lineCount": 1,
         "lines": lines,
     })
 }
@@ -366,6 +370,11 @@ struct Stored {
 }
 
 impl Stored {
+    fn view(&self, costs: Costs) -> StockCount {
+        let line_count = i64::try_from(self.lines.len()).unwrap_or(i64::MAX);
+        count_of(&self.header, &self.lines, line_count, costs)
+    }
+
     async fn read(tx: &TenantTx, header: stock_count::Model) -> Result<Self, ApiError> {
         let lines = stock_count_line::Entity::find()
             .filter(stock_count_line::Column::StockCountId.eq(header.id))
@@ -378,9 +387,30 @@ impl Stored {
     }
 }
 
+// How many lines each count of a page holds.
+async fn line_counts(
+    tx: &TenantTx,
+    counts: &[stock_count::Model],
+) -> Result<HashMap<Uuid, i64>, ApiError> {
+    let ids: Vec<Uuid> = counts.iter().map(|count| count.id).collect();
+    let rows: Vec<(Uuid, i64)> = stock_count_line::Entity::find()
+        .select_only()
+        .column(stock_count_line::Column::StockCountId)
+        .column_as(stock_count_line::Column::ItemId.count(), "lines")
+        .filter(stock_count_line::Column::TenantId.eq(tx.tenant_id()))
+        .filter(stock_count_line::Column::StockCountId.is_in(ids))
+        .group_by(stock_count_line::Column::StockCountId)
+        .into_tuple()
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(rows.into_iter().collect())
+}
+
 fn count_of(
     header: &stock_count::Model,
     lines: &[stock_count_line::Model],
+    line_count: i64,
     costs: Costs,
 ) -> StockCount {
     StockCount {
@@ -392,6 +422,7 @@ fn count_of(
         business_date: header.business_date.to_string(),
         total_difference_cost_amount: costs.show(header.total_difference_cost_e4.into()),
         pending_device_count: header.pending_device_count,
+        line_count: i32::try_from(line_count).unwrap_or(i32::MAX),
         lines: lines
             .iter()
             .map(|line| StockCountLine {
@@ -512,7 +543,7 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = StockCountCreate,
@@ -567,10 +598,7 @@ pub(in crate::api) async fn create_stock_count(
     tx.commit().await.map_err(database_error)?;
     Ok((
         status,
-        Json(StockCountBody::new(
-            count_of(&stored.header, &stored.lines, costs),
-            Meta::default(),
-        )),
+        Json(StockCountBody::new(stored.view(costs), Meta::default())),
     ))
 }
 
@@ -793,10 +821,14 @@ pub(in crate::api) async fn list_stock_counts(
     find_in_scope(&tx, session, outlet_id, false).await?;
     let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.counted_at, row.id));
+    let line_counts = line_counts(&tx, &rows).await?;
     tx.commit().await.map_err(database_error)?;
     let counts = rows
         .iter()
-        .map(|header| count_of(header, &[], costs))
+        .map(|header| {
+            let line_count = line_counts.get(&header.id).copied().unwrap_or_default();
+            count_of(header, &[], line_count, costs)
+        })
         .collect();
     Ok(Json(StockCountListBody::new(counts, meta)))
 }
@@ -846,7 +878,7 @@ pub(in crate::api) async fn get_stock_count(
     let stored = Stored::read(&tx, header).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(StockCountBody::new(
-        count_of(&stored.header, &stored.lines, Costs::of(session)),
+        stored.view(Costs::of(session)),
         Meta::default(),
     )))
 }

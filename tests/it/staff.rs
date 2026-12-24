@@ -320,6 +320,11 @@ async fn profiles_are_listed_filtered_paged_and_read() {
             CASHIER_EMAIL
         ])
     );
+    let found = f.get(&format!("{STAFF}?search=uD"), &owner).await;
+    assert_eq!(names(&found), ["Budi"]);
+    // A wildcard is a plain character.
+    let none = f.get(&format!("{STAFF}?search=%25"), &owner).await;
+    assert_eq!(ok(&none), &json!([]));
     let inactive = f.get(&format!("{STAFF}?isActive=false"), &owner).await;
     assert_eq!(names(&inactive), ["Citra"]);
     let active_in_901 = f
@@ -356,6 +361,7 @@ async fn profiles_are_listed_filtered_paged_and_read() {
         ("sort=role", "sort"),
         ("pageSize=0", "pageSize"),
         ("isActive=maybe", "_root"),
+        ("search=", "search"),
     ] {
         assert_error(
             &f.get(&format!("{STAFF}?{query}"), &owner).await,
