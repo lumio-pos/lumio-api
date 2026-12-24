@@ -146,7 +146,9 @@ impl Runner {
             if scheduled.next_due > started {
                 continue;
             }
-            scheduled.next_due = started + scheduled.job.interval;
+            // One interval after the run was due, not after its start. The jobs before it delay the
+            // start, and counted from there the next run would miss its tick.
+            scheduled.next_due = (scheduled.next_due + scheduled.job.interval).max(started);
             reports.push(run(&self.database, &scheduled.job, started).await);
         }
         reports
