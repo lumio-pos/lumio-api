@@ -640,6 +640,9 @@ pub(super) struct ShiftListQuery {
     /// Only the shifts in this state.
     #[param(inline, example = "open")]
     status: Option<ShiftStatus>,
+    /// `true` lists the shifts whose `cashDifference` is not 0, and `false` those where it is 0. A shift that is open, or was closed without a count, has no difference and is in neither. Absent lists all.
+    #[param(example = true)]
+    has_cash_difference: Option<bool>,
     /// Only the shifts whose business date is this day or later, written `YYYY-MM-DD`.
     #[param(format = Date, example = "2026-12-01")]
     business_date_from: Option<String>,
@@ -830,7 +833,7 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     operation_id = "listShifts",
     tag = crate::api::SHIFTS_TAG,
     summary = "List the shifts of the outlets the user can see",
-    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. `hasCashDifference` lists by `cashDifference`: `true` not 0, `false` 0, and a shift with no difference is in neither. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
     params(ShiftListQuery),
     security(("session" = []), ("bearer" = [])),
     responses(
@@ -867,6 +870,12 @@ pub(super) async fn list_shifts(
     }
     if let Some(status) = query.status {
         select = select.filter(shift::Column::Status.eq(status.name()));
+    }
+    // A null difference matches neither comparison.
+    match query.has_cash_difference {
+        Some(true) => select = select.filter(shift::Column::CashDifference.ne(0)),
+        Some(false) => select = select.filter(shift::Column::CashDifference.eq(0)),
+        None => {}
     }
     let select = filter_range(
         select,

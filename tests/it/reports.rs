@@ -9,7 +9,10 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode, header},
     response::Response,
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1064,6 +1067,127 @@ async fn a_reader_without_costs_view_sees_no_cost_and_no_profit() {
         .map(|row| item_record(row, "Kedai 1"))
         .collect();
     assert_eq!(file.records()[1..], records);
+}
+
+// ---- The item totals -----------------------------------------------------------------------
+
+fn totals_path(query: &str) -> String {
+    format!("/reports/item-sales/totals?{query}")
+}
+
+// A decimal of up to 4 places in ten-thousandths.
+fn e4(text: &str) -> i128 {
+    let (sign, digits) = text.strip_prefix('-').map_or((1, text), |rest| (-1, rest));
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    sign * format!("{whole}{part:0<4}").parse::<i128>().unwrap()
+}
+
+// The figures of each item, added up from the rows of `listItemSalesReport`. A figure that is null
+// in a row stays null.
+fn summed(rows: &Value) -> BTreeMap<String, Vec<Option<i128>>> {
+    let mut sums: BTreeMap<String, Vec<Option<i128>>> = BTreeMap::new();
+    for row in rows.as_array().unwrap() {
+        let figures = figures(row);
+        sums.entry(row["itemId"].as_str().unwrap().to_owned())
+            .and_modify(|sum| {
+                for (sum, figure) in sum.iter_mut().zip(&figures) {
+                    *sum = sum.zip(*figure).map(|(a, b)| a + b);
+                }
+            })
+            .or_insert(figures);
+    }
+    sums
+}
+
+fn figures(row: &Value) -> Vec<Option<i128>> {
+    [
+        "quantity",
+        "itemsAmount",
+        "discountAmount",
+        "passThroughAmount",
+        "uncostedAmount",
+        "costAmount",
+        "grossProfitAmount",
+    ]
+    .map(|field| match &row[field] {
+        Value::Null => None,
+        Value::String(text) => Some(e4(text)),
+        number => Some(number.as_i64().unwrap().into()),
+    })
+    .to_vec()
+}
+
+// The totals of the query, checked against the rows of `listItemSalesReport` for the same query.
+async fn compared_totals(s: &Shop, who: &SignedIn, query: &str) -> Vec<Value> {
+    let rows = s.f.get(&items_path(query), who).await;
+    let totals = s.f.get(&totals_path(query), who).await;
+    let lines = ok(&totals).as_array().unwrap();
+    let found: BTreeMap<String, Vec<Option<i128>>> = lines
+        .iter()
+        .map(|line| (line["itemId"].as_str().unwrap().to_owned(), figures(line)))
+        .collect();
+    assert_eq!(found, summed(ok(&rows)), "{query}");
+    assert_eq!(totals.body["meta"]["total"], lines.len());
+    lines.clone()
+}
+
+#[tokio::test]
+async fn the_item_totals_are_the_sums_of_the_item_report() {
+    let mut s = shop().await;
+    s.f.type_cost(&s.owner, COFFEE, "8000.1234").await;
+    let c = s.ctx.clone();
+    s.push(
+        &s.till,
+        &[
+            c.open(1, 1, 0),
+            c.sale(2, s.exclusive(AT1, 1)),
+            c.sale(3, s.of_item(AT1, 2, TEA, "Teh manis")),
+            c.sale(4, s.of_item(AT2, 3, COFFEE, "Kopi satu")),
+        ],
+    )
+    .await;
+    let (till, d) = s.second_till(2).await;
+    let older = bill(&s.at(AT1), &s.cash, 4, 2);
+    let latest = changed(
+        bill(&s.at(AT2), &s.cash, 5, 2),
+        &[("/lines/0/itemName", json!("Kopi dua"))],
+    );
+    s.push(
+        &till,
+        &[d.open(1, 2, 0), d.sale(2, older), d.sale(3, latest)],
+    )
+    .await;
+    let manager = s.f.add_staff(MANAGER_EMAIL, "Manager", &[&id(1)]).await;
+
+    let lines = compared_totals(&s, &s.owner, &both_days()).await;
+    // The largest amount first. The name is of the latest date and, on it, of the last outlet.
+    assert_eq!(lines[0]["itemId"], id(COFFEE));
+    assert_eq!(lines[0]["itemName"], "Kopi dua");
+    assert_eq!(lines[1]["itemId"], id(TEA));
+    assert!(lines[0]["costAmount"].as_str().unwrap().contains('.'));
+    compared_totals(&s, &s.owner, &format!("{}&outletId={}", both_days(), id(2))).await;
+    let of_one_outlet = compared_totals(&s, &manager, &both_days()).await;
+    assert_eq!(of_one_outlet[0]["itemName"], "Kopi satu");
+
+    let second = s
+        .get(&totals_path(&format!(
+            "{}&sort=itemsAmount&page=2&pageSize=1",
+            both_days()
+        )))
+        .await;
+    assert_eq!(second.body["meta"]["total"], 2);
+    assert_eq!(column(ok(&second), "itemId"), [id(COFFEE)]);
+    query_refused(
+        &s.get(&totals_path(&format!("{}&sort=businessDate", both_days())))
+            .await,
+        "sort",
+    );
+
+    s.f.take_from_managers("costs.view").await;
+    let hidden = compared_totals(&s, &manager, &both_days()).await;
+    for field in PROFIT_FIELDS {
+        assert_eq!(hidden[0][field], Value::Null, "{field}");
+    }
 }
 
 // ---- The net profit ------------------------------------------------------------------------

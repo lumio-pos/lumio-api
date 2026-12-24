@@ -1,4 +1,4 @@
-// `getSalesSummaryReport`, `listItemSalesReport` and `exportReport`
+// `getSalesSummaryReport`, `listItemSalesReport`, `listItemSalesTotals` and `exportReport`
 // (`docs/contract/reports-owner-app.md`). The figures are the rollups that ingest and refunds keep
 // (`rollup`), so a report reads a few rows whatever the number of sales. The export writes the
 // same rows as a CSV file, in chunks (`export`).
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use self::{
-    query::{CostSum, ItemLine, SummaryLine, gross_profit_e4, past_range},
+    query::{CostSum, ItemLine, ItemTotalLine, SummaryLine, gross_profit_e4, past_range},
     range::DateRange,
 };
 use super::{
@@ -264,6 +264,65 @@ fn item_example() -> Value {
     })
 }
 
+/// What one item sold in a range of business dates, at all the outlets asked for.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct ItemSalesTotal {
+    /// The item. A sale line that names an item the catalogue does not know is counted under its id.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b3001")
+    )]
+    item_id: String,
+    /// `itemName` of the `ItemSalesRow` of the latest business date of the range, and of the greatest outlet id when several outlets have that date.
+    #[schema(max_length = 1000, examples("Es kopi susu"))]
+    item_name: String,
+    /// Units sold, as `ItemSalesRow.quantity`.
+    #[schema(format = Int64, examples(2_880))]
+    quantity: i64,
+    /// Rupiah before discounts, as `ItemSalesRow.itemsAmount`.
+    #[schema(format = Int64, examples(57_600_000))]
+    items_amount: i64,
+    /// Rupiah of the discounts, as `ItemSalesRow.discountAmount`.
+    #[schema(format = Int64, examples(2_880_000))]
+    discount_amount: i64,
+    /// Rupiah that the shop only hands on, as `ItemSalesRow.passThroughAmount`.
+    #[schema(format = Int64, examples(0))]
+    pass_through_amount: i64,
+    /// Rupiah, up to 4 decimals: the cost of the goods, as `ItemSalesRow.costAmount`. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("21888000")
+    )]
+    cost_amount: Option<String>,
+    /// Rupiah, up to 4 decimals: the gross profit, as `ItemSalesRow.grossProfitAmount`. Null without `costs.view`.
+    #[schema(
+        required = true,
+        pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
+        examples("32832000")
+    )]
+    gross_profit_amount: Option<String>,
+    /// Rupiah whose cost is unknown, as `ItemSalesRow.uncostedAmount`. Null without `costs.view`.
+    #[schema(required = true, format = Int64, examples(0))]
+    uncosted_amount: Option<i64>,
+}
+
+fn item_total_example() -> Value {
+    json!({
+        "itemId": ITEM_EXAMPLE,
+        "itemName": "Es kopi susu",
+        "quantity": 2_880,
+        "itemsAmount": 57_600_000,
+        "discountAmount": 2_880_000,
+        "passThroughAmount": 0,
+        "costAmount": "21888000",
+        "grossProfitAmount": "32832000",
+        "uncostedAmount": 0,
+    })
+}
+
 /// The reports that can be exported.
 ///
 /// - `sales_summary`: the sales summary, as `getSalesSummaryReport` returns it.
@@ -319,6 +378,17 @@ success_body!(
     )
 );
 
+success_body!(
+    pub(in crate::api) ItemSalesTotalListBody,
+    "Body of a successful response that returns a page of item sales totals.",
+    Vec<ItemSalesTotal>,
+    array_result(
+        "ItemSalesTotal",
+        "The lines of the page.",
+        json!([item_total_example()])
+    )
+);
+
 /// Query of `getSalesSummaryReport` and `exportReport`.
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -356,6 +426,31 @@ pub(in crate::api) struct ItemSalesQuery {
     #[param(minimum = 1, example = 1)]
     page: Option<u64>,
     /// How many lines a page holds, 1 to 200. Default 50.
+    #[param(minimum = 1, maximum = 200, example = 50)]
+    page_size: Option<u64>,
+}
+
+/// Query of `listItemSalesTotals`.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct ItemSalesTotalQuery {
+    /// The first business date of the range, included, written `YYYY-MM-DD`.
+    #[param(format = Date, example = "2026-12-01")]
+    business_date_from: String,
+    /// The last business date of the range, included, written `YYYY-MM-DD`. At most 92 days after `businessDateFrom`, so a range covers at most 93 days.
+    #[param(format = Date, example = "2026-12-31")]
+    business_date_to: String,
+    /// Only this outlet. Absent covers every outlet the user works in.
+    #[param(format = "uuid", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")]
+    outlet_id: Option<String>,
+    /// `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order. Default `-itemsAmount`.
+    #[param(example = "-itemsAmount")]
+    sort: Option<String>,
+    /// The page, counted from 1. Default 1.
+    #[param(minimum = 1, example = 1)]
+    page: Option<u64>,
+    /// How many items a page holds, 1 to 200. Default 50.
     #[param(minimum = 1, maximum = 200, example = 50)]
     page_size: Option<u64>,
 }
@@ -477,6 +572,22 @@ fn item_row(line: ItemLine, costs: Costs) -> ItemSalesRow {
     }
 }
 
+fn item_total(line: ItemTotalLine, costs: Costs) -> ItemSalesTotal {
+    let [cost_amount, gross_profit_amount] =
+        cost_and_profit(costs, line.costed_amount, line.cost_e4);
+    ItemSalesTotal {
+        item_id: line.item_id.to_string(),
+        item_name: line.item_name,
+        quantity: line.quantity,
+        items_amount: line.items_amount,
+        discount_amount: line.discount_amount,
+        pass_through_amount: line.pass_through_amount,
+        cost_amount,
+        gross_profit_amount,
+        uncosted_amount: costs.show_amount(line.uncosted_amount),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/reports/sales-summary",
@@ -557,6 +668,50 @@ pub(in crate::api) async fn list_item_sales_report(
         .map(|line| item_row(line, costs))
         .collect();
     Ok(Json(ItemSalesListBody::new(rows, paging.meta(total))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/reports/item-sales/totals",
+    operation_id = "listItemSalesTotals",
+    tag = crate::api::REPORTS_TAG,
+    summary = "List what each item sold in total in a range of business dates",
+    description = "Returns one page of lines, one for each item, with the sales of the item added up over the business dates from `businessDateFrom` to `businessDateTo`, both required and both included, and over the outlets. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the item, so items that tie never skip or repeat across pages. `meta.total` is the number of items in the range. The figures of an item are the sums of its lines of `listItemSalesReport` for the same dates and outlets, and are before or after refunds as there. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. It is not in `exportReport`. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(ItemSalesTotalQuery),
+    security(("session" = [])),
+    responses(
+        (status = OK, description = "A page of item sales totals.", body = ItemSalesTotalListBody),
+        (status = BAD_REQUEST, response = inline(ReportBadRange)),
+        (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = INTERNAL_SERVER_ERROR, response = Internal),
+        (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
+    ),
+)]
+pub(in crate::api) async fn list_item_sales_totals(
+    principal: Principal,
+    State(database): State<Database>,
+    query: Result<ApiQuery<ItemSalesTotalQuery>, Response>,
+) -> Result<Json<ItemSalesTotalListBody>, Response> {
+    principal.require(Permission::ReportsView)?;
+    let ApiQuery(query) = query?;
+    let paging = Paging::new(query.page, query.page_size)?;
+    let order_by = query::item_total_order(query.sort.as_deref())?;
+    let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
+    let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
+    let session = &principal.session;
+    let outlet_ids = outlets_of(session, outlet_id)?;
+
+    let tx = report_tx(&database, session.tenant_id).await?;
+    let (lines, total) =
+        query::item_total_lines(&tx, paging, &order_by, &range, &outlet_ids).await?;
+    tx.commit().await.map_err(database_error)?;
+    let costs = Costs::of(session);
+    let rows = lines
+        .into_iter()
+        .map(|line| item_total(line, costs))
+        .collect();
+    Ok(Json(ItemSalesTotalListBody::new(rows, paging.meta(total))))
 }
 
 #[utoipa::path(

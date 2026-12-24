@@ -478,6 +478,54 @@ async fn negative_stock_is_written_and_flagged_never_refused() {
 }
 
 #[tokio::test]
+async fn the_alerts_say_what_is_an_ingredient_and_filter_the_negative_ones() {
+    let (f, owner) = shop().await;
+    for (number, item) in [(1, SUGAR), (2, BEANS)] {
+        ok(&f
+            .put(
+                &threshold(1, item),
+                &owner,
+                &json!({"lowStockThreshold": "5"}),
+            )
+            .await);
+        created(
+            &f.post(
+                &receipts(1),
+                &owner,
+                &receipt(number, &[(item, "2", "1000")]),
+            )
+            .await,
+        );
+    }
+    created(
+        &f.post(&waste(1), &owner, &wasted(30, BEANS, "3", "spoiled"))
+            .await,
+    );
+    let listed = |reply: &crate::common::Reply| -> Vec<(String, bool)> {
+        ok(reply)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|alert| {
+                (
+                    alert["itemId"].as_str().unwrap().to_owned(),
+                    alert["isIngredient"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let all = f.get(ALERTS, &owner).await;
+    assert_eq!(listed(&all), [(id(BEANS), true), (id(SUGAR), false)]);
+    let negative = f.get(&format!("{ALERTS}?isNegative=true"), &owner).await;
+    assert_eq!(listed(&negative), [(id(BEANS), true)]);
+    assert_eq!(negative.body["meta"]["total"], 1);
+    let low = f.get(&format!("{ALERTS}?isNegative=false"), &owner).await;
+    assert_eq!(listed(&low), [(id(SUGAR), false)]);
+    assert_eq!(low.body["meta"]["total"], 1);
+}
+
+#[tokio::test]
 async fn the_rules_of_a_receipt_name_the_field_and_the_code() {
     let (mut f, owner) = shop().await;
     let post = async |body: Value| f.post(&receipts(1), &owner, &body).await;

@@ -46,6 +46,7 @@ The business that holds the subscription. One per account in release 1 (`auth.md
 | `timeZone` | string, enum `OutletTimeZone` | required | | Zone that business dates are worked out in. |
 | `businessDayCutoff` | string | required | pattern `^([01][0-9]\|2[0-3]):[0-5][0-9]$`, default `00:00` | Local time at which a business date starts, in `timeZone`. A sale before it belongs to the previous date. |
 | `businessDayEffectiveFrom` | string, date-time | nullable | read-only | The instant T2 from which `timeZone` and `businessDayCutoff` apply, when they were changed (`updateOutlet`). Instants before it keep the earlier values. `null` when they never changed. A value in the future means a change is waiting. |
+| `currentBusinessDate` | string, date | required | read-only | The business date of the outlet at the time of the request, by the time zone and the cut-off in force then, so a change that waits for `businessDayEffectiveFrom` does not count yet. Added for LUM-165. |
 | `isActive` | boolean | required | read-only | `false` means archived: no new device, staff assignment or enrolment code, kept for history and reports. |
 | `createdAt` | string, date-time | required | read-only | |
 | `updatedAt` | string, date-time | required | read-only | |

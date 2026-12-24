@@ -29,7 +29,7 @@ pub(super) mod write;
 /// Who calls `createRefund`: a signed-in user of the back office, or the cashier device itself. The
 /// owner app is read-only at launch, so its token is refused as a user and as a device.
 pub(super) enum RefundCaller {
-    User(Principal),
+    User(Box<Principal>),
     Device(DeviceSession),
 }
 
@@ -42,7 +42,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         Ok(match user_or_device::<Principal, _>(parts, state).await? {
-            UserOrDevice::User(principal) => Self::User(principal),
+            UserOrDevice::User(principal) => Self::User(Box::new(principal)),
             UserOrDevice::Device(session) => Self::Device(session),
         })
     }

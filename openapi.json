@@ -24273,6 +24273,243 @@
         ]
       }
     },
+    "/reports/item-sales/totals": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "List what each item sold in total in a range of business dates",
+        "description": "Returns one page of lines, one for each item, with the sales of the item added up over the business dates from `businessDateFrom` to `businessDateTo`, both required and both included, and over the outlets. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the item, so items that tie never skip or repeat across pages. `meta.total` is the number of items in the range. The figures of an item are the sums of its lines of `listItemSalesReport` for the same dates and outlets, and are before or after refunds as there. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. It is not in `exportReport`. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+        "operationId": "listItemSalesTotals",
+        "parameters": [
+          {
+            "name": "businessDateFrom",
+            "in": "query",
+            "description": "The first business date of the range, included, written `YYYY-MM-DD`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-01"
+          },
+          {
+            "name": "businessDateTo",
+            "in": "query",
+            "description": "The last business date of the range, included, written `YYYY-MM-DD`. At most 92 days after `businessDateFrom`, so a range covers at most 93 days.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-12-31"
+          },
+          {
+            "name": "outletId",
+            "in": "query",
+            "description": "Only this outlet. Absent covers every outlet the user works in.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order. Default `-itemsAmount`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "-itemsAmount"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page, counted from 1. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many items a page holds, 1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1
+            },
+            "example": 50
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of item sales totals.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemSalesTotalListBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter is missing, malformed or out of range (`E-100008`), the first date is after the last (`E-600001`), or the range is longer than 93 days (`E-600002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "invalidQuery": {
+                    "summary": "A query parameter is refused.",
+                    "value": {
+                      "success": false,
+                      "message": "A query or path parameter is missing, malformed or out of range.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-100008",
+                          "field": "_root",
+                          "message": "A query or path parameter is missing, malformed or out of range."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "reversed": {
+                    "summary": "The first date is after the last.",
+                    "value": {
+                      "success": false,
+                      "message": "`businessDateFrom` is after `businessDateTo`.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600001",
+                          "field": "businessDateFrom",
+                          "message": "`businessDateFrom` is after `businessDateTo`."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "tooLong": {
+                    "summary": "The range is longer than 93 days.",
+                    "value": {
+                      "success": false,
+                      "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-600002",
+                          "field": "businessDateTo",
+                          "message": "A report covers at most 93 days, from `businessDateFrom` to `businessDateTo` included."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NotSignedIn"
+          },
+          "403": {
+            "description": "The user lacks the permission of the operation (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "outOfScope": {
+                    "summary": "The outlet is outside the user's outlets.",
+                    "value": {
+                      "success": false,
+                      "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-180002",
+                          "field": "_root",
+                          "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "permission": {
+                    "summary": "The user lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/DatabaseUnavailable"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/reports/profit": {
       "get": {
         "tags": [
@@ -27083,7 +27320,7 @@
           "shifts"
         ],
         "summary": "List the shifts of the outlets the user can see",
-        "description": "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+        "description": "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. `hasCashDifference` lists by `cashDifference`: `true` not 0, `false` 0, and a shift with no difference is in neither. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
         "operationId": "listShifts",
         "parameters": [
           {
@@ -27158,6 +27395,16 @@
               ]
             },
             "example": "open"
+          },
+          {
+            "name": "hasCashDifference",
+            "in": "query",
+            "description": "`true` lists the shifts whose `cashDifference` is not 0, and `false` those where it is 0. A shift that is open, or was closed without a count, has no difference and is in neither. Absent lists all.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "example": true
           },
           {
             "name": "businessDateFrom",
@@ -30088,7 +30335,7 @@
           "stock"
         ],
         "summary": "List the items that are low or negative",
-        "description": "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+        "description": "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. `isNegative` `true` lists the levels below 0 only, and `false` those that are low and not below 0. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
         "operationId": "listStockAlerts",
         "parameters": [
           {
@@ -30101,6 +30348,16 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
+          },
+          {
+            "name": "isNegative",
+            "in": "query",
+            "description": "`true` lists the levels below 0 only, and `false` the levels that are low and not below 0. Absent lists both.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "example": true
           },
           {
             "name": "page",
@@ -41347,6 +41604,226 @@
           }
         }
       },
+      "ItemSalesTotal": {
+        "type": "object",
+        "description": "What one item sold in a range of business dates, at all the outlets asked for.",
+        "required": [
+          "itemId",
+          "itemName",
+          "quantity",
+          "itemsAmount",
+          "discountAmount",
+          "passThroughAmount",
+          "costAmount",
+          "grossProfitAmount",
+          "uncostedAmount"
+        ],
+        "properties": {
+          "costAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rupiah, up to 4 decimals: the cost of the goods, as `ItemSalesRow.costAmount`. Null without `costs.view`.",
+            "examples": [
+              "21888000"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "discountAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah of the discounts, as `ItemSalesRow.discountAmount`.",
+            "examples": [
+              2880000
+            ]
+          },
+          "grossProfitAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rupiah, up to 4 decimals: the gross profit, as `ItemSalesRow.grossProfitAmount`. Null without `costs.view`.",
+            "examples": [
+              "32832000"
+            ],
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,4})?$"
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The item. A sale line that names an item the catalogue does not know is counted under its id.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b3001"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "itemName": {
+            "type": "string",
+            "description": "`itemName` of the `ItemSalesRow` of the latest business date of the range, and of the greatest outlet id when several outlets have that date.",
+            "examples": [
+              "Es kopi susu"
+            ],
+            "maxLength": 1000
+          },
+          "itemsAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah before discounts, as `ItemSalesRow.itemsAmount`.",
+            "examples": [
+              57600000
+            ]
+          },
+          "passThroughAmount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rupiah that the shop only hands on, as `ItemSalesRow.passThroughAmount`.",
+            "examples": [
+              0
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Units sold, as `ItemSalesRow.quantity`.",
+            "examples": [
+              2880
+            ]
+          },
+          "uncostedAmount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rupiah whose cost is unknown, as `ItemSalesRow.uncostedAmount`. Null without `costs.view`.",
+            "examples": [
+              0
+            ]
+          }
+        }
+      },
+      "ItemSalesTotalListBody": {
+        "type": "object",
+        "description": "Body of a successful response that returns a page of item sales totals.",
+        "required": [
+          "success",
+          "message",
+          "meta",
+          "errors",
+          "result"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "description": "Always empty on a success response.",
+            "examples": [
+              []
+            ],
+            "maxItems": 0
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation in English for developers. Not meant to be shown to end users.",
+            "examples": [
+              "OK."
+            ],
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "description": "Metadata about the response. An empty object unless a field below says otherwise.",
+            "properties": {
+              "hasMore": {
+                "type": "boolean",
+                "description": "Only on a list that pages by cursor. True when rows follow the page.",
+                "examples": [
+                  true
+                ]
+              },
+              "nextCursor": {
+                "type": "string",
+                "description": "Only on a list that pages by cursor, and only when `hasMore` is true. Send it unchanged as `cursor` to get the next page. Its text has no meaning for the client.",
+                "examples": [
+                  "1797674400000000~0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cb0"
+                ],
+                "minLength": 1
+              },
+              "page": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The page returned, counted from 1.",
+                "examples": [
+                  1
+                ],
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. The most rows a page holds.",
+                "examples": [
+                  50
+                ],
+                "maximum": 200,
+                "minimum": 1
+              },
+              "retryAfterSeconds": {
+                "type": "integer",
+                "description": "Only on a `429` that says a budget is spent (`E-100007`). Whole seconds to wait before the same request can pass. The `Retry-After` header holds the same number.",
+                "examples": [
+                  30
+                ],
+                "minimum": 1
+              },
+              "total": {
+                "type": "integer",
+                "description": "Only on a list that pages by offset. How many rows match, over all pages.",
+                "examples": [
+                  3
+                ],
+                "minimum": 0
+              }
+            },
+            "examples": [
+              {}
+            ]
+          },
+          "result": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemSalesTotal"
+            },
+            "description": "The lines of the page.",
+            "examples": [
+              [
+                {
+                  "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b3001",
+                  "itemName": "Es kopi susu",
+                  "quantity": 2880,
+                  "itemsAmount": 57600000,
+                  "discountAmount": 2880000,
+                  "passThroughAmount": 0,
+                  "costAmount": "21888000",
+                  "grossProfitAmount": "32832000",
+                  "uncostedAmount": 0
+                }
+              ]
+            ]
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Always `true` on a success response.",
+            "enum": [
+              true
+            ],
+            "examples": [
+              true
+            ]
+          }
+        }
+      },
       "LegalEntity": {
         "type": "object",
         "description": "A named record that outlets point at, such as the company that holds their licences.",
@@ -42341,6 +42818,7 @@
           "timeZone",
           "businessDayCutoff",
           "businessDayEffectiveFrom",
+          "currentBusinessDate",
           "isActive",
           "createdAt",
           "updatedAt"
@@ -42383,6 +42861,14 @@
             "description": "When the outlet was created.",
             "examples": [
               "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "currentBusinessDate": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date of the outlet at the time of the request, by the time zone and the cut-off in force then. While a change is waiting, these are not the values of `timeZone` and `businessDayCutoff`.",
+            "examples": [
+              "2026-12-20"
             ]
           },
           "id": {
@@ -42735,6 +43221,7 @@
                 "timeZone": "Asia/Makassar",
                 "businessDayCutoff": "04:00",
                 "businessDayEffectiveFrom": null,
+                "currentBusinessDate": "2026-12-20",
                 "isActive": true,
                 "createdAt": "2026-12-19T09:00:00.000Z",
                 "updatedAt": "2026-12-19T09:00:00.000Z"
@@ -42945,6 +43432,7 @@
                   "timeZone": "Asia/Makassar",
                   "businessDayCutoff": "04:00",
                   "businessDayEffectiveFrom": null,
+                  "currentBusinessDate": "2026-12-20",
                   "isActive": true,
                   "createdAt": "2026-12-19T09:00:00.000Z",
                   "updatedAt": "2026-12-19T09:00:00.000Z"
@@ -51622,6 +52110,7 @@
           "accountId",
           "tenantId",
           "staffId",
+          "staffName",
           "email",
           "csrfToken",
           "idleExpiresAt",
@@ -51748,6 +52237,14 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffName": {
+            "type": "string",
+            "description": "The name of the staff profile now, not the name it had at sign-in.",
+            "examples": [
+              "Siti Rahayu"
+            ],
+            "minLength": 1
           },
           "subscriptionStatus": {
             "allOf": [
@@ -51877,6 +52374,7 @@
                 "accountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d",
                 "tenantId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
                 "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f",
+                "staffName": "Siti Rahayu",
                 "email": "siti@warungsiti.example",
                 "csrfToken": "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48",
                 "idleExpiresAt": "2026-12-19T09:30:00.000Z",
@@ -53828,12 +54326,20 @@
           "outletId",
           "itemId",
           "itemName",
+          "isIngredient",
           "onHand",
           "lowStockThreshold",
           "isLow",
           "isNegative"
         ],
         "properties": {
+          "isIngredient": {
+            "type": "boolean",
+            "description": "True when the item is an ingredient.",
+            "examples": [
+              true
+            ]
+          },
           "isLow": {
             "type": "boolean",
             "description": "True when there is a threshold and `onHand` is at or below it.",
@@ -53995,6 +54501,7 @@
                   "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
                   "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                   "itemName": "Sugar",
+                  "isIngredient": true,
                   "onHand": "2",
                   "lowStockThreshold": "5",
                   "isLow": true,

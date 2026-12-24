@@ -384,7 +384,7 @@ impl TryFrom<device_printer::Model> for DevicePrinter {
 /// Who calls a printer route: a signed-in user of the back office, or the cashier device itself.
 /// The owner app is read-only at launch, so its token is not a user here and is refused as a device.
 pub(super) enum PrinterCaller {
-    Staff(Principal),
+    Staff(Box<Principal>),
     Device(DeviceSession),
 }
 
@@ -397,7 +397,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         Ok(match user_or_device(parts, state).await? {
-            UserOrDevice::User(principal) => Self::Staff(principal),
+            UserOrDevice::User(principal) => Self::Staff(Box::new(principal)),
             UserOrDevice::Device(session) => Self::Device(session),
         })
     }
