@@ -486,7 +486,7 @@ sudo -u postgres psql -X --dbname=lumio -c "select i.number, i.status, i.buyer_n
 
 It lists every invoice of that shop, so the open one shows also when the transfer names an older number. Mark an invoice paid only when it is `open`, its `buyer_name` is the shop that paid and its `total`, which includes any pro rata lines (LUM-75), is the amount transferred.
 
-`sudo /opt/lumio/deploy/bin/lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your own name>"` makes the first Owner of the console of Lumio staff, and gives an Owner without access a new start. It ends every access that the person had and prints one set-up link, which works once and for 24 hours. The link is a credential: open it at once and put it in no chat. It opens nothing until the console is served, so wait with the command until then. When the command ends without a link, correct what its message names and run it again: a new link replaces the one before it, so a second run does no harm. A server set up before `LUMIO_CONSOLE_ORIGIN` existed needs that line first, in a root shell: `echo 'LUMIO_CONSOLE_ORIGIN=https://console.example.com' >> /etc/lumio/operator.env`. The rules are in `docs/contract/platform.md`, "First Owner and an Owner without access".
+`sudo /opt/lumio/deploy/bin/lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your own name>"` makes the first Owner of the console of Lumio staff, and gives an Owner without access a new start. It ends every access that the person had and prints one set-up link, which works once and for 24 hours. The link is a credential: open it at once and put it in no chat. It opens a page of the console, so run the command only when `https://console.example.com/setup` loads. When the command ends without a link, correct what its message names and run it again: a new link replaces the one before it, so a second run does no harm. A server set up before `LUMIO_CONSOLE_ORIGIN` existed needs that line first, in a root shell: `echo 'LUMIO_CONSOLE_ORIGIN=https://console.example.com' >> /etc/lumio/operator.env`. The rules are in `docs/contract/platform.md`, "First Owner and an Owner without access".
 
 ## Alerts
 
@@ -558,7 +558,7 @@ After the first deploy and after a change to the unit or to Caddy. The sign-up a
     - `curl -sSI https://api.example.com/docs` answers 200 with a `content-security-policy` header, and `curl -sSI https://api.example.com/docs/` redirects to `/docs`. In a browser the page lists the operations of `/openapi.json` and the console shows no policy error. The browser loads the Scalar script from `cdn.jsdelivr.net`.
     - On the VM, `curl -sS -k --resolve api.example.com:443:127.0.0.1 https://api.example.com/health/ready` fails with a TLS alert about a missing certificate, because Caddy requires the client certificate (the CI test proves that a certificate of another CA fails too).
     - `sudo systemctl start lumio-check-cloudflare.service` ends with no output: the live Cloudflare list matches the Caddyfile.
-12. **Console.** `curl -sS -o /dev/null -w '%{http_code}\n' https://api.example.com/platform/auth/get-session` prints 404 with the console on or off: the host of the API does not serve the routes of Lumio staff.
+12. **Console.** `curl -sS -o /dev/null -w '%{http_code}\n' https://api.example.com/platform/auth/get-session` prints 404 with the console on or off: the host of the API does not serve the routes of Lumio staff. Once the console is installed, the same command prints 401 for `https://console.example.com/api/platform/auth/get-session`, 200 for `https://console.example.com/shops` and 404 for `https://console.example.com/assets/gone.js`. Then open `https://api.example.com/docs` and the console in one browser: neither answers 421.
 
 ## Launch checklist
 
@@ -584,7 +584,7 @@ Inputs:
   2. After the release that brings `/etc/caddy/sites` (LUM-173): install the new Caddyfile, make that folder and reload Caddy.
   3. The timer of `check-journal` from the line on step 14 above. Without it nobody hears of a locked staff account. Then see that an alert arrives by mail: `systemd-run --unit=alert-test false` leaves a failed unit that the next check reports, and `systemctl reset-failed alert-test` clears it (not tried).
   4. The three settings of the console in `api.env`, `LUMIO_CONSOLE_ORIGIN` in `operator.env`, the key in the password manager, and `systemctl restart lumio-api`.
-  5. The console itself, from `lumio-console`, with its site file in `/etc/caddy/sites` (LUM-179). Go on only when `https://console.lumiopos.com/setup` loads.
+  5. The console itself: copy `lumio-console-X.Y.Z.tar.gz` and its `.sha256` from the GitHub Release of `lumio-console` to `/root` and install them as its `CLAUDE.md`, "Releases", says. The script checks the site file with the whole Caddyfile, puts it in `/etc/caddy/sites` and reloads Caddy. Then run point 12 of the smoke test. Go on only when `https://console.lumiopos.com/setup` loads.
   6. `owner-link` for yourself ("lumio-admin") and the set-up. Then invite a second Owner, so that a lost phone never needs the server. The invitation needs the Resend key above.
   7. A monitor in Better Stack for the console.
   8. Before launch, the legal view on keeping the log of staff actions for 3 years.
