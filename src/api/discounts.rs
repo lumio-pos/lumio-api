@@ -6,7 +6,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set,
-    prelude::TimeDate,
+    prelude::{TimeDate, Uuid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,6 +26,7 @@ use super::{
         response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
+    items::{ItemSaleKind, ids_field, ids_schema},
     json::ApiJson,
     outlets::present,
     paging::{Paging, Sort},
@@ -37,34 +38,42 @@ use super::{
 };
 use crate::{
     audit::{self, Actor, Changes},
-    db::{Database, TenantTx, entity::discount},
+    db::{
+        Database, TenantTx,
+        entity::{discount, item},
+    },
     permission::Permission,
 };
 
 const NAME_MAX: usize = 60;
 // 100 percent, in hundredths of a percent.
 const MAX_PERCENT: i16 = 10_000;
+const QUANTITY_MAX: i16 = 99;
+const ITEMS_MAX: usize = 200;
 
 /// How the value of a discount is read.
 ///
 /// - `percent`: a percent of the base.
 /// - `amount`: a fixed amount of rupiah.
+/// - `buy_get`: free units of an item, such as buy 2 get 1. The till gives it by itself.
 // The value is also the `kind` column of `discount`.
-#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("percent"))]
 pub(super) enum DiscountKind {
     Percent,
     Amount,
+    BuyGet,
 }
 
 impl DiscountKind {
-    const ALL: [Self; 2] = [Self::Percent, Self::Amount];
+    const ALL: [Self; 3] = [Self::Percent, Self::Amount, Self::BuyGet];
 
     fn name(self) -> &'static str {
         match self {
             Self::Percent => "percent",
             Self::Amount => "amount",
+            Self::BuyGet => "buy_get",
         }
     }
 
@@ -78,7 +87,7 @@ impl DiscountKind {
 /// - `line`: one line of the sale.
 /// - `order`: the whole order, which the sale spreads across its lines.
 // The value is also the `scope` column of `discount`.
-#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("order"))]
 pub(super) enum DiscountScope {
@@ -101,7 +110,7 @@ impl DiscountScope {
     }
 }
 
-/// A preset discount that a manager makes and a cashier picks. It applies in every outlet.
+/// A preset discount that a manager makes. A cashier picks it, except a `buy_get` one, which the till gives by itself. It applies in every outlet.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Discount {
@@ -117,14 +126,14 @@ pub(super) struct Discount {
     name: String,
     #[schema(inline)]
     kind: DiscountKind,
-    /// Percent off, above 0 and at most 100, with up to two decimals and no trailing zero. Null when `kind` is `amount`.
+    /// Percent off, above 0 and at most 100, with up to two decimals and no trailing zero. Null when `kind` is not `percent`.
     #[schema(
         required = true,
         pattern = "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$|^100$",
         examples("10")
     )]
     percent: Option<String>,
-    /// Rupiah off. Null when `kind` is `percent`.
+    /// Rupiah off. Null when `kind` is not `amount`.
     #[schema(required = true, format = Int64, minimum = 1, examples(5000))]
     amount: Option<i64>,
     #[schema(inline)]
@@ -141,6 +150,15 @@ pub(super) struct Discount {
     /// The last day the discount can be picked, included, a business date of the outlet that sells. Null has no last day.
     #[schema(required = true, format = Date, examples("2026-12-31"))]
     ends_on: Option<String>,
+    /// Units the customer pays for in each group of a `buy_get` discount, such as 2 of buy 2 get 1. Null for another `kind`.
+    #[schema(required = true, format = Int32, minimum = 1, maximum = 99, examples(2))]
+    buy_quantity: Option<i16>,
+    /// Units that are free in each group of a `buy_get` discount. Null for another `kind`.
+    #[schema(required = true, format = Int32, minimum = 1, maximum = 99, examples(1))]
+    get_quantity: Option<i16>,
+    /// The items a `buy_get` discount is for, 1 to 200, in the order of their ids. Units are counted for each item apart. Null for another `kind`.
+    #[schema(required = true)]
+    item_ids: Option<Vec<String>>,
     /// When the discount was created.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
     created_at: String,
@@ -161,6 +179,9 @@ fn discount_example() -> serde_json::Value {
         "isActive": true,
         "startsOn": "2026-12-24",
         "endsOn": "2026-12-31",
+        "buyQuantity": null,
+        "getQuantity": null,
+        "itemIds": null,
         "createdAt": "2026-12-19T09:00:00.000Z",
         "updatedAt": "2026-12-19T09:00:00.000Z",
     })
@@ -200,10 +221,10 @@ pub(super) struct DiscountCreate {
     name: String,
     #[schema(inline)]
     kind: DiscountKind,
-    /// Percent off, above 0 and at most 100, written with up to two decimals and no sign, such as `10` or `7.5`. A JSON number is refused. Needed when `kind` is `percent`, and refused when it is `amount`. Null counts as absent.
+    /// Percent off, above 0 and at most 100, written with up to two decimals and no sign, such as `10` or `7.5`. A JSON number is refused. Needed when `kind` is `percent`, and refused for another `kind`. Null counts as absent.
     #[schema(pattern = "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$|^100$", examples("10"))]
     percent: Option<String>,
-    /// Rupiah off, 1 or more. Needed when `kind` is `amount`, and refused when it is `percent`. Null counts as absent.
+    /// Rupiah off, 1 or more. Needed when `kind` is `amount`, and refused for another `kind`. Null counts as absent.
     #[schema(format = Int64, minimum = 1, examples(5000))]
     amount: Option<i64>,
     #[schema(inline)]
@@ -220,6 +241,35 @@ pub(super) struct DiscountCreate {
     /// The last day, included, with the rules of `startsOn`. It is not before `startsOn`. Absent or null has no last day.
     #[schema(format = Date, examples("2026-12-31"))]
     ends_on: Option<String>,
+    /// Units to pay for in each group, 1 to 99, such as 2 of buy 2 get 1. Needed when `kind` is `buy_get`, and refused for another `kind`. Null counts as absent.
+    #[schema(format = Int32, minimum = 1, maximum = 99, examples(2))]
+    buy_quantity: Option<i16>,
+    /// Free units in each group, with the rules of `buyQuantity`.
+    #[schema(format = Int32, minimum = 1, maximum = 99, examples(1))]
+    get_quantity: Option<i16>,
+    #[schema(schema_with = items_of_create)]
+    item_ids: Option<Vec<String>>,
+}
+
+fn items_of_create() -> Schema {
+    items_schema(
+        "The items the offer is for, 1 to 200, each once. Each is sold as goods at its price (`saleKind` `goods`) and is no ingredient. An archived item is accepted. Needed when `kind` is `buy_get`, and refused for another `kind`.",
+    )
+}
+
+fn items_of_update() -> Schema {
+    items_schema(
+        "The items the offer is for, which replace the ones it has, with the rules of `itemIds` in `createDiscount`.",
+    )
+}
+
+fn items_schema(description: &str) -> Schema {
+    ids_schema(
+        "item",
+        "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
+        description,
+        Some(ITEMS_MAX),
+    )
 }
 
 // The derive drops the example of an optional inline enum, so the schema is built here.
@@ -241,10 +291,10 @@ pub(super) struct DiscountUpdate {
     /// New name, with the rules of `name` in `createDiscount`.
     #[schema(min_length = 1, max_length = 60, examples("Member 15 percent"))]
     name: Option<String>,
-    /// New percent, with the rules of `percent` in `createDiscount`. Refused when the `kind` of the discount is `amount`.
+    /// New percent, with the rules of `percent` in `createDiscount`. Refused when the `kind` of the discount is not `percent`.
     #[schema(pattern = "^(0|[1-9][0-9]?)(\\.[0-9]{1,2})?$|^100$", examples("15"))]
     percent: Option<String>,
-    /// New amount of rupiah, 1 or more. Refused when the `kind` of the discount is `percent`.
+    /// New amount of rupiah, 1 or more. Refused when the `kind` of the discount is not `amount`.
     #[schema(format = Int64, minimum = 1, examples(7500))]
     amount: Option<i64>,
     #[schema(schema_with = new_scope)]
@@ -263,6 +313,14 @@ pub(super) struct DiscountUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, format = Date, examples("2027-01-03"))]
     ends_on: Option<Option<String>>,
+    /// New units to pay for, with the rules of `buyQuantity` in `createDiscount`. Refused when the `kind` of the discount is not `buy_get`.
+    #[schema(format = Int32, minimum = 1, maximum = 99, examples(3))]
+    buy_quantity: Option<i16>,
+    /// New free units, with the rules of `buyQuantity`.
+    #[schema(format = Int32, minimum = 1, maximum = 99, examples(1))]
+    get_quantity: Option<i16>,
+    #[schema(schema_with = items_of_update)]
+    item_ids: Option<Vec<String>>,
 }
 
 /// Query of `listDiscounts`.
@@ -292,13 +350,18 @@ pub(super) struct DiscountListQuery {
 
 response_examples!(
     CreateDiscountInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or the value does not fit the `kind`, or `percent` is 0 (`E-140008`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), or a value does not fit the `kind`, or `percent` is 0 (`E-140008`), or an item of `itemIds` does not exist or is not sold as goods (`E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
             "invalidValue",
             "The value does not fit the kind.",
             ApiError::DiscountValueInvalid
+        ),
+        (
+            "itemMissing",
+            "An item does not exist or is not sold as goods.",
+            ApiError::CatalogueReferenceMissing
         ),
     ]
 );
@@ -322,7 +385,7 @@ response_examples!(
 
 response_examples!(
     UpdateDiscountInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the value does not fit the `kind`, or `percent` is 0 (`E-140008`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or a value does not fit the `kind`, or `percent` is 0 (`E-140008`), or an item of `itemIds` does not exist or is not sold as goods (`E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -334,6 +397,11 @@ response_examples!(
             "invalidValue",
             "The value does not fit the kind.",
             ApiError::DiscountValueInvalid
+        ),
+        (
+            "itemMissing",
+            "An item does not exist or is not sold as goods.",
+            ApiError::CatalogueReferenceMissing
         ),
     ]
 );
@@ -377,6 +445,9 @@ impl TryFrom<discount::Model> for Discount {
             is_active: row.is_active,
             starts_on: row.starts_on.map(|date| date.to_string()),
             ends_on: row.ends_on.map(|date| date.to_string()),
+            buy_quantity: row.buy_quantity,
+            get_quantity: row.get_quantity,
+            item_ids: row.item_ids.as_deref().map(id_texts),
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
         })
@@ -430,19 +501,133 @@ fn parse_amount(amount: i64) -> Result<i64, Response> {
     Ok(amount)
 }
 
-// The value field that the kind does not have is refused, and the answer names it.
-fn refuse_other_value(
-    kind: DiscountKind,
-    has_percent: bool,
-    has_amount: bool,
-) -> Result<(), Response> {
-    match kind {
-        DiscountKind::Percent if has_amount => {
-            Err(ApiError::DiscountValueInvalid.into_response_in_field("amount"))
-        }
-        DiscountKind::Amount if has_percent => Err(ApiError::DiscountValueInvalid.into()),
-        _ => Ok(()),
+fn parse_quantity(quantity: i16, field: &'static str) -> Result<i16, Response> {
+    if !(1..=QUANTITY_MAX).contains(&quantity) {
+        return Err(invalid_field(
+            field,
+            format!("`{field}` is 1 to {QUANTITY_MAX}."),
+        ));
     }
+    Ok(quantity)
+}
+
+// In the order of the body, so an error can name the position the client sent.
+fn parse_items(raw: &[String]) -> Result<Vec<Uuid>, Response> {
+    if raw.is_empty() || raw.len() > ITEMS_MAX {
+        return Err(invalid_field(
+            "itemIds",
+            format!("`itemIds` holds 1 to {ITEMS_MAX} items."),
+        ));
+    }
+    ids_field(raw, "itemIds")
+}
+
+fn id_texts(ids: &[Uuid]) -> Vec<String> {
+    ids.iter().map(Uuid::to_string).collect()
+}
+
+/// The value fields of a body, of which a kind has its own.
+struct Values {
+    percent: Option<i16>,
+    amount: Option<i64>,
+    buy_quantity: Option<i16>,
+    get_quantity: Option<i16>,
+    item_ids: Option<Vec<Uuid>>,
+}
+
+impl Values {
+    fn parse(
+        percent: Option<&str>,
+        amount: Option<i64>,
+        buy_quantity: Option<i16>,
+        get_quantity: Option<i16>,
+        item_ids: Option<&[String]>,
+    ) -> Result<Self, Response> {
+        Ok(Self {
+            percent: percent.map(parse_percent).transpose()?,
+            amount: amount.map(parse_amount).transpose()?,
+            buy_quantity: buy_quantity
+                .map(|quantity| parse_quantity(quantity, "buyQuantity"))
+                .transpose()?,
+            get_quantity: get_quantity
+                .map(|quantity| parse_quantity(quantity, "getQuantity"))
+                .transpose()?,
+            item_ids: item_ids.map(parse_items).transpose()?,
+        })
+    }
+
+    // Each field, the kind that has it, and whether the body names it.
+    fn fields(&self) -> [(&'static str, DiscountKind, bool); 5] {
+        use DiscountKind::{Amount, BuyGet, Percent};
+        [
+            ("percent", Percent, self.percent.is_some()),
+            ("amount", Amount, self.amount.is_some()),
+            ("buyQuantity", BuyGet, self.buy_quantity.is_some()),
+            ("getQuantity", BuyGet, self.get_quantity.is_some()),
+            ("itemIds", BuyGet, self.item_ids.is_some()),
+        ]
+    }
+
+    // A value that the kind does not have is refused, and the answer names it.
+    fn refuse_others(&self, kind: DiscountKind) -> Result<(), Response> {
+        refuse(
+            self.fields()
+                .into_iter()
+                .find(|(_, of, named)| *named && *of != kind),
+        )
+    }
+
+    fn require_all(&self, kind: DiscountKind) -> Result<(), Response> {
+        refuse(
+            self.fields()
+                .into_iter()
+                .find(|(_, of, named)| !*named && *of == kind),
+        )
+    }
+
+    // The items in the order they are stored in. Each has to exist and to sell as goods: the amount
+    // of a service is typed, and an ingredient is not sold.
+    async fn sorted_items(&self, tx: &TenantTx) -> Result<Option<Vec<Uuid>>, Response> {
+        let Some(ids) = &self.item_ids else {
+            return Ok(None);
+        };
+        let select = item::Entity::find()
+            .filter(item::Column::SaleKind.eq(ItemSaleKind::Goods.name()))
+            .filter(item::Column::IsIngredient.eq(false));
+        let found = create::existing_ids(tx, select, item::Column::Id, ids).await?;
+        if let Some(position) = ids.iter().position(|id| !found.contains(id)) {
+            return Err(ApiError::CatalogueReferenceMissing
+                .into_response_in_field(format!("itemIds.{position}")));
+        }
+        let mut sorted = ids.clone();
+        sorted.sort();
+        Ok(Some(sorted))
+    }
+}
+
+fn refuse(field: Option<(&'static str, DiscountKind, bool)>) -> Result<(), Response> {
+    match field {
+        Some((field, ..)) => Err(ApiError::DiscountValueInvalid.into_response_in_field(field)),
+        None => Ok(()),
+    }
+}
+
+// The till gives a `buy_get` discount by itself, on the lines of its items.
+fn check_buy_get(
+    kind: DiscountKind,
+    scope: DiscountScope,
+    requires_beneficiary: bool,
+) -> Result<(), Response> {
+    if kind != DiscountKind::BuyGet {
+        return Ok(());
+    }
+    if scope != DiscountScope::Line {
+        return Err(ApiError::DiscountValueInvalid.into_response_in_field("scope"));
+    }
+    if requires_beneficiary {
+        return Err(ApiError::DiscountValueInvalid.into_response_in_field("requiresBeneficiary"));
+    }
+    Ok(())
 }
 
 fn check_period(starts_on: Option<TimeDate>, ends_on: Option<TimeDate>) -> Result<(), Response> {
@@ -519,7 +704,7 @@ pub(super) async fn list_discounts(
     operation_id = "createDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Create a discount",
-    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
+    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A `buy_get` discount takes `buyQuantity`, `getQuantity` and `itemIds` instead, its `scope` is `line`, and `requiresBeneficiary` is false. The till gives it by itself, for each item apart: with buy 2 get 1, one unit of every 3 of an item is free. An item that does not exist, or is not sold as goods, answers 400 `E-210007` on its place in `itemIds`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
     request_body(
         content = DiscountCreate,
         description = "The new discount.",
@@ -553,18 +738,17 @@ pub(super) async fn create_discount(
     let ApiJson(body) = body?;
     let id = body_uuid(&body.id, "id")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
-    let percent = body.percent.as_deref().map(parse_percent).transpose()?;
-    let amount = body.amount.map(parse_amount).transpose()?;
-    refuse_other_value(body.kind, percent.is_some(), amount.is_some())?;
-    match body.kind {
-        DiscountKind::Percent if percent.is_none() => {
-            return Err(ApiError::DiscountValueInvalid.into());
-        }
-        DiscountKind::Amount if amount.is_none() => {
-            return Err(ApiError::DiscountValueInvalid.into_response_in_field("amount"));
-        }
-        _ => {}
-    }
+    let given = Values::parse(
+        body.percent.as_deref(),
+        body.amount,
+        body.buy_quantity,
+        body.get_quantity,
+        body.item_ids.as_deref(),
+    )?;
+    given.refuse_others(body.kind)?;
+    given.require_all(body.kind)?;
+    let requires_beneficiary = body.requires_beneficiary.unwrap_or(false);
+    check_buy_get(body.kind, body.scope, requires_beneficiary)?;
     let starts_on = body
         .starts_on
         .as_deref()
@@ -577,29 +761,34 @@ pub(super) async fn create_discount(
         .transpose()?;
     check_period(starts_on, ends_on)?;
     principal.require_all_outlets()?;
-    let requires_beneficiary = body.requires_beneficiary.unwrap_or(false);
     let is_active = body.is_active.unwrap_or(true);
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
+    let item_ids = given.sorted_items(&tx).await?;
     // The percent is written from the parsed value, so `10` and `10.00` are one body.
     let mut values = json!({
         "kind": body.kind.name(),
         "name": name,
-        "percent": percent.map(rate_text),
-        "amount": amount,
+        "percent": given.percent.map(rate_text),
+        "amount": given.amount,
         "scope": body.scope.name(),
         "requiresBeneficiary": requires_beneficiary,
         "isActive": is_active,
     });
-    // Only a date that is set is in the hash, so the hash of a discount from before the dates
+    // Only a field that is set is in the hash, so the hash of a discount from before these fields
     // still matches a repeat of its create.
     for (key, date) in [("startsOn", starts_on), ("endsOn", ends_on)] {
         if let Some(date) = date {
             values[key] = json!(date.to_string());
         }
+    }
+    if let Some(item_ids) = &item_ids {
+        values["buyQuantity"] = json!(given.buy_quantity);
+        values["getQuantity"] = json!(given.get_quantity);
+        values["itemIds"] = json!(id_texts(item_ids));
     }
     let hash = create::hash(&values);
     let row = discount::ActiveModel {
@@ -607,8 +796,11 @@ pub(super) async fn create_discount(
         id: Set(id),
         name: Set(name),
         kind: Set(body.kind.name().to_owned()),
-        percent_bp: Set(percent),
-        amount: Set(amount),
+        percent_bp: Set(given.percent),
+        amount: Set(given.amount),
+        buy_quantity: Set(given.buy_quantity),
+        get_quantity: Set(given.get_quantity),
+        item_ids: Set(item_ids),
         scope: Set(body.scope.name().to_owned()),
         requires_beneficiary: Set(requires_beneficiary),
         is_active: Set(is_active),
@@ -694,7 +886,7 @@ pub(super) async fn get_discount(
     operation_id = "updateDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Change a discount or turn it on or off",
-    description = "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` for an `amount` discount, an `amount` for a `percent` discount, or a `percent` of 0 answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A value that the `kind` of the discount does not have, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
     params(("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
     request_body(
         content = DiscountUpdate,
@@ -727,8 +919,13 @@ pub(super) async fn update_discount(
         .name
         .map(|name| display_text(name, "name", NAME_MAX))
         .transpose()?;
-    let percent = body.percent.as_deref().map(parse_percent).transpose()?;
-    let amount = body.amount.map(parse_amount).transpose()?;
+    let given = Values::parse(
+        body.percent.as_deref(),
+        body.amount,
+        body.buy_quantity,
+        body.get_quantity,
+        body.item_ids.as_deref(),
+    )?;
     let new_date = |date: Option<Option<String>>, field| {
         date.map(|date| date.map(|date| body_date(&date, field)).transpose())
             .transpose()
@@ -744,10 +941,18 @@ pub(super) async fn update_discount(
     let row =
         create::find_locked::<discount::Entity>(&tx, discount_id, true, ApiError::DiscountNotFound)
             .await?;
-    refuse_other_value(kind_of(&row)?, percent.is_some(), amount.is_some())?;
+    let kind = kind_of(&row)?;
+    given.refuse_others(kind)?;
+    check_buy_get(
+        kind,
+        body.scope.unwrap_or(scope_of(&row)?),
+        body.requires_beneficiary
+            .unwrap_or(row.requires_beneficiary),
+    )?;
     let starts_on = starts_on.unwrap_or(row.starts_on);
     let ends_on = ends_on.unwrap_or(row.ends_on);
     check_period(starts_on, ends_on)?;
+    let item_ids = given.sorted_items(&tx).await?;
 
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
@@ -755,11 +960,14 @@ pub(super) async fn update_discount(
         changes.record("name", row.name.clone(), name.clone());
         active.name = Set(name);
     }
-    if let Some(percent) = percent.filter(|percent| Some(*percent) != row.percent_bp) {
+    if let Some(percent) = given
+        .percent
+        .filter(|percent| Some(*percent) != row.percent_bp)
+    {
         changes.record("percent", row.percent_bp.map(rate_text), rate_text(percent));
         active.percent_bp = Set(Some(percent));
     }
-    if let Some(amount) = amount.filter(|amount| Some(*amount) != row.amount) {
+    if let Some(amount) = given.amount.filter(|amount| Some(*amount) != row.amount) {
         changes.record("amount", row.amount, amount);
         active.amount = Set(Some(amount));
     }
@@ -789,6 +997,22 @@ pub(super) async fn update_discount(
     if ends_on != row.ends_on {
         changes.record("endsOn", text(row.ends_on), text(ends_on));
         active.ends_on = Set(ends_on);
+    }
+    if given.buy_quantity.is_some() && given.buy_quantity != row.buy_quantity {
+        changes.record("buyQuantity", row.buy_quantity, given.buy_quantity);
+        active.buy_quantity = Set(given.buy_quantity);
+    }
+    if given.get_quantity.is_some() && given.get_quantity != row.get_quantity {
+        changes.record("getQuantity", row.get_quantity, given.get_quantity);
+        active.get_quantity = Set(given.get_quantity);
+    }
+    if item_ids.is_some() && item_ids != row.item_ids {
+        changes.record(
+            "itemIds",
+            row.item_ids.as_deref().map(id_texts),
+            item_ids.as_deref().map(id_texts),
+        );
+        active.item_ids = Set(item_ids);
     }
 
     let discount = if changes.is_empty() {

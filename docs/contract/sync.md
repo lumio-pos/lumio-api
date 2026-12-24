@@ -165,7 +165,7 @@ The top-up of the table, paid with 105000 in cash, without the ids of the lines 
 | `applicationId` | uuid | required | | Shared by every line that carries a share of one order discount. For a line discount it is unique to it. |
 | `discountId` | uuid | nullable | | The preset a manager created. Null for a manual discount. |
 | `name` | string | required | 1 to 120 | Name at the time of sale. |
-| `kind` | `DiscountKind` | required | | How it was computed. |
+| `kind` | `percent` or `amount` | required | | How it was computed. The free units of a `buy_get` discount are an `amount` (`selling-settings.md`, "Discount"). |
 | `scope` | `DiscountScope` | required | | Line or order. |
 | `origin` | `DiscountOrigin` | required | | Preset or manual. A manual discount needs the permission `sales.manual-discount` (name is a proposal, roles PRD LUM-A-32), which the Cashier role lacks. The device enforces it offline. |
 | `percent` | string decimal | nullable | `^[0-9]{1,3}(\.[0-9]{1,2})?$` | Percent when `kind` is `percent`. |

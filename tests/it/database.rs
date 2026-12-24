@@ -2252,6 +2252,35 @@ async fn the_schema_holds_the_rules_of_discounts() {
             "23514",
             "discount_period_check",
         ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, create_hash)
+             values ($1, gen_random_uuid(), 'No items', 'buy_get', 'line', 2, 1, decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'Empty', 'buy_get', 'line', 2, 1, '{}', decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'None free', 'buy_get', 'line', 2, 0, array[gen_random_uuid()], decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_value_check",
+        ),
+        (
+            "insert into discount (tenant_id, id, name, kind, scope, buy_quantity, get_quantity, item_ids, create_hash)
+             values ($1, gen_random_uuid(), 'Whole order', 'buy_get', 'order', 2, 1, array[gen_random_uuid()], decode(repeat('00', 32), 'hex'))",
+            "23514",
+            "discount_buy_get_check",
+        ),
+        (
+            "update discount set buy_quantity = 2 where tenant_id = $1",
+            "23514",
+            "discount_value_check",
+        ),
         // Names are compared ignoring letter case, inside one tenant.
         (
             "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)
