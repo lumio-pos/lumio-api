@@ -180,8 +180,12 @@ jobs:
           export UPSTREAM_LOG="$RUNNER_TEMP/upstream.log"
           : > "$UPSTREAM_LOG"
           python3 "$RUNNER_TEMP/upstream.py" &
-          LUMIO_API_HOST=api.example.test caddy run --adapter caddyfile --config deploy/caddy/Caddyfile &
-          trap 'kill $(jobs -p)' EXIT
+          # On some runs port 443 is in use for a moment and Caddy ends at once, though nothing answers
+          # there. So it is started again while the first request below waits for it.
+          until LUMIO_API_HOST=api.example.test caddy run --adapter caddyfile --config deploy/caddy/Caddyfile; do
+            sleep 2
+          done &
+          trap 'pkill caddy; kill $(jobs -p)' EXIT
 
           expect() {
             if [[ $2 != "$3" ]]; then
