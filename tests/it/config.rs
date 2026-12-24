@@ -969,8 +969,8 @@ fn the_turnstile_secret_is_optional_in_every_environment_and_never_shown() {
 
     // An empty value counts as unset.
     assert!(of("").unwrap().turnstile.is_none());
-    let production = Config::from_lookup(lookup(&base)).unwrap();
-    assert!(production.turnstile.is_none() && !production.development);
+    let unset = Config::from_lookup(lookup(&base)).unwrap();
+    assert!(unset.turnstile.is_none());
 
     let config = of("0x4AAAA_s3cret").unwrap();
     assert!(config.turnstile.is_some());

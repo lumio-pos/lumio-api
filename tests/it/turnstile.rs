@@ -5,21 +5,19 @@ use lumio_api::{AppParts, Turnstile};
 use serde_json::{Value, json};
 
 use crate::common::{
-    EMAIL, Inbox, Logs, Reply, START, TestDb, app_of, app_parts, assert_error, assert_ok,
-    capture_logs, post_json, resend_to, stand_in,
+    EMAIL, Inbox, Logs, Reply, START, TestDb, app_parts, app_with_inbox_of, assert_error,
+    assert_ok, capture_logs, post_json,
     turnstile::{SECRET, TOKEN, siteverify_stand_in, turnstile_at},
 };
 
 const PASSED: &str = r#"{"success":true,"error-codes":[]}"#;
 
 async fn app_with_check(db: &TestDb, turnstile: Option<Turnstile>) -> (Router, Inbox) {
-    let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
-    let app = app_of(AppParts {
-        mail: resend_to(&endpoint),
+    app_with_inbox_of(AppParts {
         turnstile,
         ..app_parts(db.database())
-    });
-    (app, Inbox::from(requests))
+    })
+    .await
 }
 
 async fn start(app: &Router, token: Value) -> Reply {
@@ -67,7 +65,6 @@ async fn a_good_token_is_checked_with_the_secret_and_the_code_is_mailed() {
 async fn a_token_cloudflare_refuses_answers_e_110017_and_spends_nothing_of_the_address() {
     let (logs, _default) = capture_logs();
     let db = TestDb::start().await;
-    let mut mails = Vec::new();
     for (status, code) in [
         (StatusCode::OK, "invalid-input-response"),
         (StatusCode::OK, "timeout-or-duplicate"),
@@ -75,14 +72,11 @@ async fn a_token_cloudflare_refuses_answers_e_110017_and_spends_nothing_of_the_a
     ] {
         let body = json!({"success": false, "error-codes": [code]}).to_string();
         let (turnstile, _checks) = siteverify_stand_in(status, body, Duration::ZERO).await;
-        let (app, inbox) = app_with_check(&db, Some(turnstile)).await;
+        let (app, mut inbox) = app_with_check(&db, Some(turnstile)).await;
         // More than the 3 mails an hour of one address.
         for _ in 0..4 {
             assert_challenge_failed(&start(&app, json!(TOKEN)).await);
         }
-        mails.push(inbox);
-    }
-    for mut inbox in mails {
         inbox.assert_empty().await;
     }
     assert!(error_lines(&logs).is_empty(), "{}", logs.text());
@@ -138,29 +132,26 @@ async fn a_fault_that_is_not_the_visitors_lets_the_sign_up_through_and_logs_its_
     let failed = |codes: Value| json!({"success": false, "error-codes": codes}).to_string();
     let ok = StatusCode::OK;
     for (status, body, kind) in [
-        (ok, failed(json!(["invalid-input-secret"])), "secret key"),
-        (ok, failed(json!(["missing-input-secret"])), "secret key"),
-        (ok, failed(json!(["bad-request"])), "malformed"),
-        (ok, failed(json!(["internal-error"])), "internal error"),
         (
             ok,
-            failed(json!(["a-new-code"])),
-            "unknown or no error code",
+            failed(json!(["invalid-input-secret"])),
+            "invalid-input-secret",
         ),
-        (ok, failed(json!([])), "unknown or no error code"),
+        (ok, failed(json!(["internal-error"])), "internal-error"),
+        (ok, failed(json!(["a-new-code"])), "a-new-code"),
+        (ok, failed(json!([])), "could not check it: []"),
         (
             ok,
             failed(json!(["invalid-input-response", "internal-error"])),
-            "internal error",
+            "internal-error",
         ),
         (
             StatusCode::BAD_REQUEST,
-            failed(json!(["invalid-input-secret"])),
-            "secret key",
+            failed(json!(["bad-request"])),
+            "bad-request",
         ),
         (StatusCode::INTERNAL_SERVER_ERROR, String::new(), "500"),
-        (ok, "<html>".to_owned(), "could not be read"),
-        (ok, " ".repeat(9000) + PASSED, "could not be read"),
+        (ok, "<html>".to_owned(), "no readable body"),
     ] {
         let (turnstile, _checks) = siteverify_stand_in(status, body, Duration::ZERO).await;
         let error = goes_on_unchecked(turnstile).await;

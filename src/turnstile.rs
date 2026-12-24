@@ -14,9 +14,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // The longest token Cloudflare gives.
 const MAX_TOKEN_CHARS: usize = 2048;
 
-// Far above a real answer, which is a few hundred bytes.
-const MAX_ANSWER_BYTES: usize = 8 * 1024;
-
 // The error codes that say the token is at fault. Every other code is ours or Cloudflare's.
 const VISITOR_FAULTS: [&str; 3] = [
     "missing-input-response",
@@ -46,22 +43,14 @@ impl fmt::Debug for TurnstileSecret {
 #[error("the Turnstile client could not be built: {0}")]
 pub struct TurnstileClientError(String);
 
-// Why a token could not be judged. It holds a status or a kind and never the request, the answer
-// or the `reqwest` error, so no log line can hold the secret or the token.
+// Why a token could not be judged. It holds the error codes of Cloudflare, a status or a kind, and
+// never the request or the `reqwest` error, so no log line can hold the secret or the token.
 #[derive(Debug, thiserror::Error)]
 enum Fault {
-    #[error("Cloudflare refused the secret key")]
-    Secret,
-    #[error("Cloudflare refused the request as malformed")]
-    BadRequest,
-    #[error("Cloudflare reported an internal error")]
-    Cloudflare,
-    #[error("Cloudflare gave an unknown or no error code")]
-    UnknownCode,
+    #[error("Cloudflare could not check it: {0:?}")]
+    Refused(Vec<String>),
     #[error("Cloudflare answered {0} with no readable body")]
-    Status(StatusCode),
-    #[error("the answer could not be read")]
-    Unreadable,
+    Unreadable(StatusCode),
     #[error("the request timed out")]
     Timeout,
     #[error("the connection failed")]
@@ -78,19 +67,6 @@ impl Fault {
             Self::Connect
         } else {
             Self::Request
-        }
-    }
-
-    fn from_codes(codes: &[String]) -> Self {
-        let has = |wanted: &str| codes.iter().any(|code| code == wanted);
-        if has("missing-input-secret") || has("invalid-input-secret") {
-            Self::Secret
-        } else if has("bad-request") {
-            Self::BadRequest
-        } else if has("internal-error") {
-            Self::Cloudflare
-        } else {
-            Self::UnknownCode
         }
     }
 }
@@ -151,7 +127,7 @@ impl Turnstile {
             secret: &self.0.secret.0,
             response: token,
         };
-        let mut response = self
+        let response = self
             .0
             .client
             .post(&self.0.endpoint)
@@ -160,24 +136,13 @@ impl Turnstile {
             .await
             .map_err(|error| Fault::from_request(&error))?;
         let status = response.status();
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| Fault::from_request(&error))?
-        {
-            if body.len() + chunk.len() > MAX_ANSWER_BYTES {
-                return Err(Fault::Unreadable);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let Ok(answer) = serde_json::from_slice::<VerifyAnswer>(&body) else {
-            return Err(if status.is_success() {
-                Fault::Unreadable
+        let answer: VerifyAnswer = response.json().await.map_err(|error| {
+            if error.is_decode() {
+                Fault::Unreadable(status)
             } else {
-                Fault::Status(status)
-            });
-        };
+                Fault::from_request(&error)
+            }
+        })?;
         if answer.success {
             return Ok(true);
         }
@@ -189,7 +154,7 @@ impl Turnstile {
         if visitor_fault {
             Ok(false)
         } else {
-            Err(Fault::from_codes(&answer.error_codes))
+            Err(Fault::Refused(answer.error_codes))
         }
     }
 }

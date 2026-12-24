@@ -71,11 +71,7 @@ async fn serve(config: Config) -> io::Result<()> {
     let turnstile = match config.turnstile {
         Some(secret) => Some(Turnstile::new(TURNSTILE_ENDPOINT, secret).map_err(io::Error::other)?),
         None => {
-            if !config.development {
-                tracing::warn!(
-                    "LUMIO_TURNSTILE_SECRET_KEY is not set, so sign-up has no challenge"
-                );
-            }
+            tracing::warn!("LUMIO_TURNSTILE_SECRET_KEY is not set, so sign-up has no challenge");
             None
         }
     };

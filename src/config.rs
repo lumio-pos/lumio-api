@@ -45,7 +45,6 @@ const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
 
 #[derive(Debug)]
 pub struct Config {
-    pub development: bool,
     pub bind_addr: SocketAddr,
     pub database_url: DatabaseUrl,
     pub web_origin: WebOrigin,
@@ -487,7 +486,6 @@ impl Config {
         };
         let console = console_config(development, &web_origin, &lookup);
         Ok(Self {
-            development,
             bind_addr,
             database_url: database_url(DATABASE_URL, lookup)?,
             web_origin,
