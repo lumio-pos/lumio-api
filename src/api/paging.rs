@@ -90,7 +90,7 @@ impl Paging {
     /// subquery survives the wrapper that a generic paginator puts around it.
     pub(super) async fn fetch_sql<M>(
         self,
-        tx: &TenantTx,
+        tx: &impl ConnectionTrait,
         from_where: &str,
         order_by: &str,
         mut values: Vec<Value>,
