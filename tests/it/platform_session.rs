@@ -16,7 +16,7 @@ use crate::{
             AUDIT_ENTRIES, CONSOLE_COOKIE, CONSOLE_HOST, GET_PLATFORM_SESSION, Platform, Staff,
             on_console,
         },
-        request, run, scalar, send,
+        request, run, scalar, send, until_waiting,
     },
 };
 
@@ -185,6 +185,27 @@ async fn a_request_moves_the_idle_limit_and_never_past_the_absolute_limit() {
     )
     .await;
     assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
+}
+
+// `lumio-admin owner-link` ends the sessions of a person in a transaction of its own.
+#[tokio::test]
+async fn a_session_that_ends_while_a_request_waits_for_it_is_over_for_that_request() {
+    let mut p = Platform::start().await;
+    let staff = p.staff(&[]).await;
+    run(
+        &mut p.superuser,
+        "update platform_session set idle_expires_at = now() + interval '1 minute'",
+    )
+    .await;
+    let mut command = p.db.connect("postgres").await;
+    run(&mut command, "begin; delete from platform_session").await;
+
+    let commit = async {
+        until_waiting(&mut p.superuser, 1).await;
+        run(&mut command, "commit").await;
+    };
+    let (reply, ()) = tokio::join!(send(&p.app, staff.get(GET_PLATFORM_SESSION)), commit);
+    assert_not_signed_in(&reply);
 }
 
 #[tokio::test]

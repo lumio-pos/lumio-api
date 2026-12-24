@@ -29,22 +29,24 @@ pub(crate) async fn find(
     token: &SessionToken,
 ) -> Result<Option<PlatformSession>, DbErr> {
     let tx = database.begin().await?;
+    // A statement of its own: it can wait for a transaction that ends the session, and the select
+    // after it then sees that end.
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "update platform_session
+         set idle_expires_at = least(now() + interval '30 minutes', expires_at)
+         where token_hash = $1 and idle_expires_at > now() and expires_at > now()
+             and idle_expires_at < least(now() + interval '29 minutes', expires_at)",
+        [token.hash().into()],
+    ))
+    .await?;
     let session = PlatformSession::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        "with touched as (
-             update platform_session
-             set idle_expires_at = least(now() + interval '30 minutes', expires_at)
-             where token_hash = $1 and idle_expires_at > now() and expires_at > now()
-                 and idle_expires_at < least(now() + interval '29 minutes', expires_at)
-             returning idle_expires_at
-         )
-         select s.id, s.name::text as name, s.email, r.id as role_id, r.name::text as role_name,
-             r.is_owner, r.permissions, c.csrf_token,
-             coalesce(t.idle_expires_at, c.idle_expires_at) as idle_expires_at, c.expires_at
+        "select s.id, s.name::text as name, s.email, r.id as role_id, r.name::text as role_name,
+             r.is_owner, r.permissions, c.csrf_token, c.idle_expires_at, c.expires_at
          from platform_session c
          join platform_staff s on s.id = c.staff_id
          join platform_role r on r.id = s.role_id
-         left join touched t on true
          where c.token_hash = $1 and c.idle_expires_at > now() and c.expires_at > now()",
         [token.hash().into()],
     ))
