@@ -4970,7 +4970,7 @@
           "discounts"
         ],
         "summary": "Create a discount",
-        "description": "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
+        "description": "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
         "operationId": "createDiscount",
         "parameters": [
           {
@@ -5398,7 +5398,7 @@
           "discounts"
         ],
         "summary": "Change a discount or turn it on or off",
-        "description": "Changes the fields that the body names and leaves the others. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` for an `amount` discount, an `amount` for a `percent` discount, or a `percent` of 0 answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
+        "description": "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` for an `amount` discount, an `amount` for a `percent` discount, or a `percent` of 0 answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
         "operationId": "updateDiscount",
         "parameters": [
           {
@@ -36697,6 +36697,8 @@
           "scope",
           "requiresBeneficiary",
           "isActive",
+          "startsOn",
+          "endsOn",
           "createdAt",
           "updatedAt"
         ],
@@ -36719,6 +36721,17 @@
             "description": "When the discount was created.",
             "examples": [
               "2026-12-19T09:00:00.000Z"
+            ]
+          },
+          "endsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last day the discount can be picked, included, a business date of the outlet that sells. Null has no last day.",
+            "examples": [
+              "2026-12-31"
             ]
           },
           "id": {
@@ -36784,6 +36797,17 @@
             ],
             "examples": [
               "order"
+            ]
+          },
+          "startsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day the discount can be picked, a business date of the outlet that sells. Null has no first day.",
+            "examples": [
+              "2026-12-24"
             ]
           },
           "updatedAt": {
@@ -36901,6 +36925,8 @@
                 "scope": "order",
                 "requiresBeneficiary": false,
                 "isActive": true,
+                "startsOn": "2026-12-24",
+                "endsOn": "2026-12-31",
                 "createdAt": "2026-12-19T09:00:00.000Z",
                 "updatedAt": "2026-12-19T09:00:00.000Z"
               }
@@ -36939,6 +36965,17 @@
               5000
             ],
             "minimum": 1
+          },
+          "endsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last day, included, with the rules of `startsOn`. It is not before `startsOn`. Absent or null has no last day.",
+            "examples": [
+              "2026-12-31"
+            ]
           },
           "id": {
             "type": "string",
@@ -37009,6 +37046,17 @@
             ],
             "examples": [
               "order"
+            ]
+          },
+          "startsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day the cashier can pick it, written `YYYY-MM-DD`, a business date of the outlet that sells. Absent or null has no first day.",
+            "examples": [
+              "2026-12-24"
             ]
           }
         }
@@ -37117,6 +37165,8 @@
                   "scope": "order",
                   "requiresBeneficiary": false,
                   "isActive": true,
+                  "startsOn": "2026-12-24",
+                  "endsOn": "2026-12-31",
                   "createdAt": "2026-12-19T09:00:00.000Z",
                   "updatedAt": "2026-12-19T09:00:00.000Z"
                 }
@@ -37137,7 +37187,7 @@
       },
       "DiscountUpdate": {
         "type": "object",
-        "description": "Request body of `updateDiscount`. A field that is absent or null stays as it is. The `kind` never changes.",
+        "description": "Request body of `updateDiscount`. A field that is absent stays as it is, and so does one that is null, except `startsOn` and `endsOn`. The `kind` never changes.",
         "properties": {
           "amount": {
             "type": [
@@ -37150,6 +37200,17 @@
               7500
             ],
             "minimum": 1
+          },
+          "endsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "New last day, with the rules of `endsOn` in `createDiscount`. Null removes it.",
+            "examples": [
+              "2027-01-03"
+            ]
           },
           "isActive": {
             "type": [
@@ -37203,6 +37264,17 @@
             ],
             "examples": [
               "line"
+            ]
+          },
+          "startsOn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "New first day, with the rules of `startsOn` in `createDiscount`. Null removes it.",
+            "examples": [
+              "2026-12-24"
             ]
           }
         }

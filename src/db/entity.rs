@@ -299,6 +299,8 @@ pub mod discount {
         pub scope: String,
         pub requires_beneficiary: bool,
         pub is_active: bool,
+        pub starts_on: Option<TimeDate>,
+        pub ends_on: Option<TimeDate>,
         pub create_hash: Vec<u8>,
         pub created_at: TimeDateTimeWithTimeZone,
         pub updated_at: TimeDateTimeWithTimeZone,
