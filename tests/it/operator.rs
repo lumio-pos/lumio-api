@@ -34,11 +34,19 @@ const OPERATOR_URL: &str = "LUMIO_OPERATOR_DATABASE_URL";
 const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
+// Every function that lumio_operator may execute, with the columns it returns.
 const OPERATOR_FUNCTIONS: [&str; 4] = [
-    "operator_mark_invoice_paid",
-    "operator_tenant_outlets",
-    "operator_tenant_owners",
-    "operator_tenants",
+    "operator_mark_invoice_paid: \
+     TABLE(outcome text, tenant uuid, period_from text, period_to text)",
+    "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
+    "operator_tenant_owners: TABLE(name text, email text)",
+    "operator_tenants: \
+     TABLE(name text, created_at timestamp with time zone, subscription_tenant_id uuid, \
+     subscription_trial_ends_at timestamp with time zone, \
+     subscription_current_period_start timestamp with time zone, \
+     subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
+     subscription_created_at timestamp with time zone, \
+     subscription_updated_at timestamp with time zone)",
 ];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.
 // It cannot change or delete an entry of the log, make a second Owner role or change an email.
@@ -780,7 +788,7 @@ async fn the_operator_role_reaches_its_functions_and_the_tables_of_lumio_staff_o
     .unwrap();
     assert_eq!(sequences, Vec::<String>::new());
     let functions: Vec<String> = sqlx::query_scalar(
-        "select p.proname::text from pg_proc p
+        "select p.proname::text || ': ' || pg_get_function_result(p.oid) from pg_proc p
          where p.pronamespace = 'public'::regnamespace
            and has_function_privilege('lumio_operator', p.oid, 'execute')
          order by 1",
