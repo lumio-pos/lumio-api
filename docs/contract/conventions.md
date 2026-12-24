@@ -101,7 +101,7 @@ The device operations follow the table above. `enrolDevice` and `refreshDeviceTo
 
 ## Cost fields
 
-Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111). The same holds for `grossProfitAmount` and `uncostedAmount`. An export leaves these cells empty. Settled by the session on 23 December 2026 (LUM-141). `getProfitReport` needs `costs.view` (LUM-142) and `expenses.manage` (LUM-155). Settled by the session on 23 December 2026.
+Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it. Proposal (C111). The one exception is the pull of `cashier-desktop`, which carries the typed costs (`sync.md`, "pullChanges"), and the stock levels. `getSale` for a till still has none. Settled by the session on 24 December 2026 (LUM-298). The same holds for `grossProfitAmount` and `uncostedAmount`. An export leaves these cells empty. Settled by the session on 23 December 2026 (LUM-141). `getProfitReport` needs `costs.view` (LUM-142) and `expenses.manage` (LUM-155). Settled by the session on 23 December 2026.
 
 ## Caching
 

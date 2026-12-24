@@ -20,8 +20,8 @@ use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
     body::{
-        self, Body, DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig,
-        DeviceStaffProfile, Puller, Which,
+        self, Body, DeviceIngredient, DeviceItem, DeviceModifier, DeviceModifierGroup,
+        DeviceOutletConfig, DeviceStaffProfile, Puller, Which,
     },
     change::{SyncChangeAction, SyncEntityType},
     contact,
@@ -210,6 +210,9 @@ pub(in crate::api) struct SyncPullChange {
     modifier: Option<DeviceModifier>,
     #[schema(schema_with = cash_refund_body)]
     cash_refund: Option<CashMovement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = ingredient_body)]
+    ingredient: Option<DeviceIngredient>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -307,6 +310,13 @@ fn cash_refund_body() -> Schema {
     )
 }
 
+fn ingredient_body() -> Schema {
+    nullable_body(
+        "DeviceIngredient",
+        "Filled when `entity` is `ingredient` and `action` is `upsert`, else absent. Only the desktop cashier gets it.",
+    )
+}
+
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
         let action = if body.is_some() {
@@ -328,6 +338,7 @@ impl SyncPullChange {
             modifier_group: None,
             modifier: None,
             cash_refund: None,
+            ingredient: None,
         };
         match body {
             Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
@@ -339,6 +350,7 @@ impl SyncPullChange {
             Some(Body::ModifierGroup(group)) => change.modifier_group = Some(group),
             Some(Body::Modifier(modifier)) => change.modifier = Some(modifier),
             Some(Body::CashRefund(movement)) => change.cash_refund = Some(movement),
+            Some(Body::Ingredient(ingredient)) => change.ingredient = Some(ingredient),
             None => {}
         }
         change
@@ -442,7 +454,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet and the cash refunds paid out of the shifts of the device, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet and the cash refunds paid out of the shifts of the device, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,
@@ -488,8 +500,9 @@ pub(in crate::api) async fn pull_changes(
         .await
         .map_err(database_error)?;
     let device = touch(&tx, session.device_id, session.epoch).await?;
-    let cursor = cursor::parse(checked.cursor.as_deref(), session.epoch);
+    let cursor = cursor::parse(checked.cursor.as_deref(), app, session.epoch);
     let puller = Puller {
+        app,
         device_id: session.device_id,
         outlet_id: session.outlet_id,
         device_letter: device.device_letter.clone(),
@@ -685,21 +698,26 @@ async fn changes_page(
         (true, Some(last)) => last.version,
         _ => version,
     };
-    // A record the device may not see now is a delete, whatever the writer saw. A cash refund is
-    // the exception: it is stamped for every device of the outlet and only one of them owns its
-    // shift, so for the others it is not a record they held and nothing is sent.
+    // A record the device may not see now is a delete, whatever the writer saw. Two are no record
+    // the device could have held, so nothing is sent: a cash refund is stamped for every device of
+    // the outlet and only one of them owns its shift, and Android knows no ingredient.
+    let never_held = |entity| match entity {
+        SyncEntityType::CashRefund => true,
+        SyncEntityType::Ingredient => matches!(puller.app, ClientApp::CashierAndroid),
+        _ => false,
+    };
     let changes = rows
         .iter()
         .filter_map(|row| {
             let body = bodies.remove(&(row.entity, row.id));
-            (body.is_some() || row.entity != SyncEntityType::CashRefund)
+            (body.is_some() || !never_held(row.entity))
                 .then(|| SyncPullChange::new(row.entity, row.id, row.version, body))
         })
         .collect();
     Ok(Page {
         reset: false,
         changes,
-        next_cursor: cursor::changes(epoch, next),
+        next_cursor: cursor::changes(puller.app, epoch, next),
         has_more,
     })
 }
@@ -730,8 +748,8 @@ async fn snapshot_page(
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let next_cursor = match (has_more, rows.last()) {
-        (true, Some((entity, id, _))) => cursor::snapshot(epoch, at, *entity, *id),
-        _ => cursor::changes(epoch, at),
+        (true, Some((entity, id, _))) => cursor::snapshot(puller.app, epoch, at, *entity, *id),
+        _ => cursor::changes(puller.app, epoch, at),
     };
     Ok(Page {
         reset: last.is_none(),

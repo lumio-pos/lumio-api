@@ -19,8 +19,8 @@ use utoipa::{
 };
 
 use super::{
-    Fields, ItemSaleKind, NAME_MAX, UNIT_MAX, barcode_field, column_changes, is_sellable, new_row,
-    service_flag, typed_cost_field, write_error,
+    Fields, ItemSaleKind, NAME_MAX, UNIT_MAX, barcode_field, column_changes, new_row, service_flag,
+    stamps_of, typed_cost_field, write_error,
 };
 use crate::{
     api::{
@@ -664,15 +664,12 @@ impl Plan {
 
         for (changes, active) in self.updates {
             let updated = active.update(tx).await.map_err(database_error)?;
-            // No till holds the cost.
-            let reaches_till = !changes.is_only("isCostChanged");
             changes
                 .write(tx, actor, "item.update", "item", updated.id)
                 .await
                 .map_err(database_error)?;
-            if reaches_till && is_sellable(&updated) {
-                stamps.push((SyncEntityType::Item, updated.id, SyncChangeAction::Upsert));
-            }
+            // An import changes neither what the row is nor whether it is on.
+            stamps.extend(stamps_of(None, &updated));
         }
         // The stamp is the last statement.
         stamp_tenant_wide_many(tx, &stamps)
@@ -687,7 +684,7 @@ impl Plan {
     operation_id = "importItems",
     tag = crate::api::CATALOGUE_TAG,
     summary = "Create and update items from the rows of a file",
-    description = "Creates and updates up to 500 items in one call. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `costAmount` that is not null, 0 included, needs `costs.view` too, and answers 403 `E-110011` without it. A row with a `barcode` finds the active item with exactly that barcode. A row without one finds the active item that has no barcode and the same name, ignoring letter case. A row that finds no item creates one, which is active, is no ingredient, has no modifier group and is sold in every outlet. An archived item is never found. An ingredient is found like any item, so its cost can be imported, but a row that gives it another price is skipped. A field that is absent or null keeps the value of the item that is found. With `isDryRun` true the answer says what would happen, and nothing is stored. A malformed value refuses the whole request with 400 `E-100005`, and `field` names the row, counted from 0, such as `rows.3.barcode`. So does a row that repeats the barcode, or the name without a barcode, of an earlier row. A row that clashes with the catalogue is skipped and the others are stored, and its `error` has the first that fits: `E-100005` on `name` when more than one active item without a barcode has this name, `E-100005` on `price` when a new item has none or the item found is an ingredient and the row gives it another price, `E-100005` on `isTaxed`, `isStocked` or `isIngredient` when it is true for a service, and `E-210005` on `categoryName` when the category is archived. A barcode or a category name that another person takes while the import runs answers 409 `E-210006` or `E-210003`, and nothing is stored. The same request can be sent again after any failure, because it finds the items of the first one. The imports of a tenant run one after another, and one that waits over 5 seconds answers 503 `E-100004`. A new or changed item that is on sale reaches the tills at their next pull, and a change of the cost alone reaches none. The writes are recorded as `category.create`, `item.create` and `item.update`, one entry for each record.",
+    description = "Creates and updates up to 500 items in one call. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `costAmount` that is not null, 0 included, needs `costs.view` too, and answers 403 `E-110011` without it. A row with a `barcode` finds the active item with exactly that barcode. A row without one finds the active item that has no barcode and the same name, ignoring letter case. A row that finds no item creates one, which is active, is no ingredient, has no modifier group and is sold in every outlet. An archived item is never found. An ingredient is found like any item, so its cost can be imported, but a row that gives it another price is skipped. A field that is absent or null keeps the value of the item that is found. With `isDryRun` true the answer says what would happen, and nothing is stored. A malformed value refuses the whole request with 400 `E-100005`, and `field` names the row, counted from 0, such as `rows.3.barcode`. So does a row that repeats the barcode, or the name without a barcode, of an earlier row. A row that clashes with the catalogue is skipped and the others are stored, and its `error` has the first that fits: `E-100005` on `name` when more than one active item without a barcode has this name, `E-100005` on `price` when a new item has none or the item found is an ingredient and the row gives it another price, `E-100005` on `isTaxed`, `isStocked` or `isIngredient` when it is true for a service, and `E-210005` on `categoryName` when the category is archived. A barcode or a category name that another person takes while the import runs answers 409 `E-210006` or `E-210003`, and nothing is stored. The same request can be sent again after any failure, because it finds the items of the first one. The imports of a tenant run one after another, and one that waits over 5 seconds answers 503 `E-100004`. A new or changed item that is on sale reaches the tills at their next pull, and a changed ingredient that is on reaches the desktop cashier. The writes are recorded as `category.create`, `item.create` and `item.update`, one entry for each record.",
     request_body(
         content = ItemImport,
         description = "The rows of the file.",

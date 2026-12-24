@@ -262,7 +262,7 @@ async fn the_rows_of_a_new_category_share_it() {
 }
 
 #[tokio::test]
-async fn a_change_of_the_cost_alone_reaches_no_till() {
+async fn a_change_of_the_cost_alone_stamps_the_item_for_the_desktop() {
     let (mut f, owner) = shop().await;
     let tenant = f.tenant().await;
     let version = f.version(&tenant).await;
@@ -272,7 +272,7 @@ async fn a_change_of_the_cost_alone_reaches_no_till() {
     assert_eq!(ok(&indomie)["costAmount"], "2900");
     let (_, after) = f.audit_values("item.update").await;
     assert_eq!(after, Some(json!({"isCostChanged": true})));
-    assert_eq!(f.version(&tenant).await, version);
+    assert_eq!(f.version(&tenant).await, version + 1);
 }
 
 #[tokio::test]
@@ -364,8 +364,10 @@ async fn the_row_of_an_archived_item_makes_a_new_one() {
 
 #[tokio::test]
 async fn an_ingredient_gets_its_cost_by_name() {
-    let (f, owner) = shop().await;
+    let (mut f, owner) = shop().await;
     created(&f.post(ITEMS, &owner, &ingredient(203, "Gula Pasir")).await);
+    let tenant = f.tenant().await;
+    let version = f.version(&tenant).await;
     let rows = json!([{"name": "Gula Pasir", "costAmount": "17.5"}]);
     let reply = import(&f, &owner, &rows).await;
     assert_eq!(statuses(&reply), ["updated"]);
@@ -373,6 +375,12 @@ async fn an_ingredient_gets_its_cost_by_name() {
     let sugar = f.get(&item_path(203), &owner).await;
     assert_eq!(ok(&sugar)["costAmount"], "17.5");
     assert_eq!(ok(&sugar)["isIngredient"], true);
+    let stamped: String = f
+        .scalar(&format!(
+            "select entity || ' ' || action from sync_change where version > {version}"
+        ))
+        .await;
+    assert_eq!(stamped, "ingredient upsert");
 }
 
 #[tokio::test]

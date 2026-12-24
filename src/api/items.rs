@@ -40,7 +40,7 @@ use super::{
     read_only::ensure_writable,
     stock::{Costs, cost_field},
     subscription::utc_text,
-    sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
+    sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
 };
 use crate::{
     audit::{self, Actor, Changes},
@@ -892,6 +892,42 @@ pub(super) fn is_sellable(row: &item::Model) -> bool {
     row.is_active && !row.is_ingredient
 }
 
+fn is_active_ingredient(row: &item::Model) -> bool {
+    row.is_active && row.is_ingredient
+}
+
+/// What a write of an item stamps: the item when it was or is on sale, and the ingredient when it
+/// was or is one that is on. A row that was and stays neither is in no copy of a device. `before`
+/// is None for a new row.
+pub(super) fn stamps_of(
+    before: Option<&item::Model>,
+    after: &item::Model,
+) -> Vec<(SyncEntityType, Uuid, SyncChangeAction)> {
+    [
+        (
+            SyncEntityType::Item,
+            before.is_some_and(is_sellable),
+            is_sellable(after),
+        ),
+        (
+            SyncEntityType::Ingredient,
+            before.is_some_and(is_active_ingredient),
+            is_active_ingredient(after),
+        ),
+    ]
+    .into_iter()
+    .filter(|&(_, was_held, is_held)| was_held || is_held)
+    .map(|(entity, _, is_held)| {
+        let action = if is_held {
+            SyncChangeAction::Upsert
+        } else {
+            SyncChangeAction::Delete
+        };
+        (entity, after.id, action)
+    })
+    .collect()
+}
+
 /// Reads the category of an item `FOR SHARE`, before the item is locked. An archive of the
 /// category takes the category lock first, so it waits for this write or this write waits for it,
 /// and an archived category never ends up with an active item. A category that does not exist is
@@ -1172,7 +1208,7 @@ pub(super) async fn list_items(
     operation_id = "createItem",
     tag = super::CATALOGUE_TAG,
     summary = "Create an item",
-    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An ingredient, an archived item and an item turned off everywhere reach none. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
+    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An archived item and an item turned off everywhere reach none, and an ingredient that is on reaches the desktop cashier only. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
     request_body(
         content = ItemCreate,
         description = "The new item.",
@@ -1253,13 +1289,10 @@ pub(super) async fn create_item(
                     )
                     .await
                     .map_err(database_error)?;
-                    // An item that is not on sale is in no copy of a device, so there is nothing
-                    // to stamp. The stamp is the last statement.
-                    if is_sellable(&row) {
-                        stamp_tenant_wide(&tx, SyncEntityType::Item, id, SyncChangeAction::Upsert)
-                            .await
-                            .map_err(database_error)?;
-                    }
+                    // The stamp is the last statement.
+                    stamp_tenant_wide_many(&tx, &stamps_of(None, &row))
+                        .await
+                        .map_err(database_error)?;
                     let item = Item::new(
                         row,
                         &fields.unavailable_outlet_ids,
@@ -1324,7 +1357,7 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount, and reaches no till.",
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount. A change of an ingredient, its cost included, reaches the desktop cashier, and one that is archived or made an item on sale leaves it. The Android cashier gets no cost and no ingredient.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         content = ItemInput,
@@ -1406,9 +1439,6 @@ pub(super) async fn update_item(
             texts(&fields.unavailable_outlet_ids),
         );
     }
-    // No till holds the cost.
-    let reaches_till = !changes.is_only("isCostChanged");
-
     let item = if changes.is_empty() {
         row
     } else {
@@ -1456,18 +1486,10 @@ pub(super) async fn update_item(
             )
             .await
             .map_err(database_error)?;
-        // An item that was not on sale and stays off, such as an ingredient that stays one, is in
-        // no copy of a device. The stamp is the last statement.
-        if reaches_till && (is_sellable(&row) || is_sellable(&updated)) {
-            let action = if is_sellable(&updated) {
-                SyncChangeAction::Upsert
-            } else {
-                SyncChangeAction::Delete
-            };
-            stamp_tenant_wide(&tx, SyncEntityType::Item, item_id, action)
-                .await
-                .map_err(database_error)?;
-        }
+        // The stamp is the last statement.
+        stamp_tenant_wide_many(&tx, &stamps_of(Some(&row), &updated))
+            .await
+            .map_err(database_error)?;
         updated
     };
     let photo = photo_of_item(&tx, item_id, urls.as_ref()).await?;

@@ -17,8 +17,8 @@ mod staff_lock;
 mod state;
 
 pub(super) use body::{
-    DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig, DeviceStaffProfile,
-    DeviceTender,
+    DeviceIngredient, DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig,
+    DeviceStaffProfile, DeviceTender,
 };
 pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
 pub(super) use push::{

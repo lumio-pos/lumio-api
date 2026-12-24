@@ -798,6 +798,7 @@ fn base_document() -> OpenApi {
                 .schema_from::<sync::DeviceItem>()
                 .schema_from::<sync::DeviceModifierGroup>()
                 .schema_from::<sync::DeviceModifier>()
+                .schema_from::<sync::DeviceIngredient>()
                 .schema_from::<sync::SyncPullChange>()
                 .schema_from::<sync::SyncPullResult>()
                 .schema_from::<sync::SyncOperationType>()

@@ -154,6 +154,8 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
 
     let outlet = local.body("outlet", &id(1));
     assert_eq!(outlet["name"], "Kedai 1");
+    assert_eq!(outlet["address"], Value::Null);
+    assert_eq!(outlet["phone"], Value::Null);
     assert_eq!(outlet["timeZone"], "Asia/Jakarta");
     assert_eq!(outlet["businessDayCutoff"], "00:00");
     assert_eq!(outlet["businessDayEffectiveFrom"], Value::Null);
@@ -174,6 +176,8 @@ async fn the_first_pull_is_a_full_download_of_what_the_device_may_see() {
     assert_eq!(with_pin["name"], "Profile 10");
     assert_eq!(with_pin["roleId"], s.cashier);
     assert_eq!(with_pin["lockState"], "none");
+    assert_eq!(with_pin["hasAllOutlets"], false);
+    assert_eq!(local.body("staff_profile", &id(12))["hasAllOutlets"], true);
     assert!(
         with_pin["pinVerifier"].as_str().unwrap().len() > 20,
         "{with_pin}"
