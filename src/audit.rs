@@ -81,6 +81,11 @@ impl Changes {
         self.after.keys().all(|key| key == field)
     }
 
+    /// The changed fields as they were and as they are, one JSON object each.
+    pub fn into_before_and_after(self) -> (Value, Value) {
+        (Value::Object(self.before), Value::Object(self.after))
+    }
+
     /// Writes the audit entry of an update that made these changes.
     pub async fn write(
         self,
@@ -90,14 +95,15 @@ impl Changes {
         entity_type: &str,
         entity_id: Uuid,
     ) -> Result<(), DbErr> {
+        let (before, after) = self.into_before_and_after();
         record(
             tx,
             actor,
             action,
             entity_type,
             entity_id,
-            Some(Value::Object(self.before)),
-            Some(Value::Object(self.after)),
+            Some(before),
+            Some(after),
         )
         .await
     }

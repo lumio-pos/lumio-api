@@ -37,6 +37,7 @@ mod owner_dashboard;
 mod password;
 mod platform_audit;
 mod platform_logs;
+mod platform_roles;
 mod platform_session;
 mod platform_setup;
 mod platform_sign_in;

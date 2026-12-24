@@ -823,6 +823,28 @@ pub mod audit_event {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+// The roles of Lumio staff, which only `lumio_operator` reads and writes.
+pub mod platform_role {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "platform_role")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub name: String,
+        pub is_owner: bool,
+        pub permissions: Vec<String>,
+        pub create_hash: Option<Vec<u8>>,
+        pub created_at: TimeDateTimeWithTimeZone,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // The log of Lumio staff, which only `lumio_operator` reads. Without `details`, for the reason
 // `audit_event` is without `before`.
 pub mod platform_audit {

@@ -146,6 +146,10 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
 /// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
 /// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
+/// - `E-700007`: status 404. The role of the Lumio staff is not found.
+/// - `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.
+/// - `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.
+/// - `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.
 /// - `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
@@ -362,6 +366,14 @@ pub enum ApiError {
     InvalidSetupLink,
     #[serde(rename = "E-700003")]
     InvalidSetupCode,
+    #[serde(rename = "E-700007")]
+    PlatformRoleNotFound,
+    #[serde(rename = "E-700008")]
+    PlatformRoleNameTaken,
+    #[serde(rename = "E-700009")]
+    PlatformRoleInUse,
+    #[serde(rename = "E-700010")]
+    PlatformRoleIsOwner,
     #[serde(rename = "E-700011")]
     PlatformTenantNotFound,
 }
@@ -758,6 +770,19 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The code is wrong or its 30 seconds are over. Type the code the app shows now.",
             ),
+            Self::PlatformRoleNotFound => (StatusCode::NOT_FOUND, "The role is not found."),
+            Self::PlatformRoleNameTaken => (
+                StatusCode::CONFLICT,
+                "A role with this name exists. Names are compared ignoring letter case.",
+            ),
+            Self::PlatformRoleInUse => (
+                StatusCode::CONFLICT,
+                "A staff member has the role. Give those staff another role first.",
+            ),
+            Self::PlatformRoleIsOwner => (
+                StatusCode::FORBIDDEN,
+                "The Owner role cannot be changed or deleted.",
+            ),
             Self::PlatformTenantNotFound => (StatusCode::NOT_FOUND, "The tenant is not found."),
         };
         (status, self.body(Cow::Borrowed(message)))
@@ -808,6 +833,7 @@ impl ApiError {
             Self::RefundNoteRequired => "note",
             Self::ReportRangeReversed => "businessDateFrom",
             Self::ReportRangeTooLong => "businessDateTo",
+            Self::PlatformRoleNameTaken => "name",
             _ => ROOT_FIELD,
         }
     }

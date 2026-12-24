@@ -4,6 +4,7 @@
 mod audit_actors;
 mod audit_entries;
 mod principal;
+mod roles;
 mod session;
 mod setup;
 mod sign_in;
@@ -30,6 +31,14 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_actors::list_platform_audit_actors))
         .routes(routes!(tenants::list_platform_tenants))
         .routes(routes!(tenants::get_platform_tenant))
+        .routes(routes!(
+            roles::list_platform_roles,
+            roles::create_platform_role
+        ))
+        .routes(routes!(
+            roles::update_platform_role,
+            roles::delete_platform_role
+        ))
         .merge(public_router())
 }
 
@@ -74,6 +83,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<audit_actors::PlatformAuditActor>()
                 .schema_from::<audit_entries::PlatformAuditEntry>()
                 .schema_from::<PlatformPermission>()
+                .schema_from::<roles::PlatformRole>()
                 .schema_from::<session::PlatformRoleRef>()
                 .schema_from::<session::PlatformSession>()
                 .schema_from::<setup::PlatformSetup>()
