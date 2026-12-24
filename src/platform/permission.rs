@@ -31,6 +31,12 @@ impl PlatformPermission {
         }
     }
 
+    /// The permission a name stands for. What belongs to the Owner role alone has no name, so no
+    /// role can be given it.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        ALL.into_iter().find(|permission| permission.name() == name)
+    }
+
     fn description(self) -> &'static str {
         match self {
             Self::InvoicesView => "See the invoices of every shop, with their amounts.",
