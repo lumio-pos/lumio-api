@@ -9,7 +9,10 @@ use std::{
 use lumio_api::{Job, JobError, JobOutcome, JobReport, Runner};
 use sea_orm::DbErr;
 use sqlx::{PgConnection, Row};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::{
+    sync::{Semaphore, mpsc, watch},
+    time::{Instant, sleep, sleep_until},
+};
 
 use crate::common::{TestDb, run, scalar};
 
@@ -452,6 +455,30 @@ async fn a_job_runs_again_only_after_its_interval() {
     assert_eq!(runner.run_once().await.len(), 1);
     assert!(runner.run_once().await.is_empty());
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_job_that_starts_late_runs_again_on_time() {
+    const INTERVAL: Duration = Duration::from_millis(400);
+    let test_db = TestDb::start().await;
+    let count = Arc::new(AtomicU32::new(0));
+    let slow = Job::new("slow", HOUR, |_| {
+        Box::pin(async {
+            sleep(INTERVAL / 2).await;
+            Ok(0)
+        })
+    });
+    let mut runner = Runner::new(
+        test_db.database(),
+        vec![slow, counting("short", INTERVAL, &count)],
+    );
+
+    let tick = Instant::now();
+    runner.run_once().await;
+    sleep_until(tick + INTERVAL).await;
+    runner.run_once().await;
+
+    assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
