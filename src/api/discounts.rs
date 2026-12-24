@@ -4,7 +4,10 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set,
+    prelude::TimeDate,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{
@@ -14,6 +17,7 @@ use utoipa::{
 
 use super::{
     bill_settings::{hundredths, rate_text},
+    business_dates::body_date,
     create::{self, CreateHash, Created},
     envelope::{Meta, array_result, object_result, success_body},
     error::{
@@ -23,6 +27,7 @@ use super::{
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
+    outlets::present,
     paging::{Paging, Sort},
     principal::Principal,
     query::ApiQuery,
@@ -130,6 +135,12 @@ pub(super) struct Discount {
     /// False when the discount is turned off: it is hidden from new sales and kept for old ones.
     #[schema(examples(true))]
     is_active: bool,
+    /// The first day the discount can be picked, a business date of the outlet that sells. Null has no first day.
+    #[schema(required = true, format = Date, examples("2026-12-24"))]
+    starts_on: Option<String>,
+    /// The last day the discount can be picked, included, a business date of the outlet that sells. Null has no last day.
+    #[schema(required = true, format = Date, examples("2026-12-31"))]
+    ends_on: Option<String>,
     /// When the discount was created.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
     created_at: String,
@@ -148,6 +159,8 @@ fn discount_example() -> serde_json::Value {
         "scope": "order",
         "requiresBeneficiary": false,
         "isActive": true,
+        "startsOn": "2026-12-24",
+        "endsOn": "2026-12-31",
         "createdAt": "2026-12-19T09:00:00.000Z",
         "updatedAt": "2026-12-19T09:00:00.000Z",
     })
@@ -201,6 +214,12 @@ pub(super) struct DiscountCreate {
     /// Whether the discount is on. Absent means true.
     #[schema(examples(true))]
     is_active: Option<bool>,
+    /// The first day the cashier can pick it, written `YYYY-MM-DD`, a business date of the outlet that sells. Absent or null has no first day.
+    #[schema(format = Date, examples("2026-12-24"))]
+    starts_on: Option<String>,
+    /// The last day, included, with the rules of `startsOn`. It is not before `startsOn`. Absent or null has no last day.
+    #[schema(format = Date, examples("2026-12-31"))]
+    ends_on: Option<String>,
 }
 
 // The derive drops the example of an optional inline enum, so the schema is built here.
@@ -215,7 +234,7 @@ fn new_scope() -> Schema {
         .into()
 }
 
-/// Request body of `updateDiscount`. A field that is absent or null stays as it is. The `kind` never changes.
+/// Request body of `updateDiscount`. A field that is absent stays as it is, and so does one that is null, except `startsOn` and `endsOn`. The `kind` never changes.
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DiscountUpdate {
@@ -236,6 +255,14 @@ pub(super) struct DiscountUpdate {
     /// False turns the discount off. True turns it on again.
     #[schema(examples(false))]
     is_active: Option<bool>,
+    /// New first day, with the rules of `startsOn` in `createDiscount`. Null removes it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, format = Date, examples("2026-12-24"))]
+    starts_on: Option<Option<String>>,
+    /// New last day, with the rules of `endsOn` in `createDiscount`. Null removes it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, format = Date, examples("2027-01-03"))]
+    ends_on: Option<Option<String>>,
 }
 
 /// Query of `listDiscounts`.
@@ -348,6 +375,8 @@ impl TryFrom<discount::Model> for Discount {
             scope,
             requires_beneficiary: row.requires_beneficiary,
             is_active: row.is_active,
+            starts_on: row.starts_on.map(|date| date.to_string()),
+            ends_on: row.ends_on.map(|date| date.to_string()),
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
         })
@@ -416,6 +445,18 @@ fn refuse_other_value(
     }
 }
 
+fn check_period(starts_on: Option<TimeDate>, ends_on: Option<TimeDate>) -> Result<(), Response> {
+    if let (Some(starts_on), Some(ends_on)) = (starts_on, ends_on)
+        && ends_on < starts_on
+    {
+        return Err(invalid_field(
+            "endsOn",
+            "`endsOn` is before `startsOn`.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[utoipa::path(
     get,
     path = "/discounts",
@@ -478,7 +519,7 @@ pub(super) async fn list_discounts(
     operation_id = "createDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Create a discount",
-    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
+    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
     request_body(
         content = DiscountCreate,
         description = "The new discount.",
@@ -524,6 +565,17 @@ pub(super) async fn create_discount(
         }
         _ => {}
     }
+    let starts_on = body
+        .starts_on
+        .as_deref()
+        .map(|date| body_date(date, "startsOn"))
+        .transpose()?;
+    let ends_on = body
+        .ends_on
+        .as_deref()
+        .map(|date| body_date(date, "endsOn"))
+        .transpose()?;
+    check_period(starts_on, ends_on)?;
     principal.require_all_outlets()?;
     let requires_beneficiary = body.requires_beneficiary.unwrap_or(false);
     let is_active = body.is_active.unwrap_or(true);
@@ -533,7 +585,7 @@ pub(super) async fn create_discount(
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
     // The percent is written from the parsed value, so `10` and `10.00` are one body.
-    let values = json!({
+    let mut values = json!({
         "kind": body.kind.name(),
         "name": name,
         "percent": percent.map(rate_text),
@@ -542,6 +594,13 @@ pub(super) async fn create_discount(
         "requiresBeneficiary": requires_beneficiary,
         "isActive": is_active,
     });
+    // Only a date that is set is in the hash, so the hash of a discount from before the dates
+    // still matches a repeat of its create.
+    for (key, date) in [("startsOn", starts_on), ("endsOn", ends_on)] {
+        if let Some(date) = date {
+            values[key] = json!(date.to_string());
+        }
+    }
     let hash = create::hash(&values);
     let row = discount::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
@@ -553,6 +612,8 @@ pub(super) async fn create_discount(
         scope: Set(body.scope.name().to_owned()),
         requires_beneficiary: Set(requires_beneficiary),
         is_active: Set(is_active),
+        starts_on: Set(starts_on),
+        ends_on: Set(ends_on),
         create_hash: Set(hash.clone()),
         ..Default::default()
     };
@@ -633,7 +694,7 @@ pub(super) async fn get_discount(
     operation_id = "updateDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Change a discount or turn it on or off",
-    description = "Changes the fields that the body names and leaves the others. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` for an `amount` discount, an `amount` for a `percent` discount, or a `percent` of 0 answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` for an `amount` discount, an `amount` for a `percent` discount, or a `percent` of 0 answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
     params(("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
     request_body(
         content = DiscountUpdate,
@@ -668,6 +729,12 @@ pub(super) async fn update_discount(
         .transpose()?;
     let percent = body.percent.as_deref().map(parse_percent).transpose()?;
     let amount = body.amount.map(parse_amount).transpose()?;
+    let new_date = |date: Option<Option<String>>, field| {
+        date.map(|date| date.map(|date| body_date(&date, field)).transpose())
+            .transpose()
+    };
+    let starts_on = new_date(body.starts_on, "startsOn")?;
+    let ends_on = new_date(body.ends_on, "endsOn")?;
     principal.require_all_outlets()?;
 
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
@@ -678,6 +745,9 @@ pub(super) async fn update_discount(
         create::find_locked::<discount::Entity>(&tx, discount_id, true, ApiError::DiscountNotFound)
             .await?;
     refuse_other_value(kind_of(&row)?, percent.is_some(), amount.is_some())?;
+    let starts_on = starts_on.unwrap_or(row.starts_on);
+    let ends_on = ends_on.unwrap_or(row.ends_on);
+    check_period(starts_on, ends_on)?;
 
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();
@@ -710,6 +780,15 @@ pub(super) async fn update_discount(
     {
         changes.record("isActive", row.is_active, is_active);
         active.is_active = Set(is_active);
+    }
+    let text = |date: Option<TimeDate>| date.map(|date| date.to_string());
+    if starts_on != row.starts_on {
+        changes.record("startsOn", text(row.starts_on), text(starts_on));
+        active.starts_on = Set(starts_on);
+    }
+    if ends_on != row.ends_on {
+        changes.record("endsOn", text(row.ends_on), text(ends_on));
+        active.ends_on = Set(ends_on);
     }
 
     let discount = if changes.is_empty() {

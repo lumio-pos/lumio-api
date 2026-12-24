@@ -93,6 +93,10 @@ Decided on 23 December 2026:
 - The log of what Lumio staff do is kept for 3 years (LUM-153).
 - A change of staff or roles in the console holds no written reason in the first slice. Only a payment has one, its transfer reference. Settled by the session (LUM-153).
 
+Decided on 24 December 2026:
+
+- A discount can have a first and a last day, both included, and the till checks them (LUM-235). This changes the promotions of 18 December for days only.
+
 ## Not decided
 
 Open points are in `docs/open-questions.md`. Until that file exists, treat every point not listed under Fixed as open and ask the owner. Build nothing on an owner question there until it is answered, except where "Decided on 19 December 2026" says otherwise. A team choice with a working default there gives the default for the build. A team choice without one waits until the team agrees one.

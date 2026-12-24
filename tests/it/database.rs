@@ -2247,6 +2247,11 @@ async fn the_schema_holds_the_rules_of_discounts() {
             "23514",
             "discount_create_hash_check",
         ),
+        (
+            "update discount set starts_on = '2026-12-24', ends_on = '2026-12-23' where tenant_id = $1",
+            "23514",
+            "discount_period_check",
+        ),
         // Names are compared ignoring letter case, inside one tenant.
         (
             "insert into discount (tenant_id, id, name, kind, amount, scope, create_hash)

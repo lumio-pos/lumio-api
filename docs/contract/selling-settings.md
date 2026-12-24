@@ -12,7 +12,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix".
 - The bill calculation order, as far as settings need it. Proposal (C97).
 - Discounts: no ceiling, a manager creates them, a cashier picks from them, a manual discount is a role permission. Basis: owner decision 17 December 2026. The record fields are a proposal (O1.SEL). The employee discount is a proposal (O6): `requiresBeneficiary` on the discount.
 - Receipt settings per outlet (header, footer, paper width), the order ticket switch per outlet, and printer records per device. No printing on the server. Basis: owner decision 11 December 2026 for the ticket and its switch. The settings shape is assessment (`client-needs.md`, "Receipt and printer settings"), so a proposal (O1.SEL).
-- Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. Automatic promotions, such as time windows or buy-two-get-one rules, wait for a later phase.
+- Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. A discount can have a first and a last day (owner decision, 24 December 2026, LUM-235). Other automatic promotions, such as hours of the day, wait for a later phase.
 - PBJT is set per item. Each item has the flag `isTaxed`, on by default and off for a service (`ItemSaleKind` in `catalogue.md`), and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
 - Settings are edited online in the web back office. Devices read them through sync. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
 
@@ -98,6 +98,8 @@ A discount a manager creates and a cashier picks. Basis: owner decision 17 Decem
 | `scope` | string, enum `DiscountScope` | required | | Where the discount applies. |
 | `requiresBeneficiary` | boolean | required | | True when the cashier must pick a staff member as beneficiary when applying it, as for an employee discount. The sale line discount then carries `beneficiaryStaffId`. Proposal (O6). |
 | `isActive` | boolean | required | | An inactive discount is hidden from new sales and kept for old ones. |
+| `startsOn` | string, date | nullable | | First day the discount can be picked. Null has no first day. |
+| `endsOn` | string, date | nullable | not before `startsOn` | Last day the discount can be picked, included. Null has no last day. |
 | `createdAt` | string, date-time | required | read-only | |
 | `updatedAt` | string, date-time | required | read-only | |
 
@@ -117,6 +119,14 @@ Enum `DiscountScope` (Proposal, C11):
 - `order`: applies to the whole order and is allocated to lines on the sale.
 
 Settled by the session on 20 December 2026 (LUM-51): the server keeps `percent` in hundredths of a percent and writes it back with no trailing zero, so `10.50` is read back as `10.5` and `100` as `100`. The pattern of `percent` is the pattern of a bill rate plus the one value `100`, so `100.0` and `100.00` do not match it. A discount whose `isActive` is false stays in the list of `listDiscounts`, and its name stays taken. A discount is never deleted, because a sale line names it.
+
+The period of a discount (owner decision, 24 December 2026, LUM-235). The rules below are settled by the session:
+
+- `startsOn` and `endsOn` are business dates of the outlet that sells, with its time zone and cut-off. An offer starts at the start of that business day in each outlet, not at one instant for all.
+- The till offers a discount only while `isActive` is true and the business date of the sale is not before `startsOn` and not after `endsOn`. It checks this itself, also offline.
+- The server refuses and flags no sale for its day: the clock of a till can be wrong, and the sale is paid.
+- A period that starts or ends writes nothing and stamps nothing. The tills hold a discount before it starts and after it ends, until it is turned off.
+- There are no hours of the day and no days of the week.
 
 A discount applies in every outlet. It has no outlet list (Proposal, C11). The employee discount is a discount with `requiresBeneficiary` (Proposal, O6). The manager sets the value, the cashier picks the staff member, and nothing limits who or how often.
 
@@ -282,20 +292,21 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 - Method and path: `POST /discounts`
 - Permission: `discounts.manage` (a manager creates discounts, owner decision 17 December 2026).
-- Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`.
+- Request: body `DiscountCreate`: `id` (uuid, client-made), `name`, `kind`, `percent` or `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`.
 - Response: 201, `result` is `Discount`. 200 on a repeat of the same `id` and body.
 - Errors: 409 `E-140007` a discount with this name exists. 400 `E-140008` `kind` and the value fields do not match, or `percent` is 0.
 - Rules:
   - There is no ceiling on the value beyond the validity rule on `percent`. No approval step exists (owner decision 17 December 2026).
-  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values), scope, read-only.
+  - The checks run in this order: permission, body (`id`, then `name`, then `percent`, then `amount`, then `kind` against the values, then `startsOn` and `endsOn`), scope, read-only.
   - A user who does not work in all outlets is refused with `E-180002`, because a discount applies in every outlet.
   - A JSON value of the wrong type is `E-100005` on `_root`: a number in `percent`, or `12.5` or `"5000"` in `amount`. An `amount` beyond the 64-bit range is `E-100005` on `_root` too.
   - A text in `percent` that does not match the pattern of `Discount` is `E-100005` on `percent`. That covers a value above 100, `100.0` and `1.234`. An `amount` below 1 is `E-100005` on `amount`.
   - `percent` `0`, `0.0` and `0.00` match the pattern and are `E-140008` on `percent`.
   - `E-140008` names the field that is wrong. Kind `percent` with an `amount` is on `amount`, and without a `percent` on `percent`. Kind `amount` with a `percent` is on `percent`, and without an `amount` on `amount`. A null counts as absent.
   - `requiresBeneficiary` defaults to false and `isActive` to true.
+  - A `startsOn` or `endsOn` that is not a date written `YYYY-MM-DD` is `E-100005` on that field. An `endsOn` before the `startsOn` is `E-100005` on `endsOn`. A date in the past is allowed.
   - `E-140007` is on `name`, compared ignoring letter case, a discount that is off included.
-  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary` and `isActive`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
+  - A repeat is the same `id` with the same `kind`, `name`, `percent` (as a number, so `10` and `10.00` match), `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn` and `endsOn`, with the defaults filled in. It answers 200 with the stored discount, also after a later change, and writes and stamps nothing.
   - A new discount writes the audit entry `discount.create`, with its values, and stamps `discount` for the pull when it is on (`sync.md`, "pullChanges"). One that is created off stamps nothing, because no device holds it.
 - Status: Decided for who creates and no ceiling. Proposal for the fields (O1.SEL, C11).
 
@@ -313,10 +324,10 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 
 - Method and path: `PATCH /discounts/{discountId}`
 - Permission: `discounts.manage`.
-- Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`. `kind` cannot change.
+- Request: path `discountId`. Body `DiscountUpdate`: any of `name`, `percent`, `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn`, `endsOn`. `kind` cannot change.
 - Response: 200, `result` is `Discount`.
 - Errors: 404 `E-140009`. 409 `E-140007` name taken. 400 `E-140008` value does not match the kind.
-- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, so a null never empties a value, and a `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary` and `isActive`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
+- Rules: there is no delete. A manager sets `isActive` to false. Sale lines already made keep their snapshot. A change reaches devices at their next sync, and an offline sale that used the old values is still accepted. A field that is absent or null stays as it is, except that a null `startsOn` or `endsOn` removes that day. After the change `endsOn` must not be before `startsOn`, or it is `E-100005` on `endsOn`, also when the body names `startsOn` only. That check comes after the one of the value against the `kind`. A `kind` in the body is ignored. The body is checked first (`name`, `percent`, `amount`, `startsOn`, `endsOn`, with the rules of `createDiscount`), then the scope of the user (`E-180002`, as in `createDiscount`), then read-only, then the row is locked and read. A `percent` for an `amount` discount is `E-140008` on `percent`, an `amount` for a `percent` discount is `E-140008` on `amount`, and `percent` `0` is `E-140008` on `percent`. An unknown discount, or one of another tenant, is `E-140009` after those checks. A name in use is `E-140007` on `name`, and a case-only change of its own name is a change. A body that changes nothing writes no audit entry and stamps nothing. The audit entry is `discount.update`, with the changed fields as `name`, `percent` (as text), `amount`, `scope`, `requiresBeneficiary`, `isActive`, `startsOn` and `endsOn`. The write stamps `discount` for the pull when the discount was on before or is on after: an `upsert` when it is on after, and a `delete` when it was turned off. A change to a discount that is off and stays off stamps nothing.
 - Status: Proposal (O1.SEL, C11).
 
 ### getOutletReceiptSettings

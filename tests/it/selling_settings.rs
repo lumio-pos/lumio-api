@@ -1504,6 +1504,7 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
         json!({
             "id": id(101), "name": "Member 10 percent", "kind": "percent", "percent": "10",
             "amount": null, "scope": "order", "requiresBeneficiary": false, "isActive": true,
+            "startsOn": null, "endsOn": null,
             "createdAt": made["createdAt"], "updatedAt": made["updatedAt"],
         })
     );
@@ -1592,6 +1593,83 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
     assert_ne!(theirs["createdAt"], Value::Null);
     assert_eq!(discount_names(&f, &other, "").await, ["Member 10 percent"]);
     assert_eq!(discount_names(&f, &owner, "").await.len(), 6);
+}
+
+#[tokio::test]
+async fn a_discount_has_a_first_and_a_last_day_that_the_tills_pull() {
+    let mut s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    let cursor = first_cursor(f, &s.first).await;
+    let days = |discount: &Value| (discount["startsOn"].clone(), discount["endsOn"].clone());
+    let body = |starts_on: &str, ends_on: &str| {
+        json!({
+            "id": id(101), "name": "Year end", "kind": "percent", "percent": "10",
+            "scope": "order", "startsOn": starts_on, "endsOn": ends_on,
+        })
+    };
+
+    for (starts_on, ends_on, field) in [
+        ("2026-12-24", "2026-12-23", "endsOn"),
+        ("2026-12-24", "2026-12-32", "endsOn"),
+        ("24-12-2026", "2026-12-31", "startsOn"),
+    ] {
+        assert_error(
+            &f.post(DISCOUNTS, owner, &body(starts_on, ends_on)).await,
+            StatusCode::BAD_REQUEST,
+            "E-100005",
+            field,
+        );
+    }
+
+    // One day is a period, and both days are part of what a repeat has to match.
+    let one_day = body("2026-12-24", "2026-12-24");
+    let made = created(&f.post(DISCOUNTS, owner, &one_day).await).clone();
+    assert_eq!(days(&made), (json!("2026-12-24"), json!("2026-12-24")));
+    assert_eq!(ok(&f.post(DISCOUNTS, owner, &one_day).await), &made);
+    assert_error(
+        &f.post(DISCOUNTS, owner, &body("2026-12-24", "2026-12-25"))
+            .await,
+        StatusCode::CONFLICT,
+        "E-100009",
+        "_root",
+    );
+    let (changes, _) = outlet_changes(f, &s.first, &cursor).await;
+    assert_eq!(changes[0]["discount"], made);
+
+    // A change is checked against the day that stays, and leaves the day it does not name.
+    for (change, field) in [
+        (json!({"startsOn": "2026-12-25"}), "endsOn"),
+        (json!({"startsOn": "tomorrow"}), "startsOn"),
+    ] {
+        assert_error(
+            &f.patch(&discount_path(101), owner, &change).await,
+            StatusCode::BAD_REQUEST,
+            "E-100005",
+            field,
+        );
+    }
+    for (change, expected) in [
+        (
+            json!({"endsOn": "2027-01-03"}),
+            (json!("2026-12-24"), json!("2027-01-03")),
+        ),
+        (json!({"endsOn": null}), (json!("2026-12-24"), Value::Null)),
+        (
+            json!({"name": "New year"}),
+            (json!("2026-12-24"), Value::Null),
+        ),
+        (json!({"startsOn": null}), (Value::Null, Value::Null)),
+    ] {
+        let reply = f.patch(&discount_path(101), owner, &change).await;
+        assert_eq!(days(ok(&reply)), expected, "{change}");
+    }
+    assert_eq!(
+        s.f.audit_values("discount.update").await,
+        (
+            Some(json!({"startsOn": "2026-12-24"})),
+            Some(json!({"startsOn": null}))
+        )
+    );
 }
 
 #[tokio::test]
