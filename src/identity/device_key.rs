@@ -143,7 +143,7 @@ fn signed_claims<T: DeserializeOwned>(proof: &str, key: &DevicePublicKey) -> Opt
     }
     let (signing_input, signature) = proof.rsplit_once('.')?;
     let (header, payload) = signing_input.split_once('.')?;
-    let header: Header = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
+    let header: Header = json_object(header)?;
     if header.alg != "ES256" || header.typ != "JWT" {
         return None;
     }
@@ -157,12 +157,16 @@ fn signed_claims<T: DeserializeOwned>(proof: &str, key: &DevicePublicKey) -> Opt
     if !verified {
         return None;
     }
-    let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    // A struct is also read from an array, which names no member.
-    if !payload.trim_ascii_start().starts_with(b"{") {
+    json_object(payload)
+}
+
+// serde also reads a struct from an array, which names no member.
+fn json_object<T: DeserializeOwned>(part: &str) -> Option<T> {
+    let json = URL_SAFE_NO_PAD.decode(part).ok()?;
+    if !json.trim_ascii_start().starts_with(b"{") {
         return None;
     }
-    serde_json::from_slice(&payload).ok()
+    serde_json::from_slice(&json).ok()
 }
 
 #[cfg(test)]
@@ -265,6 +269,7 @@ mod tests {
             json!({"alg": "ES256", "typ": "JWT", "kid": "1"}),
             json!({"alg": "none", "typ": "JWT"}),
             json!({"alg": "HS256", "typ": "JWT"}),
+            json!(["ES256", "JWT"]),
         ] {
             assert!(staff_of(&sign(&header, &payload)).is_none(), "{header}");
         }
