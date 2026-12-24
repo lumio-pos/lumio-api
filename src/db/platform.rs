@@ -1,5 +1,6 @@
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, DbErr, SqlxPostgresConnector, TransactionTrait,
+    AccessMode, DatabaseConnection, DatabaseTransaction, DbErr, IsolationLevel,
+    SqlxPostgresConnector, TransactionTrait,
 };
 use sqlx::PgPool;
 
@@ -14,8 +15,19 @@ impl PlatformDatabase {
         Self(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
     }
 
-    // The only way in, so every read and write of Lumio staff is in a transaction.
+    // This and `begin_snapshot` are the only ways in, so every read and write of Lumio staff is in a
+    // transaction.
     pub(crate) async fn begin(&self) -> Result<DatabaseTransaction, DbErr> {
         self.0.begin().await
+    }
+
+    // As `TenantTx::begin_snapshot`: for a read whose statements must add up.
+    pub(crate) async fn begin_snapshot(&self) -> Result<DatabaseTransaction, DbErr> {
+        self.0
+            .begin_with_config(
+                Some(IsolationLevel::RepeatableRead),
+                Some(AccessMode::ReadOnly),
+            )
+            .await
     }
 }

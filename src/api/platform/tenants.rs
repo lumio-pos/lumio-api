@@ -305,7 +305,11 @@ pub(super) async fn list_platform_tenants(
         .filter(|text| !text.is_empty())
         .map(contains_pattern);
 
-    let tx = console.database.begin().await.map_err(database_error)?;
+    let tx = console
+        .database
+        .begin_snapshot()
+        .await
+        .map_err(database_error)?;
     let (rows, total) = paging
         .fetch_sql::<ListedRow>(
             &tx,
@@ -348,7 +352,11 @@ pub(super) async fn get_platform_tenant(
 ) -> Result<Json<PlatformTenantDetailBody>, Response> {
     let tenant_id = path_uuid(&tenant_id, "tenantId")?;
 
-    let tx = console.database.begin().await.map_err(database_error)?;
+    let tx = console
+        .database
+        .begin_snapshot()
+        .await
+        .map_err(database_error)?;
     let tenant = TenantRow::find_by_statement(of_tenant(
         "select * from operator_tenants($1, null)",
         tenant_id,

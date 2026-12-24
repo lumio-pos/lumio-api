@@ -14,6 +14,7 @@ use crate::common::{
     platform::{Platform, Staff},
     request, run, scalar, send, sign_up,
     sync::{COFFEE, bill, cash_and_qris, statuses, till_shop},
+    until_waiting,
 };
 
 const TENANTS: &str = "/platform/tenants";
@@ -53,6 +54,22 @@ impl Desk {
 
     async fn detail(&self, tenant: &str) -> Value {
         ok(&self.get(&format!("{TENANTS}/{tenant}")).await).clone()
+    }
+
+    // Sends the request while a transaction holds the table of the shops, which deletes the shop
+    // and commits once the request waits.
+    async fn get_during_deletion(&mut self, path: &str, tenant: &str) -> Reply {
+        let mut held = self.p.db.connect("postgres").await;
+        run(&mut held, "begin; lock table tenant").await;
+        let superuser = &mut self.p.superuser;
+        let delete = async {
+            until_waiting(superuser, 1).await;
+            let sql = format!("select identity_delete_tenant('{tenant}')");
+            assert!(scalar::<bool>(&mut held, &sql).await);
+            run(&mut held, "commit").await;
+        };
+        let (reply, ()) = tokio::join!(send(&self.p.app, self.staff.get(path)), delete);
+        reply
     }
 }
 
@@ -240,6 +257,7 @@ async fn the_only_staff_on_the_console_are_the_active_owners_with_an_account() {
 #[tokio::test]
 async fn a_deleted_shop_is_not_on_the_console() {
     let (mut f, _) = two_shops().await;
+    issue_invoices(&mut f).await;
     let tenant = f.tenant().await;
     let mut desk = Desk::open(f).await;
     desk.detail(&tenant).await;
@@ -254,10 +272,39 @@ async fn a_deleted_shop_is_not_on_the_console() {
     run(superuser, &lapse).await;
     let delete = format!("select identity_delete_tenant('{tenant}')");
     assert!(scalar::<bool>(superuser, &delete).await);
+    let kept = format!("select number from invoice where tenant_id = '{tenant}'");
+    let number: String = scalar(superuser, &kept).await;
 
     assert_eq!(desk.list("").await, [OTHER_BUSINESS]);
+    assert!(desk.list(&format!("search={number}")).await.is_empty());
     let reply = desk.get(&format!("{TENANTS}/{tenant}")).await;
     assert_error(&reply, StatusCode::NOT_FOUND, "E-700011", "_root");
+}
+
+// The first statement of each read waits for the table, and the deletion commits before the next.
+#[tokio::test]
+async fn a_shop_deleted_during_a_read_is_in_the_whole_answer() {
+    let (mut f, _) = two_shops().await;
+    let tenant = f.tenant().await;
+    let mut desk = Desk::open(f).await;
+    desk.p.db.lift_subscription_date_floor().await;
+    let lapse = "update subscription set trial_ends_at = now() - interval '13 months'";
+    run(&mut desk.p.superuser, lapse).await;
+    let other: String = scalar(
+        &mut desk.p.superuser,
+        &format!("select id::text from tenant where id <> '{tenant}'"),
+    )
+    .await;
+
+    let detail = desk
+        .get_during_deletion(&format!("{TENANTS}/{tenant}"), &tenant)
+        .await;
+    assert_eq!(column(&ok(&detail)["outlets"], "name"), ["Pusat"]);
+    assert_eq!(column(&ok(&detail)["owners"], "email"), [EMAIL]);
+
+    let list = desk.get_during_deletion(TENANTS, &other).await;
+    assert_eq!(column(ok(&list), "name"), [OTHER_BUSINESS]);
+    assert_eq!(list.body["meta"]["total"], 1);
 }
 
 // Every field of the value. One inside another is written as `status.state`.
@@ -275,10 +322,10 @@ fn fields(value: &Value) -> BTreeSet<String> {
     }
 }
 
-// The shop has a sale, an invoice and a manager, because an answer that leaks one of them looks
-// right in a shop that has none.
+// The shop has a sale and an invoice, because an answer that leaks one of them looks right in a shop
+// that has none.
 #[tokio::test]
-async fn no_role_sees_a_sale_an_amount_or_other_staff_of_a_shop() {
+async fn no_role_sees_a_sale_or_an_amount_of_a_shop() {
     let (mut f, owner, till, ctx) = till_shop(&["Pusat"]).await;
     created(&f.post(ITEMS, &owner, &item(COFFEE, "Es kopi susu")).await);
     let (cash, _) = cash_and_qris(&mut f).await;
@@ -287,7 +334,6 @@ async fn no_role_sees_a_sale_an_amount_or_other_staff_of_a_shop() {
     assert_eq!(statuses(&pushed), ["applied", "applied"]);
     issue_invoices(&mut f).await;
     assert_eq!(f.count("invoice").await, 1);
-    f.add_staff("dewi@warungsiti.example", "Manager", &[]).await;
     let tenant = f.tenant().await;
     let mut desk = Desk::open(f).await;
 
