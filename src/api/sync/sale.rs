@@ -33,7 +33,7 @@ use super::{
 use crate::{
     api::{
         decimal::{self, PERCENT, RATE},
-        discounts::{DiscountKind, DiscountScope},
+        discounts::DiscountScope,
         envelope::capped_array_result,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
         refunds::amounts::{LineFacts, line_taxes},
@@ -66,7 +66,7 @@ const TENDERS_MAX: usize = 5;
 
 /// Who chose a discount of a sale.
 ///
-/// - `preset`: a discount a manager created and the cashier picked.
+/// - `preset`: a discount a manager created, which the cashier picked or the till gave by itself.
 /// - `manual`: a discount typed by staff whose role has the permission to give one. A staff member whose role lacks it flags the sale `staff_lacked_permission`.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +74,18 @@ const TENDERS_MAX: usize = 5;
 pub(in crate::api) enum DiscountOrigin {
     Preset,
     Manual,
+}
+
+/// How a discount of a sale was worked out. The free units of a `buy_get` discount are an `amount`.
+///
+/// - `percent`: a percent of the base.
+/// - `amount`: rupiah.
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(examples("percent"))]
+pub(in crate::api) enum SaleDiscountKind {
+    Percent,
+    Amount,
 }
 
 /// What a tax of a sale is.
@@ -263,7 +275,7 @@ pub(in crate::api) struct SaleLineDiscount {
     #[schema(max_length = 1000, examples("Member 5%"))]
     pub(in crate::api) name: String,
     #[schema(inline)]
-    pub(in crate::api) kind: DiscountKind,
+    pub(in crate::api) kind: SaleDiscountKind,
     #[schema(inline)]
     pub(in crate::api) scope: DiscountScope,
     #[schema(inline)]
@@ -1999,6 +2011,7 @@ mod tests {
             ("/isTaxInclusive", json!("false"), "saleCreate"),
             ("/tenders/0/kind", json!("crypto"), "saleCreate"),
             (&format!("{discount}/kind"), json!("fixed"), "saleCreate"),
+            (&format!("{discount}/kind"), json!("buy_get"), "saleCreate"),
             (&format!("{discount}/scope"), json!("bill"), "saleCreate"),
             (&format!("{discount}/origin"), json!("auto"), "saleCreate"),
             ("/taxes/0/taxType", json!("ppn"), "saleCreate"),

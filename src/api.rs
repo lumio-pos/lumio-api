@@ -585,7 +585,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(DISCOUNTS_TAG)
-                .description(Some("The preset discounts a manager makes, as a percent or an amount of rupiah, for a line or a whole order. A cashier picks one when selling, and the tills get the ones that are on in their pull."))
+                .description(Some("The preset discounts a manager makes: a percent or an amount of rupiah, for a line or a whole order, which a cashier picks when selling, and offers such as buy 2 get 1 free, which the till gives by itself. The tills get the ones that are on in their pull."))
                 .build(),
             TagBuilder::new()
                 .name(EXPENSES_TAG)

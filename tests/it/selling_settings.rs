@@ -11,7 +11,10 @@ use tokio::task::JoinSet;
 use crate::common::{
     self, EMAIL, Reply, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
+    fixture::{
+        Fixture, ITEMS, archive_path, column, commit_later, created, id, item, item_path, ok,
+        replace_of,
+    },
     out_of_scope, sign_up,
     sync::{first_cursor, outlet_body, outlet_changes},
 };
@@ -1505,6 +1508,7 @@ async fn a_discount_is_made_read_and_listed_and_each_tenant_sees_its_own() {
             "id": id(101), "name": "Member 10 percent", "kind": "percent", "percent": "10",
             "amount": null, "scope": "order", "requiresBeneficiary": false, "isActive": true,
             "startsOn": null, "endsOn": null,
+            "buyQuantity": null, "getQuantity": null, "itemIds": null,
             "createdAt": made["createdAt"], "updatedAt": made["updatedAt"],
         })
     );
@@ -1670,6 +1674,165 @@ async fn a_discount_has_a_first_and_a_last_day_that_the_tills_pull() {
             Some(json!({"startsOn": null}))
         )
     );
+}
+
+// Buy 2 get 1 on the items 201 and 202, with the id 101.
+fn buy_two_get_one() -> Value {
+    json!({
+        "id": id(101), "name": "Buy 2 get 1", "kind": "buy_get", "scope": "line",
+        "buyQuantity": 2, "getQuantity": 1, "itemIds": [id(202), id(201)],
+    })
+}
+
+#[tokio::test]
+async fn a_buy_get_offer_is_made_changed_and_pulled_with_its_items() {
+    let mut s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    for (number, name) in [(201, "Tea"), (202, "Milk"), (203, "Bread")] {
+        created(&f.post(ITEMS, owner, &item(number, name)).await);
+    }
+    let cursor = first_cursor(f, &s.first).await;
+    add_discount(f, owner, 102, "Member").await;
+
+    let made = created(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await).clone();
+    let offer = |discount: &Value| {
+        json!([
+            discount["buyQuantity"],
+            discount["getQuantity"],
+            discount["itemIds"]
+        ])
+    };
+    assert_eq!(offer(&made), json!([2, 1, [id(201), id(202)]]));
+    assert_eq!(
+        (&made["percent"], &made["amount"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        discount_names(f, owner, "?kind=buy_get").await,
+        ["Buy 2 get 1"]
+    );
+
+    // The order of the items says nothing, so another order is the same offer.
+    let reordered = with(buy_two_get_one(), json!({"itemIds": [id(201), id(202)]}));
+    assert_eq!(ok(&f.post(DISCOUNTS, owner, &reordered).await), &made);
+    for other in [
+        json!({"itemIds": [id(201)]}),
+        json!({"buyQuantity": 3}),
+        json!({"getQuantity": 2}),
+    ] {
+        assert_error(
+            &f.post(DISCOUNTS, owner, &with(buy_two_get_one(), other))
+                .await,
+            StatusCode::CONFLICT,
+            "E-100009",
+            "_root",
+        );
+    }
+
+    // A change names what it changes, and the till gets the whole offer.
+    ok(&f
+        .patch(&discount_path(101), owner, &json!({"buyQuantity": 3}))
+        .await);
+    let changed = ok(&f
+        .patch(
+            &discount_path(101),
+            owner,
+            &json!({"itemIds": [id(203), id(201)]}),
+        )
+        .await)
+    .clone();
+    assert_eq!(offer(&changed), json!([3, 1, [id(201), id(203)]]));
+    let (changes, _) = outlet_changes(f, &s.first, &cursor).await;
+    let pulled = changes
+        .iter()
+        .find(|change| change["id"] == id(101))
+        .unwrap();
+    assert_eq!(pulled["discount"], changed);
+    assert_eq!(
+        s.f.audit_values("discount.update").await,
+        (
+            Some(json!({"itemIds": [id(201), id(202)]})),
+            Some(json!({"itemIds": [id(201), id(203)]}))
+        )
+    );
+
+    // A repeat of the create is answered although an item it names has a typed price now.
+    let (f, owner) = (&s.f, &s.owner);
+    let typed = with(
+        replace_of(&item(202, "Milk")),
+        json!({"saleKind": "open_price"}),
+    );
+    ok(&f.put(&item_path(202), owner, &typed).await);
+    assert_eq!(
+        ok(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await),
+        &changed
+    );
+}
+
+#[tokio::test]
+async fn a_buy_get_offer_is_refused_with_a_value_or_an_item_that_does_not_fit() {
+    let s = shop().await;
+    let (f, owner) = (&s.f, &s.owner);
+    created(&f.post(ITEMS, owner, &item(201, "Tea")).await);
+    created(&f.post(ITEMS, owner, &item(202, "Milk")).await);
+    let typed = with(item(203, "Repair"), json!({"saleKind": "open_price"}));
+    created(&f.post(ITEMS, owner, &typed).await);
+    let flour = with(
+        item(204, "Flour"),
+        json!({"isIngredient": true, "isStocked": true, "price": null}),
+    );
+    created(&f.post(ITEMS, owner, &flour).await);
+
+    for (change, code, field) in [
+        (json!({"percent": "10"}), "E-140008", "percent"),
+        (json!({"amount": 5000}), "E-140008", "amount"),
+        (json!({"buyQuantity": null}), "E-140008", "buyQuantity"),
+        (json!({"itemIds": null}), "E-140008", "itemIds"),
+        (json!({"scope": "order"}), "E-140008", "scope"),
+        (
+            json!({"requiresBeneficiary": true}),
+            "E-140008",
+            "requiresBeneficiary",
+        ),
+        (json!({"getQuantity": 0}), "E-100005", "getQuantity"),
+        (json!({"buyQuantity": 100}), "E-100005", "buyQuantity"),
+        (json!({"itemIds": []}), "E-100005", "itemIds"),
+        (
+            json!({"itemIds": [id(201), id(201)]}),
+            "E-100005",
+            "itemIds",
+        ),
+        (
+            json!({"itemIds": [id(201), id(299)]}),
+            "E-210007",
+            "itemIds.1",
+        ),
+        (json!({"itemIds": [id(203)]}), "E-210007", "itemIds.0"),
+        (json!({"itemIds": [id(204)]}), "E-210007", "itemIds.0"),
+    ] {
+        let body = with(buy_two_get_one(), change);
+        let reply = f.post(DISCOUNTS, owner, &body).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, code, field);
+    }
+
+    // A change keeps the rules, and a discount of another kind takes no value of an offer.
+    created(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await);
+    add_discount(f, owner, 102, "Member").await;
+    for (number, change, code, field) in [
+        (101, json!({"scope": "order"}), "E-140008", "scope"),
+        (
+            101,
+            json!({"requiresBeneficiary": true}),
+            "E-140008",
+            "requiresBeneficiary",
+        ),
+        (101, json!({"amount": 5000}), "E-140008", "amount"),
+        (101, json!({"itemIds": [id(299)]}), "E-210007", "itemIds.0"),
+        (102, json!({"buyQuantity": 2}), "E-140008", "buyQuantity"),
+    ] {
+        let reply = f.patch(&discount_path(number), owner, &change).await;
+        assert_error(&reply, StatusCode::BAD_REQUEST, code, field);
+    }
 }
 
 #[tokio::test]

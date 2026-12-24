@@ -95,7 +95,8 @@ Decided on 23 December 2026:
 
 Decided on 24 December 2026:
 
-- A discount can have a first and a last day, both included, and the till checks them (LUM-235). This changes the promotions of 18 December for days only.
+- A discount can have a first and a last day, both included, and the till checks them (LUM-235). This changes the promotions of 18 December.
+- A shop can offer some units of an item free, such as buy 2 get 1 (LUM-236). Settled by the session: the till gives it by itself, counts each item apart, and frees the cheapest units.
 
 ## Not decided
 

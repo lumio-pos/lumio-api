@@ -83,7 +83,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.
 /// - `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.
 /// - `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.
-/// - `E-140008`: status 400, field `percent` or `amount`. The value does not fit the `kind` of the discount, or `percent` is 0.
+/// - `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.
 /// - `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.
 /// - `E-140010`: status 409. The device already holds the most printers it may, which is 5.
 /// - `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.
@@ -112,7 +112,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210004`: status 404. The category is not found. A category of another tenant is not found either.
 /// - `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.
 /// - `E-210006`: status 409, field `barcode`. Another active item has this barcode.
-/// - `E-210007`: status 400, the field names which. A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.
+/// - `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.
 /// - `E-210009`: status 404. The item is not found. An item of another tenant is not found either.
 /// - `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.
 /// - `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.
@@ -591,7 +591,7 @@ impl ApiError {
             ),
             Self::DiscountValueInvalid => (
                 StatusCode::BAD_REQUEST,
-                "A percent discount needs a `percent` above 0 and no `amount`. An amount discount needs an `amount` of 1 or more and no `percent`.",
+                "A percent discount needs a `percent` above 0. An amount discount needs an `amount` of 1 or more. A buy_get discount needs `buyQuantity`, `getQuantity` and `itemIds`, the scope `line` and no beneficiary. No kind takes the values of another.",
             ),
             Self::DiscountNotFound => (StatusCode::NOT_FOUND, "The discount is not found."),
             Self::PrinterLimitReached => (
@@ -679,7 +679,7 @@ impl ApiError {
             ),
             Self::CatalogueReferenceMissing => (
                 StatusCode::BAD_REQUEST,
-                "A category, outlet, modifier group or ingredient that the body names does not exist, or the ingredient is not an ingredient.",
+                "A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.",
             ),
             Self::ItemNotFound => (StatusCode::NOT_FOUND, "The item is not found."),
             Self::PhotoTypeNotAllowed => (

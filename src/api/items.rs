@@ -658,7 +658,7 @@ fn typed_cost_field(raw: String, field: impl Into<Cow<'static, str>>) -> Result<
 }
 
 // The ids of the list `field` in the order of the body, each once.
-fn ids_field(raw: &[String], field: &'static str) -> Result<Vec<Uuid>, Response> {
+pub(super) fn ids_field(raw: &[String], field: &'static str) -> Result<Vec<Uuid>, Response> {
     let mut ids = Vec::with_capacity(raw.len());
     for (position, text) in raw.iter().enumerate() {
         let id = uuid(text).ok_or_else(|| {
