@@ -169,7 +169,12 @@ async fn a_mistake_in_a_console_setting_switches_off_the_console_and_nothing_els
         assert_eq!(api.get(GET_PLATFORM_SESSION).await, StatusCode::NOT_FOUND);
         let errors = api.end("ERROR");
         assert_eq!(errors.len(), 1, "{wrong} {value:?}: {errors:?}");
-        assert!(errors[0].contains(wrong), "{wrong} {value:?}: {errors:?}");
+        // The line for a missing setting ends with all three names.
+        let named = match value {
+            None => format!("{wrong} is not set"),
+            Some(_) => wrong.to_owned(),
+        };
+        assert!(errors[0].contains(&named), "{wrong} {value:?}: {errors:?}");
     }
 }
 
