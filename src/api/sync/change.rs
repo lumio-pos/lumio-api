@@ -1,6 +1,6 @@
 // The writers' side of the change log that a till pulls: every write of an outlet, a role, a staff
-// profile, a discount, a category, an item, a modifier group or a modifier stamps the records it
-// changed in its own transaction.
+// profile, a discount, a category, an item, an ingredient, a modifier group or a modifier stamps the
+// records it changed in its own transaction.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde::Serialize;
@@ -28,7 +28,7 @@ impl SyncChangeAction {
     }
 }
 
-/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier or a cash refund.
+/// The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier, a cash refund or an ingredient. Only the desktop cashier gets an ingredient.
 // The value is also the `entity` column of `sync_change`.
 // The order of the variants is the order of a snapshot. A new entity goes last, and a parent comes
 // before its children.
@@ -45,11 +45,12 @@ pub(in crate::api) enum SyncEntityType {
     ModifierGroup,
     Modifier,
     CashRefund,
+    Ingredient,
 }
 
 impl SyncEntityType {
     // Every entity, in the order a snapshot pages through them.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Outlet,
         Self::Role,
         Self::StaffProfile,
@@ -59,6 +60,7 @@ impl SyncEntityType {
         Self::ModifierGroup,
         Self::Modifier,
         Self::CashRefund,
+        Self::Ingredient,
     ];
 
     pub(super) fn name(self) -> &'static str {
@@ -72,6 +74,7 @@ impl SyncEntityType {
             Self::ModifierGroup => "modifier_group",
             Self::Modifier => "modifier",
             Self::CashRefund => "cash_refund",
+            Self::Ingredient => "ingredient",
         }
     }
 

@@ -81,6 +81,7 @@ The body of the `staff_profile` pull entity (`sync.md`, `SyncPullChange.staffPro
 | `id` | string, uuid | required | | Staff profile id. `staffId` in the ops of the till. |
 | `name` | string | required | 1 to 100 characters | Display name for the profile list on the till. |
 | `roleId` | string, uuid | required | | The role. The till finds it in its copy of the `role` entity and checks permissions offline (`roles.md`, `Role`). |
+| `hasAllOutlets` | boolean | required | | True when the profile works in every outlet of the tenant (LUM-298). |
 | `pinVerifier` | string | nullable | the format under "The PIN verifier" | The verifier. `null` means no PIN is set, so the profile cannot sign in on a till. |
 | `lockState` | string, enum `StaffLockState` | required | | `hard` means the till refuses the profile. |
 

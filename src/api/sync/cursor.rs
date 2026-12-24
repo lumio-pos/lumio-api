@@ -10,17 +10,21 @@
 // The log only holds what a writer stamped. A change that no writer stamps would never reach a
 // device with a live cursor: the permissions of the Owner role grow with the code, and a pulled
 // body that gains a field grows for every record at once. The fingerprint of the permission names
-// covers the first. For the second, bump the prefix by hand in the commit that adds the field, so
-// every cursor of the older shape downloads everything again. One bump covers every field added
-// before the next release, because only a deployed binary hands out a cursor.
+// covers the first. For the second, bump by hand in the commit that adds the field, so every cursor
+// of the older shape downloads everything again: the number of the app when the bodies of one app
+// alone gain it, else the prefix. One bump covers every field added before the next release, because
+// only a deployed binary hands out a cursor.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
 
-use super::change::SyncEntityType;
+use super::{change::SyncEntityType, pull::ClientApp};
 use crate::{api::fields::uuid, permission};
 
 const PREFIX: &str = "v7";
+// The shape of the bodies that only the desktop pulls. Android has no such number, so the cursors it
+// holds stay as they are.
+const DESKTOP_SHAPE: &str = "cashier-desktop.1";
 
 /// Where a pull continues from.
 pub(super) enum Cursor {
@@ -36,11 +40,14 @@ pub(super) enum Cursor {
 }
 
 // Four bytes keep the text short, and the check is against a mistake, not an attacker.
-fn fingerprint() -> String {
+fn fingerprint(app: ClientApp) -> String {
     let mut hasher = Sha256::new();
     for name in permission::all_names() {
         hasher.update(name.as_bytes());
         hasher.update([0]);
+    }
+    if matches!(app, ClientApp::CashierDesktop) {
+        hasher.update(DESKTOP_SHAPE);
     }
     hasher.finalize()[..4]
         .iter()
@@ -48,14 +55,20 @@ fn fingerprint() -> String {
         .collect()
 }
 
-pub(super) fn changes(epoch: Uuid, version: i64) -> String {
-    format!("{PREFIX}.{}.{epoch}.c.{version}", fingerprint())
+pub(super) fn changes(app: ClientApp, epoch: Uuid, version: i64) -> String {
+    format!("{PREFIX}.{}.{epoch}.c.{version}", fingerprint(app))
 }
 
-pub(super) fn snapshot(epoch: Uuid, at: i64, entity: SyncEntityType, id: Uuid) -> String {
+pub(super) fn snapshot(
+    app: ClientApp,
+    epoch: Uuid,
+    at: i64,
+    entity: SyncEntityType,
+    id: Uuid,
+) -> String {
     format!(
         "{PREFIX}.{}.{epoch}.s.{at}.{}.{id}",
-        fingerprint(),
+        fingerprint(app),
         entity.name()
     )
 }
@@ -68,17 +81,17 @@ fn version(text: &str) -> Option<i64> {
         .flatten()
 }
 
-pub(super) fn parse(text: Option<&str>, epoch: Uuid) -> Cursor {
-    text.and_then(|text| try_parse(text, epoch))
+pub(super) fn parse(text: Option<&str>, app: ClientApp, epoch: Uuid) -> Cursor {
+    text.and_then(|text| try_parse(text, app, epoch))
         .unwrap_or(Cursor::Start)
 }
 
-fn try_parse(text: &str, epoch: Uuid) -> Option<Cursor> {
+fn try_parse(text: &str, app: ClientApp, epoch: Uuid) -> Option<Cursor> {
     let parts: Vec<&str> = text.split('.').collect();
     let [prefix, print, device_epoch, kind, rest @ ..] = parts.as_slice() else {
         return None;
     };
-    if *prefix != PREFIX || *print != fingerprint() || *device_epoch != epoch.to_string() {
+    if *prefix != PREFIX || *print != fingerprint(app) || *device_epoch != epoch.to_string() {
         return None;
     }
     match (*kind, rest) {
@@ -97,15 +110,17 @@ fn try_parse(text: &str, epoch: Uuid) -> Option<Cursor> {
 mod tests {
     use super::*;
 
+    const APP: ClientApp = ClientApp::CashierAndroid;
+
     fn epoch() -> Uuid {
         Uuid::from_u128(7)
     }
 
     #[test]
     fn a_changes_cursor_round_trips() {
-        let text = changes(epoch(), 42);
+        let text = changes(APP, epoch(), 42);
         assert!(matches!(
-            parse(Some(&text), epoch()),
+            parse(Some(&text), APP, epoch()),
             Cursor::Changes { after: 42 }
         ));
     }
@@ -113,8 +128,8 @@ mod tests {
     #[test]
     fn a_snapshot_cursor_round_trips() {
         let id = Uuid::from_u128(9);
-        let text = snapshot(epoch(), 5, SyncEntityType::StaffProfile, id);
-        match parse(Some(&text), epoch()) {
+        let text = snapshot(APP, epoch(), 5, SyncEntityType::StaffProfile, id);
+        match parse(Some(&text), APP, epoch()) {
             Cursor::Snapshot { at, last } => {
                 assert_eq!(at, 5);
                 assert!(last == (SyncEntityType::StaffProfile, id));
@@ -125,9 +140,9 @@ mod tests {
 
     #[test]
     fn a_cursor_that_is_not_for_this_device_starts_a_download() {
-        let good = changes(epoch(), 1);
-        let other_epoch = changes(Uuid::from_u128(8), 1);
-        let other_print = good.replacen(&fingerprint(), "00000000", 1);
+        let good = changes(APP, epoch(), 1);
+        let other_epoch = changes(APP, Uuid::from_u128(8), 1);
+        let other_print = good.replacen(&fingerprint(APP), "00000000", 1);
         let older_prefix = good.replacen(PREFIX, "v4", 1);
         for text in [
             None,
@@ -138,7 +153,10 @@ mod tests {
             Some(older_prefix.as_str()),
             Some(PREFIX),
         ] {
-            assert!(matches!(parse(text, epoch()), Cursor::Start), "{text:?}");
+            assert!(
+                matches!(parse(text, APP, epoch()), Cursor::Start),
+                "{text:?}"
+            );
         }
     }
 
@@ -152,9 +170,9 @@ mod tests {
             "c.99999999999999999999",
             "x.1",
         ] {
-            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(), epoch());
+            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(APP), epoch());
             assert!(
-                matches!(parse(Some(&text), epoch()), Cursor::Start),
+                matches!(parse(Some(&text), APP, epoch()), Cursor::Start),
                 "{tail}"
             );
         }
@@ -167,11 +185,20 @@ mod tests {
             "s.1.role.not-a-uuid",
             "s.1.role",
         ] {
-            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(), epoch());
+            let text = format!("{PREFIX}.{}.{}.{tail}", fingerprint(APP), epoch());
             assert!(
-                matches!(parse(Some(&text), epoch()), Cursor::Start),
+                matches!(parse(Some(&text), APP, epoch()), Cursor::Start),
                 "{tail}"
             );
         }
+    }
+
+    // One app must not make the tills of the other download everything again.
+    #[test]
+    fn each_app_has_its_own_fingerprint() {
+        assert_ne!(
+            fingerprint(ClientApp::CashierAndroid),
+            fingerprint(ClientApp::CashierDesktop)
+        );
     }
 }

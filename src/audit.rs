@@ -76,11 +76,6 @@ impl Changes {
         self.after.is_empty()
     }
 
-    /// Whether nothing but `field` changed.
-    pub fn is_only(&self, field: &str) -> bool {
-        self.after.keys().all(|key| key == field)
-    }
-
     /// The changed fields as they were and as they are, one JSON object each.
     pub fn into_before_and_after(self) -> (Value, Value) {
         (Value::Object(self.before), Value::Object(self.after))

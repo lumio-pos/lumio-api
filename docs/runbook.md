@@ -381,6 +381,12 @@ sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set p
 
 A shop that signed up while the older release ran has a Cashier role without refunds and stock, because that release makes the roles of its own template. Run the statements of `migrations/20261224900002_let_cashiers_refund_and_record_stock.sql` once more after you went forward. They change only a role that lacks one of the three.
 
+A release that adds an entity to the pull needs a step too. An older binary answers 500 to a till that still holds a cursor of its own and reads a change it does not know. After a rollback to a release without `ingredient` (added by LUM-298) run this. A till that goes forward again downloads the ingredients anew:
+
+```
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "delete from sync_change where entity = 'ingredient'"
+```
+
 ## Backup
 
 `lumio-backup.timer` runs `lumio-backup.service` at 02:00 Jakarta time as the `postgres` user, with a delay of up to 10 minutes. `Persistent=true` runs a missed night when the VM comes back. The script makes a full backup on Sunday (Jakarta) and a differential one on the other days, then `pgbackrest check`. A backup waits for the next spread checkpoint to begin, so a run takes a few minutes even on a tiny database. One timer carries both, so a catch-up after downtime cannot start two backups that fight over the lock. Four fulls are kept (4 weeks, assessment). WAL goes to the repository all day with `archive_timeout = 300`.
