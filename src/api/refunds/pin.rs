@@ -23,7 +23,6 @@ use axum::response::Response;
 use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
 use serde_json::json;
 
-use super::create::Refunder;
 use crate::{
     api::{
         devices::{
@@ -38,7 +37,7 @@ use crate::{
     },
     audit::{self, Actor},
     db::{Database, TenantTx},
-    identity::{DeviceSession, Identity, Pin},
+    identity::{DeviceSession, Identity, Person, Pin},
     permission::Permission,
 };
 
@@ -242,14 +241,10 @@ pub(super) async fn refunder(
     tx: &TenantTx,
     session: &DeviceSession,
     staff_id: Uuid,
-) -> Result<Refunder, ApiError> {
+) -> Result<Person, ApiError> {
     let staff = staff_here(tx, session, staff_id)
         .await?
         .ok_or(ApiError::StaffNotInOutlet)?;
     require(&staff.person, Permission::SalesRefund)?;
-    Ok(Refunder {
-        staff_id,
-        staff_name: staff.person.staff_name,
-        device_id: Some(session.device_id),
-    })
+    Ok(staff.person)
 }
