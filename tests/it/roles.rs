@@ -125,9 +125,12 @@ async fn roles_are_listed_and_read_and_the_owner_role_always_lists_every_permiss
         permissions_of(&rows[0]),
         [
             "sales.sell",
+            "sales.refund",
             "shifts.open",
             "shifts.close",
-            "shifts.cash-movement"
+            "shifts.cash-movement",
+            "stock.view",
+            "stock.manage"
         ]
     );
 
@@ -424,7 +427,8 @@ async fn an_edit_bumps_the_version_a_no_op_does_not_and_the_audit_holds_the_chan
         f.audit_values("role.update").await,
         (
             Some(json!({"permissions": [
-                "sales.sell", "shifts.open", "shifts.close", "shifts.cash-movement"
+                "sales.sell", "sales.refund", "shifts.open", "shifts.close",
+                "shifts.cash-movement", "stock.view", "stock.manage"
             ]})),
             Some(json!({"permissions": ["sales.sell", "shifts.close", "stock.view"]})),
         )
@@ -676,7 +680,10 @@ async fn a_role_nobody_holds_is_deleted_and_the_entry_keeps_what_it_was() {
         (
             Some(json!({
                 "name": "Temp",
-                "permissions": ["sales.sell", "shifts.open", "shifts.close", "shifts.cash-movement"],
+                "permissions": [
+                    "sales.sell", "sales.refund", "shifts.open", "shifts.close",
+                    "shifts.cash-movement", "stock.view", "stock.manage"
+                ],
             })),
             None
         )

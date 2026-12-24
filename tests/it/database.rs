@@ -5785,9 +5785,9 @@ async fn the_price_permission_goes_to_the_roles_that_hold_the_discount_one() {
                     from t)
          insert into role (tenant_id, name, is_owner, permissions)
          select t.id, r.name, r.is_owner, r.permissions::text[]
-         from t, (values ('Owner', true, '{sales.sell,sales.manual-discount}'),
-                         ('Manager', false, '{sales.sell,sales.manual-discount}'),
-                         ('Cashier', false, '{sales.sell}')) as r (name, is_owner, permissions)",
+         from t, (values ('Owner', true, '{shifts.open,sales.manual-discount}'),
+                         ('Manager', false, '{shifts.open,sales.manual-discount}'),
+                         ('Cashier', false, '{shifts.open}')) as r (name, is_owner, permissions)",
     )
     .await;
 
@@ -5807,13 +5807,64 @@ async fn the_price_permission_goes_to_the_roles_that_hold_the_discount_one() {
     assert_eq!(
         roles,
         [
-            role("Cashier", &["sales.sell"], 1),
+            role("Cashier", &["shifts.open"], 1),
             role(
                 "Manager",
-                &["sales.sell", "sales.manual-discount", "sales.manual-price"],
+                &["shifts.open", "sales.manual-discount", "sales.manual-price"],
                 2
             ),
-            role("Owner", &["sales.sell", "sales.manual-discount"], 1),
+            role("Owner", &["shifts.open", "sales.manual-discount"], 1),
+        ]
+    );
+    let forced: bool = scalar(
+        &mut superuser,
+        "select relforcerowsecurity from pg_class where oid = 'role'::regclass",
+    )
+    .await;
+    assert!(forced);
+}
+
+#[tokio::test]
+async fn the_roles_that_sell_get_refunds_and_stock() {
+    let test_db = TestDb::migrated_to(20261224900001).await;
+    let mut superuser = test_db.connect("postgres").await;
+    run(
+        &mut superuser,
+        "with t as (insert into tenant (name) values ('A') returning id)
+         insert into role (tenant_id, name, is_owner, permissions)
+         select t.id, r.name, r.is_owner, r.permissions::text[]
+         from t, (values ('Owner', true, '{sales.sell}'),
+                         ('Cashier', false, '{sales.sell}'),
+                         ('Senior', false, '{stock.view,sales.sell}'),
+                         ('Full', false, '{sales.sell,sales.refund,stock.view,stock.manage}'),
+                         ('Storekeeper', false, '{catalogue.view}')) as r (name, is_owner, permissions)",
+    )
+    .await;
+
+    db::migrate(&test_db.url("lumio_owner")).await.unwrap();
+
+    let roles: Vec<(String, Vec<String>, i32)> =
+        sqlx::query_as("select name, permissions, version from role order by name")
+            .fetch_all(&mut superuser)
+            .await
+            .unwrap();
+    let role = |name: &str, permissions: &[&str], version: i32| {
+        let permissions = permissions.iter().map(|&held| held.to_owned()).collect();
+        (name.to_owned(), permissions, version)
+    };
+    let all = ["sales.sell", "sales.refund", "stock.view", "stock.manage"];
+    assert_eq!(
+        roles,
+        [
+            role("Cashier", &all, 2),
+            role("Full", &all, 1),
+            role("Owner", &["sales.sell"], 1),
+            role(
+                "Senior",
+                &["stock.view", "sales.sell", "sales.refund", "stock.manage"],
+                2
+            ),
+            role("Storekeeper", &["catalogue.view"], 1),
         ]
     );
     let forced: bool = scalar(

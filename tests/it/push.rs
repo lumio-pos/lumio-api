@@ -1085,6 +1085,7 @@ async fn a_role_without_the_permission_of_the_screen_gets_no_alert() {
     assert_eq!(
         got,
         expected(&[
+            (CASHIER_PHONE, "low_stock"),
             (MANAGER_PHONE, "shift_closed"),
             (OWNER_PHONE, "low_stock"),
             (OWNER_PHONE, "shift_closed"),

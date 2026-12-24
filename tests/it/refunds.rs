@@ -937,8 +937,10 @@ async fn a_user_needs_the_permission_and_a_lapsed_tenant_cannot_refund() {
     let cash = s.cash.clone();
     let body = refund(1, &[(5001, 1, "return_to_stock")], &cash, Some(1));
 
-    // The role of a cashier has neither `sales.refund` nor `sales.view`, and the permission is
-    // checked before the sale is looked up.
+    // A role with neither `sales.refund` nor `sales.view`. The permission is checked before the sale
+    // is looked up.
+    s.f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     let cashier = s.f.add_staff(CASHIER_EMAIL, "Cashier", &[]).await;
     denied(&s.f.post(&refunds_path(1), &cashier, &body).await);
     denied(&s.f.post(&refunds_path(9), &cashier, &body).await);

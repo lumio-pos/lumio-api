@@ -147,8 +147,8 @@ fn outlets_of_update() -> Schema {
 ///
 /// - `goods`: at its `price`.
 /// - `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion. Only a staff member whose role has `sales.manual-price` sells it.
-/// - `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.
-/// - `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.
+/// - `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount. `price` is the fee it proposes, and the cashier may type another.
+/// - `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount. `price` is the fee it proposes, and the cashier may type another.
 // The value is also the `sale_kind` column of `item`.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -58,7 +58,7 @@ use crate::{
 /// - `shift.open`: the device opened a shift.
 /// - `shift.close`: the device closed a shift.
 /// - `cash_movement.create`: cash was put in or taken out of the drawer of a shift.
-/// - `refund.create`: the device paid back part or all of a sale. A till sends it for every refund it made, with the refund id that it called `createRefund` with, and it is never refused for a business rule.
+/// - `refund.create`: the device paid back part or all of a sale. A till sends it for every refund it made, with the refund id it made, and it is never refused for a business rule.
 #[derive(Clone, Copy, ToSchema)]
 #[schema(examples("staff_lock.report"))]
 pub(in crate::api) enum SyncOperationType {

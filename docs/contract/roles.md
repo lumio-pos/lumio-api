@@ -8,6 +8,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix". It follows the P
 - Release 1 ships the templates Owner, Manager and Cashier, which a tenant clones and edits. Basis: owner decision of 11 December 2026. The grants of each template are a proposal (O1.ROL, C3, C43).
 - A role is a name and a list of permissions. A permission is a fixed name that Lumio defines, `<area>.<action>`. Basis: proposal (C50). The list below is collected from the permission names of the other drafts, so no operation checks a permission that is missing here.
 - A permission the role lacks is refused. There is no supervisor approval, no discount ceiling and no override. Basis: owner decision of 17 December 2026. A manual discount is the permission `sales.manual-discount`, which the Cashier template lacks. Typing a price is the permission `sales.manual-price`, which the Cashier template lacks. Decided by the owner on 23 December 2026 (LUM-129). When it was added, every role that held `sales.manual-discount` got it. Settled by the session on 23 December 2026 (LUM-133).
+- Every cashier refunds on a till without a PIN and without approval, and records stock. The Cashier template has `sales.refund`, `stock.view` and `stock.manage`, and an owner can take them from a role. Decided by the owner on 24 December 2026 (LUM-289). When it was decided, every role that held `sales.sell` got the ones it lacked. What is lost: a cashier can pay back a real sale in cash and keep the money. The trace stays: the person, the till, the time and the reason.
 - The Owner role holds every permission, cannot be edited or deleted, and one active person always holds it. Only the Owner role holds `roles.manage`, so a manager cannot edit roles. Basis: proposal (C43).
 - Never above your own rights. A caller cannot add a permission to a role that the caller lacks. A caller cannot edit, change the role of, deactivate, delete, set the PIN of, invite or cancel the invitation of a staff profile whose current role or new role holds a permission the caller lacks. The refusal is `E-130005`. Basis: PRD LUM-A-32 section 7.
 - Roles are edited online in the web back office. A cashier device gets a role with its version through sync and checks permissions offline (`sync.md`, `SyncEntityType` `role`). Basis: `CLAUDE.md` "Fixed", offline selling.
@@ -28,7 +29,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `sales.manual-discount` | Type a discount amount or percent. Preset discounts need no permission beyond `sales.sell`. | yes | yes | no |
 | `sales.manual-price` | Type the price of an item whose sale kind is `open_price`. Checked on the device. | yes | yes | no |
 | `sales.view` | List and read synced sales. | yes | yes | no |
-| `sales.refund` | Refund a sale, in the back office or on a cashier device. | yes | yes | no |
+| `sales.refund` | Refund a sale, in the back office or on a cashier device. | yes | yes | yes |
 | `shifts.open` | Open a shift. Checked on the device. | yes | yes | yes |
 | `shifts.close` | Close a shift. Checked on the device. | yes | yes | yes |
 | `shifts.cash-movement` | Record a cash in or cash out inside a shift. Checked on the device. | yes | yes | yes |
@@ -38,8 +39,8 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `catalogue.view` | Read categories, items and modifier groups. | yes | yes | no |
 | `catalogue.manage` | Create and edit categories, items, photos and modifier groups. | yes | yes | no |
 | `recipes.manage` | Create recipe versions. | yes | yes | no |
-| `stock.view` | Read stock levels, the ledger and counts. | yes | yes | no |
-| `stock.manage` | Record goods in, adjustments, waste and stock counts. | yes | yes | no |
+| `stock.view` | Read stock levels, the ledger and counts. | yes | yes | yes |
+| `stock.manage` | Record goods in, adjustments, waste and stock counts. | yes | yes | yes |
 | `costs.view` | See cost and margin fields, and type the cost of an item. Without it every `Cost` field is null and `getProfitReport` is refused (`conventions.md`, "Cost fields"). | yes | yes | no |
 | `selling-settings.view` | Read tenders, bill settings, discounts, receipt settings and printers. | yes | yes | no |
 | `tenders.manage` | Create and edit tenders and the tenders of an outlet. | yes | yes | no |
@@ -91,6 +92,8 @@ A role of the tenant. The sync pull sends this object as the body of the `role` 
 | `updatedAt` | string, date-time | required | read-only | |
 
 A new tenant gets three roles, Owner, Manager and Cashier, with the grants of the table above (`auth.md`, `confirmRegistration`). Manager and Cashier are ordinary roles.
+
+A cashier records stock on a till, which has the products from its pull. The stock pages of the back office need `catalogue.view` too, which the template does not have, so an owner adds it for a cashier who records stock there. Whoever holds `stock.manage` types the cost of goods in, also without `costs.view`, and a wrong cost moves the average cost of the item. Settled by the session on 25 December 2026 (LUM-289).
 
 ### RoleCreate (request body)
 

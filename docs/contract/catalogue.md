@@ -95,10 +95,10 @@ How a till sells an item. The server keeps the value for the till and works out 
 
 - `goods`: at its `price`.
 - `open_price`: the till asks for the price at the sale and suggests `price`, where 0 is no suggestion.
-- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee.
-- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee.
+- `pass_through`: a service that hands money on, such as a top-up, a transfer or a cash deposit into a bank account. The till asks for the amount, and `price` is the fee it proposes.
+- `cash_withdrawal`: a service that pays cash out of the drawer for money the customer sent. The till asks for the amount, and `price` is the fee it proposes.
 
-Goods always sell at `price`, and a lower price is a discount. A till sells an `open_price` item only for a staff member whose role has `sales.manual-price`, checks it offline and refuses the item otherwise. Any staff member with `sales.sell` types the amount of a service. A service has `isTaxed`, `isStocked` and `isIngredient` false (`E-100005` on the field). A recipe of a service still takes its ingredients out of stock. Remove it with an empty recipe version. An outlet whose till does not know `saleKind` turns such items off with `unavailableOutletIds`. Decided by the owner on 23 December 2026 (LUM-129). The fee from the item and the refusal to sell are settled by the session on 23 December 2026 (LUM-133).
+Goods always sell at `price`, and a lower price is a discount. A till sells an `open_price` item only for a staff member whose role has `sales.manual-price`, checks it offline and refuses the item otherwise. Any staff member with `sales.sell` types the amount of a service, and may type its fee, for which `price` is the first proposal (owner decision of 24 December 2026, LUM-288). A service has `isTaxed`, `isStocked` and `isIngredient` false (`E-100005` on the field). A recipe of a service still takes its ingredients out of stock. Remove it with an empty recipe version. An outlet whose till does not know `saleKind` turns such items off with `unavailableOutletIds`. Decided by the owner on 23 December 2026 (LUM-129). The refusal to sell is settled by the session on 23 December 2026 (LUM-133).
 
 ### ItemImport
 

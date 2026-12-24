@@ -8,7 +8,7 @@ Release 1, built. Shared rules (path prefix, envelope, shared failures, paging, 
 - List filters: outlet, business date range, shift, staff member, tender, order number, receipt number, device and status. Proposal (O1.SAL).
 - Sale detail returns the sale with its line snapshots, its tenders and its refunds. Basis: `client-needs.md` "Sale line snapshots". Field names are those of the sync push (`sync.md`), plus the server fields listed below.
 - Refunds are linked to the original sale, pay back one tender, move cash in an open shift when the tender is cash, and either return stock or book waste. Basis: Q13 (10 December 2026) and `client-needs.md` "Refunds". The rest of the refund design is a proposal.
-- A refund is made in the web back office, and also in the cashier app, by a staff member whose role has the refund permission. Both callers use `createRefund` while online. A till may also refund while it is offline, and queues every refund it made as `refund.create` with the same id (`sync.md`, "How a till refunds"). Basis: owner decisions of 18 December 2026 (C25) and 23 December 2026 (LUM-129).
+- A refund is made in the web back office, and also in the cashier app, by a staff member whose role has the refund permission. The web back office uses `createRefund`. A till needs no PIN and no approval: it queues every refund it made as `refund.create`, with and without internet (`sync.md`, "How a till refunds"; owner decision of 24 December 2026, LUM-289). `createRefund` still takes a device with a PIN. Basis: owner decisions of 18 December 2026 (C25) and 23 December 2026 (LUM-129).
 - A device refunds only a sale of its own outlet. Proposal (C17): a cash refund on a device also needs an open shift on that device, and the cash leaves that shift.
 - A sale that arrives with a problem is listed and flagged (`SaleFlag`), never hidden. Only a quarantined op, which holds no sale, is not listed. Proposal (C10, C67, C68).
 - Who may refund is a role permission. No supervisor approval exists: a role without the permission is refused. Basis: decided on 17 December 2026. Proposal (O1.ROL): `sales.view` and `sales.refund`.
@@ -221,7 +221,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 
 - Method and path: `POST /sales/{saleId}/refunds`
 - Caller: web back office, and the cashier device while online (owner decision of 18 December 2026, C25).
-- Permission: `sales.refund` (Proposal, O1.ROL: a named exception to `view` and `manage`) held by the role of the staff member who refunds: the signed-in account for the back office, the staff member proved by `staffId` and `staffPin` for a device (C99). The Cashier template does not have to include it. No supervisor approval step exists (17 December 2026).
+- Permission: `sales.refund` (Proposal, O1.ROL: a named exception to `view` and `manage`) held by the role of the staff member who refunds: the signed-in account for the back office, the staff member proved by `staffId` and `staffPin` for a device (C99). The Cashier template includes it, and an owner can take it from a role (owner decision of 24 December 2026, LUM-289). No supervisor approval step exists (17 December 2026).
 - Request: path parameter `saleId`. Body `RefundCreate`.
 - Response: 201, `result` is `Refund`. A replay of the same `id` with the same body returns 200 and the same `Refund`.
 - Errors:
@@ -269,7 +269,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
     - The refund stores the device in `deviceId` and the verified staff member in `staffId`. The audit entry names both. A cash movement is created by the verified staff member. A device sees no cost.
     - The hash of an `id` covers `staffId` for a device only, and never the PIN, so a back-office refund keeps the hash it had. A repeat from a device runs the whole check again: it needs the right PIN, counts a wrong one, and gets its 200 with the stored refund only if the profile is still active in the outlet and its role still holds the permission, as a repeat from the back office needs the permission. Another `staffId` for a used `id` is 409 `E-100009`, after its PIN check. Assessment: a repeat without a PIN would let a device token read the refunds of its outlet without a staff member.
     - The till counts the cash of the refund once: its own record and the change of its pull have the id of the refund (`sync.md`, "How a till refunds"). Settled by the session on 23 December 2026 (LUM-140).
-- Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that a till may refund offline too, only in the outlet of the sale, with `refund.create` (owner decision of 23 December 2026, LUM-129). Proposal for the rest.
+- Status: Decided for the callers: the back office and the cashier app while online, by a staff member whose role has the refund permission (owner decision of 18 December 2026, C25). Decided that a till may refund offline too, only in the outlet of the sale, with `refund.create` (owner decision of 23 December 2026, LUM-129). Decided that a till asks for no PIN and records every refund with `refund.create` (owner decision of 24 December 2026, LUM-289). Proposal for the rest.
 
 #### Refund of a service
 

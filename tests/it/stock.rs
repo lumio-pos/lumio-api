@@ -1060,7 +1060,13 @@ async fn the_permission_the_scope_the_subscription_and_the_outlet_state_are_chec
         .await;
     assert_error(&unknown, StatusCode::NOT_FOUND, "E-180001", "_root");
 
-    // A cashier holds no stock permission.
+    // The Cashier template records stock, until the owner takes that from the role.
+    created(
+        &f.post(&receipts(1), &cashier, &receipt(9, &[(SUGAR, "1", "100")]))
+            .await,
+    );
+    f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     denied(
         &f.post(&receipts(1), &cashier, &receipt(7, &[(SUGAR, "1", "100")]))
             .await,
@@ -2660,7 +2666,9 @@ async fn who_may_count_where_and_when() {
         "_root",
     );
 
-    // A cashier holds no stock permission.
+    // A role with no stock permission.
+    f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     denied(
         &f.post(&counts(1), &cashier, &count(COUNT_3, &[(SUGAR, "1")]))
             .await,

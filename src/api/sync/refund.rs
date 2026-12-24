@@ -5,8 +5,8 @@
 // cash that left the drawer always counts in the shift. The server stores what the till paid, takes
 // back only the units that were left, and flags what does not match. A refund that names a sale, a
 // line, a tender or a staff member the server does not hold cannot be stored: only its cash counts,
-// until the till sends it again. A till that could reach the server called `createRefund` with the
-// same id first, so a refund that is stored already changes nothing here.
+// until the till sends it again. A till may have called `createRefund` with the same id first, so a
+// refund that is stored already changes nothing here.
 //
 // The locks are those of `createRefund`, in the same order: the sale, the shift, the stock of the
 // outlet. `refunds/create.rs` says which cycles remain. A refund stamps no change: a till names
@@ -59,7 +59,7 @@ pub(super) const FIELD: &str = "refundCreate";
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct RefundCreatePayload {
-    /// Refund id made on the till, the one that `createRefund` was called with. A refund that the server holds already with the same values changes nothing. The `amount` of a line, `kind` and `refundedAt` are not compared, and the stored refund stays. Other values are quarantined with `E-200004`. While the server cannot store the refund, it compares only the cash and its shift.
+    /// Refund id made on the till. A till that called `createRefund` uses the same one. A refund that the server holds already with the same values changes nothing. The `amount` of a line, `kind` and `refundedAt` are not compared, and the stored refund stays. Other values are quarantined with `E-200004`. While the server cannot store the refund, it compares only the cash and its shift.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -80,7 +80,7 @@ pub(in crate::api) struct RefundCreatePayload {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")
     )]
     shift_id: String,
-    /// The staff member who refunded, whose PIN the till checked. A role without `sales.refund` flags the refund `staff_lacked_permission`.
+    /// The staff member who refunded. A role without `sales.refund` flags the refund `staff_lacked_permission`.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
