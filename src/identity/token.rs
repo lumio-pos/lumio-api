@@ -31,23 +31,18 @@ fn is_token_shaped(raw: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-// Each token type hides its secret from `Debug` and is made the same way. A `hash_only` one is also
-// hashed for storage. A `hashed` one is that and is also parsed from what a client sends.
+// Each token type hides its secret from `Debug` and is made the same way. A `hashed` one is also
+// parsed from what a client sends and hashed for storage.
 macro_rules! secret_token {
     ($(#[$doc:meta])* hashed $name:ident) => {
-        secret_token!($(#[$doc])* hash_only $name);
+        secret_token!($(#[$doc])* $name);
 
         impl $name {
             /// The token a client sent, or none when the value cannot be one of ours.
             pub fn parse(raw: &str) -> Option<Self> {
                 is_token_shaped(raw).then(|| Self(raw.to_owned()))
             }
-        }
-    };
-    ($(#[$doc:meta])* hash_only $name:ident) => {
-        secret_token!($(#[$doc])* $name);
 
-        impl $name {
             /// What the database stores and looks the token up by.
             pub fn hash(&self) -> Vec<u8> {
                 sha256(&self.0)
@@ -124,7 +119,7 @@ secret_token!(
     /// The secret in the set-up link of a member of the Lumio staff. Only its hash is stored, and
     /// one set-up uses it up. `Debug` hides it, so no log line can print it. `as_str` is for the
     /// link, the only place the raw token leaves the identity layer.
-    hash_only SetupToken
+    hashed SetupToken
 );
 
 secret_token!(

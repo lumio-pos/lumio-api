@@ -1,7 +1,11 @@
-// The console of Lumio staff in a test. The role, the person and the session are rows put in by
-// SQL, so a test of one area does not go through the sign-in.
+// The console of Lumio staff in a test. The role, the person and the session of a `Staff` are rows
+// put in by SQL, so a test of one area does not go through the sign-in. An `Invited` and a `Person`
+// are for the tests of the way in.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     Router,
@@ -9,14 +13,18 @@ use axum::{
     http::{Method, Request, header, request},
 };
 use lumio_api::{
-    AppParts, Console, WebOrigin,
+    AppParts, Console, ConsoleKey, WebOrigin,
     db::{self, DatabaseUrl, platform::PlatformDatabase},
 };
+use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 use sea_orm::prelude::Uuid;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha1::Sha1;
 use sqlx::PgConnection;
 
-use super::{TestDb, app_of, app_parts, scalar};
+use super::{
+    PASSWORD, Reply, TestDb, app_of, app_parts, fixture::ok, run, scalar, send, until_waiting,
+};
 
 pub const CONSOLE_ORIGIN: &str = "https://console.lumio.test";
 pub const CONSOLE_HOST: &str = "console.lumio.test";
@@ -24,11 +32,15 @@ pub const CONSOLE_COOKIE: &str = "__Host-lumio_console";
 pub const GET_PLATFORM_SESSION: &str = "/platform/auth/get-session";
 pub const AUDIT_ENTRIES: &str = "/platform/audit-entries";
 pub const AUDIT_ACTORS: &str = "/platform/audit-actors";
+pub const PLATFORM_SIGN_IN: &str = "/platform/auth/sign-in";
+pub const START_SETUP: &str = "/platform/auth/setup/start";
+pub const COMPLETE_SETUP: &str = "/platform/auth/setup";
 
 pub fn console(database: PlatformDatabase) -> Console {
     Console {
         origin: WebOrigin::parse(CONSOLE_ORIGIN).unwrap(),
         database,
+        key: ConsoleKey::parse(&"5ec2e7a1".repeat(8)).unwrap(),
     }
 }
 
@@ -66,25 +78,30 @@ impl Platform {
     }
 
     pub async fn owner(&mut self) -> Staff {
-        let role = scalar(
-            &mut self.superuser,
-            "select id from platform_role where is_owner",
-        )
-        .await;
+        let role = self.owner_role().await;
         self.sign_in(role).await
     }
 
     // Each call makes a role of its own with these permissions.
     pub async fn staff(&mut self, permissions: &[&str]) -> Staff {
-        let role = sqlx::query_scalar(
+        let role = self.role(permissions).await;
+        self.sign_in(role).await
+    }
+
+    pub async fn owner_role(&mut self) -> Uuid {
+        let owner = "select id from platform_role where is_owner";
+        scalar(&mut self.superuser, owner).await
+    }
+
+    pub async fn role(&mut self, permissions: &[&str]) -> Uuid {
+        sqlx::query_scalar(
             "insert into platform_role (name, permissions) values ('Role ' || $1, $2) returning id",
         )
         .bind(next_number())
         .bind(permissions)
         .fetch_one(&mut self.superuser)
         .await
-        .unwrap();
-        self.sign_in(role).await
+        .unwrap()
     }
 
     // A new person with the role and a finished set-up, whose password and second factor are made
@@ -163,4 +180,204 @@ pub fn on_console(method: Method, path: &str) -> request::Builder {
         .method(method)
         .uri(path)
         .header(header::HOST, CONSOLE_HOST)
+}
+
+// A request of the console from somebody who is not signed in.
+pub fn post_on_console(path: &str, body: &Value) -> Request<Body> {
+    on_console(Method::POST, path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+pub fn read_session(cookie: &str) -> Request<Body> {
+    on_console(Method::GET, GET_PLATFORM_SESSION)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap()
+}
+
+// A member of the staff with a set-up link and no access.
+pub struct Invited {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub token: String,
+}
+
+impl Invited {
+    pub fn finish(&self, password: &str, code: &str) -> Value {
+        json!({"token": self.token, "password": password, "code": code})
+    }
+}
+
+// A member of the staff who has finished the set-up with `PASSWORD`.
+pub struct Person {
+    pub email: String,
+    pub phone: Authenticator,
+    pub recovery_codes: Vec<String>,
+}
+
+impl Person {
+    pub fn credentials(&self, password: &str, code: &str) -> Value {
+        json!({"email": self.email, "password": password, "code": code})
+    }
+}
+
+impl Platform {
+    pub async fn post(&self, path: &str, body: Value) -> Reply {
+        send(&self.app, post_on_console(path, &body)).await
+    }
+
+    pub async fn invite(&mut self, role: Uuid) -> Invited {
+        let (id, name, email, token) = sqlx::query_as(
+            "with person as (
+                 insert into platform_staff (email, name, role_id)
+                 values ('invited-' || $1 || '@lumio.test', 'Invited ' || $1, $2)
+                 returning id, name, email
+             ), secret as (
+                 select encode(sha256(uuid_send(gen_random_uuid())), 'hex') as token
+             ), link as (
+                 insert into platform_setup_link (staff_id, token_hash, totp_seed, expires_at)
+                 select person.id, sha256(convert_to(token, 'UTF8')), sha256('no opening yet'),
+                     now() + interval '24 hours'
+                 from person, secret
+             )
+             select person.id, person.name::text, person.email, token from person, secret",
+        )
+        .bind(next_number())
+        .bind(role)
+        .fetch_one(&mut self.superuser)
+        .await
+        .unwrap();
+        Invited {
+            id,
+            name,
+            email,
+            token,
+        }
+    }
+
+    // Opens the link as its page does, and gives the authenticator app the secret.
+    pub async fn open(&self, invited: &Invited) -> Authenticator {
+        let reply = self
+            .post(START_SETUP, json!({"token": invited.token}))
+            .await;
+        Authenticator::with_secret(ok(&reply)["secret"].as_str().unwrap())
+    }
+
+    pub async fn person(&mut self, role: Uuid) -> Person {
+        let invited = self.invite(role).await;
+        let phone = self.open(&invited).await;
+        let body = invited.finish(PASSWORD, &phone.code(0));
+        let reply = self.post(COMPLETE_SETUP, body).await;
+        let person = Person {
+            email: invited.email,
+            phone,
+            recovery_codes: serde_json::from_value(ok(&reply)["recoveryCodes"].clone()).unwrap(),
+        };
+        self.forget_used_codes().await;
+        person
+    }
+
+    // The code of the current 30 seconds passes once more, so a test does not wait for the next.
+    pub async fn forget_used_codes(&mut self) {
+        run(
+            &mut self.superuser,
+            "update platform_staff set totp_last_step = 0 where totp_last_step is not null",
+        )
+        .await;
+    }
+
+    // Sends the requests so that each of them waits for the lock on its staff row at the same
+    // moment, runs `meanwhile` before they get it, and returns the replies in their order.
+    pub async fn send_at_once(
+        &mut self,
+        requests: Vec<Request<Body>>,
+        meanwhile: &str,
+    ) -> Vec<Reply> {
+        run(
+            &mut self.superuser,
+            "begin; select from platform_staff for update",
+        )
+        .await;
+        let expected = requests.len() as i64;
+        let sent: Vec<_> = requests
+            .into_iter()
+            .map(|request| {
+                // An app has one connection as the operator, so two requests need two apps.
+                let app = app_with_console(&self.db);
+                tokio::spawn(async move { send(&app, request).await })
+            })
+            .collect();
+        until_waiting(&mut self.db.connect("postgres").await, expected).await;
+        run(&mut self.superuser, &format!("{meanwhile}; commit")).await;
+        let mut replies = Vec::new();
+        for reply in sent {
+            replies.push(reply.await.unwrap());
+        }
+        replies
+    }
+
+    // The log so far, oldest first: action, actor, account and details.
+    pub async fn log(&mut self) -> Vec<(String, String, Uuid, Value)> {
+        let entries: Vec<(String, String, Uuid, String)> = sqlx::query_as(
+            "select action, actor::text, staff_id, details::text from platform_audit order by at, id",
+        )
+        .fetch_all(&mut self.superuser)
+        .await
+        .unwrap();
+        entries
+            .into_iter()
+            .map(|(action, actor, staff_id, details)| {
+                let details = serde_json::from_str(&details).unwrap();
+                (action, actor, staff_id, details)
+            })
+            .collect()
+    }
+}
+
+// The authenticator app on the phone of a person: RFC 6238, written apart from the code under test.
+pub struct Authenticator(Vec<u8>);
+
+impl Authenticator {
+    pub fn with_secret(base32: &str) -> Self {
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let bits: Vec<u8> = base32
+            .chars()
+            .map(|c| ALPHABET.find(c).unwrap() as u8)
+            .flat_map(|value| (0..5).rev().map(move |place| (value >> place) & 1))
+            .collect();
+        let (bytes, _) = bits.as_chunks::<8>();
+        Self(
+            bytes
+                .iter()
+                .map(|byte| byte.iter().fold(0, |byte, bit| (byte << 1) | bit))
+                .collect(),
+        )
+    }
+
+    // What the app shows in the current 30 seconds, or `later` times 30 seconds after them.
+    pub fn code(&self, later: i64) -> String {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let step = now.as_secs() as i64 / 30 + later;
+        let mut mac = Hmac::<Sha1>::new_from_slice(&self.0).unwrap();
+        mac.update(&step.to_be_bytes());
+        let hash = mac.finalize().into_bytes();
+        let start = usize::from(hash[19] & 0x0f);
+        let word: [u8; 4] = hash[start..start + 4].try_into().unwrap();
+        format!(
+            "{:06}",
+            (u32::from_be_bytes(word) & 0x7fff_ffff) % 1_000_000
+        )
+    }
+
+    // 6 digits that the app shows neither now nor in the minutes around now.
+    pub fn wrong_code(&self) -> String {
+        let near: Vec<_> = (-4..=4).map(|later| self.code(later)).collect();
+        (0..)
+            .map(|digits| format!("{digits:06}"))
+            .find(|code| !near.contains(code))
+            .unwrap()
+    }
 }

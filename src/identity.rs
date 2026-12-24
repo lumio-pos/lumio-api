@@ -2,7 +2,7 @@ mod app_session;
 mod change;
 mod device;
 mod device_key;
-mod enrolment_code;
+pub(crate) mod enrolment_code;
 mod input;
 mod invitation;
 mod password;

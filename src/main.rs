@@ -88,6 +88,7 @@ async fn serve(config: Config) -> io::Result<()> {
                 &console.operator_database_url,
                 "lumio-api-console",
             )),
+            key: console.key,
         }),
         Ok(None) => {
             tracing::warn!("LUMIO_CONSOLE_ORIGIN is not set, so the console of Lumio staff is off");

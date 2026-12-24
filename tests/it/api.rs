@@ -267,6 +267,7 @@ async fn a_public_route_reads_at_most_16_kib_of_body() {
             let request = Request::builder()
                 .method(method.to_ascii_uppercase().as_str())
                 .uri(path)
+                .header(header::HOST, CONSOLE_HOST)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(vec![b' '; length]))
                 .unwrap();

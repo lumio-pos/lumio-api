@@ -65,6 +65,21 @@ impl Identity {
         })
     }
 
+    /// Whether the password matches a hash that is not of an account, as the one of a member of the
+    /// Lumio staff is. With no hash it costs the same work and answers false.
+    pub async fn verify_password(
+        &self,
+        password: Password,
+        stored_hash: Option<String>,
+    ) -> Result<bool, IdentityError> {
+        Ok(self.hasher.verify(password, stored_hash).await?)
+    }
+
+    /// The hash of a password that is not of an account.
+    pub async fn hash_password(&self, password: Password) -> Result<String, IdentityError> {
+        Ok(self.hasher.hash(password).await?)
+    }
+
     /// The verifier of a PIN that a manager sets, with a new salt and the configured count.
     pub async fn pin_verifier(&self, pin: Pin) -> Result<String, IdentityError> {
         Ok(self.hasher.pin_verifier(pin, self.pin_iterations).await?)

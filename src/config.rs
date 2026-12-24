@@ -13,6 +13,7 @@ use crate::{
     identity::PinIterations,
     mail::{MailFrom, ResendApiKey},
     photos::{PhotoConfig, PhotoContainerUrl, PhotoSas},
+    platform::ConsoleKey,
     push::{FcmServiceAccount, ServiceAccountError},
 };
 
@@ -67,6 +68,7 @@ pub struct ConsoleConfig {
     pub origin: WebOrigin,
     /// The URL of the `lumio_operator` role.
     pub operator_database_url: DatabaseUrl,
+    pub key: ConsoleKey,
 }
 
 /// How the API sends email. The log transport sends nothing, so only a development setup may use it.
@@ -403,12 +405,11 @@ fn console_config(
         return Err(ConfigError::SharedConsoleOrigin);
     }
     let operator_database_url = database_url(OPERATOR_DATABASE_URL, lookup)?;
-    if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(ConfigError::InvalidConsoleKey);
-    }
+    let key = ConsoleKey::parse(&key).ok_or(ConfigError::InvalidConsoleKey)?;
     Ok(Some(ConsoleConfig {
         origin,
         operator_database_url,
+        key,
     }))
 }
 

@@ -2,12 +2,17 @@
 // `lumio_operator`, outside every tenant.
 
 pub(crate) mod audit;
+pub(crate) mod key;
 mod owner_link;
 pub(crate) mod permission;
+pub(crate) mod recovery;
 pub(crate) mod session;
 pub(crate) mod setup_link;
+pub(crate) mod sign_in;
+pub(crate) mod totp;
 
 use crate::{config::WebOrigin, db::platform::PlatformDatabase};
+pub use key::ConsoleKey;
 
 pub use owner_link::{
     CreatedOwnerLink, InvalidOwnerLink, OwnerLink, OwnerLinkError, create_owner_link,
@@ -18,4 +23,5 @@ pub use owner_link::{
 pub struct Console {
     pub origin: WebOrigin,
     pub database: PlatformDatabase,
+    pub key: ConsoleKey,
 }
