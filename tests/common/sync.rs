@@ -106,7 +106,23 @@ pub fn op(epoch: &str, sequence: i64, number: u32) -> Value {
     })
 }
 
+// A UTF-8 text of 1 MiB less what `sync_quarantine.stored_bytes` adds: 1 KiB and two quotes.
+const MIB_TEXT: usize = 1024 * 1024 - 1024 - 2;
+
 impl Fixture {
+    // Gives the till the quarantined operations that leave 1 byte of the 64 MiB a tenant has.
+    pub async fn fill_quarantine(&mut self, till: &Till) {
+        self.run(&format!(
+            "insert into sync_quarantine
+                 (tenant_id, device_id, created_epoch, sequence, op_id, code, operation)
+             select tenant_id, id, 'seeded', n, gen_random_uuid(), 'E-200003',
+                    to_jsonb(repeat('x', {MIB_TEXT} - (n = 1)::int))
+             from device, generate_series(1, 64) n where id = '{}'",
+            till.device.device
+        ))
+        .await;
+    }
+
     pub async fn push_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
         send(&self.app, sync_post(PUSH, access, app, body.to_string())).await
     }

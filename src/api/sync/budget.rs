@@ -70,6 +70,16 @@ const RETRY_AFTER: Duration = Duration::from_secs(2);
 /// the request wrote a movement.
 pub(super) const MAX_BATCH_MOVEMENTS: usize = 20_000;
 
+/// Bytes of quarantined operations that one tenant may store in a rolling 24 hours, as
+/// `sync_quarantine.stored_bytes` counts them. The operation that passes it is still stored, and so
+/// is what each other device of the tenant pushes at the same moment. Settled by the session on
+/// 24 December 2026 (LUM-249), as is `QUARANTINE_RETRY_AFTER`.
+pub(super) const MAX_QUARANTINE_BYTES: i64 = 64 * 1024 * 1024;
+/// What a device is told to wait when the first operation of its push needs a budget that is spent.
+/// It frees itself over hours, so the wait is that of the timer ping, which also keeps the contact
+/// of the device fresh.
+pub(super) const QUARANTINE_RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
+
 /// Whether a sale or a refund that writes `planned` movements may join a request that has written
 /// `written`.
 pub(super) fn movements_fit(written: usize, planned: usize) -> bool {
