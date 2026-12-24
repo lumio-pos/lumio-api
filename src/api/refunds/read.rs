@@ -134,6 +134,9 @@ async fn tender_names(
     tx: &TenantTx,
     rows: &[refund::Model],
 ) -> Result<HashMap<Uuid, String>, ApiError> {
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
     let ids: BTreeSet<Uuid> = rows.iter().map(|row| row.tender_id).collect();
     let tenders = tender::Entity::find()
         .filter(tender::Column::TenantId.eq(tx.tenant_id()))

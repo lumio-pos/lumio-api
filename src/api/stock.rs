@@ -337,7 +337,7 @@ pub(super) struct StockMovement {
     )]
     sale_line_id: Option<String>,
     /// The name of the product on the sale line, as it was sold. A row of an ingredient or of an option holds the name of the line too. Set on every row that has a `saleLineId`, and null on every other row.
-    #[schema(required = true, min_length = 1, examples("Iced coffee"))]
+    #[schema(required = true, examples("Iced coffee"))]
     sold_item_name: Option<String>,
     /// The recipe version the sale line used. Null when the row has none.
     #[schema(

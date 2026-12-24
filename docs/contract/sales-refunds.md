@@ -161,7 +161,7 @@ Everything in `RefundSummary`, plus:
 | `quantity` | integer, int32 | required | minimum 1, at most what remains | Quantity to refund, a whole number. |
 | `stockAction` | `StockAction` | required | | Stock effect of this line. |
 
-The client sends quantities, never amounts. Proposal (C27): the server computes each line amount from the running total of the line, so the lines of all refunds never add up to more than the line `totalAmount`.
+The client sends quantities, never amounts. Proposal (C27): the server computes each line amount from the running total of the line, as follows.
 
   Settled by the session on 21 December 2026 (LUM-63), as the following points:
   - The amount is a running total, not a share rounded alone. With `T` the line `totalAmount`, `Q` the units sold, `p` the units refunded before and `q` the units of this refund, `A(k)` is `T * k / Q` rounded half up, and the amount of the refund line is `A(p + q) - A(p)`. It is never negative, `A(Q)` is `T`, and so the refunds of a line add up to the line total exactly, however the quantity is split. For example, 3 units for 10.000 refunded one by one are 3.333, 3.334 and 3.333. The draft rule (round each share, the last quantity takes the rest) could make the last refund negative: a line of 2 sold in 4, refunded one at a time, gives 1, 1, 1 and then -1.

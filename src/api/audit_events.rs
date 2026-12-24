@@ -277,7 +277,7 @@ async fn check_instants(
     operation_id = "listAuditEvents",
     tag = super::AUDIT_TAG,
     summary = "List the audit log of the tenant",
-    description = "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. `entityType` takes up to 10 kinds separated by commas, and an empty part or more than 10 answer 400 `E-100008`. `excludeAction` leaves one action out. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+    description = "Returns one page of the audit entries of the whole tenant, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view`, which reads the entries of all outlets, whatever the outlets of the user. There is no `sort`. Each filter is an exact match, `from` and `to` bound `at`, and the filters combine with and. An empty part in `entityType`, or more than 10 kinds, answers 400 `E-100008`. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
     params(AuditEventListQuery),
     security(("session" = [])),
     responses(

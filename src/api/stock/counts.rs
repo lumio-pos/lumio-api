@@ -371,7 +371,7 @@ struct Stored {
 
 impl Stored {
     fn view(&self, costs: Costs) -> StockCount {
-        let line_count = i64::try_from(self.lines.len()).unwrap_or(i64::MAX);
+        let line_count = i32::try_from(self.lines.len()).unwrap_or(i32::MAX);
         count_of(&self.header, &self.lines, line_count, costs)
     }
 
@@ -391,7 +391,7 @@ impl Stored {
 async fn line_counts(
     tx: &TenantTx,
     counts: &[stock_count::Model],
-) -> Result<HashMap<Uuid, i64>, ApiError> {
+) -> Result<HashMap<Uuid, i32>, ApiError> {
     let ids: Vec<Uuid> = counts.iter().map(|count| count.id).collect();
     let rows: Vec<(Uuid, i64)> = stock_count_line::Entity::find()
         .select_only()
@@ -404,13 +404,16 @@ async fn line_counts(
         .all(tx)
         .await
         .map_err(database_error)?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(id, lines)| (id, i32::try_from(lines).unwrap_or(i32::MAX)))
+        .collect())
 }
 
 fn count_of(
     header: &stock_count::Model,
     lines: &[stock_count_line::Model],
-    line_count: i64,
+    line_count: i32,
     costs: Costs,
 ) -> StockCount {
     StockCount {
@@ -422,7 +425,7 @@ fn count_of(
         business_date: header.business_date.to_string(),
         total_difference_cost_amount: costs.show(header.total_difference_cost_e4.into()),
         pending_device_count: header.pending_device_count,
-        line_count: i32::try_from(line_count).unwrap_or(i32::MAX),
+        line_count,
         lines: lines
             .iter()
             .map(|line| StockCountLine {

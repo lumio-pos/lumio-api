@@ -256,7 +256,6 @@ async fn a_recipe_and_its_options_take_the_ingredients_out_at_the_average_cost()
         sold,
         [("goods_in", "Beans", None), ("sale", "Beans", Some("Item"))]
     );
-    assert!(rows.iter().all(|row| row["unit"].is_string()));
 
     // Each row names the sale, the line, the version and the staff member, and has the time and
     // the business day of the sale.

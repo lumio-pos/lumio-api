@@ -462,7 +462,8 @@ fn line_of(
     }
 }
 
-// The seven reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`.
+// The reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`, except the
+// names of the tenders of its refunds, which go by the key of the tender.
 async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale, ApiError> {
     let lines = sale_line::Entity::find()
         .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
