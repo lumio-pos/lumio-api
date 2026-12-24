@@ -26,7 +26,7 @@ use super::{
     subscription::utc_text,
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{Database, TenantTx, entity::legal_entity},
     permission::Permission,
 };
@@ -237,7 +237,7 @@ pub(super) async fn create_legal_entity(
         Created::New(_) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "legal_entity.create",
                 "legal_entity",
                 id,
@@ -315,7 +315,7 @@ pub(super) async fn update_legal_entity(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "legal_entity.update",
                 "legal_entity",
                 id,

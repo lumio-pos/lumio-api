@@ -31,7 +31,7 @@ use super::{
     sync::change::{SyncChangeAction, stamp_outlet, stamp_outlets},
 };
 use crate::{
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{
         Database, TenantTx,
         entity::{bill_settings, outlet, outlet_bill_settings},
@@ -363,7 +363,7 @@ pub(super) async fn update_bill_settings(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "bill_settings.update",
                 "bill_settings",
                 tx.tenant_id(),
@@ -492,7 +492,7 @@ pub(super) async fn update_outlet_bill_settings(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet_bill_settings.update",
                 "outlet_bill_settings",
                 outlet_id,

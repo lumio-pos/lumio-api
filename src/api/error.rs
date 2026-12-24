@@ -56,7 +56,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 /// - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 /// - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
-/// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired.
+/// - `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.
 /// - `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.
 /// - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 /// - `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.
@@ -96,7 +96,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.
 /// - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.
 /// - `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.
-/// - `E-160007`: status 403. The PIN was right, but the staff profile stopped being active in the outlet of the device before the refund was written.
+/// - `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.
 /// - `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.
 /// - `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.
 /// - `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.
@@ -628,7 +628,7 @@ impl ApiError {
             ),
             Self::StaffNotInOutlet => (
                 StatusCode::FORBIDDEN,
-                "The staff profile is no longer active in the outlet of this device.",
+                "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
             ),
             Self::BillingWebOnly => (
                 StatusCode::FORBIDDEN,
@@ -1375,7 +1375,7 @@ impl<'r> ToResponse<'r> for DatabaseUnavailable {
 fn not_signed_in_response() -> ResponseBuilder {
     error_response(
         ApiError::NotSignedIn,
-        "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token.",
+        "The request has no session cookie and no bearer token, or both, or its credential is unknown, of another kind, signed out, revoked or expired. A route that takes only the cookie refuses a bearer token. A cashier device gets it too when the operation needs its `x-lumio-staff` header and the header is missing or does not fit.",
     )
 }
 

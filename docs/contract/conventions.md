@@ -64,7 +64,7 @@ The client sends the `id` (UUID) of every new record. A repeat with the same bod
 
 ## Credentials and permissions
 
-A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
+A back-office session, its timeouts, the cookie and the CSRF header are `../open-questions.md` item 23. A device calls with a device credential. A device call names the staff member in `staffId`, and a back-office call takes the user from the session. For `createRefund` the device call also proves the staff member with `staffPin`, checked against the PIN verifier (C99). On a route that a till calls for the staff member who is signed in on it, the signed header `x-lumio-staff` names the person, and the role of that person decides (`devices.md`, "The signed person"). Settled by the session on 24 December 2026 (LUM-294). Every write records its audit entry in the same transaction (C114). A write that changes nothing records no entry. Permission names follow `<area>.<action>`, with the area in plural kebab-case and the actions `view` and `manage` plus named exceptions such as `sales.refund`. The list is in `roles.md`, and the sign-in, tokens and the 401 and 403 cases are in `auth.md`. Proposal (C50).
 
 The device credential has three states. Proposal (C109). A locked device is past the 7-day offline limit. A sync call that answers 200 or 429 counts as contact, one that answers 400, 409 or 413 does not (C60, `sync.md`, "pushOperations", Contact). A revoked device is accepted by `pushOperations` and `refreshDeviceToken` only and gets 403 on every other route.
 
@@ -78,14 +78,17 @@ The device credential has three states. Proposal (C109). A locked device is past
 | `createRefund` | yes | yes | 403 | `tenant_read_only` |
 | `listDevicePrinters` | yes | yes | 403 | yes |
 | `createDevicePrinter`, `updateDevicePrinter`, `deleteDevicePrinter` | yes | yes | 403 | `tenant_read_only` |
+| `listStockLevels`, `getStockLevel` | yes | yes | 403 | yes |
+| `listStockAlerts`, with `x-lumio-staff` | yes | yes | 403 | yes |
+| `createStockReceipt`, `createStockAdjustment`, `createWasteEntry`, `createStockCount`, `setLowStockThreshold`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
 
 A device sends `x-lumio-app` on `pullChanges` and `pushOperations`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
 
-`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. Enrolment and the staff PIN operations are defined by blocks 16 and 17.
+`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. The stock operations serve a device for its own outlet only too. `listStockLevels` and `getStockLevel` need no staff member and do not read `x-lumio-staff`, and the others answer 401 `E-110006` without it. Settled by the session on 24 December 2026 (LUM-294). Enrolment and the staff PIN operations are defined by blocks 16 and 17.
 
 ## Outlet scope
 
-An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110).
+An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110). The scope of a device, and of a staff member on it, is the outlet of the device. Settled by the session on 24 December 2026 (LUM-294).
 
 ## Read-only tenant
 
@@ -101,7 +104,7 @@ The device operations follow the table above. `enrolDevice` and `refreshDeviceTo
 
 ## Cost fields
 
-Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it (C111), and reads costs in one place: the pull of `cashier-desktop` carries the typed costs (`sync.md`, "pullChanges"). `getSale` for a till still has none. Settled by the session on 24 December 2026 (LUM-298). The same holds for `grossProfitAmount` and `uncostedAmount`. An export leaves these cells empty. Settled by the session on 23 December 2026 (LUM-141). `getProfitReport` needs `costs.view` (LUM-142) and `expenses.manage` (LUM-155). Settled by the session on 23 December 2026.
+Every response field whose name contains `Cost` is null unless the caller holds the cost permission, `costs.view` (C3). A device credential never holds it (C111), and reads costs in two places: the pull of `cashier-desktop` carries the typed costs (`sync.md`, "pullChanges"), and `listStockLevels` and `getStockLevel` show the average cost in the outlet of the device. So the till has them without internet, and it shows them only to a staff member with `costs.view`. `getSale` for a till still has none. For a staff member whom a till names in `x-lumio-staff` the role of the person counts. Settled by the session on 24 December 2026 (LUM-294, LUM-298). The same holds for `grossProfitAmount` and `uncostedAmount`. An export leaves these cells empty. Settled by the session on 23 December 2026 (LUM-141). `getProfitReport` needs `costs.view` (LUM-142) and `expenses.manage` (LUM-155). Settled by the session on 23 December 2026.
 
 ## Caching
 

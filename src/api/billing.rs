@@ -510,8 +510,8 @@ impl BillingCaller {
         self.session.tenant_id
     }
 
-    fn staff_id(&self) -> Uuid {
-        self.session.staff_id
+    fn actor(&self) -> Actor {
+        self.session.actor()
     }
 }
 
@@ -681,7 +681,7 @@ pub(super) async fn update_subscription_interval(
         changes
             .write(
                 &tx,
-                Actor::Staff(caller.staff_id()),
+                caller.actor(),
                 "subscription.update",
                 "subscription",
                 tx.tenant_id(),

@@ -281,7 +281,7 @@ Proposal (C88, C114).
 - `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.
 - `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.
 - `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.
-- `E-110006`: status 401. No live session or token.
+- `E-110006`: status 401. No live session or token. Also a till that calls for its staff member with an `x-lumio-staff` header that is missing or does not fit (`devices.md`, "The signed person").
 - `E-110007`: status 403. A request from another site, or a CSRF token that does not match.
 - `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.
 - `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.

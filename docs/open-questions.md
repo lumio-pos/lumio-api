@@ -24,9 +24,9 @@ their ids, except these, which `stack.md` answers: items 4 in layer 3, 6 in laye
 
 ## The owner decides
 
-### Q24. Launch date, team and support
+### Q24. Team and support
 
-- **Question.** Q24 also covers the launch date, the team and support. These parts have not been asked yet. Its first-integration part was answered on 11 December 2026.
+- **Question.** Q24 also covers the team and support. These parts have not been asked yet. Its first-integration part was answered on 11 December 2026 and its launch date on 24 December 2026 (`CLAUDE.md`, "Fixed").
 - **Options.** None recorded yet.
 - **Recommendation.** Assessment: ask them before the launch checklist is written.
 - **What waits on it.** The launch checklist and the support process, which includes how customer service switches add-ons on for a tenant. No endpoint of release 1 waits on it (assessment).
@@ -48,7 +48,7 @@ The session cannot supply these. The owner holds each one. LUM-72
 - **Firebase service account key.** The credential the API uses to send push alerts to the owner app through FCM (`stack.md`, layers 4 and 5). Waits on it: push alerts to the owner app.
 - **Azure subscription.** The subscription that holds the VM and the storage account (`stack.md`, layer 15), and the region of the VM if one already runs. An existing VM's region replaces the pick in layer 15. Waits on it: every deployment step.
 - **Legal view on the log of Lumio staff.** Whether the log of what Lumio staff do may be kept for 3 years (`contract/platform.md`, "Audit actions"). Waits on it: the launch of the console.
-- **Launch date, team and support.** Q24 above.
+- **Team and support.** Q24 above.
 
 ## The team decides
 

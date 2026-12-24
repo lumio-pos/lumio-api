@@ -29,7 +29,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{category, item},
@@ -339,7 +339,7 @@ pub(super) async fn create_category(
         Created::New(row) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "category.create",
                 "category",
                 id,
@@ -480,7 +480,7 @@ pub(super) async fn update_category(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "category.update",
                 "category",
                 category_id,

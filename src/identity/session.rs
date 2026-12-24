@@ -1,33 +1,41 @@
+use std::ops::Deref;
+
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid,
 };
 
 use super::{AppAccessToken, CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
-use crate::{db::TenantTx, permission};
+use crate::{audit::Actor, db::TenantTx, permission};
 
-/// The signed-in back-office user, read afresh for every request, so a change to the role or the
+/// The staff member who acts, read afresh for every request, so a change to the role or the
 /// outlets applies at the next request.
-pub struct Session {
-    pub account_id: Uuid,
+pub struct Person {
     pub tenant_id: Uuid,
     pub staff_id: Uuid,
     pub staff_name: String,
-    pub email: String,
-    /// None for a session of an app access token, which needs none.
-    pub csrf_token: Option<CsrfToken>,
-    /// The token family of an app access token, which names the sign-in session. None for a cookie.
-    pub family_id: Option<Uuid>,
-    pub idle_expires_at: String,
-    pub expires_at: String,
-    pub role: Role,
     pub permissions: Vec<String>,
-    /// Whether the profile works in every outlet, the ones opened later included.
+    /// Whether the profile works in every outlet, the ones opened later included. Never on a till.
     pub has_all_outlets: bool,
     /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
+    /// On a till only its outlet, whatever the profile says.
     pub outlet_ids: Vec<Uuid>,
+    /// The till the person is signed in on. None in the back office and the owner app.
+    pub device_id: Option<Uuid>,
 }
 
-impl Session {
+impl Person {
+    /// Who a write of the person is recorded under. Every handler takes the actor from here, so a
+    /// write made on a till always names the till too.
+    pub fn actor(&self) -> Actor {
+        match self.device_id {
+            Some(device_id) => Actor::StaffOnDevice {
+                staff_id: self.staff_id,
+                device_id,
+            },
+            None => Actor::Staff(self.staff_id),
+        }
+    }
+
     /// Keeps the rows whose outlet `column` is one the profile works in. A profile that works in
     /// every outlet needs no filter, and an outlet opened later is covered too.
     pub fn outlet_filter(&self, column: impl ColumnTrait) -> Condition {
@@ -38,57 +46,9 @@ impl Session {
         }
     }
 
-    /// The session with the role, the permissions and the outlets that are committed now, or none
-    /// when the token or the profile no longer gives one. It reads in `tx`, so a caller that has
-    /// locked the profile and its role decides on what stays true until the commit.
-    pub async fn reread(self, tx: &TenantTx, token: &SessionToken) -> Result<Option<Self>, DbErr> {
-        let live_tenant: Option<Uuid> = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                SESSION_TENANT_SQL,
-                [token.hash().into()],
-            ))
-            .await?
-            .map(|row| row.try_get_by_index(0))
-            .transpose()?
-            .flatten();
-        if live_tenant.is_none() {
-            return Ok(None);
-        }
-        let profile = Profile::read(tx, self.account_id).await?;
-        Ok(profile.map(|profile| Self {
-            staff_id: profile.staff_id,
-            staff_name: profile.staff_name,
-            role: profile.role,
-            permissions: profile.permissions,
-            has_all_outlets: profile.has_all_outlets,
-            outlet_ids: profile.outlet_ids,
-            ..self
-        }))
-    }
-}
-
-pub struct Role {
-    pub id: Uuid,
-    pub name: String,
-}
-
-const SESSION_TENANT_SQL: &str = "select identity_session_tenant($1)";
-
-// What a session takes from the staff profile of its account.
-struct Profile {
-    staff_id: Uuid,
-    staff_name: String,
-    role: Role,
-    permissions: Vec<String>,
-    has_all_outlets: bool,
-    outlet_ids: Vec<Uuid>,
-}
-
-impl Profile {
     // Row-level security scopes the read to the tenant of the transaction. A deactivated profile
     // has no session, whatever token is presented.
-    async fn read(tx: &TenantTx, account_id: Uuid) -> Result<Option<Self>, DbErr> {
+    async fn of_account(tx: &TenantTx, account_id: Uuid) -> Result<Option<(Self, Role)>, DbErr> {
         let row = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
@@ -107,25 +67,83 @@ impl Profile {
         let Some(row) = row else {
             return Ok(None);
         };
-        // The Owner role holds every permission, even one added after its list was stored.
-        let permissions = if row.try_get::<bool>("", "is_owner")? {
-            permission::all_names()
-        } else {
-            row.try_get("", "permissions")?
-        };
-        Ok(Some(Self {
+        let person = Self {
+            tenant_id: tx.tenant_id(),
             staff_id: row.try_get("", "staff_id")?,
             staff_name: row.try_get("", "staff_name")?,
-            role: Role {
-                id: row.try_get("", "role_id")?,
-                name: row.try_get("", "role_name")?,
-            },
-            permissions,
+            permissions: permission::held(
+                row.try_get("", "is_owner")?,
+                row.try_get("", "permissions")?,
+            ),
             has_all_outlets: row.try_get("", "has_all_outlets")?,
             outlet_ids: row.try_get("", "outlet_ids")?,
+            device_id: None,
+        };
+        let role = Role {
+            id: row.try_get("", "role_id")?,
+            name: row.try_get("", "role_name")?,
+        };
+        Ok(Some((person, role)))
+    }
+}
+
+/// The sign-in of a back-office account, by cookie or by an access token of the owner app, and the
+/// person behind it. It derefs to the `Person`, so a handler reads `session.staff_id`.
+pub struct Session {
+    // In a box, to keep the enums of callers small: each holds a session or a device.
+    pub person: Box<Person>,
+    pub role: Role,
+    pub account_id: Uuid,
+    pub email: String,
+    /// None for a session of an app access token, which needs none.
+    pub csrf_token: Option<CsrfToken>,
+    /// The token family of an app access token, which names the sign-in session. None for a cookie.
+    pub family_id: Option<Uuid>,
+    pub idle_expires_at: String,
+    pub expires_at: String,
+}
+
+impl Deref for Session {
+    type Target = Person;
+
+    fn deref(&self) -> &Person {
+        &self.person
+    }
+}
+
+impl Session {
+    /// The session with the role, the permissions and the outlets that are committed now, or none
+    /// when the token or the profile no longer gives one. It reads in `tx`, so a caller that has
+    /// locked the profile and its role decides on what stays true until the commit.
+    pub async fn reread(self, tx: &TenantTx, token: &SessionToken) -> Result<Option<Self>, DbErr> {
+        let live_tenant: Option<Uuid> = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                SESSION_TENANT_SQL,
+                [token.hash().into()],
+            ))
+            .await?
+            .map(|row| row.try_get_by_index(0))
+            .transpose()?
+            .flatten();
+        if live_tenant.is_none() {
+            return Ok(None);
+        }
+        let found = Person::of_account(tx, self.account_id).await?;
+        Ok(found.map(|(person, role)| Self {
+            person: Box::new(person),
+            role,
+            ..self
         }))
     }
 }
+
+pub struct Role {
+    pub id: Uuid,
+    pub name: String,
+}
+
+const SESSION_TENANT_SQL: &str = "select identity_session_tenant($1)";
 
 impl Identity {
     /// Signs in and returns the token of the new session, or none when the email, the password,
@@ -202,17 +220,16 @@ impl Identity {
         let account_id: Uuid = row.try_get("", "account_id")?;
 
         let tx = TenantTx::begin(&self.database, tenant_id).await?;
-        let profile = Profile::read(&tx, account_id).await?;
+        let found = Person::of_account(&tx, account_id).await?;
         tx.commit().await?;
-        let Some(profile) = profile else {
+        let Some((person, role)) = found else {
             return Ok(None);
         };
 
         Ok(Some(Session {
+            person: Box::new(person),
+            role,
             account_id,
-            tenant_id,
-            staff_id: profile.staff_id,
-            staff_name: profile.staff_name,
             email: row.try_get("", "email")?,
             csrf_token: row
                 .try_get::<Option<String>>("", "csrf_token")?
@@ -220,10 +237,6 @@ impl Identity {
             family_id: row.try_get("", "family_id")?,
             idle_expires_at: row.try_get("", "idle_expires_at")?,
             expires_at: row.try_get("", "expires_at")?,
-            role: profile.role,
-            permissions: profile.permissions,
-            has_all_outlets: profile.has_all_outlets,
-            outlet_ids: profile.outlet_ids,
         }))
     }
 

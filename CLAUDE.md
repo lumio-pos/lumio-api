@@ -100,6 +100,8 @@ Decided on 24 December 2026:
 - Sign-up is protected with Cloudflare Turnstile (LUM-285). Settled by the session: when the token cannot be checked, the sign-up goes on and an `ERROR` line raises an alert.
 - Every cashier may refund without a PIN and without approval, on Android too, and may record stock. An owner can take both from a role. Decided by the owner (LUM-289).
 - A cashier may type the fee of a service. The price of the item is the first proposal. This changes the fee of 23 December. Decided by the owner (LUM-288).
+- The desktop cashier records stock and changes products, staff and settings, by the role of the person who is signed in (LUM-288). Settled by the session (LUM-294): a till proves the person with a signature of its key, the person works only in the outlet of the till there, and nobody manages roles on a till.
+- Two shops start on 1 January 2027 with the desktop cashier, a coffee shop and a retail shop (LUM-290).
 
 ## Not decided
 

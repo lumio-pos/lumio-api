@@ -7,6 +7,7 @@ mod letter;
 pub(super) mod manage;
 pub(super) mod principal;
 pub(super) mod refresh;
+pub(super) mod staff;
 mod state;
 
 pub(super) use state::{DRAIN_WINDOW, DeviceState, OFFLINE_LIMIT};

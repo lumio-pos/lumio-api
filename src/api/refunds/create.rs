@@ -42,6 +42,7 @@ use super::{
 use crate::{
     api::{
         create::{self, CreateHash, Created},
+        devices::principal::usable_device,
         envelope::{Meta, capped_array_result},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
@@ -55,12 +56,11 @@ use crate::{
         sync::change::stamp_cash_refund,
         tenders::TenderKind,
     },
-    audit::Actor,
     db::{
         Database, TenantTx,
-        entity::{refund, sale, sale_line, staff},
+        entity::{refund, sale, sale_line},
     },
-    identity::{DeviceSession, Identity, Pin, Session},
+    identity::{DeviceSession, Identity, Person, Pin, Session},
     permission::Permission,
 };
 
@@ -421,43 +421,6 @@ fn staff_proof(
     Ok(Some(StaffProof { staff_id, pin }))
 }
 
-/// Who refunds: the staff member, the name the profile has now, and the device when a staff member
-/// refunds on one.
-pub(in crate::api) struct Refunder {
-    pub(in crate::api) staff_id: Uuid,
-    pub(in crate::api) staff_name: String,
-    pub(in crate::api) device_id: Option<Uuid>,
-}
-
-impl Refunder {
-    fn actor(&self) -> Actor {
-        match self.device_id {
-            Some(device_id) => Actor::StaffOnDevice {
-                staff_id: self.staff_id,
-                device_id,
-            },
-            None => Actor::Staff(self.staff_id),
-        }
-    }
-
-    // The name is kept on the refund, so a later rename leaves it.
-    async fn user(tx: &TenantTx, session: &Session) -> Result<Self, ApiError> {
-        let staff = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
-            .one(tx)
-            .await
-            .map_err(database_error)?
-            .ok_or_else(|| {
-                tracing::error!(staff_id = %session.staff_id, "the staff member of a session is not there");
-                ApiError::Internal
-            })?;
-        Ok(Self {
-            staff_id: staff.id,
-            staff_name: staff.name,
-            device_id: None,
-        })
-    }
-}
-
 #[utoipa::path(
     post,
     path = "/sales/{saleId}/refunds",
@@ -530,9 +493,8 @@ async fn by_user(
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    let refunder = Refunder::user(&tx, session).await?;
     let scope = session.outlet_filter(sale::Column::OutletId);
-    let created = refund_sale(&tx, &refunder, scope, request).await?;
+    let created = refund_sale(&tx, session, scope, request).await?;
     finish(tx, created, Costs::of(session)).await
 }
 
@@ -554,7 +516,7 @@ async fn by_device(
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    pin::ensure_device_usable(&tx, session).await?;
+    usable_device(&tx, session).await?;
     let refunder = pin::refunder(&tx, session, proof.staff_id).await?;
     let scope = Condition::all().add(sale::Column::OutletId.eq(session.outlet_id));
     let created = refund_sale(&tx, &refunder, scope, request).await?;
@@ -580,7 +542,7 @@ async fn finish(
 /// stamp of the cash refund are the last writes, in that order.
 pub(in crate::api) async fn refund_sale(
     tx: &TenantTx,
-    refunder: &Refunder,
+    refunder: &Person,
     scope: Condition,
     request: &RefundRequest,
 ) -> Result<Created<refund::Model>, Response> {

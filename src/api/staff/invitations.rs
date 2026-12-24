@@ -410,7 +410,7 @@ fn single(row: invitation::Model, now: TimeDateTimeWithTimeZone) -> Json<Invitat
 /// A profile has one open invitation, but a profile can have made many.
 async fn cancel(
     tx: &TenantTx,
-    actor: Uuid,
+    actor: Actor,
     which: Condition,
     now: TimeDateTimeWithTimeZone,
 ) -> Result<Vec<invitation::Model>, ApiError> {
@@ -425,13 +425,7 @@ async fn cancel(
         let mut changes = Changes::default();
         changes.record("status", "pending", "cancelled");
         changes
-            .write(
-                tx,
-                Actor::Staff(actor),
-                "invitation.cancel",
-                "invitation",
-                row.id,
-            )
+            .write(tx, actor, "invitation.cancel", "invitation", row.id)
             .await
             .map_err(database_error)?;
     }
@@ -443,7 +437,7 @@ async fn cancel(
 /// working in the same transaction.
 pub(super) async fn cancel_pending(
     tx: &TenantTx,
-    actor: Uuid,
+    actor: Actor,
     staff_id: Uuid,
 ) -> Result<(), ApiError> {
     let which = Condition::all().add(invitation::Column::StaffId.eq(staff_id));
@@ -455,7 +449,7 @@ pub(super) async fn cancel_pending(
 /// no link outlives its person or its maker.
 pub(super) async fn cancel_pending_of_or_by(
     tx: &TenantTx,
-    actor: Uuid,
+    actor: Actor,
     staff_id: Uuid,
 ) -> Result<(), ApiError> {
     let which = Condition::any()
@@ -571,7 +565,7 @@ pub(in crate::api) async fn create_invitation(
                 // The email is personal data, and `auth.md` does not list it for the entry.
                 audit::record(
                     &tx,
-                    Actor::Staff(session.staff_id),
+                    session.actor(),
                     "invitation.create",
                     "invitation",
                     new.id,
@@ -725,7 +719,7 @@ pub(in crate::api) async fn cancel_invitation(
     guard::ensure_within_rights(session, &target.role)?;
     let now = now();
     let which = Condition::all().add(invitation::Column::Id.eq(invitation_id));
-    let row = match cancel(&tx, session.staff_id, which, now)
+    let row = match cancel(&tx, session.actor(), which, now)
         .await?
         .into_iter()
         .next()

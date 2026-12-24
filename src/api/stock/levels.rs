@@ -4,7 +4,8 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{FromRef, FromRequestParts, Path, State},
+    http::request::Parts,
     response::Response,
 };
 use sea_orm::{
@@ -16,8 +17,8 @@ use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{
-    Costs, StockLevelMissing, StockMissing, StockReadRefused, StockThresholdConflict,
-    StockWriteRefused, ledger, open_outlet, quantity_field, quantity_text,
+    Costs, StockLevelMissing, StockMissing, StockThresholdConflict, StockWriteRefused, ledger,
+    open_outlet, quantity_field, quantity_text,
 };
 use crate::{
     api::{
@@ -31,15 +32,78 @@ use crate::{
         json::ApiJson,
         outlets::{OutletMissing, find_in_scope},
         paging::Paging,
-        principal::{AnyPrincipal, Principal},
+        principal::{AnyPrincipal, StaffPrincipal, UserOrDevice, user_or_device},
         query::ApiQuery,
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Actor},
+    audit,
     db::{Database, TenantTx},
+    identity::{DeviceSession, Identity},
     permission::Permission,
 };
+
+/// Who reads the stock levels: a signed-in user of the back office or the owner app, or the cashier
+/// device itself, which keeps the levels of its outlet for the time without internet.
+pub(in crate::api) enum StockLevelCaller {
+    User(AnyPrincipal),
+    Device(DeviceSession),
+}
+
+impl<S> FromRequestParts<S> for StockLevelCaller
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        Ok(
+            match user_or_device::<AnyPrincipal, _>(parts, state).await? {
+                UserOrDevice::User(principal) => Self::User(principal),
+                UserOrDevice::Device(session) => Self::Device(session),
+            },
+        )
+    }
+}
+
+impl StockLevelCaller {
+    fn tenant_id(&self) -> Uuid {
+        match self {
+            Self::User(principal) => principal.session.tenant_id,
+            Self::Device(session) => session.tenant_id,
+        }
+    }
+
+    /// Refuses with 403 `E-110011` a user whose role lacks `stock.view`. A device needs none,
+    /// because it reads only its own outlet.
+    fn require_view(&self) -> Result<(), ApiError> {
+        match self {
+            Self::User(principal) => principal.require(Permission::StockView),
+            Self::Device(_) => Ok(()),
+        }
+    }
+
+    fn costs(&self) -> Costs {
+        match self {
+            Self::User(principal) => Costs::of(&principal.session),
+            Self::Device(_) => Costs::all(),
+        }
+    }
+
+    /// Refuses an outlet that the caller does not work in. A device is told the same of every
+    /// outlet but its own, whether it exists or not.
+    async fn ensure_in_scope(&self, tx: &TenantTx, outlet_id: Uuid) -> Result<(), ApiError> {
+        match self {
+            Self::User(principal) => {
+                find_in_scope(tx, &principal.session, outlet_id, false).await?;
+                Ok(())
+            }
+            Self::Device(session) if session.outlet_id == outlet_id => Ok(()),
+            Self::Device(_) => Err(ApiError::OutletOutOfScope),
+        }
+    }
+}
 
 /// Which levels a list shows.
 ///
@@ -82,7 +146,7 @@ pub(in crate::api) struct StockLevel {
     /// The quantity on hand in the unit of the item, with no trailing zero. Below 0 when more was sold or lost than was recorded as received.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("12.5"))]
     on_hand: String,
-    /// The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. While it is 0, the `costAmount` of the item counts. Null without `costs.view`.
+    /// The moving-average cost of one unit in rupiah, with up to 4 decimals. 0 before the first goods receipt. While it is 0, the `costAmount` of the item counts. Null without `costs.view`, but not for a cashier device that reads the levels of its outlet.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
@@ -322,6 +386,60 @@ async fn find_level(tx: &TenantTx, outlet_id: Uuid, item_id: Uuid) -> Result<Lev
 }
 
 response_examples!(
+    StockLevelReadRefused,
+    "The user lacks `stock.view` (`E-110011`), the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`), or the caller is a revoked cashier device (`E-170005`).",
+    [
+        (
+            "permission",
+            "The user lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "deviceRevoked",
+            "The cashier device is revoked.",
+            ApiError::DeviceRevoked
+        ),
+    ]
+);
+
+response_examples!(
+    StockAlertReadRefused,
+    "The user or the staff member of a device lacks `stock.view` (`E-110011`), the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`), the device is revoked (`E-170005`), or the staff member of a device is not one who can sign in on it (`E-160007`) or is locked (`E-160006`).",
+    [
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "deviceRevoked",
+            "The cashier device is revoked.",
+            ApiError::DeviceRevoked
+        ),
+        (
+            "staffNotInOutlet",
+            "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+            ApiError::StaffNotInOutlet
+        ),
+        (
+            "staffPinLocked",
+            "The staff member is locked.",
+            ApiError::StaffPinLocked
+        ),
+    ]
+);
+
+response_examples!(
     SetThresholdInvalid,
     "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or the threshold is negative (`E-220003`).",
     [
@@ -345,29 +463,29 @@ response_examples!(
     operation_id = "listStockLevels",
     tag = crate::api::STOCK_TAG,
     summary = "List the stock levels of an outlet",
-    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. It needs `stock.view`, and the outlet must be one the user works in. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. `averageCostAmount` is null without `costs.view`. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. `averageCostAmount` is null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StockLevelListQuery,
     ),
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of stock levels.", body = StockLevelListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StockReadRefused)),
+        (status = FORBIDDEN, response = inline(StockLevelReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn list_stock_levels(
-    principal: AnyPrincipal,
+    caller: StockLevelCaller,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     query: Result<ApiQuery<StockLevelListQuery>, Response>,
 ) -> Result<Json<StockLevelListBody>, Response> {
-    principal.require(Permission::StockView)?;
+    caller.require_view()?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let ApiQuery(query) = query?;
     let paging = Paging::new(query.page, query.page_size)?;
@@ -384,11 +502,10 @@ pub(in crate::api) async fn list_stock_levels(
             ));
         }
     };
-    let session = &principal.session;
-    let costs = Costs::of(session);
+    let costs = caller.costs();
 
     let mut sql = format!("{LEVEL_COLUMNS} where l.tenant_id = $1 and l.outlet_id = $2");
-    let mut values: Vec<Value> = vec![session.tenant_id.into(), outlet_id.into()];
+    let mut values: Vec<Value> = vec![caller.tenant_id().into(), outlet_id.into()];
     match query.status.unwrap_or(StockLevelStatus::All) {
         StockLevelStatus::All => {}
         StockLevelStatus::Low => sql.push_str(" and (l.is_low or l.is_negative)"),
@@ -400,10 +517,10 @@ pub(in crate::api) async fn list_stock_levels(
         sql.push_str(&format!(" and i.name ilike ${}", values.len()));
     }
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
-    find_in_scope(&tx, session, outlet_id, false).await?;
+    caller.ensure_in_scope(&tx, outlet_id).await?;
     let order_by = format!("{order}, l.item_id");
     let (rows, total) = paging
         .fetch_sql::<LevelRow>(&tx, &sql, &order_by, values)
@@ -419,40 +536,39 @@ pub(in crate::api) async fn list_stock_levels(
     operation_id = "getStockLevel",
     tag = crate::api::STOCK_TAG,
     summary = "Get the stock level of an item in an outlet",
-    description = "Returns the level of one item in the outlet. It needs `stock.view`, and the outlet must be one the user works in. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. `averageCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
+    description = "Returns the level of one item in the outlet. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the cost, as in `listStockLevels`. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. `averageCostAmount` is null for a user without `costs.view`. It works when the tenant is `read_only`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("itemId" = String, Path, format = "uuid", description = "The item or ingredient.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),
     ),
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The stock level.", body = StockLevelBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StockReadRefused)),
+        (status = FORBIDDEN, response = inline(StockLevelReadRefused)),
         (status = NOT_FOUND, response = inline(StockLevelMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn get_stock_level(
-    principal: AnyPrincipal,
+    caller: StockLevelCaller,
     State(database): State<Database>,
     Path((outlet_id, item_id)): Path<(String, String)>,
 ) -> Result<Json<StockLevelBody>, Response> {
-    principal.require(Permission::StockView)?;
+    caller.require_view()?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let item_id = path_uuid(&item_id, "itemId")?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, caller.tenant_id())
         .await
         .map_err(database_error)?;
-    find_in_scope(&tx, session, outlet_id, false).await?;
+    caller.ensure_in_scope(&tx, outlet_id).await?;
     let row = find_level(&tx, outlet_id, item_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(StockLevelBody::new(
-        row.level(Costs::of(session)),
+        row.level(caller.costs()),
         Meta::default(),
     )))
 }
@@ -463,17 +579,18 @@ pub(in crate::api) async fn get_stock_level(
     operation_id = "setLowStockThreshold",
     tag = crate::api::STOCK_TAG,
     summary = "Set the low-stock threshold of an item in an outlet",
-    description = "Sets the quantity at or below which the item counts as low in the outlet, or removes it with null. It needs `stock.manage`, and the outlet must be one the user works in. The level is made at zero when the item has none yet. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`. A negative threshold, or one that is not a decimal number with up to 9 whole digits and 3 decimals, answers 400 `E-220003` or `E-100005` on `lowStockThreshold`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Setting the value the level has already answers 200 and changes nothing. A write that changes the threshold is recorded as `stock_level.update`. Setting a threshold at or above the quantity on hand does not alert by itself.",
+    description = "Sets the quantity at or below which the item counts as low in the outlet, or removes it with null. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The level is made at zero when the item has none yet. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`. A negative threshold, or one that is not a decimal number with up to 9 whole digits and 3 decimals, answers 400 `E-220003` or `E-100005` on `lowStockThreshold`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Setting the value the level has already answers 200 and changes nothing. A write that changes the threshold is recorded as `stock_level.update`. From a cashier device the entry names the device too. Setting a threshold at or above the quantity on hand does not alert by itself.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("itemId" = String, Path, format = "uuid", description = "The item or ingredient.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),
+        StaffPrincipal,
     ),
     request_body(
         content = LowStockThresholdUpdate,
         description = "The new threshold.",
         example = json!({"lowStockThreshold": "5"}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The stock level after the write.", body = StockLevelBody),
         (status = BAD_REQUEST, response = inline(SetThresholdInvalid)),
@@ -487,7 +604,7 @@ pub(in crate::api) async fn get_stock_level(
     ),
 )]
 pub(in crate::api) async fn set_low_stock_threshold(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path((outlet_id, item_id)): Path<(String, String)>,
     body: Result<ApiJson<LowStockThresholdUpdate>, Response>,
@@ -504,13 +621,12 @@ pub(in crate::api) async fn set_low_stock_threshold(
     if threshold_milli.is_some_and(|milli| milli < 0) {
         return Err(ApiError::StockQuantityInvalid.into_response_in_field("lowStockThreshold"));
     }
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::StockManage)
+        .await?;
     ensure_writable(&tx).await?;
-    open_outlet(&tx, session, outlet_id).await?;
+    open_outlet(&tx, &person, outlet_id).await?;
     let items = ledger::items(&tx, &[item_id]).await?;
     ledger::ensure_one_stocked(&items, item_id)?;
     let levels = ledger::lock_levels(&tx, outlet_id, &[item_id])
@@ -533,7 +649,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
         .map_err(database_error)?;
         audit::record(
             &tx,
-            Actor::Staff(session.staff_id),
+            person.actor(),
             "stock_level.update",
             "stock_level",
             item_id,
@@ -552,7 +668,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
     let row = find_level(&tx, outlet_id, item_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(StockLevelBody::new(
-        row.level(Costs::of(session)),
+        row.level(Costs::of(&person)),
         Meta::default(),
     )))
 }
@@ -563,21 +679,21 @@ pub(in crate::api) async fn set_low_stock_threshold(
     operation_id = "listStockAlerts",
     tag = crate::api::STOCK_TAG,
     summary = "List the items that are low or negative",
-    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. `isNegative` `true` lists the levels below 0 only, and `false` those that are low and not below 0. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
-    params(StockAlertListQuery),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names, and gets the alerts of its own outlet. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. `isNegative` `true` lists the levels below 0 only, and `false` those that are low and not below 0. An outlet the user does not work in, or another one than that of the device, answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+    params(StockAlertListQuery, StaffPrincipal<AnyPrincipal>),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of stock alerts.", body = StockAlertListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StockReadRefused)),
+        (status = FORBIDDEN, response = inline(StockAlertReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn list_stock_alerts(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     query: Result<ApiQuery<StockAlertListQuery>, Response>,
 ) -> Result<Json<StockAlertListBody>, Response> {
@@ -589,7 +705,7 @@ pub(in crate::api) async fn list_stock_alerts(
         .as_deref()
         .map(|id| path_uuid(id, "outletId"))
         .transpose()?;
-    let session = &principal.session;
+    let person = principal.person_for_read();
 
     let mut sql = format!(
         "{LEVEL_COLUMNS}
@@ -597,12 +713,12 @@ pub(in crate::api) async fn list_stock_alerts(
          where l.tenant_id = $1 and (l.is_low or l.is_negative)
            and i.is_active and i.is_stocked and o.archived_at is null"
     );
-    let mut values: Vec<Value> = vec![session.tenant_id.into()];
+    let mut values: Vec<Value> = vec![person.tenant_id.into()];
     if let Some(outlet_id) = outlet_id {
         values.push(outlet_id.into());
         sql.push_str(&format!(" and l.outlet_id = ${}", values.len()));
-    } else if !session.has_all_outlets {
-        values.push(session.outlet_ids.clone().into());
+    } else if !person.has_all_outlets {
+        values.push(person.outlet_ids.clone().into());
         sql.push_str(&format!(
             " and l.outlet_id = any(${}::uuid[])",
             values.len()
@@ -615,11 +731,11 @@ pub(in crate::api) async fn list_stock_alerts(
         None => {}
     }
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     if let Some(outlet_id) = outlet_id {
-        find_in_scope(&tx, session, outlet_id, false).await?;
+        find_in_scope(&tx, person, outlet_id, false).await?;
     }
     let (rows, total) = paging
         .fetch_sql::<LevelRow>(

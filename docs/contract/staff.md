@@ -286,9 +286,9 @@ A cancelled invitation records `invitation.cancel` (`auth.md`). Proposal (C88, C
 - `E-160004`: status 409. The profile cannot be deleted, because a record names it.
 - `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet are not told apart from a wrong PIN.
 - `E-160006`: status 403. The profile is locked, timed or hard. The right PIN does not help.
-- `E-160007`: status 403. The PIN was right, but the profile stopped being active in the outlet of the call before the refund was written. A profile that was not active there when the PIN was checked answers `E-160005`.
+- `E-160007`: status 403. The PIN was right, but the profile stopped being active in the outlet of the call before the refund was written. A profile that was not active there when the PIN was checked answers `E-160005`. Also the answer to a till that acts for a person who is unknown, deactivated, without a PIN or not in its outlet.
 
-`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74).
+`E-160005` to `E-160007` serve `createRefund` (`sales-refunds.md`, C99). All seven are proposals (C99, C121). Built (LUM-74). `E-160006` and `E-160007` also answer a till that acts for its staff member (`devices.md`, "The signed person"). Settled by the session on 24 December 2026 (LUM-294).
 
 ## Open questions
 

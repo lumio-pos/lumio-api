@@ -21,13 +21,15 @@ pub use device::{
     DeviceRefreshOutcome, DeviceSession, DeviceTokens, EnrolmentTarget, claim_enrolment_handle,
     issue_device_credentials,
 };
-pub use device_key::{DevicePublicKey, verify_enrolment_proof, verify_refresh_proof};
+pub use device_key::{
+    DevicePublicKey, verify_enrolment_proof, verify_refresh_proof, verify_staff_proof,
+};
 pub use enrolment_code::EnrolmentCode;
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 pub use pin::{Pin, PinError, PinIterations};
-pub use session::Session;
+pub use session::{Person, Session};
 pub use staff_access::revoke_staff_access;
 pub use token::{
     AppAccessToken, AppRefreshToken, CsrfToken, DeviceAccessToken, DeviceRefreshToken,

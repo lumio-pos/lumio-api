@@ -33,7 +33,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{Database, TenantTx, entity::role},
     permission::{self, Permission},
 };
@@ -386,11 +386,7 @@ impl CreateHash for role::Model {
 
 // The Owner role holds every permission, even one added after its list was stored.
 pub(super) fn held(row: &role::Model) -> Vec<String> {
-    if row.is_owner {
-        permission::all_names()
-    } else {
-        row.permissions.clone()
-    }
+    permission::held(row.is_owner, row.permissions.clone())
 }
 
 impl From<role::Model> for Role {
@@ -605,7 +601,7 @@ pub(super) async fn create_role(
         Created::New(_) => {
             audit::record(
                 &tx,
-                Actor::Staff(session.staff_id),
+                session.actor(),
                 "role.create",
                 "role",
                 id,
@@ -757,13 +753,7 @@ pub(super) async fn update_role(
             .await
             .map_err(|error| create::name_taken(error, ApiError::RoleNameTaken))?;
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "role.update",
-                "role",
-                role_id,
-            )
+            .write(&tx, session.actor(), "role.update", "role", role_id)
             .await
             .map_err(database_error)?;
         stamp_tenant_wide(&tx, SyncEntityType::Role, role_id, SyncChangeAction::Upsert)
@@ -824,7 +814,7 @@ pub(super) async fn delete_role(
         })?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "role.delete",
         "role",
         role_id,

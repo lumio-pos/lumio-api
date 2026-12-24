@@ -34,7 +34,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{modifier_group, modifier_option, modifier_option_ingredient},
@@ -1006,7 +1006,7 @@ pub(super) async fn create_modifier_group(
                         write_options(&tx, id, fields.drafts(&[]), &HashMap::new()).await?;
                     audit::record(
                         &tx,
-                        Actor::Staff(principal.session.staff_id),
+                        principal.session.actor(),
                         "modifier_group.create",
                         "modifier_group",
                         id,
@@ -1194,7 +1194,7 @@ pub(super) async fn update_modifier_group(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "modifier_group.update",
                 "modifier_group",
                 group_id,

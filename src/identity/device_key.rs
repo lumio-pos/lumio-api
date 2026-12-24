@@ -8,8 +8,10 @@ use base64::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey, crypto};
 use sea_orm::prelude::Uuid;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+
+use super::DeviceAccessToken;
 
 // The X.509 SubjectPublicKeyInfo of an EC P-256 key up to the point: the key type, the curve and
 // the header of the bit string that holds it.
@@ -76,10 +78,22 @@ fn has_iat(claims: &Claims) -> bool {
     claims.get("iat").is_some_and(Value::is_i64)
 }
 
+// Exactly these four members, each once, as in `Header`. `Claims` keeps the last of two members
+// with one name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct StaffClaims {
+    device_id: String,
+    staff_id: String,
+    token_hash: String,
+    #[serde(rename = "iat")]
+    _iat: i64,
+}
+
 /// Whether `proof` is a compact JWS that the key signed, with the header and the payload of an
 /// enrolment: exactly the code as the till typed it, and `iat`.
 pub fn verify_enrolment_proof(proof: &str, key: &DevicePublicKey, typed_code: &str) -> bool {
-    signed_claims(proof, key).is_some_and(|claims| {
+    signed_claims(proof, key).is_some_and(|claims: Claims| {
         claims.len() == 2
             && claims.get("code").and_then(Value::as_str) == Some(typed_code)
             && has_iat(&claims)
@@ -94,7 +108,7 @@ pub fn verify_refresh_proof(
     device_id: Uuid,
     refresh_token_id: Uuid,
 ) -> bool {
-    signed_claims(proof, key).is_some_and(|claims| {
+    signed_claims(proof, key).is_some_and(|claims: Claims| {
         claims.len() == 3
             && claims.get("deviceId").and_then(Value::as_str) == Some(&device_id.to_string())
             && claims.get("refreshTokenId").and_then(Value::as_str)
@@ -103,15 +117,33 @@ pub fn verify_refresh_proof(
     })
 }
 
+/// The staff member that `proof` names, when it is a compact JWS that the key signed, with the header
+/// and the payload of a call for a staff member: exactly the device, the staff member, the SHA-256 of
+/// the access token the call carries and `iat`. The proof ends with that token.
+pub fn verify_staff_proof(
+    proof: &str,
+    key: &DevicePublicKey,
+    device_id: Uuid,
+    access_token: &DeviceAccessToken,
+) -> Option<Uuid> {
+    let claims: StaffClaims = signed_claims(proof, key)?;
+    let staff_id: Uuid = claims.staff_id.parse().ok()?;
+    let is_of_this_call = claims.device_id == device_id.to_string()
+        && claims.token_hash == URL_SAFE_NO_PAD.encode(access_token.hash())
+        // `parse` also takes an id in capitals, in braces or without its hyphens.
+        && claims.staff_id == staff_id.to_string();
+    is_of_this_call.then_some(staff_id)
+}
+
 // The algorithm and the key never come from the token: the header must say ES256 and the crate is
 // told ES256 and the key the server holds.
-fn signed_claims(proof: &str, key: &DevicePublicKey) -> Option<Claims> {
+fn signed_claims<T: DeserializeOwned>(proof: &str, key: &DevicePublicKey) -> Option<T> {
     if proof.len() > MAX_PROOF_LEN {
         return None;
     }
     let (signing_input, signature) = proof.rsplit_once('.')?;
     let (header, payload) = signing_input.split_once('.')?;
-    let header: Header = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
+    let header: Header = json_object(header)?;
     if header.alg != "ES256" || header.typ != "JWT" {
         return None;
     }
@@ -125,7 +157,16 @@ fn signed_claims(proof: &str, key: &DevicePublicKey) -> Option<Claims> {
     if !verified {
         return None;
     }
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
+    json_object(payload)
+}
+
+// serde also reads a struct from an array, which names no member.
+fn json_object<T: DeserializeOwned>(part: &str) -> Option<T> {
+    let json = URL_SAFE_NO_PAD.decode(part).ok()?;
+    if !json.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+    serde_json::from_slice(&json).ok()
 }
 
 #[cfg(test)]
@@ -143,22 +184,33 @@ mod tests {
         include_str!("../../tests/fixtures/device_keys/device_a.enrol_proof.txt");
     const REFRESH_PROOF: &str =
         include_str!("../../tests/fixtures/device_keys/device_a.refresh_proof.txt");
+    const STAFF_PROOF: &str =
+        include_str!("../../tests/fixtures/device_keys/device_a.staff_proof.txt");
     const CODE: &str = "7K2M-9QXB4T";
     const DEVICE: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10";
     const TOKEN: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d20";
+    const STAFF: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20";
+    const ACCESS_TOKEN: &str = "5c8e2b0d4f6a1937e2b4d6f8a0c3e5b71d9f2a4c6e8b0d3f5a7c9e1b3d5f7a92";
+    // The SHA-256 of the 64 characters of `ACCESS_TOKEN`, worked out with openssl.
+    const TOKEN_HASH: &str = "rBTYI4ZbFpPCGZCbwQlebwbambRw7W1JVyl0ZEPfrUs";
 
     fn key(base64: &str) -> DevicePublicKey {
         DevicePublicKey::parse(base64.trim()).unwrap()
     }
 
-    fn sign(header: &Value, payload: &Value) -> String {
+    // The payload is a `Value`, or its text when a `Value` cannot hold it.
+    fn sign(header: &Value, payload: &impl ToString) -> String {
         let body: String = PEM_A
             .lines()
             .filter(|line| !line.starts_with("-----"))
             .collect();
         let der = STANDARD.decode(body).unwrap();
-        let encode = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
-        let input = format!("{}.{}", encode(header), encode(payload));
+        let encode = |json: String| URL_SAFE_NO_PAD.encode(json);
+        let input = format!(
+            "{}.{}",
+            encode(header.to_string()),
+            encode(payload.to_string())
+        );
         let signature = crypto::sign(
             input.as_bytes(),
             &EncodingKey::from_ec_der(&der),
@@ -172,6 +224,13 @@ mod tests {
         json!({"alg": "ES256", "typ": "JWT"})
     }
 
+    // The staff member that the proof names for the device `DEVICE` and `ACCESS_TOKEN`.
+    fn staff_of(proof: &str) -> Option<String> {
+        let token = DeviceAccessToken::parse(ACCESS_TOKEN).unwrap();
+        verify_staff_proof(proof, &key(KEY_A), DEVICE.parse().unwrap(), &token)
+            .map(|id| id.to_string())
+    }
+
     #[test]
     fn proofs_made_by_openssl_verify() {
         let key = key(KEY_A);
@@ -182,6 +241,65 @@ mod tests {
             DEVICE.parse().unwrap(),
             TOKEN.parse().unwrap()
         ));
+        assert_eq!(staff_of(STAFF_PROOF.trim()).as_deref(), Some(STAFF));
+    }
+
+    #[test]
+    fn a_staff_proof_and_the_other_two_do_not_pass_for_each_other() {
+        assert!(staff_of(ENROL_PROOF.trim()).is_none());
+        assert!(staff_of(REFRESH_PROOF.trim()).is_none());
+        let proof = STAFF_PROOF.trim();
+        assert!(!verify_enrolment_proof(proof, &key(KEY_A), CODE));
+        assert!(!verify_refresh_proof(
+            proof,
+            &key(KEY_A),
+            DEVICE.parse().unwrap(),
+            TOKEN.parse().unwrap()
+        ));
+    }
+
+    #[test]
+    fn only_the_exact_header_and_payload_of_a_staff_proof_pass() {
+        let payload = json!({
+            "deviceId": DEVICE, "staffId": STAFF, "tokenHash": TOKEN_HASH, "iat": 1,
+        });
+        assert_eq!(staff_of(&sign(&header(), &payload)).as_deref(), Some(STAFF));
+
+        for header in [
+            json!({"alg": "ES256", "typ": "JWT", "kid": "1"}),
+            json!({"alg": "none", "typ": "JWT"}),
+            json!({"alg": "HS256", "typ": "JWT"}),
+            json!(["ES256", "JWT"]),
+        ] {
+            assert!(staff_of(&sign(&header, &payload)).is_none(), "{header}");
+        }
+        for (member, value) in [
+            ("deviceId", json!(TOKEN)),
+            ("staffId", json!("siti")),
+            ("staffId", json!(7)),
+            ("staffId", json!(STAFF.to_uppercase())),
+            ("staffId", json!(format!("{{{STAFF}}}"))),
+            ("staffId", json!(STAFF.replace('-', ""))),
+            ("tokenHash", json!(ACCESS_TOKEN)),
+            ("iat", json!("1")),
+            // A fifth member.
+            ("role", json!("Owner")),
+        ] {
+            let mut payload = payload.clone();
+            payload[member] = value;
+            assert!(staff_of(&sign(&header(), &payload)).is_none(), "{payload}");
+        }
+        for member in ["deviceId", "staffId", "tokenHash", "iat"] {
+            // Twice with its right value, which only a text can hold.
+            let all = payload.to_string();
+            let twice = format!(r#"{{"{member}":{},{}"#, payload[member], &all[1..]);
+            assert!(staff_of(&sign(&header(), &twice)).is_none(), "{twice}");
+            let mut payload = payload.clone();
+            payload.as_object_mut().unwrap().remove(member);
+            assert!(staff_of(&sign(&header(), &payload)).is_none(), "{payload}");
+        }
+        let values = json!([DEVICE, STAFF, TOKEN_HASH, 1]);
+        assert!(staff_of(&sign(&header(), &values)).is_none());
     }
 
     #[test]
