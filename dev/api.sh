@@ -282,6 +282,14 @@ fi
 ! busy "$PORT" || die "Port $PORT is in use. Set LUMIO_DEV_PORT to another one."
 ! busy "$DB_PORT" || die "Port $DB_PORT is in use. Set LUMIO_DEV_DB_PORT to another one."
 
+# Before the database, because a stop while PostgreSQL sets up a new volume leaves a broken one. cargo
+# names the files it made, wherever its config puts them.
+built=$(cd "$ROOT" && cargo build --locked --bin lumio-api --bin lumio-migrate \
+    --message-format=json-render-diagnostics | jq -r 'select(.executable != null) | .executable') ||
+    die "The build failed."
+API=$(grep '/lumio-api$' <<<"$built")
+MIGRATE=$(grep '/lumio-migrate$' <<<"$built")
+
 # Created before the trap is set: a second run that loses the race for the name removes nothing.
 docker create --name "$CONTAINER" -e POSTGRES_PASSWORD="$DB_PASSWORD" -p "127.0.0.1:$DB_PORT:5432" \
     -v "$VOLUME:/var/lib/postgresql" postgres:18.7 >/dev/null || die "The database container was not made."
@@ -290,15 +298,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 docker start "$CONTAINER" >/dev/null || die "The database container did not start."
 
-# cargo knows the folder, also when CARGO_TARGET_DIR or its config moves it.
-BIN=$(cd "$ROOT" && cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug
-(cd "$ROOT" && cargo build --locked --bin lumio-api --bin lumio-migrate) || die "The build failed."
-
 # Over TCP, because the server that sets up a new volume listens on the socket only.
 tries=0
 until docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres; do
     tries=$((tries + 1))
-    [ "$tries" -lt 120 ] || die "PostgreSQL did not start. See: docker logs $CONTAINER"
+    if [ "$tries" -ge 120 ]; then
+        docker logs --tail 20 "$CONTAINER" >&2
+        die "PostgreSQL did not start. 'dev/api.sh --reset' starts with an empty database."
+    fi
     sleep 0.5
 done
 
@@ -309,20 +316,30 @@ if [ -z "$shop" ]; then
 fi
 sql lumio <"$ROOT/db/bootstrap.sql"
 echo "alter role lumio_owner password '$DB_PASSWORD'; alter role lumio_app password '$DB_PASSWORD'" | sql lumio
-LUMIO_OWNER_DATABASE_URL="postgres://lumio_owner:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" "$BIN/lumio-migrate" ||
-    die "The migration failed. 'dev/api.sh --reset' starts with an empty database."
+# A clean environment for both programs, so that no key in this shell reaches a real mail or check
+# service, and no PGHOSTADDR another database.
+env -i PATH="$PATH" LUMIO_OWNER_DATABASE_URL="postgres://lumio_owner:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" \
+    "$MIGRATE" || die "The migration failed. 'dev/api.sh --reset' starts with an empty database."
+if [ -n "$shop" ]; then
+    # The trial would end and leave the shop read only some weeks after it was made. It moves before
+    # the API starts, whose first job writes the invoice of a trial that ends soon.
+    echo "update subscription s set trial_ends_at = now() + interval '30 days'
+        where tenant_id = (select tenant_id from account where email = '$EMAIL') and current_period_end is null
+            and not exists (select 1 from invoice where tenant_id = s.tenant_id and status = 'open')" | sql lumio
+fi
 
 mkdir -p "$DIR"
-# A clean environment, so that no key in this shell reaches a real mail or check service.
+# The build can take minutes, in which another program may have taken the port.
+! busy "$PORT" || die "Port $PORT is in use. Set LUMIO_DEV_PORT to another one."
 env -i PATH="$PATH" HOME="${HOME:-}" \
     LUMIO_ENV=development LUMIO_BIND_ADDR="127.0.0.1:$PORT" LUMIO_WEB_ORIGIN="$WEB_ORIGIN" \
     LUMIO_DATABASE_URL="postgres://lumio_app:$DB_PASSWORD@127.0.0.1:$DB_PORT/lumio" \
     LUMIO_PLAN_MONTHLY_PER_OUTLET=100000 LUMIO_PLAN_YEARLY_PER_OUTLET=1000000 \
     LUMIO_BANK_NAME="Bank Demo" LUMIO_BANK_ACCOUNT_NUMBER=0000000000 LUMIO_BANK_ACCOUNT_HOLDER="Lumio Demo" \
-    "$BIN/lumio-api" >"$DIR/api.log" 2>&1 </dev/null &
+    "$API" >"$DIR/api.log" 2>&1 </dev/null &
 API_PID=$!
 tries=0
-until ready; do
+until ready && kill -0 "$API_PID" 2>/dev/null; do
     tries=$((tries + 1))
     if [ "$tries" -ge 60 ] || ! kill -0 "$API_PID" 2>/dev/null; then
         tail -n 20 "$DIR/api.log" >&2
@@ -335,9 +352,6 @@ if [ -z "$shop" ]; then
     echo "Making the demo shop."
     make_shop
 fi
-# The trial would end and leave the shop read only some weeks after it was made.
-echo "update subscription set trial_ends_at = now() + interval '30 days'
-    where tenant_id = (select tenant_id from account where email = '$EMAIL')" | sql lumio
 print_shop
 
 printf '\nThe log of the API follows. Ctrl-C stops it and keeps the data.\n'

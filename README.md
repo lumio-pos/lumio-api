@@ -143,7 +143,7 @@ dev/api.sh
 dev/api.sh --reset
 ```
 
-It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. The first run makes a shop with products, staff, a discount and an offer. Every run prints the sign-in of the owner, the PINs of the manager and the cashier, and a new enrolment code for a till, and sets the end of the trial 30 days ahead. `--reset` deletes the data first.
+It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. The first run makes a shop with products, staff, a discount and an offer. Every run prints the sign-in of the owner, the PINs of the manager and the cashier, and a new enrolment code for a till. `--reset` deletes the data first.
 
 `LUMIO_DEV_PORT`, `LUMIO_DEV_DB_PORT` and `LUMIO_DEV_WEB_ORIGIN` change the two ports and the web origin, `http://localhost:5173` by default. No other `LUMIO_` variable of the shell reaches the API, and no photo storage, mail or push is set up.
 
