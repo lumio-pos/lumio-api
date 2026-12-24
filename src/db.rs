@@ -16,7 +16,6 @@ use sqlx::{
     postgres::{PgConnectOptions, PgListener, PgPoolOptions},
 };
 use tokio::sync::Semaphore;
-use tracing::subscriber::NoSubscriber;
 
 use operator::OPERATOR_ROLE;
 
@@ -41,9 +40,18 @@ impl FromStr for DatabaseUrl {
     type Err = sqlx::Error;
 
     fn from_str(url: &str) -> Result<Self, Self::Err> {
-        // sqlx logs each parameter of the URL that it does not know, with its value, and a password
-        // with a `?` in it makes the rest of the URL such a parameter.
-        tracing::subscriber::with_default(NoSubscriber::default(), || url.parse()).map(Self)
+        // A `/`, `?` or `#` in a password ends the host part of the URL too early. The rest of the
+        // password is then a database name, which PostgreSQL repeats when it refuses it, or a
+        // parameter, which sqlx logs when it does not know it.
+        let after_host = url.split_once("://").map_or(url, |(_, rest)| {
+            rest.trim_start_matches(|c| !matches!(c, '/' | '?' | '#'))
+        });
+        if after_host.contains('@') {
+            return Err(sqlx::Error::Configuration(
+                "an @ follows the host part, so percent-encode a /, ? or # in the password".into(),
+            ));
+        }
+        url.parse().map(Self)
     }
 }
 

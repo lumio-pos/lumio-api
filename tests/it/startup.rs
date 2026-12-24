@@ -175,22 +175,12 @@ async fn a_mistake_in_a_console_setting_switches_off_the_console_and_nothing_els
 
 #[tokio::test]
 async fn the_console_is_on_with_its_three_settings_and_off_with_none() {
-    // The rest of a password after a `?` is a parameter to the database driver, which logs the
-    // parameters it does not know.
-    let mut odd_passwords = CONSOLE.to_vec();
-    odd_passwords[1].1 = "postgres://lumio_operator:?s3cret@127.0.0.1/lumio";
-    odd_passwords.push((
-        "LUMIO_DATABASE_URL",
-        "postgres://lumio_app:?s3cret@127.0.0.1/lumio",
-    ));
-    for settings in [CONSOLE.to_vec(), odd_passwords] {
-        let api = Api::start(settings);
-        assert_eq!(
-            api.get(GET_PLATFORM_SESSION).await,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(api.end("ERROR"), [""; 0]);
-    }
+    let api = Api::start(CONSOLE);
+    assert_eq!(
+        api.get(GET_PLATFORM_SESSION).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(api.end("ERROR"), [""; 0]);
 
     let api = Api::start([]);
     assert_eq!(api.get("/health/live").await, StatusCode::OK);

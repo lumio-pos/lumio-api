@@ -151,17 +151,26 @@ fn database_url_is_required() {
     assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
 }
 
+// A URL whose password ends the host part too early is refused as a whole, because PostgreSQL or the
+// driver would put the rest of the password in the log.
 #[test]
 fn invalid_database_url_is_rejected_without_echoing_it() {
-    let invalid = (
-        "LUMIO_DATABASE_URL",
+    for invalid in [
         "postgres://lumio_app:s3cret@db:notaport/lumio",
-    );
-    let message = Config::from_lookup(lookup_dev(&[invalid, WEB_ORIGIN]))
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
-    assert!(!message.contains("s3cret"), "{message}");
+        "postgres://lumio_app:/s3cret@localhost/lumio?host=/var/run/postgresql",
+        "postgres://lumio_app:12/s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:?s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:#s3cret@127.0.0.1/lumio",
+        "postgres://lumio_app:ab@cd/s3cret@127.0.0.1/lumio",
+        "postgres:/lumio_app:s3cret@127.0.0.1/lumio",
+    ] {
+        let message =
+            Config::from_lookup(lookup_dev(&[("LUMIO_DATABASE_URL", invalid), WEB_ORIGIN]))
+                .unwrap_err()
+                .to_string();
+        assert!(message.contains("LUMIO_DATABASE_URL"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
 }
 
 #[test]
