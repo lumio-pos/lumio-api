@@ -302,7 +302,8 @@ pub fn app(parts: AppParts) -> Router {
                 console: parts.console,
             })
             // Added before the origin check, so it runs after it: a cross-site request from a
-            // browser is refused without spending the budget of the address it comes from.
+            // browser is refused without spending the budget of the address it comes from. The origin
+            // check passes every GET, so the budget of the OpenAPI document has a table of its own.
             .layer(middleware::from_fn_with_state(
                 limiter,
                 rate_limit::limit_clients,
