@@ -229,6 +229,12 @@ async fn a_change_of_an_owner_waits_for_the_lock_of_the_owner_role() {
         .spawn()
         .unwrap();
     until_waiting(&mut superuser, 1).await;
+    let waiting = "select application_name from pg_stat_activity
+         where wait_event_type = 'Lock' and datname = current_database()";
+    assert_eq!(
+        scalar::<String>(&mut superuser, waiting).await,
+        "lumio-admin"
+    );
     run(&mut held, "commit").await;
     token_of(&command.wait_with_output().unwrap());
 }

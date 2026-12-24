@@ -1118,6 +1118,14 @@ async fn an_amendment_that_commits_while_the_payment_waits_is_paid_as_amended() 
     let request = request(&number, &paid_on);
     let payment = tokio::spawn(async move { mark_invoice_paid(&url, &request).await });
     until_waiting(&mut shop.f.superuser, 1).await;
+    let waiting: String = shop
+        .f
+        .scalar(
+            "select application_name from pg_stat_activity
+             where wait_event_type = 'Lock' and datname = current_database()",
+        )
+        .await;
+    assert_eq!(waiting, "lumio-admin");
 
     // What `amend` writes when the interval changes, committed under the payment's nose.
     run(
