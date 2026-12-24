@@ -57,7 +57,7 @@ The first Owner of the console of Lumio staff, and an Owner without access, get 
 LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/lumio LUMIO_CONSOLE_ORIGIN=https://console.example.com cargo run --bin lumio-admin -- owner-link --email owner@example.com --name "Budi" --staff "Rina"
 ```
 
-`LUMIO_CONSOLE_ORIGIN` is the origin of the console: scheme, host and optional port, no path, and `https` unless `LUMIO_ENV` is `development`. `--name` is the name of the Owner, and `--staff` again the person who runs it. The command gives the address the Owner role, ends every access that the person had and prints one link, which works once and for 24 hours. The link is a credential, so open it at once. The rules are under "First Owner and an Owner without access" in `docs/contract/platform.md`.
+`LUMIO_CONSOLE_ORIGIN` is the origin of the console: scheme, host and optional port, no path, and `https` unless `LUMIO_ENV` is `development`. `--name` is the name of the Owner, and `--staff` again the person who runs it. The command gives the address the Owner role, ends every access that the person had and prints one link, which works once and for 24 hours. The link is a credential, so open it at once. It opens nothing until the console is served, so wait with the command until then. The rules are under "First Owner and an Owner without access" in `docs/contract/platform.md`.
 
 ## Run
 

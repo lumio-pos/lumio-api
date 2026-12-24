@@ -486,7 +486,7 @@ sudo -u postgres psql -X --dbname=lumio -c "select i.number, i.status, i.buyer_n
 
 It lists every invoice of that shop, so the open one shows also when the transfer names an older number. Mark an invoice paid only when it is `open`, its `buyer_name` is the shop that paid and its `total`, which includes any pro rata lines (LUM-75), is the amount transferred.
 
-`sudo /opt/lumio/deploy/bin/lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your own name>"` makes the first Owner of the console of Lumio staff, and gives an Owner without access a new start. It ends every access that the person had and prints one set-up link, which works once and for 24 hours. The link is a credential: open it at once and put it in no chat. When the command ends without a link, correct what its message names and run it again: a new link replaces the one before it, so a second run does no harm. A server set up before `LUMIO_CONSOLE_ORIGIN` existed needs that line first, in a root shell: `echo 'LUMIO_CONSOLE_ORIGIN=https://console.example.com' >> /etc/lumio/operator.env`. The rules are in `docs/contract/platform.md`, "First Owner and an Owner without access".
+`sudo /opt/lumio/deploy/bin/lumio-admin owner-link --email owner@example.com --name "<name of the Owner>" --staff "<your own name>"` makes the first Owner of the console of Lumio staff, and gives an Owner without access a new start. It ends every access that the person had and prints one set-up link, which works once and for 24 hours. The link is a credential: open it at once and put it in no chat. It opens nothing until the console is served, so wait with the command until then. When the command ends without a link, correct what its message names and run it again: a new link replaces the one before it, so a second run does no harm. A server set up before `LUMIO_CONSOLE_ORIGIN` existed needs that line first, in a root shell: `echo 'LUMIO_CONSOLE_ORIGIN=https://console.example.com' >> /etc/lumio/operator.env`. The rules are in `docs/contract/platform.md`, "First Owner and an Owner without access".
 
 ## Alerts
 
@@ -584,9 +584,10 @@ Inputs:
   2. After the release that brings `/etc/caddy/sites` (LUM-173): install the new Caddyfile, make that folder and reload Caddy.
   3. The timer of `check-journal` from the line on step 14 above. Without it nobody hears of a locked staff account. Then see that an alert arrives by mail: `systemd-run --unit=alert-test false` leaves a failed unit that the next check reports, and `systemctl reset-failed alert-test` clears it (not tried).
   4. The three settings of the console in `api.env`, `LUMIO_CONSOLE_ORIGIN` in `operator.env`, the key in the password manager, and `systemctl restart lumio-api`.
-  5. `owner-link` for yourself ("lumio-admin") and the set-up. Then invite a second Owner, so that a lost phone never needs the server. The invitation needs the Resend key above.
-  6. A monitor in Better Stack for the console.
-  7. Before launch, the legal view on keeping the log of staff actions for 3 years.
+  5. The console itself, from `lumio-console`, with its site file in `/etc/caddy/sites` (LUM-179). Go on only when `https://console.lumiopos.com/setup` loads.
+  6. `owner-link` for yourself ("lumio-admin") and the set-up. Then invite a second Owner, so that a lost phone never needs the server. The invitation needs the Resend key above.
+  7. A monitor in Better Stack for the console.
+  8. Before launch, the legal view on keeping the log of staff actions for 3 years.
 - Done: the identity, the role, the two repository settings and the three repository variables of first-time step 16, which the deploy workflow needs.
 
 Measurements on the VM, each recorded in `docs/stack.md`:
