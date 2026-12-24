@@ -379,6 +379,8 @@ Before you go forward again, give each name back to the roles of the list that h
 sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set permissions = array_append(permissions, '<name>'), version = version + 1 where (tenant_id, id) in (('<tenant_id>', '<id>'))"
 ```
 
+A shop that signed up while the older release ran has a Cashier role without refunds and stock, because that release makes the roles of its own template. Run the statements of `migrations/20261224900002_let_cashiers_refund_and_record_stock.sql` once more after you went forward. They change only a role that lacks one of the three.
+
 ## Backup
 
 `lumio-backup.timer` runs `lumio-backup.service` at 02:00 Jakarta time as the `postgres` user, with a delay of up to 10 minutes. `Persistent=true` runs a missed night when the VM comes back. The script makes a full backup on Sunday (Jakarta) and a differential one on the other days, then `pgbackrest check`. A backup waits for the next spread checkpoint to begin, so a run takes a few minutes even on a tiny database. One timer carries both, so a catch-up after downtime cannot start two backups that fight over the lock. Four fulls are kept (4 weeks, assessment). WAL goes to the repository all day with `archive_timeout = 300`.

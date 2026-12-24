@@ -5,8 +5,8 @@
 // cash that left the drawer always counts in the shift. The server stores what the till paid, takes
 // back only the units that were left, and flags what does not match. A refund that names a sale, a
 // line, a tender or a staff member the server does not hold cannot be stored: only its cash counts,
-// until the till sends it again. A till that could reach the server called `createRefund` with the
-// same id first, so a refund that is stored already changes nothing here.
+// until the till sends it again. A till may have called `createRefund` with the same id first, so a
+// refund that is stored already changes nothing here.
 //
 // The locks are those of `createRefund`, in the same order: the sale, the shift, the stock of the
 // outlet. `refunds/create.rs` says which cycles remain. A refund stamps no change: a till names

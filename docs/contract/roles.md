@@ -93,6 +93,8 @@ A role of the tenant. The sync pull sends this object as the body of the `role` 
 
 A new tenant gets three roles, Owner, Manager and Cashier, with the grants of the table above (`auth.md`, `confirmRegistration`). Manager and Cashier are ordinary roles.
 
+A cashier records stock on a till, which has the products from its pull. The stock pages of the back office need `catalogue.view` too, which the template does not have, so an owner adds it for a cashier who records stock there. Whoever holds `stock.manage` types the cost of goods in, also without `costs.view`, and a wrong cost moves the average cost of the item. Settled by the session on 25 December 2026 (LUM-289).
+
 ### RoleCreate (request body)
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
