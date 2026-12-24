@@ -192,3 +192,37 @@ async fn the_console_is_on_with_its_three_settings_and_off_with_none() {
     assert_eq!(api.get(GET_PLATFORM_SESSION).await, StatusCode::NOT_FOUND);
     assert_eq!(api.end("WARN").len(), 1);
 }
+
+// What production needs to start beyond what `Api::start` sets. All of it is made up.
+const PRODUCTION: [(&str, &str); 5] = [
+    ("LUMIO_ENV", "production"),
+    ("LUMIO_RESEND_API_KEY", "re_startup_test_key"),
+    ("LUMIO_MAIL_FROM", "no-reply@example.com"),
+    (
+        "LUMIO_PHOTO_CONTAINER_URL",
+        "https://example.blob.core.windows.net/photos",
+    ),
+    (
+        "LUMIO_PHOTO_CONTAINER_SAS",
+        "sv=2023-11-03&sr=c&sp=racwd&sig=startup_test_sig",
+    ),
+];
+
+#[test]
+fn production_warns_once_at_startup_when_sign_up_has_no_challenge() {
+    let secret = ("LUMIO_TURNSTILE_SECRET_KEY", "0x4_startup_s3cret");
+    for (settings, expected) in [
+        (PRODUCTION.to_vec(), 1),
+        ([&PRODUCTION[..], &[secret]].concat(), 0),
+        (Vec::new(), 0),
+    ] {
+        let api = Api::start(settings);
+        let warnings = api
+            .log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("sign-up has no challenge"))
+            .count();
+        assert_eq!(warnings, expected, "{}", api.log);
+        assert!(!api.log.contains(secret.1), "{}", api.log);
+    }
+}

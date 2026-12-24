@@ -950,3 +950,38 @@ fn debug_output_hides_the_account_number() {
     assert!(!debug.contains("987654321"), "{debug}");
     assert!(!format!("{:?}", config.billing.bank).contains("987654321"));
 }
+
+#[test]
+fn the_turnstile_secret_is_optional_in_every_environment_and_never_shown() {
+    let base = [
+        DATABASE_URL,
+        WEB_ORIGIN,
+        API_KEY,
+        MAIL_FROM,
+        PHOTO_URL,
+        PHOTO_SAS,
+    ];
+    let of = |value: &'static str| {
+        let mut all = base.to_vec();
+        all.push(("LUMIO_TURNSTILE_SECRET_KEY", value));
+        Config::from_lookup(lookup(&all))
+    };
+
+    // An empty value counts as unset.
+    assert!(of("").unwrap().turnstile.is_none());
+    let production = Config::from_lookup(lookup(&base)).unwrap();
+    assert!(production.turnstile.is_none() && !production.development);
+
+    let config = of("0x4AAAA_s3cret").unwrap();
+    assert!(config.turnstile.is_some());
+    assert!(!format!("{config:?}").contains("s3cret"), "{config:?}");
+
+    for key in ["0x4_s3cret ", "0x4_s3cret\n", "0x4 s3cret", "0x4_s3crét"] {
+        let error = of(key).unwrap_err();
+        assert!(
+            matches!(error, ConfigError::InvalidTurnstileSecret),
+            "{error:?}"
+        );
+        assert!(!error.to_string().contains("s3cr"), "{error}");
+    }
+}

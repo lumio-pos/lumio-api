@@ -7,6 +7,7 @@ pub mod fcm;
 pub mod fixture;
 pub mod platform;
 pub mod sync;
+pub mod turnstile;
 
 use std::{
     cell::RefCell,
@@ -146,6 +147,7 @@ pub fn app_parts(database: Database) -> AppParts {
         database,
         web_origin: WebOrigin::parse(WEB_ORIGIN).unwrap(),
         mail: MailTransport::log(),
+        turnstile: None,
         pin_iterations: PinIterations::new(PIN_ITERATIONS).unwrap(),
         min_versions: MinVersions::default(),
         photos: None,
@@ -294,6 +296,12 @@ pub struct Mail {
 }
 
 pub struct Inbox(mpsc::UnboundedReceiver<Received>);
+
+impl From<mpsc::UnboundedReceiver<Received>> for Inbox {
+    fn from(requests: mpsc::UnboundedReceiver<Received>) -> Self {
+        Self(requests)
+    }
+}
 
 impl Inbox {
     pub async fn mail(&mut self) -> Mail {

@@ -2,7 +2,7 @@ use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
     AppParts, Config, Console, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage,
-    RESEND_ENDPOINT, Runner,
+    RESEND_ENDPOINT, Runner, TURNSTILE_ENDPOINT, Turnstile,
     db::{self, Database, platform::PlatformDatabase},
 };
 use tokio::{
@@ -66,6 +66,17 @@ async fn serve(config: Config) -> io::Result<()> {
         MailConfig::Log => MailTransport::log(),
         MailConfig::Resend { api_key, from } => {
             MailTransport::resend(RESEND_ENDPOINT, api_key, from).map_err(io::Error::other)?
+        }
+    };
+    let turnstile = match config.turnstile {
+        Some(secret) => Some(Turnstile::new(TURNSTILE_ENDPOINT, secret).map_err(io::Error::other)?),
+        None => {
+            if !config.development {
+                tracing::warn!(
+                    "LUMIO_TURNSTILE_SECRET_KEY is not set, so sign-up has no challenge"
+                );
+            }
+            None
         }
     };
     let photos = config
@@ -132,6 +143,7 @@ async fn serve(config: Config) -> io::Result<()> {
             database,
             web_origin: config.web_origin,
             mail,
+            turnstile,
             pin_iterations: config.pin_iterations,
             min_versions: config.min_versions,
             photos,
