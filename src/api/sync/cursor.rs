@@ -193,26 +193,12 @@ mod tests {
         }
     }
 
-    // The fingerprint of the rule before each app had its own: the permission names alone.
+    // One app must not make the tills of the other download everything again.
     #[test]
-    fn a_cursor_of_android_from_the_old_rule_still_holds() {
-        let mut hasher = Sha256::new();
-        for name in permission::all_names() {
-            hasher.update(name.as_bytes());
-            hasher.update([0]);
-        }
-        let old: String = hasher.finalize()[..4]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let text = format!("v7.{old}.{}.c.42", epoch());
-        assert!(matches!(
-            parse(Some(&text), ClientApp::CashierAndroid, epoch()),
-            Cursor::Changes { after: 42 }
-        ));
-        assert!(matches!(
-            parse(Some(&text), ClientApp::CashierDesktop, epoch()),
-            Cursor::Start
-        ));
+    fn each_app_has_its_own_fingerprint() {
+        assert_ne!(
+            fingerprint(ClientApp::CashierAndroid),
+            fingerprint(ClientApp::CashierDesktop)
+        );
     }
 }

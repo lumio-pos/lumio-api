@@ -567,7 +567,7 @@ async fn read(
     let version = current_version(tx).await?;
     match cursor {
         Cursor::Changes { after } if after <= version => {
-            let rows = change_rows(tx, puller.outlet_id, after, version, limit).await?;
+            let rows = change_rows(tx, puller, after, version, limit).await?;
             // After the change rows, as the head of this file says.
             if after >= purged_through(tx).await? {
                 return changes_page(tx, puller, epoch, version, rows, limit).await;
@@ -625,7 +625,7 @@ struct ChangeRow {
 // join them with `union all` and drop the older row of a record in Rust.
 async fn change_rows(
     tx: &TenantTx,
-    outlet_id: Uuid,
+    puller: &Puller,
     after: i64,
     up_to: i64,
     limit: usize,
@@ -633,6 +633,11 @@ async fn change_rows(
     // One row more than the page, to tell whether another follows. An integer, so it is formatted
     // into the statement and not bound.
     let fetch = limit + 1;
+    // Android knows no ingredient, and a change it never gets must not take a place on its page.
+    let known = match puller.app {
+        ClientApp::CashierDesktop => "",
+        ClientApp::CashierAndroid => "and entity <> 'ingredient'",
+    };
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -640,7 +645,7 @@ async fn change_rows(
                 "select entity, record_id, version from (
                      select distinct on (entity, record_id) entity, record_id, version
                      from sync_change
-                     where scope_outlet_id in ($1, $2) and version > $3 and version <= $4
+                     where scope_outlet_id in ($1, $2) and version > $3 and version <= $4 {known}
                      order by entity, record_id, version desc
                  ) latest
                  order by version
@@ -648,7 +653,7 @@ async fn change_rows(
             ),
             [
                 Uuid::nil().into(),
-                outlet_id.into(),
+                puller.outlet_id.into(),
                 after.into(),
                 up_to.into(),
             ],
@@ -698,19 +703,14 @@ async fn changes_page(
         (true, Some(last)) => last.version,
         _ => version,
     };
-    // A record the device may not see now is a delete, whatever the writer saw. Two are no record
-    // the device could have held, so nothing is sent: a cash refund is stamped for every device of
-    // the outlet and only one of them owns its shift, and Android knows no ingredient.
-    let never_held = |entity| match entity {
-        SyncEntityType::CashRefund => true,
-        SyncEntityType::Ingredient => matches!(puller.app, ClientApp::CashierAndroid),
-        _ => false,
-    };
+    // A record the device may not see now is a delete, whatever the writer saw. A cash refund is
+    // the exception: it is stamped for every device of the outlet and only one of them owns its
+    // shift, so for the others it is not a record they held and nothing is sent.
     let changes = rows
         .iter()
         .filter_map(|row| {
             let body = bodies.remove(&(row.entity, row.id));
-            (body.is_some() || !never_held(row.entity))
+            (body.is_some() || row.entity != SyncEntityType::CashRefund)
                 .then(|| SyncPullChange::new(row.entity, row.id, row.version, body))
         })
         .collect();
