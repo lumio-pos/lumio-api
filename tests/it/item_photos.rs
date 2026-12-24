@@ -314,6 +314,37 @@ async fn a_file_that_cannot_be_a_photo_is_refused_and_nothing_is_stored() {
 }
 
 #[tokio::test]
+async fn the_stored_file_has_no_metadata_and_nothing_behind_the_image() {
+    const PLACE: &[u8] = b"GPS -0.502106, 117.153709";
+    let mut shop = Shop::open().await;
+    // An EXIF segment that turns the picture a quarter and names a place, and the place again
+    // behind the end of the image.
+    let exif = [
+        b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".as_slice(),
+        PLACE,
+    ]
+    .concat();
+    let mut bytes = jpeg(640, 320);
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+    segment.extend(exif);
+    bytes.splice(2..2, segment);
+    bytes.extend_from_slice(PLACE);
+
+    ok(&shop.upload(201, "image/jpeg", bytes).await);
+    let upload = shop.upload_id().await;
+    let stored = shop.blob.get(&shop.blob_name(&upload, "original")).unwrap();
+    assert!(!stored.bytes.windows(PLACE.len()).any(|part| part == PLACE));
+    let (_, after) = shop.f.audit_values("item_photo.upload").await;
+    assert_eq!(after.unwrap()["sizeBytes"], stored.bytes.len());
+
+    // The orientation is kept, so the thumbnail is upright.
+    shop.make_thumbnails().await;
+    let thumbnail = shop.blob.get(&shop.blob_name(&upload, "160.jpg")).unwrap();
+    assert_eq!(dimensions(&thumbnail.bytes), (160, 320));
+}
+
+#[tokio::test]
 async fn an_image_over_the_pixel_limits_is_refused_before_it_is_decoded() {
     let shop = Shop::open().await;
     // 20000 pixels wide is over 8000 on a side, and 5000 by 3400 is over 16,777,216 pixels.

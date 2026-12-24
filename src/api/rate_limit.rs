@@ -99,6 +99,11 @@ const BROWSER_ERRORS: Budget = Budget::new(30, Duration::from_secs(60));
 // a flood is acceptable (assessment).
 const BROWSER_ERRORS_TOTAL: Budget = Budget::new(60, Duration::from_secs(60));
 
+// `GET /openapi.json` answers anyone with the largest body the API has, and each answer is sent from
+// the one VM. A client reads it once, at build time, and the deploy asks once, so 30 in 10 minutes
+// is far above both (assessment).
+const OPENAPI_DOCUMENT: Budget = Budget::new(30, Duration::from_secs(10 * 60));
+
 // Every scanned address or invented email adds a key, so each map has a hard cap and never grows
 // past it. A key costs about 100 bytes, so a table is about 1 MB.
 const MAX_KEYS: usize = 10_000;
@@ -127,12 +132,13 @@ enum Group {
     DeviceRefresh,
     BrowserErrors,
     PlatformAccess,
+    OpenApiDocument,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
 // tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 9] = [
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 10] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -195,6 +201,12 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 9] = [
             "/platform/auth/setup/start",
             "/platform/auth/setup",
         ],
+    ),
+    (
+        Group::OpenApiDocument,
+        OPENAPI_DOCUMENT,
+        Method::GET,
+        &["/openapi.json"],
     ),
 ];
 
@@ -278,8 +290,8 @@ struct Tables {
     browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error and
-/// console access routes, for the PIN checks of a device and for the browser error reports of the
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error,
+/// console access and OpenAPI document routes, for the PIN checks of a device and for the browser error reports of the
 /// whole service, kept in memory in one process. The numbers are the constants above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);

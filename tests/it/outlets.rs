@@ -9,7 +9,7 @@ use crate::common::{
     denied,
     device::revoke_path,
     fixture::{Fixture, archive_path, column, commit_later, created, id, ok},
-    post_json, query_refused, run, send, sign_up, until_waiting,
+    out_of_scope, post_json, query_refused, run, send, sign_up, until_waiting,
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -225,6 +225,40 @@ async fn an_owner_profile_that_works_in_some_outlets_cannot_create_one() {
         .patch(&outlet_path(2), &partial, &json!({"phone": "0541 123456"}))
         .await;
     assert_error(&outside, StatusCode::FORBIDDEN, "E-180002", "_root");
+}
+
+#[tokio::test]
+async fn only_a_user_of_every_outlet_renames_the_business_and_writes_its_legal_entities() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_legal_entity(&owner, 900, "PT A").await;
+    let partial = f.add_staff(MANAGER_EMAIL, "Owner", &[id(1).as_str()]).await;
+    let audit_before = f.count("audit_event").await;
+    let legal_entity = format!("{LEGAL_ENTITIES}/{}", id(900));
+
+    out_of_scope(&f.patch(TENANT, &partial, &json!({"name": "Baru"})).await);
+    out_of_scope(
+        &f.post(
+            LEGAL_ENTITIES,
+            &partial,
+            &json!({"id": id(901), "name": "PT B"}),
+        )
+        .await,
+    );
+    out_of_scope(
+        &f.patch(&legal_entity, &partial, &json!({"name": "Baru"}))
+            .await,
+    );
+    assert_eq!(ok(&f.get(TENANT, &partial).await)["name"], "Warung Bu Siti");
+    assert_eq!(names(&f.get(LEGAL_ENTITIES, &partial).await), ["PT A"]);
+    assert_eq!(f.count("audit_event").await, audit_before);
+
+    ok(&f.patch(TENANT, &owner, &json!({"name": "Baru"})).await);
+    f.add_legal_entity(&owner, 901, "PT B").await;
+    ok(&f
+        .patch(&legal_entity, &owner, &json!({"name": "PT C"}))
+        .await);
 }
 
 #[tokio::test]

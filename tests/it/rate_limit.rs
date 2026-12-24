@@ -79,6 +79,20 @@ async fn the_request_after_the_limit_gets_429_on_each_route() {
 }
 
 #[tokio::test]
+async fn the_openapi_document_is_given_30_times_to_an_address() {
+    let app = app(unreachable_database());
+    let ask = async |peer: &str| {
+        let request = Request::get("/openapi.json").body(Body::empty()).unwrap();
+        send(&app, from_peer(request, peer)).await
+    };
+    for n in 1..=30 {
+        assert_eq!(ask(SHOP).await.status, StatusCode::OK, "request {n}");
+    }
+    assert_rate_limited(&ask(SHOP).await);
+    assert_eq!(ask(OTHER_SHOP).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_429_body_is_the_documented_example_with_the_wait() {
     let app = app(unreachable_database());
     hit_times(&app, SIGN_IN, SHOP, 60).await;

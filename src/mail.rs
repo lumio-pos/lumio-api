@@ -7,7 +7,7 @@ use std::{
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
 
-use budget::{MailBudget, Pool};
+use budget::{Admission, MailBudget, Pool};
 
 use crate::{
     WebOrigin,
@@ -360,16 +360,25 @@ impl Mailer {
     }
 
     /// Starts the send in its own task and returns at once. A failure is logged with its kind and
-    /// never retried. A message over the hourly budget of its pool is not sent and is logged the
-    /// same way, and the caller answers as if it had gone, so the budget shows nothing about the
-    /// address. A message over the in-flight limit waits in its task for a slot.
+    /// never retried. A message over the hourly budget of its pool is not sent and is logged
+    /// without the address, at ERROR for the first one of a window and at WARN after it. The
+    /// caller answers as if it had gone, so the budget shows nothing about the address. A message
+    /// over the in-flight limit waits in its task for a slot.
     pub fn send(&self, message: Message) {
-        if message
-            .pool()
-            .is_some_and(|pool| !self.budget.admit(pool, Instant::now()))
-        {
-            tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
-            return;
+        if let Some(pool) = message.pool() {
+            match self.budget.admit(pool, Instant::now()) {
+                Admission::Sent => {}
+                // An ERROR line raises an incident: a pool that is spent is a flood or a limit
+                // that is too low, and a person has to look. One a window is enough for that.
+                Admission::FirstRefusal => {
+                    tracing::error!(kind = message.kind(), "email not sent, mail budget spent");
+                    return;
+                }
+                Admission::LaterRefusal => {
+                    tracing::warn!(kind = message.kind(), "email not sent, mail budget spent");
+                    return;
+                }
+            }
         }
         let mailer = self.clone();
         tokio::spawn(async move {
@@ -455,10 +464,12 @@ mod tests {
     #[tokio::test]
     async fn a_message_over_the_budget_is_logged_without_its_address_and_not_sent() {
         let notice = || Message::AccountExists { to: address() };
-        let logs = logs_of([notice(), notice()]).await;
+        let logs = logs_of([notice(), notice(), notice()]).await;
 
         let dropped = dropped(&logs);
-        assert_eq!(dropped.len(), 1, "{logs}");
+        assert_eq!(dropped.len(), 2, "{logs}");
+        assert!(dropped[0].contains(r#""level":"ERROR""#), "{logs}");
+        assert!(dropped[1].contains(r#""level":"WARN""#), "{logs}");
         assert!(dropped[0].contains(r#""kind":"account_exists""#), "{logs}");
         assert!(!logs.contains("warungsiti"), "{logs}");
     }

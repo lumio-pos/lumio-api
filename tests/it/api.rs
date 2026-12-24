@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::common::{
-    WEB_ORIGIN, app,
+    WEB_ORIGIN, app, from_peer,
     platform::{CONSOLE_HOST, CONSOLE_ORIGIN, GET_PLATFORM_SESSION, on_console},
     unreachable_database,
 };
@@ -79,8 +79,10 @@ async fn send_with(request: request::Builder, headers: &[(&str, &str)]) -> Reply
     send(request.body(Body::empty()).unwrap()).await
 }
 
+// With the address of a client, which the server adds and the limit of `/openapi.json` needs.
 async fn get(path: &str) -> Reply {
-    send(Request::get(path).body(Body::empty()).unwrap()).await
+    let request = Request::get(path).body(Body::empty()).unwrap();
+    send(from_peer(request, "203.0.113.7:50000")).await
 }
 
 fn assert_json_error(reply: &Reply, status: StatusCode, code: &str) {

@@ -100,7 +100,7 @@ use crate::{
     push::{PushAlertPayload, PushAlertType},
     turnstile::Turnstile,
 };
-use error::ApiError;
+use error::{ApiError, RateLimited};
 pub(crate) use item_photos::{PhotoOutcome, finish_photo};
 pub use json::ApiJson;
 use rate_limit::RateLimiter;
@@ -981,9 +981,10 @@ fn to_json(openapi: &OpenApi) -> String {
     operation_id = "getOpenApiDocument",
     tag = META_TAG,
     summary = "Get this OpenAPI document",
-    description = "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API.",
+    description = "Returns the description of every route of this API, including this one. The body is this API's OpenAPI 3.1 document. Its structure is defined by the OpenAPI Specification 3.1 (https://spec.openapis.org/oas/v3.1.0), not by a schema of this API. One client address may ask 30 times in 10 minutes, and more answers 429 `E-100007`.",
     responses(
         (status = OK, description = "The OpenAPI 3.1 document of this API, as JSON.", content_type = "application/json", body = Object),
+        (status = TOO_MANY_REQUESTS, response = RateLimited),
     ),
 )]
 async fn openapi_document(

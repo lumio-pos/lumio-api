@@ -10,7 +10,7 @@ use super::{
     envelope::{Meta, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyRequest, NotSignedIn, PayloadTooLarge,
-        WriteRefused, database_error,
+        TenantSettingWriteRefused, database_error,
     },
     fields::display_text,
     json::ApiJson,
@@ -132,7 +132,7 @@ pub(super) async fn get_tenant(
     operation_id = "updateTenant",
     tag = super::TENANT_TAG,
     summary = "Rename the tenant",
-    description = "Changes the business name. It needs `outlets.manage`. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. Issued invoices keep the name they were issued with. The write is recorded as `tenant.update`.",
+    description = "Changes the business name. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because the name applies in every outlet. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. Issued invoices keep the name they were issued with. The write is recorded as `tenant.update`.",
     request_body(
         content = TenantUpdate,
         description = "The new name.",
@@ -143,7 +143,7 @@ pub(super) async fn get_tenant(
         (status = OK, description = "The tenant after the change.", body = TenantBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(WriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
@@ -155,6 +155,7 @@ pub(super) async fn update_tenant(
     body: Result<ApiJson<TenantUpdate>, Response>,
 ) -> Result<Json<TenantBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    principal.require_all_outlets()?;
     let ApiJson(body) = body?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 

@@ -435,25 +435,95 @@ async fn a_stream_closes_when_its_token_expires() {
     assert_eq!(served.open(&token).await.status(), 401);
 }
 
-#[tokio::test]
-async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() {
-    let (logs, _guard) = capture_logs();
-    let s = Shop::start().await;
-    let token = s.app_token(EMAIL).await;
-    let served = s.serve().await;
+// The answer of a stream that a limit turns away.
+async fn assert_full(response: reqwest::Response) {
+    assert_eq!(response.status(), 503);
+    assert_eq!(response.headers()["retry-after"], "30");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["errors"][0]["code"], "E-600004");
+}
+
+// A stream of `token` once the server has seen that another one ended and gave its place back.
+async fn opens_once_a_place_is_free(served: &Served, token: &str) -> reqwest::Response {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let response = served.open(token).await;
+        if response.status() == 200 {
+            return response;
+        }
+        assert_eq!(response.status(), 503);
+        assert!(Instant::now() < deadline, "the place was never freed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// The 10 streams one tenant may hold, over 4 sign-ins of `email`, and the last of those tokens.
+async fn fill_tenant(s: &Shop, served: &Served, email: &str) -> (Vec<reqwest::Response>, String) {
     let mut open = Vec::new();
-    for _ in 0..50 {
-        let response = served.open(&token).await;
+    let mut last = String::new();
+    for streams in [3, 3, 3, 1] {
+        last = s.app_token(email).await;
+        for _ in 0..streams {
+            let response = served.open(&last).await;
+            assert_eq!(response.status(), 200);
+            open.push(response);
+        }
+    }
+    (open, last)
+}
+
+#[tokio::test]
+async fn a_sign_in_holds_three_streams_and_a_tenant_ten() {
+    let mut s = Shop::start().await;
+    sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
+    let served = s.serve().await;
+    let first = s.app_token(EMAIL).await;
+    let mut open = Vec::new();
+    for _ in 0..3 {
+        let response = served.open(&first).await;
         assert_eq!(response.status(), 200);
         open.push(response);
     }
+    assert_full(served.open(&first).await).await;
 
-    let full = served.open(&token).await;
-    assert_eq!(full.status(), 503);
-    assert_eq!(full.headers()["retry-after"], "30");
-    assert_eq!(full.headers()["cache-control"], "no-store");
-    let body: Value = full.json().await.unwrap();
-    assert_eq!(body["errors"][0]["code"], "E-600004");
+    // Other sign-ins of the tenant still get their places, up to 10 in all.
+    let mut last = String::new();
+    for streams in [3, 3, 1] {
+        last = s.app_token(EMAIL).await;
+        for _ in 0..streams {
+            let response = served.open(&last).await;
+            assert_eq!(response.status(), 200);
+            open.push(response);
+        }
+    }
+    assert_full(served.open(&last).await).await;
+    let other = s.app_token(OTHER_EMAIL).await;
+    let _theirs = served.stream(&other).await;
+
+    drop(open.pop());
+    open.push(opens_once_a_place_is_free(&served, &last).await);
+    assert_full(served.open(&last).await).await;
+}
+
+#[tokio::test]
+async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() {
+    let (logs, _guard) = capture_logs();
+    let mut s = Shop::start().await;
+    let others = [1, 2, 3, 4, 5].map(|n| format!("owner{n}@toko.example"));
+    for email in &others {
+        sign_up(&s.f.app, &mut s.f.inbox, email).await;
+    }
+    let served = s.serve().await;
+    let (mut open, _) = fill_tenant(&s, &served, EMAIL).await;
+    for email in &others[..4] {
+        open.extend(fill_tenant(&s, &served, email).await.0);
+    }
+    assert_eq!(open.len(), 50);
+
+    // A sign-in and a tenant that hold nothing are refused too.
+    let token = s.app_token(&others[4]).await;
+    assert_full(served.open(&token).await).await;
     // A busy answer is logged, and not as the ERROR that raises an alert.
     assert!(logs.text().contains("response failed"), "{}", logs.text());
     assert!(
@@ -479,17 +549,7 @@ async fn only_fifty_streams_are_open_at_once_and_a_closed_one_frees_its_place() 
     assert_eq!(cookie.status(), 401);
 
     drop(open.pop());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let again = served.open(&token).await;
-        if again.status() == 200 {
-            open.push(again);
-            break;
-        }
-        assert_eq!(again.status(), 503);
-        assert!(Instant::now() < deadline, "the place was never freed");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    open.push(opens_once_a_place_is_free(&served, &token).await);
 }
 
 #[tokio::test]
