@@ -605,7 +605,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(PLATFORM_TAG)
-                .description(Some("The console of Lumio staff: sign-in with a password and a second factor, the staff and their roles, the shops with their subscriptions and invoices, and the log of what staff did. Its paths exist on the host of the console only. No credential of a tenant opens them, and the session of the console opens no other path."))
+                .description(Some("The console of Lumio staff: the session of a staff member, and the log of what staff did. Its paths exist on the host of the console only. No credential of a tenant opens them, and the session of the console opens no other path."))
                 .build(),
             TagBuilder::new()
                 .name(PRINTERS_TAG)
@@ -819,7 +819,7 @@ fn base_document() -> OpenApi {
                     "platformSession",
                     SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                         "__Host-lumio_console",
-                        "The session cookie of the console of Lumio staff, which `createPlatformSession` sets. It holds an opaque token of 64 lowercase hex characters. Only the paths under `/platform` read it.",
+                        "The session cookie of the console of Lumio staff. It holds an opaque token of 64 lowercase hex characters. Only the paths under `/platform` read it.",
                     ))),
                 )
                 .security_scheme(
