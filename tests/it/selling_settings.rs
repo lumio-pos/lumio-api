@@ -1637,17 +1637,17 @@ async fn a_discount_has_a_first_and_a_last_day_that_the_tills_pull() {
     assert_eq!(changes[0]["discount"], made);
 
     // A change is checked against the day that stays, and leaves the day it does not name.
-    assert_error(
-        &f.patch(
-            &discount_path(101),
-            owner,
-            &json!({"startsOn": "2026-12-25"}),
-        )
-        .await,
-        StatusCode::BAD_REQUEST,
-        "E-100005",
-        "endsOn",
-    );
+    for (change, field) in [
+        (json!({"startsOn": "2026-12-25"}), "endsOn"),
+        (json!({"startsOn": "tomorrow"}), "startsOn"),
+    ] {
+        assert_error(
+            &f.patch(&discount_path(101), owner, &change).await,
+            StatusCode::BAD_REQUEST,
+            "E-100005",
+            field,
+        );
+    }
     for (change, expected) in [
         (
             json!({"endsOn": "2027-01-03"}),
