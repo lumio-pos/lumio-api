@@ -3,38 +3,57 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use super::error::ApiError;
 use crate::identity::SessionToken;
 
-// `__Host-` makes a browser accept the cookie only with `Secure`, `Path=/` and no `Domain`.
-// The attributes are `auth.md`, "Credentials". Max-Age is the 12 hours of the absolute limit.
-const NAME: &str = "__Host-lumio_session";
-const MAX_AGE_SECONDS: u32 = 12 * 60 * 60;
-
-/// The `Set-Cookie` value that stores the token in the browser.
-pub(super) fn set(token: &SessionToken) -> Result<HeaderValue, ApiError> {
-    header(token.as_str(), MAX_AGE_SECONDS)
+/// A cookie that holds a session token. Each kind of session has a name of its own, so no token of
+/// one is read as the other.
+pub(super) struct SessionCookie {
+    // `__Host-` makes a browser accept the cookie only with `Secure`, `Path=/` and no `Domain`.
+    name: &'static str,
+    // The absolute limit of the session.
+    max_age_seconds: u32,
 }
 
-/// The `Set-Cookie` value that removes the cookie, with the attributes it was set with.
-pub(super) fn clear() -> Result<HeaderValue, ApiError> {
-    header("", 0)
-}
+/// The session of the web back office (`docs/contract/auth.md`, "Credentials").
+pub(super) const BACK_OFFICE: SessionCookie = SessionCookie {
+    name: "__Host-lumio_session",
+    max_age_seconds: 12 * 60 * 60,
+};
 
-fn header(value: &str, max_age: u32) -> Result<HeaderValue, ApiError> {
-    let cookie =
-        format!("{NAME}={value}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Strict");
-    HeaderValue::from_str(&cookie).map_err(|error| {
-        tracing::error!(%error, "the session cookie is not a valid header value");
-        ApiError::Internal
-    })
-}
+/// The session of the console of Lumio staff (`docs/contract/platform.md`, "Host and credentials").
+pub(super) const CONSOLE: SessionCookie = SessionCookie {
+    name: "__Host-lumio_console",
+    max_age_seconds: 8 * 60 * 60,
+};
 
-/// The token in the session cookie, or none when there is no such cookie or its value cannot be a
-/// token.
-pub(super) fn token(headers: &HeaderMap) -> Option<SessionToken> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|cookies| cookies.split(';'))
-        .filter_map(|cookie| cookie.trim().strip_prefix(NAME)?.strip_prefix('='))
-        .find_map(SessionToken::parse)
+impl SessionCookie {
+    /// The `Set-Cookie` value that stores the token in the browser.
+    pub(super) fn set(&self, token: &SessionToken) -> Result<HeaderValue, ApiError> {
+        self.header(token.as_str(), self.max_age_seconds)
+    }
+
+    /// The `Set-Cookie` value that removes the cookie, with the attributes it was set with.
+    pub(super) fn clear(&self) -> Result<HeaderValue, ApiError> {
+        self.header("", 0)
+    }
+
+    fn header(&self, value: &str, max_age: u32) -> Result<HeaderValue, ApiError> {
+        let name = self.name;
+        let cookie =
+            format!("{name}={value}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Strict");
+        HeaderValue::from_str(&cookie).map_err(|error| {
+            tracing::error!(%error, "the session cookie is not a valid header value");
+            ApiError::Internal
+        })
+    }
+
+    /// The token in the cookie, or none when there is no such cookie or its value cannot be a
+    /// token.
+    pub(super) fn token(&self, headers: &HeaderMap) -> Option<SessionToken> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|cookies| cookies.split(';'))
+            .filter_map(|cookie| cookie.trim().strip_prefix(self.name)?.strip_prefix('='))
+            .find_map(SessionToken::parse)
+    }
 }

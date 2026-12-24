@@ -16,7 +16,7 @@ use sea_orm::{
 use sqlx::{PgConnection, PgPool, Row, error::DatabaseError};
 use tower::ServiceExt;
 
-use crate::common::{DEVICE_KEY_A, KEPT_TABLES, TestDb, billing, key_der, run, scalar};
+use crate::common::{DEVICE_KEY_A, KEPT_TABLES, TestDb, app_parts, key_der, run, scalar};
 
 const NAMED_TABLES: [&str; 14] = [
     "tenant",
@@ -4460,15 +4460,7 @@ async fn tenant_tx_holds_one_connection_for_its_whole_life() {
 #[tokio::test]
 async fn readiness_answers_the_documented_200_when_the_database_answers() {
     let test_db = TestDb::start().await;
-    let app = lumio_api::app(
-        test_db.database(),
-        lumio_api::WebOrigin::parse("https://app.lumio.test").unwrap(),
-        lumio_api::MailTransport::log(),
-        lumio_api::PinIterations::DEFAULT,
-        lumio_api::MinVersions::default(),
-        None,
-        billing(),
-    );
+    let app = lumio_api::app(app_parts(test_db.database()));
     let response = app
         .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
         .await

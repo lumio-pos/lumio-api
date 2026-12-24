@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, and the end of all access after a restore. Not built yet: every HTTP operation, the emails with a set-up link, and the shop name and the `details` in the entry of a payment. A set-up link opens nothing until the console is served. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `getPlatformSession`, `deletePlatformSession`, `listPlatformAuditEntries` and `listPlatformAuditActors`. Not built yet: the operations for the sign-in, the set-up, staff, roles, shops and invoices, the emails with a set-up link, and the shop name and the `details` in the entry of a payment. A set-up link opens nothing until the set-up is built. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
 
 ## Scope
 
@@ -233,13 +233,23 @@ The detail never holds an invoice. The console reads the invoices of the shop wi
 | `invoiceNumber` | string | nullable | read-only | |
 | `details` | object | nullable | read-only | What changed. The keys are under "Audit actions". Never a password, a code, a secret or a token. |
 
+### PlatformAuditActor
+
+An account that has an entry in the log.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `staffId` | string, uuid | required | read-only | The account, for `actorStaffId` of `listPlatformAuditEntries`. |
+| `name` | string | required | read-only | The name the account has now. For a removed account, the name in its newest entry. |
+| `isRemoved` | boolean | required | read-only | True when the account was removed. The console then shows "(sudah dihapus)" after the name. |
+
 ## Operations
 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `invalid_cursor`, `id_conflict`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record".
 - Caller: the console with `platformSession`, and `csrf` on unsafe methods. 401 `E-110006` when no session is live: no cookie, unknown, signed out, expired, or the staff member was removed or got a new set-up link. 403 `E-110011` when the permission is missing, or the Owner role where an operation is Owner only. A write that is Owner only checks the person and the role again inside its transaction, so an Owner who is removed, loses the role or gets a new set-up link while the request runs writes nothing.
-- Origin check: on an unsafe method, before any other check but the host, a request whose `Origin` is not the console, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, answers 403 `E-110007`. The web back office is another origin, so it is refused here, and the console is refused on every path outside `/platform`.
+- Origin check: on every method, before any other check but the host, a request whose `Origin` is not the console, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, answers 403 `E-110007`. The web back office is another origin, so it is refused here, and the console is refused on every path outside `/platform`. A read is checked as well, because it moves `idleExpiresAt`: the browser sends the cookie of the console with a request from any host of the same site, so a page there could keep the session of an unattended computer alive.
 - CSRF: an unsafe request with `platformSession` must carry `x-csrf-token` equal to `csrfToken`, or it answers 403 `E-110007`.
 - Rate limit: `createPlatformSession`, `startPlatformSetup` and `completePlatformSetup` share 20 requests in 10 minutes for one client address, counted as in `auth.md`, "Operations". Over that they answer 429 `rate_limited`, before the body is read.
 - A tenant in any state is served the same: the state of a shop never limits Lumio staff.
@@ -262,7 +272,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Security: `platformSession`.
 - Request: no parameters.
 - Response: 200, `result` is `PlatformSession`.
-- Errors: none besides the shared 401.
+- Errors: none besides the shared 401 and 403.
 - Rules: it moves `idleExpiresAt` like any request.
 - Status: Settled by the session on 23 December 2026.
 
@@ -436,8 +446,17 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `invoices.view` and `audit.view`.
 - Request: query `cursor`, `limit`, `actorStaffId` (uuid), `tenantId` (uuid), `action`.
 - Response: 200, `result` is an array of `PlatformAuditEntry`, cursor paging.
-- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. No operation changes or deletes an entry.
-- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape.
+- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. An entry with the action `staff.sign_in_failed` is listed only for a caller with the Owner role. For any other role the list is as if there were no such entry: `meta` does not show it, and `action=staff.sign_in_failed` gives an empty page and no refusal. No operation changes or deletes an entry.
+- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape, and on 24 December 2026 for the failed sign-ins.
+
+### listPlatformAuditActors
+
+- Method and path: `GET /platform/audit-actors`
+- Permission: `invoices.view` and `audit.view`, as for the log.
+- Request: query `page`, `pageSize`.
+- Response: 200, `result` is an array of `PlatformAuditActor`, offset paging.
+- Rules: each account that has an entry in the log is there once, a removed one included. Ordered by name, ignoring letter case, then by `staffId`. An entry whose `actorStaffId` is `null`, such as the one of a server command, adds nobody.
+- Status: Settled by the session on 24 December 2026.
 
 ### Second factor and recovery codes
 
@@ -467,7 +486,7 @@ The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed f
 | Action | Written by | `details` |
 |---|---|---|
 | `staff.sign_in` | `createPlatformSession` | `clientAddress`, `factor` (`totp` or `recovery_code`) |
-| `staff.sign_in_failed` | `createPlatformSession`, for an account that exists, has finished the set-up and is not locked | `clientAddress`, `factor` (`password`, `code` or `both`, the part that was wrong) |
+| `staff.sign_in_failed`, listed only for the Owner role | `createPlatformSession`, for an account that exists, has finished the set-up and is not locked | `clientAddress`, `factor` (`password`, `code` or `both`, the part that was wrong) |
 | `staff.sign_out` | `deletePlatformSession` | none |
 | `staff.set_up` | `completePlatformSetup` | `clientAddress` |
 | `staff.create` | `createPlatformStaff` | `staffId`, `name`, `email`, `roleId`, `roleName` |
@@ -521,6 +540,14 @@ The points below are the session's choices, so the owner can overturn them.
 - The name in the log is the name at the time of the action. Removing a person deletes the account and not the entries.
 - A change of staff or roles holds no written reason in slice 1, although the PRD, story 7, AC1 lists one: the entry already shows who, when and what changed, and nobody has to explain it to a shop.
 - An Owner cannot see or choose the password, the secret or the link of a colleague. An Owner who takes over the mailbox of a colleague can still set the account up, and the log shows `staff.send_setup_link`.
+
+### Settled by the session on 24 December 2026
+
+The designer of the console asked for the first point below, and reviews found the other two. The owner can overturn all three.
+
+- `listPlatformAuditActors` fills the filter of the log by person. The ids came only from `listPlatformStaff`, which only an Owner may call and which leaves out removed people. It gives no email and no role, because it is there to pick a person and not to manage one.
+- Only the Owner role sees the failed sign-ins in the log. With them, a staff member who may read the log could guess the password of a colleague. A sign-in with a guess and a wrong code always writes an entry when the guess is right, and writes none after five wrong ones in 15 minutes. To leave out only `factor` is not enough, because the entry itself is the answer. An Owner still sees them, because somebody has to learn that a password is known. `listPlatformAuditActors` leaves nobody out for it. An account whose other entries are older than 3 years can be there for a failed sign-in alone, and that does not say whether the password was right.
+- The origin check covers reads under `/platform` as well, and not only writes as on the tenant routes. "Operations" says why.
 
 ## Open questions
 

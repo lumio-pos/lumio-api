@@ -5,6 +5,7 @@ pub mod blob;
 pub mod device;
 pub mod fcm;
 pub mod fixture;
+pub mod platform;
 pub mod sync;
 
 use std::{
@@ -27,8 +28,8 @@ use axum::{
     middleware,
 };
 use lumio_api::{
-    BankAccount, BillingConfig, JobOutcome, JobReport, MailFrom, MailTransport, MinVersions,
-    PhotoStorage, PinIterations, PlanPrices, ResendApiKey, WebOrigin,
+    AppParts, BankAccount, BillingConfig, JobOutcome, JobReport, MailFrom, MailTransport,
+    MinVersions, PhotoStorage, PinIterations, PlanPrices, ResendApiKey, WebOrigin,
     db::{self, Database, DatabaseUrl},
 };
 use serde_json::{Value, json};
@@ -135,67 +136,58 @@ pub fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
-fn app_with_pin_iterations(
-    database: Database,
-    transport: MailTransport,
-    pin_iterations: u32,
-    min_versions: MinVersions,
-    photos: Option<PhotoStorage>,
-) -> Router {
-    lumio_api::app(
+// What a test does not name itself: the log transport, no photo storage, and a console whose
+// database refuses every connection.
+pub fn app_parts(database: Database) -> AppParts {
+    let operator = "postgres://lumio_operator@127.0.0.1:1/lumio"
+        .parse()
+        .unwrap();
+    AppParts {
         database,
-        WebOrigin::parse(WEB_ORIGIN).unwrap(),
-        transport,
-        PinIterations::new(pin_iterations).unwrap(),
-        min_versions,
-        photos,
-        billing(),
-    )
-    .layer(middleware::map_request(assign_peer))
+        web_origin: WebOrigin::parse(WEB_ORIGIN).unwrap(),
+        mail: MailTransport::log(),
+        pin_iterations: PinIterations::new(PIN_ITERATIONS).unwrap(),
+        min_versions: MinVersions::default(),
+        photos: None,
+        billing: billing(),
+        console: Some(platform::console(platform::operator_database(&operator))),
+    }
 }
 
-pub fn app_with_transport(database: Database, transport: MailTransport) -> Router {
-    app_with_pin_iterations(
-        database,
-        transport,
-        PIN_ITERATIONS,
-        MinVersions::default(),
-        None,
-    )
+pub fn app_of(parts: AppParts) -> Router {
+    lumio_api::app(parts).layer(middleware::map_request(assign_peer))
+}
+
+pub fn app_with_transport(database: Database, mail: MailTransport) -> Router {
+    app_of(AppParts {
+        mail,
+        ..app_parts(database)
+    })
 }
 
 // For a test of the item photos: the app stores them in `photos`, which a test points at a
 // stand-in of the blob container.
 pub fn app_with_photos(database: Database, photos: PhotoStorage) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        PIN_ITERATIONS,
-        MinVersions::default(),
-        Some(photos),
-    )
+    app_of(AppParts {
+        photos: Some(photos),
+        ..app_parts(database)
+    })
 }
 
 // For a test that needs a PIN set to take long: `pin_iterations` is the PBKDF2 count.
 pub fn app_with_slow_pins(database: Database, pin_iterations: u32) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        pin_iterations,
-        MinVersions::default(),
-        None,
-    )
+    app_of(AppParts {
+        pin_iterations: PinIterations::new(pin_iterations).unwrap(),
+        ..app_parts(database)
+    })
 }
 
 // For a test of `updateRequired`.
 pub fn app_with_min_versions(database: Database, min_versions: MinVersions) -> Router {
-    app_with_pin_iterations(
-        database,
-        MailTransport::log(),
-        PIN_ITERATIONS,
+    app_of(AppParts {
         min_versions,
-        None,
-    )
+        ..app_parts(database)
+    })
 }
 
 // The log transport: for tests that do not read the emails.

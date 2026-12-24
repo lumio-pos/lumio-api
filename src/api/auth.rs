@@ -209,7 +209,7 @@ pub(super) async fn create_session(
         .ok_or(ApiError::WrongCredentials)?;
     let subscription_status = subscription::load(&database, session.tenant_id).await?;
     Ok((
-        [(SET_COOKIE, cookie::set(&token)?)],
+        [(SET_COOKIE, cookie::BACK_OFFICE.set(&token)?)],
         Json(SessionBody::new(session, subscription_status)),
     ))
 }
@@ -273,7 +273,7 @@ pub(super) async fn delete_session(
                 .delete_session(token)
                 .await
                 .map_err(identity_error)?;
-            headers.insert(SET_COOKIE, cookie::clear()?);
+            headers.insert(SET_COOKIE, cookie::BACK_OFFICE.clear()?);
         }
         Credential::Bearer(token) => identity
             .delete_app_session(token)

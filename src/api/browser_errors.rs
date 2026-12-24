@@ -128,7 +128,7 @@ pub(super) async fn create_browser_error(
 
 // A report is best effort, so a database that cannot say whose session it is does not fail it.
 async fn session_tenant(identity: &Identity, headers: &HeaderMap) -> Option<Uuid> {
-    let token = cookie::token(headers)?;
+    let token = cookie::BACK_OFFICE.token(headers)?;
     match identity.session_tenant(&token).await {
         Ok(tenant_id) => tenant_id,
         Err(error) => {

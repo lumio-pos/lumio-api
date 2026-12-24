@@ -3,7 +3,7 @@ use std::{collections::HashSet, io::ErrorKind};
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{HeaderMap, Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header, request},
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -12,7 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::common::{WEB_ORIGIN, app, unreachable_database};
+use crate::common::{
+    WEB_ORIGIN, app,
+    platform::{CONSOLE_HOST, CONSOLE_ORIGIN, GET_PLATFORM_SESSION, on_console},
+    unreachable_database,
+};
 
 // The three successes whose body is not an envelope: the OpenAPI document itself, the CSV file of
 // `exportReport` and the event stream of `streamOwnerDashboard`. Their failures are an `ErrorBody`
@@ -65,11 +69,13 @@ fn post_request(path: &str) -> Request<Body> {
 }
 
 async fn post_with(headers: &[(&str, &str)]) -> Reply {
-    let request = headers
-        .iter()
-        .fold(Request::post("/health/live"), |request, (name, value)| {
-            request.header(*name, *value)
-        });
+    send_with(Request::post("/health/live"), headers).await
+}
+
+async fn send_with(request: request::Builder, headers: &[(&str, &str)]) -> Reply {
+    let request = headers.iter().fold(request, |request, (name, value)| {
+        request.header(*name, *value)
+    });
     send(request.body(Body::empty()).unwrap()).await
 }
 
@@ -300,7 +306,7 @@ fn has_example(value: &Value) -> bool {
 }
 
 // Path items also hold parameters, summary, description and servers, which are not operations.
-fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
+pub(crate) fn operations(document: &Value) -> Vec<(&str, &str, &Value)> {
     document["paths"]
         .as_object()
         .unwrap()
@@ -479,7 +485,7 @@ async fn reusable_parameters_and_headers_are_described() {
 }
 
 // Every path parameter of this API is an id, so a UUID fills each one.
-fn fill_path_parameters(template: &str) -> String {
+pub(crate) fn fill_path_parameters(template: &str) -> String {
     let mut path = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
@@ -505,9 +511,11 @@ async fn every_route_answers_only_with_documented_statuses_and_405_otherwise() {
     // One app for all of the about 600 requests, because building it takes about 0.1 s.
     let app = app(unreachable_database());
     let probe = async |path: &str, method: Method| {
+        // A path under `/platform` is there on this host only, and no other path reads it.
         let request = Request::builder()
             .method(method)
             .uri(path)
+            .header(header::HOST, CONSOLE_HOST)
             .body(Body::empty())
             .unwrap();
         let reply = send_to(app.clone(), request).await;
@@ -604,7 +612,7 @@ fn assert_property_documented(at: &str, definition: &Value) {
 }
 
 #[tokio::test]
-async fn an_operation_that_uses_the_database_lists_500_and_an_unsafe_one_403() {
+async fn an_operation_lists_the_failures_of_the_database_and_of_the_origin_check() {
     let document = get("/openapi.json").await.json();
     let mut missing = Vec::new();
     for (path, method, operation) in operations(&document) {
@@ -616,8 +624,13 @@ async fn an_operation_that_uses_the_database_lists_500_and_an_unsafe_one_403() {
         {
             missing.push(format!("{method} {path}: 500"));
         }
-        if method != "get" && !responses.contains_key("403") {
+        let is_platform = path.starts_with("/platform/");
+        if (is_platform || method != "get") && !responses.contains_key("403") {
             missing.push(format!("{method} {path}: 403"));
+        }
+        // On another host than the one of the console, and while the console is off.
+        if is_platform && !responses.contains_key("404") {
+            missing.push(format!("{method} {path}: 404"));
         }
     }
     assert!(missing.is_empty(), "{missing:#?}");
@@ -743,17 +756,28 @@ async fn error_codes_follow_the_registry_format() {
 
 // The origin layer wraps every route, its 405 fallback and the 404 fallback, so a refused request gets 403 before any of them.
 #[tokio::test]
-async fn unsafe_requests_from_another_site_get_e_110007() {
+async fn requests_from_another_site_get_e_110007() {
     for headers in [
         &[("origin", "https://evil.example")][..],
         &[("origin", "null")],
         &[("origin", "https://app.lumio.test.evil.example")],
+        &[("origin", CONSOLE_ORIGIN)],
         &[("sec-fetch-site", "cross-site")],
         &[("sec-fetch-site", "same-site")],
         &[("origin", WEB_ORIGIN), ("sec-fetch-site", "cross-site")],
     ] {
         let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
+    }
+
+    // The back office is another site for the console, although both are on one domain. A read is
+    // refused too, or a page of the back office could keep a session of the console alive.
+    for method in [Method::POST, Method::GET] {
+        for header in [("origin", WEB_ORIGIN), ("sec-fetch-site", "same-site")] {
+            let request = on_console(method.clone(), GET_PLATFORM_SESSION);
+            let reply = send_with(request, &[header]).await;
+            assert_json_error(&reply, StatusCode::FORBIDDEN, "E-110007");
+        }
     }
 }
 
@@ -768,6 +792,17 @@ async fn requests_from_the_web_origin_or_without_browser_headers_pass_the_origin
     ] {
         let reply = post_with(headers).await;
         assert_json_error(&reply, StatusCode::METHOD_NOT_ALLOWED, "E-100003");
+    }
+    for (method, status, code) in [
+        (Method::POST, StatusCode::METHOD_NOT_ALLOWED, "E-100003"),
+        (Method::GET, StatusCode::UNAUTHORIZED, "E-110006"),
+    ] {
+        let headers = [
+            ("origin", CONSOLE_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let reply = send_with(on_console(method, GET_PLATFORM_SESSION), &headers).await;
+        assert_json_error(&reply, status, code);
     }
 
     let safe = send(

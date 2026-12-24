@@ -1,0 +1,74 @@
+// The permissions a role of Lumio staff can hold (`docs/contract/platform.md`, "Permission list").
+// A role stores these names as text. The Owner role is recognised by its `is_owner` flag, never by
+// its list, and what belongs to it alone, the staff and the roles, has no name here.
+
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{ObjectBuilder, RefOr, Schema, Type},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum PlatformPermission {
+    InvoicesView,
+    InvoicesMarkPaid,
+    AuditView,
+}
+
+// In the order of the table in `docs/contract/platform.md`.
+const ALL: [PlatformPermission; 3] = [
+    PlatformPermission::InvoicesView,
+    PlatformPermission::InvoicesMarkPaid,
+    PlatformPermission::AuditView,
+];
+
+impl PlatformPermission {
+    /// The name a role stores for the permission.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::InvoicesView => "invoices.view",
+            Self::InvoicesMarkPaid => "invoices.mark-paid",
+            Self::AuditView => "audit.view",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::InvoicesView => "See the invoices of every shop, with their amounts.",
+            Self::InvoicesMarkPaid => {
+                "Mark an invoice paid. It works only together with `invoices.view`, because the dialog shows the invoice."
+            }
+            Self::AuditView => {
+                "Read the log of staff actions. It works only together with `invoices.view`, because the entry of a payment shows its total."
+            }
+        }
+    }
+}
+
+/// The names a role holds, in the order of `ALL`. The Owner role holds them all.
+pub(crate) fn held(is_owner: bool, listed: &[String]) -> Vec<&'static str> {
+    ALL.into_iter()
+        .map(PlatformPermission::name)
+        .filter(|name| is_owner || listed.iter().any(|listed| listed == name))
+        .collect()
+}
+
+// Written here for the meaning of each value, as the schema of `Permission` is.
+impl PartialSchema for PlatformPermission {
+    fn schema() -> RefOr<Schema> {
+        let meanings = ALL
+            .iter()
+            .map(|permission| format!("- `{}`: {}", permission.name(), permission.description()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some(ALL.map(PlatformPermission::name)))
+            .description(Some(format!(
+                "The name of one permission of Lumio staff. A new permission comes with a release of the API. Every signed-in staff member sees the shops, and only the Owner role manages staff and roles, so neither has a name here.\n\n{meanings}"
+            )))
+            .examples(["invoices.view"])
+            .into()
+    }
+}
+
+impl ToSchema for PlatformPermission {}

@@ -46,7 +46,10 @@ pub(in crate::api) async fn find_session<S>(
 where
     Identity: FromRef<S>,
 {
-    let (None, Some(raw)) = (cookie::token(&parts.headers), bearer::value(&parts.headers)) else {
+    let (None, Some(raw)) = (
+        cookie::BACK_OFFICE.token(&parts.headers),
+        bearer::value(&parts.headers),
+    ) else {
         return Err(ApiError::NotSignedIn);
     };
     let token = DeviceAccessToken::parse(raw).ok_or(ApiError::NotSignedIn)?;

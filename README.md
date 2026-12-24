@@ -25,7 +25,7 @@ psql --dbname=lumio
 \password lumio_operator
 ```
 
-`lumio_operator` is the role of Lumio staff: of the `lumio-admin` command and, once the API serves them, of the platform routes. It owns nothing, runs the `operator_*` functions and reaches the platform tables, and no table of a tenant. A database set up before it existed runs `db/bootstrap.sql` again before the next `lumio-migrate`, because the migration that grants the role its function fails without it.
+`lumio_operator` is the role of Lumio staff: of the `lumio-admin` command and of the platform routes. It owns nothing, runs the `operator_*` functions and reaches the platform tables, and no table of a tenant. A database set up before it existed runs `db/bootstrap.sql` again before the next `lumio-migrate`, because the migration that grants the role its function fails without it.
 
 Apply the migrations in `migrations/` before starting the API, and again after every update.
 They are built into the `lumio-migrate` binary:
@@ -57,7 +57,7 @@ The first Owner of the console of Lumio staff, and an Owner without access, get 
 LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/lumio LUMIO_CONSOLE_ORIGIN=https://console.example.com cargo run --bin lumio-admin -- owner-link --email owner@example.com --name "Budi" --staff "Rina"
 ```
 
-`LUMIO_CONSOLE_ORIGIN` is the origin of the console: scheme, host and optional port, no path, and `https` unless `LUMIO_ENV` is `development`. `--name` is the name of the Owner, and `--staff` again the person who runs it. The command gives the address the Owner role, ends every access that the person had and prints one link, which works once and for 24 hours. The link is a credential, so open it at once. It opens nothing until the console is served, so wait with the command until then. The rules are under "First Owner and an Owner without access" in `docs/contract/platform.md`.
+`LUMIO_CONSOLE_ORIGIN` is the origin of the console: scheme, host and optional port, no path, and `https` unless `LUMIO_ENV` is `development`. `--name` is the name of the Owner, and `--staff` again the person who runs it. The command gives the address the Owner role, ends every access that the person had and prints one link, which works once and for 24 hours. The link is a credential, so open it at once. It opens nothing until the set-up is built, so wait with the command until then. The rules are under "First Owner and an Owner without access" in `docs/contract/platform.md`.
 
 ## Run
 
@@ -98,14 +98,16 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_BANK_NAME` | none, required | Bank of the account tenants pay invoices into, 1 to 100 characters. |
 | `LUMIO_BANK_ACCOUNT_NUMBER` | none, required | The account number, up to 40 digits, spaces and dashes with at least one digit. It is shown on open invoices. |
 | `LUMIO_BANK_ACCOUNT_HOLDER` | none, required | The name on the account, 1 to 100 characters. |
+| `LUMIO_CONSOLE_ORIGIN` | none, set together with the next two | Origin of the console of Lumio staff, such as `https://console.example.com`. It is another one than `LUMIO_WEB_ORIGIN`, and production requires `https`. Only this host answers the routes under `/platform`. When all three are unset, the console is off and startup logs a warning. With a mistake in one of the three, the API starts with the console off and logs an ERROR line that names the setting. |
+| `LUMIO_OPERATOR_DATABASE_URL` | none, set together with the other two | PostgreSQL URL of the `lumio_operator` role, for the routes under `/platform`. Write the password before the `@`, as in the examples above, because the log shows the value of a query parameter that the driver does not know. |
+| `LUMIO_CONSOLE_KEY` | none, set together with the other two | Key for the second factor of Lumio staff, 64 hex characters, such as `openssl rand -hex 32` prints. Never logged. |
 | `LUMIO_BIND_ADDR` | `127.0.0.1:8080` | Address to listen on, as `ip:port`. Hostnames are not accepted. |
 | `RUST_LOG` | `info` | Log filter. It replaces the default `info`, so include `info` to keep request logs, for example `info,lumio_api=debug`. |
 | `TOKIO_WORKER_THREADS` | one per CPU | Number of async worker threads. A value that is not a whole number above 0 stops startup with a panic. |
 
 `LUMIO_OWNER_DATABASE_URL`, the PostgreSQL URL of the `lumio_owner` role, is read by
 `lumio-migrate` only.
-`LUMIO_OPERATOR_DATABASE_URL`, the PostgreSQL URL of the `lumio_operator` role, is read by
-`lumio-admin` only.
+`LUMIO_OPERATOR_DATABASE_URL` and `LUMIO_CONSOLE_ORIGIN` are read by `lumio-admin` as well.
 
 Without a Resend key no email goes out, and no log holds a code or a link. For development only, get them as a superuser in `psql --dbname=lumio`. The sign-up code, within 10 minutes:
 

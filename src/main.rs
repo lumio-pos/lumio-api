@@ -1,9 +1,9 @@
 use std::{io, num::NonZeroU32, process::ExitCode, time::Duration};
 
 use lumio_api::{
-    Config, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage, RESEND_ENDPOINT,
-    Runner,
-    db::{self, Database},
+    AppParts, Config, Console, FCM_ENDPOINT, FcmClient, MailConfig, MailTransport, PhotoStorage,
+    RESEND_ENDPOINT, Runner,
+    db::{self, Database, platform::PlatformDatabase},
 };
 use tokio::{
     net::TcpListener,
@@ -80,6 +80,24 @@ async fn serve(config: Config) -> io::Result<()> {
             None
         }
     };
+    // The shops do not need the console, so nothing here stops the API.
+    let console = match config.console {
+        Ok(Some(console)) => Some(Console {
+            origin: console.origin,
+            database: PlatformDatabase::new(db::operator_pool(
+                &console.operator_database_url,
+                "lumio-api-console",
+            )),
+        }),
+        Ok(None) => {
+            tracing::warn!("LUMIO_CONSOLE_ORIGIN is not set, so the console of Lumio staff is off");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "a setting is wrong, so the console of Lumio staff is off");
+            None
+        }
+    };
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(config.bind_addr).await?;
@@ -109,15 +127,16 @@ async fn serve(config: Config) -> io::Result<()> {
     };
     lumio_api::serve(
         listener,
-        lumio_api::app(
+        lumio_api::app(AppParts {
             database,
-            config.web_origin,
+            web_origin: config.web_origin,
             mail,
-            config.pin_iterations,
-            config.min_versions,
+            pin_iterations: config.pin_iterations,
+            min_versions: config.min_versions,
             photos,
-            config.billing,
-        ),
+            billing: config.billing,
+            console,
+        }),
         shutdown,
         SHUTDOWN_DRAIN,
     )

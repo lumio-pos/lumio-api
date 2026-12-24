@@ -1123,7 +1123,7 @@ pub(super) fn error_examples_response<const N: usize>(
 fn cross_site_response() -> ResponseBuilder {
     error_response(
         ApiError::CrossSiteRequest,
-        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or such a request came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
+        "A browser on another site sent a request with a method other than GET, HEAD, OPTIONS or TRACE, or any request to a path under `/platform`, or a request with such a method came with a session cookie and an `x-csrf-token` header that is missing or does not match the session.",
     )
 }
 
@@ -1134,8 +1134,9 @@ fn payload_too_large_response() -> ResponseBuilder {
     )
 }
 
-// A layer sends the 403 before any route runs, and every unsafe operation can return it. Routes
-// name it with `response = CrossSiteRequest`, which references the component of `document`.
+// A layer sends the 403 before any route runs, and every unsafe operation can return it, as can
+// every operation under `/platform`. Routes name it with `response = CrossSiteRequest`, which
+// references the component of `document`.
 pub(super) struct CrossSiteRequest;
 
 impl<'r> ToResponse<'r> for CrossSiteRequest {
