@@ -15,9 +15,9 @@ use sea_orm::prelude::Uuid;
 const MAX_STREAMS: usize = 50;
 /// The owners and managers of one business with the app open at once (assessment).
 const MAX_PER_TENANT: usize = 10;
-/// The app holds one stream. A second and a third cover a reconnect before the server has seen
-/// that the old connection is gone (assessment).
-const MAX_PER_SESSION: usize = 3;
+/// The app holds one stream. The others cover a phone that changes its network a few times before
+/// the server has seen that the old connections are gone (assessment).
+const MAX_PER_SESSION: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Scope {

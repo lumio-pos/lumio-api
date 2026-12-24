@@ -458,45 +458,39 @@ async fn opens_once_a_place_is_free(served: &Served, token: &str) -> reqwest::Re
     }
 }
 
-// The 10 streams one tenant may hold, over 4 sign-ins of `email`, and the last of those tokens.
+async fn open_streams(served: &Served, token: &str, count: usize) -> Vec<reqwest::Response> {
+    let mut open = Vec::new();
+    for _ in 0..count {
+        let response = served.open(token).await;
+        assert_eq!(response.status(), 200);
+        open.push(response);
+    }
+    open
+}
+
+// The 10 streams one tenant may hold, over 2 sign-ins of `email`, and the last of those tokens.
 async fn fill_tenant(s: &Shop, served: &Served, email: &str) -> (Vec<reqwest::Response>, String) {
     let mut open = Vec::new();
     let mut last = String::new();
-    for streams in [3, 3, 3, 1] {
+    for _ in 0..2 {
         last = s.app_token(email).await;
-        for _ in 0..streams {
-            let response = served.open(&last).await;
-            assert_eq!(response.status(), 200);
-            open.push(response);
-        }
+        open.extend(open_streams(served, &last, 5).await);
     }
     (open, last)
 }
 
 #[tokio::test]
-async fn a_sign_in_holds_three_streams_and_a_tenant_ten() {
+async fn a_sign_in_holds_five_streams_and_a_tenant_ten() {
     let mut s = Shop::start().await;
     sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
     let served = s.serve().await;
     let first = s.app_token(EMAIL).await;
-    let mut open = Vec::new();
-    for _ in 0..3 {
-        let response = served.open(&first).await;
-        assert_eq!(response.status(), 200);
-        open.push(response);
-    }
+    let mut open = open_streams(&served, &first, 5).await;
     assert_full(served.open(&first).await).await;
 
-    // Other sign-ins of the tenant still get their places, up to 10 in all.
-    let mut last = String::new();
-    for streams in [3, 3, 1] {
-        last = s.app_token(EMAIL).await;
-        for _ in 0..streams {
-            let response = served.open(&last).await;
-            assert_eq!(response.status(), 200);
-            open.push(response);
-        }
-    }
+    // Another sign-in of the tenant still gets its places, up to 10 in all.
+    let last = s.app_token(EMAIL).await;
+    open.extend(open_streams(&served, &last, 5).await);
     assert_full(served.open(&last).await).await;
     let other = s.app_token(OTHER_EMAIL).await;
     let _theirs = served.stream(&other).await;
