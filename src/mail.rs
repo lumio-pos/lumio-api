@@ -6,6 +6,7 @@ use std::{
 
 use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
+use tokio::sync::watch;
 
 use budget::{Admission, MailBudget, Pool};
 
@@ -230,7 +231,12 @@ pub struct MailClientError(String);
 /// How emails leave the API. The log transport only says that a mail would go out and never logs
 /// the recipient, the code or the link, which are secrets in a log.
 #[derive(Clone)]
-pub struct MailTransport(Kind);
+pub struct MailTransport {
+    kind: Kind,
+    // Nothing is sent on it: each send under way holds a receiver, so the receivers are the count.
+    // Every clone shares it, so `main` can wait for the sends of the app it gave a clone to.
+    under_way: watch::Sender<()>,
+}
 
 #[derive(Clone)]
 enum Kind {
@@ -286,8 +292,15 @@ impl Resend {
 }
 
 impl MailTransport {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            under_way: watch::Sender::new(()),
+        }
+    }
+
     pub fn log() -> Self {
-        Self(Kind::Log)
+        Self::new(Kind::Log)
     }
 
     // The endpoint is a parameter so a test can point it at a local server.
@@ -297,12 +310,25 @@ impl MailTransport {
         from: MailFrom,
     ) -> Result<Self, MailClientError> {
         let client = hardened_client(SEND_TIMEOUT).map_err(MailClientError)?;
-        Ok(Self(Kind::Resend(Arc::new(Resend {
+        Ok(Self::new(Kind::Resend(Arc::new(Resend {
             client,
             endpoint: endpoint.to_owned(),
             key,
             from,
         }))))
+    }
+
+    /// Waits until no email is under way, `limit` at most. A send runs in a task of its own, which
+    /// the runtime drops when the service stops, so call this before that. It logs how many emails
+    /// the limit left behind.
+    pub async fn wait_for_sends(&self, limit: Duration) {
+        if tokio::time::timeout(limit, self.under_way.closed())
+            .await
+            .is_err()
+        {
+            let count = self.under_way.receiver_count();
+            tracing::warn!(count, "emails given up, they were not sent in time");
+        }
     }
 }
 
@@ -381,7 +407,9 @@ impl Mailer {
             }
         }
         let mailer = self.clone();
+        let under_way = self.transport.under_way.subscribe();
         tokio::spawn(async move {
+            let _under_way = under_way;
             // Waits for a slot instead of dropping the mail: the hourly limits bound how many tasks
             // wait. Held until the send ends, so the in-flight limit counts it.
             let Ok(_permit) = Arc::clone(&mailer.budget.in_flight).acquire_owned().await else {
@@ -396,7 +424,7 @@ impl Mailer {
     }
 
     async fn deliver(&self, mail: &Mail) -> Result<(), MailError> {
-        match &self.transport.0 {
+        match &self.transport.kind {
             Kind::Log => {
                 tracing::info!(kind = mail.kind, "email not sent, no sender is set up");
                 Ok(())
