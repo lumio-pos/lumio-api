@@ -138,7 +138,7 @@ Buy some, get some free (owner decision, 24 December 2026, LUM-236). The rules b
 2. Units are counted for each item apart: the `quantity` of every line of the sale with that `itemId`. Two items of one offer never fill a group together. A line that is not sold as goods is left out.
 3. The free units of an item are `getQuantity` for each whole group of `buyQuantity` plus `getQuantity` units. A group that is not full gives nothing.
 4. The free units are the ones with the lowest unit price, which is the price plus the modifiers, 0 when that is below 0. On the same price the line with the lowest `position` goes first.
-5. Each line with free units gets one line discount, before any that the cashier picks: `kind` `amount`, `scope` `line`, `origin` `preset`, the id and the name of the offer, an `applicationId` of its own, and an `amount` of its free units times its unit price. An amount of 0 is not sent. It counts for the 5 discounts of a line.
+5. Each line with free units gets one line discount, before any that the cashier picks: `kind` `amount`, `scope` `line`, `origin` `preset`, the id and the name of the offer, an `applicationId` of its own, and an `amount` of its free units times its unit price. An amount of 0 is not sent. It counts for the 5 discounts of a line. When a line would get a sixth, the till takes off the discount that the cashier picked last for that line or the order, and says so, because the server does not take a sale with more than 5.
 6. When an item is in more than one offer, only the one that takes off the most counts for it. When they take off the same, it is the one with the lowest id.
 
 Buy 2 get 1 on a coffee of 20000, without PBJT:

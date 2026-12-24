@@ -156,8 +156,7 @@ pub(super) struct Discount {
     /// Units that are free in each group of a `buy_get` discount. Null for another `kind`.
     #[schema(required = true, format = Int32, minimum = 1, maximum = 99, examples(1))]
     get_quantity: Option<i16>,
-    /// The items a `buy_get` discount is for, 1 to 200, in the order of their ids. Units are counted for each item apart. Null for another `kind`.
-    #[schema(required = true)]
+    #[schema(required = true, schema_with = items_of_discount)]
     item_ids: Option<Vec<String>>,
     /// When the discount was created.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
@@ -263,13 +262,24 @@ fn items_of_update() -> Schema {
     )
 }
 
+fn items_of_discount() -> Schema {
+    let mut schema = items_schema(
+        "The items a `buy_get` discount is for, in the order of their ids. Units are counted for each item apart. Null for another `kind`.",
+    );
+    if let Schema::Array(array) = &mut schema {
+        array.schema_type = SchemaType::from_iter([Type::Array, Type::Null]);
+    }
+    schema
+}
+
 fn items_schema(description: &str) -> Schema {
-    ids_schema(
-        "item",
-        "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01",
-        description,
-        Some(ITEMS_MAX),
-    )
+    let item = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01";
+    let mut schema = ids_schema("item", item, description, Some(ITEMS_MAX));
+    if let Schema::Array(array) = &mut schema {
+        array.min_items = Some(1);
+        array.examples = vec![json!([item])];
+    }
+    schema
 }
 
 // The derive drops the example of an optional inline enum, so the schema is built here.
@@ -585,11 +595,18 @@ impl Values {
         )
     }
 
-    // The items in the order they are stored in. Each has to exist and to sell as goods: the amount
-    // of a service is typed, and an ingredient is not sold.
-    async fn sorted_items(&self, tx: &TenantTx) -> Result<Option<Vec<Uuid>>, Response> {
+    // In the order they are stored in.
+    fn sorted_items(&self) -> Option<Vec<Uuid>> {
+        let mut sorted = self.item_ids.clone()?;
+        sorted.sort();
+        Some(sorted)
+    }
+
+    // Each item has to exist and to sell as goods: the amount of a service is typed, and an
+    // ingredient is not sold.
+    async fn check_items(&self, tx: &TenantTx) -> Result<(), Response> {
         let Some(ids) = &self.item_ids else {
-            return Ok(None);
+            return Ok(());
         };
         let select = item::Entity::find()
             .filter(item::Column::SaleKind.eq(ItemSaleKind::Goods.name()))
@@ -599,9 +616,7 @@ impl Values {
             return Err(ApiError::CatalogueReferenceMissing
                 .into_response_in_field(format!("itemIds.{position}")));
         }
-        let mut sorted = ids.clone();
-        sorted.sort();
-        Ok(Some(sorted))
+        Ok(())
     }
 }
 
@@ -767,7 +782,7 @@ pub(super) async fn create_discount(
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    let item_ids = given.sorted_items(&tx).await?;
+    let item_ids = given.sorted_items();
     // The percent is written from the parsed value, so `10` and `10.00` are one body.
     let mut values = json!({
         "kind": body.kind.name(),
@@ -791,6 +806,13 @@ pub(super) async fn create_discount(
         values["itemIds"] = json!(id_texts(item_ids));
     }
     let hash = create::hash(&values);
+    // A repeat answers the stored discount, also when an item is no goods any more.
+    if create::find::<discount::Entity>(&tx, id, &hash)
+        .await?
+        .is_none()
+    {
+        given.check_items(&tx).await?;
+    }
     let row = discount::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         id: Set(id),
@@ -952,7 +974,8 @@ pub(super) async fn update_discount(
     let starts_on = starts_on.unwrap_or(row.starts_on);
     let ends_on = ends_on.unwrap_or(row.ends_on);
     check_period(starts_on, ends_on)?;
-    let item_ids = given.sorted_items(&tx).await?;
+    given.check_items(&tx).await?;
+    let item_ids = given.sorted_items();
 
     let mut changes = Changes::default();
     let mut active = row.clone().into_active_model();

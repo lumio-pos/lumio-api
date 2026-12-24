@@ -36818,9 +36818,23 @@
               "null"
             ],
             "items": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid",
+              "description": "Id of one item.",
+              "examples": [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+              ],
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
-            "description": "The items a `buy_get` discount is for, 1 to 200, in the order of their ids. Units are counted for each item apart. Null for another `kind`."
+            "description": "The items a `buy_get` discount is for, in the order of their ids. Units are counted for each item apart. Null for another `kind`.",
+            "examples": [
+              [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+              ]
+            ],
+            "maxItems": 200,
+            "minItems": 1,
+            "uniqueItems": true
           },
           "kind": {
             "type": "string",
@@ -37111,9 +37125,12 @@
             },
             "description": "The items the offer is for, 1 to 200, each once. Each is sold as goods at its price (`saleKind` `goods`) and is no ingredient. An archived item is accepted. Needed when `kind` is `buy_get`, and refused for another `kind`.",
             "examples": [
-              []
+              [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+              ]
             ],
             "maxItems": 200,
+            "minItems": 1,
             "uniqueItems": true
           },
           "kind": {
@@ -37385,9 +37402,12 @@
             },
             "description": "The items the offer is for, which replace the ones it has, with the rules of `itemIds` in `createDiscount`.",
             "examples": [
-              []
+              [
+                "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b01"
+              ]
             ],
             "maxItems": 200,
+            "minItems": 1,
             "uniqueItems": true
           },
           "name": {
@@ -58060,7 +58080,7 @@
     },
     {
       "name": "discounts",
-      "description": "The preset discounts a manager makes, as a percent or an amount of rupiah, for a line or a whole order. A cashier picks one when selling, and the tills get the ones that are on in their pull."
+      "description": "The preset discounts a manager makes: a percent or an amount of rupiah, for a line or a whole order, which a cashier picks when selling, and offers such as buy 2 get 1 free, which the till gives by itself. The tills get the ones that are on in their pull."
     },
     {
       "name": "expenses",

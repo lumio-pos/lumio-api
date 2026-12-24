@@ -11,7 +11,10 @@ use tokio::task::JoinSet;
 use crate::common::{
     self, EMAIL, Reply, assert_error, denied,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, ITEMS, archive_path, column, commit_later, created, id, item, ok},
+    fixture::{
+        Fixture, ITEMS, archive_path, column, commit_later, created, id, item, item_path, ok,
+        replace_of,
+    },
     out_of_scope, sign_up,
     sync::{first_cursor, outlet_body, outlet_changes},
 };
@@ -1751,6 +1754,18 @@ async fn a_buy_get_offer_is_made_changed_and_pulled_with_its_items() {
             Some(json!({"itemIds": [id(201), id(202)]})),
             Some(json!({"itemIds": [id(201), id(203)]}))
         )
+    );
+
+    // A repeat of the create is answered although an item it names has a typed price now.
+    let (f, owner) = (&s.f, &s.owner);
+    let typed = with(
+        replace_of(&item(202, "Milk")),
+        json!({"saleKind": "open_price"}),
+    );
+    ok(&f.put(&item_path(202), owner, &typed).await);
+    assert_eq!(
+        ok(&f.post(DISCOUNTS, owner, &buy_two_get_one()).await),
+        &changed
     );
 }
 
