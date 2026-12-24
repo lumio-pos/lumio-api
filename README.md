@@ -134,6 +134,19 @@ After an invitation or a new set-up link in the console of Lumio staff, open `<L
 with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as token) update platform_setup_link set token_hash = sha256(token::bytea) from fresh where staff_id = (select id from platform_staff where email = 'rina@example.com') returning token;
 ```
 
+## Local API with a demo shop
+
+For work on a client of the API. It needs Docker, Rust, `curl` and `jq`, on macOS or Linux.
+
+```
+dev/api.sh
+dev/api.sh --reset
+```
+
+It runs the API of this checkout on `http://127.0.0.1:8080` with its own PostgreSQL on port 15432, both on localhost only, and shows its log until Ctrl-C, which stops both and keeps the data. The first run makes a shop with products, staff, a discount and an offer. Every run prints the sign-in of the owner, the PINs of the manager and the cashier, and a new enrolment code for a till. `--reset` deletes the data first.
+
+`LUMIO_DEV_PORT`, `LUMIO_DEV_DB_PORT` and `LUMIO_DEV_WEB_ORIGIN` change the two ports and the web origin, `http://localhost:5173` by default. No other `LUMIO_` variable of the shell reaches the API, and no photo storage, mail or push is set up.
+
 ## Deploy
 
 The systemd units, the Caddy site, the PostgreSQL, pgBackRest and fail2ban settings and the deploy scripts for the one VM are in `deploy/`. `docs/runbook.md` sets up the VM and covers deploy, rollback, backups, restore and alerts. CI builds the release tarball on every push to `main` and runs a restore drill on every pull request (`deploy/drill/run.sh` runs it on a machine with Docker).
