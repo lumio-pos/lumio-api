@@ -30,16 +30,16 @@ pub(super) struct PlatformRoleRef {
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02")
     )]
-    id: String,
+    pub(super) id: String,
     /// The name of the role.
     #[schema(min_length = 1, max_length = 60, examples("Finance"))]
-    name: String,
+    pub(super) name: String,
     /// True for the built-in Owner role. The console shows the staff and role pages when it is true.
     #[schema(examples(false))]
-    is_owner: bool,
+    pub(super) is_owner: bool,
 }
 
-fn role_example() -> Value {
+pub(super) fn role_example() -> Value {
     json!({
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02",
         "name": "Finance",

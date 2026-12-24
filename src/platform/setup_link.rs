@@ -14,7 +14,7 @@ use thiserror::Error;
 use super::audit::{self, Actor};
 use crate::{config::WebOrigin, identity::SetupToken};
 
-const SETUP_LINK_HOURS: u32 = 24;
+pub(crate) const SETUP_LINK_HOURS: u32 = 24;
 const TOTP_SEED_BYTES: usize = 32;
 
 pub(crate) struct NewSetupLink {
@@ -31,7 +31,8 @@ pub enum SetupLinkError {
 }
 
 /// Ends every access of the person and gives them one new link. The caller holds the lock on the
-/// staff row, so a sign-in that is under way cannot leave a session behind.
+/// Owner role, so two changes at a time cannot leave the console without an Owner, and then the lock on
+/// the staff row, so a sign-in that is under way cannot leave a session behind.
 pub(crate) async fn replace(
     tx: &impl ConnectionTrait,
     staff_id: Uuid,

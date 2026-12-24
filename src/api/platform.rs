@@ -8,6 +8,7 @@ mod roles;
 mod session;
 mod setup;
 mod sign_in;
+mod staff;
 mod tenants;
 
 use axum::{
@@ -39,6 +40,15 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
             roles::update_platform_role,
             roles::delete_platform_role
         ))
+        .routes(routes!(
+            staff::list_platform_staff,
+            staff::create_platform_staff
+        ))
+        .routes(routes!(
+            staff::update_platform_staff,
+            staff::delete_platform_staff
+        ))
+        .routes(routes!(staff::create_platform_setup_link))
         .merge(public_router())
 }
 
@@ -88,6 +98,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<session::PlatformSession>()
                 .schema_from::<setup::PlatformSetup>()
                 .schema_from::<setup::PlatformSetupResult>()
+                .schema_from::<staff::PlatformStaff>()
                 .schema_from::<tenants::PlatformTenant>()
                 .schema_from::<tenants::PlatformTenantDetail>()
                 .schema_from::<tenants::PlatformTenantOutlet>()

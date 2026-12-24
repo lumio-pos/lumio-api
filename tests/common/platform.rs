@@ -4,16 +4,16 @@
 
 use std::{
     sync::atomic::{AtomicU32, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Router,
     body::Body,
-    http::{Method, Request, header, request},
+    http::{Method, Request, StatusCode, header, request},
 };
 use lumio_api::{
-    AppParts, Console, ConsoleKey, WebOrigin,
+    AppParts, Console, ConsoleKey, MailTransport, WebOrigin,
     db::{self, DatabaseUrl, platform::PlatformDatabase},
 };
 use pbkdf2::hmac::{Hmac, KeyInit, Mac};
@@ -23,7 +23,8 @@ use sha1::Sha1;
 use sqlx::PgConnection;
 
 use super::{
-    PASSWORD, Reply, TestDb, app_of, app_parts, fixture::ok, run, scalar, send, until_waiting,
+    Inbox, PASSWORD, Reply, TestDb, app_of, app_parts, fixture::ok, resend_to, run, scalar, send,
+    stand_in, until_waiting,
 };
 
 pub const CONSOLE_ORIGIN: &str = "https://console.lumio.test";
@@ -51,7 +52,12 @@ pub fn operator_database(url: &DatabaseUrl) -> PlatformDatabase {
 
 // The app with the tenants and the console on the same database.
 pub fn app_with_console(db: &TestDb) -> Router {
+    app_that_mails(db, MailTransport::log())
+}
+
+fn app_that_mails(db: &TestDb, mail: MailTransport) -> Router {
     app_of(AppParts {
+        mail,
         console: Some(console(operator_database(&db.url("lumio_operator")))),
         ..app_parts(db.database())
     })
@@ -75,6 +81,13 @@ impl Platform {
             superuser: db.connect("postgres").await,
             db,
         }
+    }
+
+    // The emails that `app` sends from now on.
+    pub async fn inbox(&mut self) -> Inbox {
+        let (endpoint, requests) = stand_in(StatusCode::OK, Duration::ZERO).await;
+        self.app = app_that_mails(&self.db, resend_to(&endpoint));
+        Inbox(requests)
     }
 
     pub async fn owner(&mut self) -> Staff {

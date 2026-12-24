@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`. Not built yet: the operations for staff and invoices, the emails with a set-up link, and the shop name and the `details` in the entry of a payment. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet: the operations for invoices, and the shop name and the `details` in the entry of a payment. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
 
 ## Scope
 
@@ -117,10 +117,11 @@ The console draws the QR code itself from `otpauth://totp/Lumio%20Console:<email
 | `name` | string | required | 1 to 100 characters | |
 | `email` | string | required | read-only, lowercase | It never changes. Another address is another staff member. |
 | `role` | `PlatformRoleRef` | required | | |
-| `setupLinkExpiresAt` | string, date-time | nullable | read-only | When the pending set-up link ends. It can be in the past, and the Owner then sends a new link. `null` once the person has finished the set-up. |
+| `hasAccess` | boolean | required | read-only | True when the person has finished the set-up and can sign in. |
+| `setupLinkExpiresAt` | string, date-time | nullable | read-only | When the pending set-up link ends. It can be in the past, and the Owner then sends a new link. `null` when there is no link. |
 | `createdAt` | string, date-time | required | read-only | |
 
-A person has either finished the set-up or has a set-up link, never both. After a restore of the database a person has neither, and `setupLinkExpiresAt` is then `null` as well, until an Owner sends a link.
+A person has either finished the set-up or has a set-up link, never both. After a restore of the database a person has neither, until an Owner sends a link. So `hasAccess` says whether the person can sign in, and an empty `setupLinkExpiresAt` does not.
 
 ### PlatformStaffCreate (request body)
 
@@ -251,7 +252,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Caller: the console with `platformSession`, and `csrf` on unsafe methods. 401 `E-110006` when no session is live: no cookie, unknown, signed out, expired, or the staff member was removed or got a new set-up link. 403 `E-110011` when the permission is missing, or the Owner role where an operation is Owner only. A write that is Owner only checks the session and the role again inside its transaction, so an Owner who signs out, is removed, loses the role or gets a new set-up link while the request runs writes nothing.
 - Origin check: on every method, before any other check but the host, a request whose `Origin` is not the console, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, answers 403 `E-110007`. The web back office is another origin, so it is refused here, and the console is refused on every path outside `/platform`. A read is checked as well, because it moves `idleExpiresAt`: the browser sends the cookie of the console with a request from any host of the same site, so a page there could keep the session of an unattended computer alive.
 - CSRF: an unsafe request with `platformSession` must carry `x-csrf-token` equal to `csrfToken`, or it answers 403 `E-110007`.
-- Rate limit: `createPlatformSession`, `startPlatformSetup` and `completePlatformSetup` share 20 requests in 10 minutes for one client address, counted as in `auth.md`, "Operations". Over that they answer 429 `rate_limited`, before the body is read.
+- Rate limit: `createPlatformSession`, `startPlatformSetup` and `completePlatformSetup` share 20 requests in 10 minutes for one client address, counted as in `auth.md`, "Operations". Over that they answer 429 `rate_limited`, before the body is read. The operations that send a set-up link have a limit of their own ("Set-up link").
 - A tenant in any state is served the same: the state of a shop never limits Lumio staff.
 - Tag: `platform`, for all of them.
 - Audit: a write that changes something records its entry in the same transaction. A write that changes nothing records none. `startPlatformSetup` records none either, because nobody's access changes before `completePlatformSetup`.
@@ -321,8 +322,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: Owner role only.
 - Request: body `PlatformStaffCreate`.
 - Response: 201, `result` is `PlatformStaff`. 200 on a repeat of the same `id` and body.
-- Errors: 400 `E-110001` `email`. 409 `E-700006` `email`. 409 `id_conflict`. An unknown `roleId` is `invalid_body` on `roleId`.
-- Rules: it creates the staff member and sends the set-up link to the address. A repeat sends no email. The answer does not say whether the email arrived: when it did not, `createPlatformSetupLink` sends another.
+- Errors: 400 `E-110001` `email`. 409 `E-700006` `email`. 409 `id_conflict`. 429 `rate_limited`. An unknown `roleId` is `invalid_body` on `roleId`.
+- Rules: it creates the staff member and sends the set-up link to the address. A repeat sends no email. The answer does not say whether the email arrived: when it did not, `createPlatformSetupLink` sends another. After a 200 the first email may never have gone out, so the console offers that call. The `id` of a person who was removed stays used and answers `id_conflict`, so a late repeat lets nobody in again. The limit is under "Set-up link".
 - Status: Decided that only the Owner invites staff. Settled by the session on 23 December 2026 for the shape.
 
 ### updatePlatformStaff
@@ -351,8 +352,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: Owner role only.
 - Request: no body.
 - Response: 200, `result` is `PlatformStaff` with the new `setupLinkExpiresAt`.
-- Errors: 404 `E-700004`. 409 `E-700005`.
-- Rules: see "Set-up link". It is for an invitation that ended, a lost password and a lost phone. The person has no access from this moment until they finish the set-up, so the console says so and asks for a confirmation when `setupLinkExpiresAt` is `null`. The link goes only to the email address and is in no response.
+- Errors: 404 `E-700004`. 409 `E-700005`. 429 `rate_limited`.
+- Rules: see "Set-up link". It is for an invitation that ended, a lost password and a lost phone. The person has no access from this moment until they finish the set-up, so the console reads the person again right before it sends, and when `hasAccess` is true then, it says so and asks for a confirmation. It never repeats the call by itself after a lost answer: no `id` marks a repeat, and the person may have finished the set-up in between. The link goes only to the email address and is in no response.
 - Status: Settled by the session on 23 December 2026.
 
 ### listPlatformRoles
@@ -472,6 +473,7 @@ One link does everything that gives access: the first invitation, a lost passwor
 - The link is `<console origin>/setup#token=<64 hex>`. The token is in the fragment, which a browser never sends in a request or in a `Referer`.
 - It works once and for 24 hours. A person has at most one link: a new one ends the link before it.
 - Making a link ends the sessions of the person at once and clears the password, the second factor, the recovery codes, the count of failures and the lock. A person has access or a link, never both.
+- At most 30 links an hour go out by email for the whole service, counted by the entries `staff.create` and `staff.send_setup_link` of the log. Over that `createPlatformStaff` and `createPlatformSetupLink` answer 429 `rate_limited` and change nothing, so nobody loses access for a link that is not sent. A repeat of a create is not refused, because it sends nothing. An access that must end at once is ended with `deletePlatformStaff`, which has no limit.
 - It is refused with `E-700005` for the last Owner who has finished the set-up, because nobody would be left to send another. That Owner uses the server command.
 - An Owner checks by another way than email that the request comes from the person, because whoever reads the mailbox gets the access (assessment).
 
@@ -481,7 +483,7 @@ One link does everything that gives access: the first invitation, a lost passwor
 
 ### Audit actions
 
-The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed fields only.
+The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed fields only. In `staff.update` and `role.update`, `name` is the name before the change, so the entry names the person or the role as people knew it then.
 
 | Action | Written by | `details` |
 |---|---|---|
@@ -534,7 +536,7 @@ The points below are the session's choices, so the owner can overturn them.
 - The secret of the second factor is stored nowhere. The API works it out from a random value in the database and a key that only the settings of the server hold, so a copy of the database or a backup gives no code. When the key is lost or changed, everybody needs a new set-up link.
 - After a restore of the database nobody of the staff has access, because the restore brings back the people who were removed after the restore point. `db/after_restore.sql` ends every password, second factor, recovery code, session and set-up link. The owner starts again with the server command, removes those people again, checks the roles and sends the others a new link.
 - The budget of 20 requests in 10 minutes for the routes without a credential is apart from the budgets of the tenant routes, so a shop behind the same address cannot use it up.
-- The emails with a set-up link have a budget of their own, 30 an hour for the whole service, so the invitations of shops cannot use it up. An email over it is not sent, as in `auth.md`, "Operations".
+- The emails with a set-up link have a budget of their own, 30 an hour for the whole service, so the invitations of shops cannot use it up.
 - The detail of a shop is one shape for every role and holds no invoice, so no field comes and goes with the role. The log holds the totals of payments, so it needs `invoices.view` as well.
 - The console host is checked in the API and not only in the proxy, so a mistake in the proxy cannot open these paths on the API host or on the host of the web back office.
 - The name in the log is the name at the time of the action. Removing a person deletes the account and not the entries.
@@ -548,6 +550,13 @@ The designer of the console asked for the first point below, and reviews found t
 - `listPlatformAuditActors` fills the filter of the log by person. The ids came only from `listPlatformStaff`, which only an Owner may call and which leaves out removed people. It gives no email and no role, because it is there to pick a person and not to manage one.
 - Only the Owner role sees the failed sign-ins in the log. With them, a staff member who may read the log could guess the password of a colleague. A sign-in with a guess and a wrong code always writes an entry when the guess is right, and writes none after five wrong ones in 15 minutes. To leave out only `factor` is not enough, because the entry itself is the answer. An Owner still sees them, because somebody has to learn that a password is known. `listPlatformAuditActors` leaves nobody out for it. An account whose other entries are older than 3 years can be there for a failed sign-in alone, and that does not say whether the password was right.
 - The origin check covers reads under `/platform` as well, and not only writes as on the tenant routes. "Operations" says why.
+
+The points below come from the build of the staff operations. They are the session's choices, so the owner can overturn them as well.
+
+- `PlatformStaff` has `hasAccess`. After a restore of the database nobody has access and nobody has a link, so the console cannot tell from an empty `setupLinkExpiresAt` who can sign in.
+- `staff.update` and `role.update` log the old name in `name`. A new name is in `after`.
+- A set-up link over the 30 an hour is refused with 429 and not dropped in silence as other emails are: the caller is an Owner who sees every email address, and a dropped link would have ended an access for nothing.
+- The `id` of a removed staff member stays used, because the log knows a person by it.
 
 ## Open questions
 

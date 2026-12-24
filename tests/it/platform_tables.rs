@@ -42,7 +42,7 @@ fn token_of(output: &Output) -> String {
 }
 
 // What a person signs in to the console with, or is kept out by.
-async fn access(superuser: &mut PgConnection, email: &str) -> Vec<String> {
+pub async fn access(superuser: &mut PgConnection, email: &str) -> Vec<String> {
     sqlx::query_scalar(
         "select kind
          from platform_staff s, lateral (
