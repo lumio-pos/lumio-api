@@ -15,7 +15,7 @@ use super::{
     error::{
         ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidBodyOrPathRequest,
         InvalidBodyRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused,
-        WriteRefused, database_error, response_type,
+        TenantSettingWriteRefused, database_error, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
@@ -189,7 +189,7 @@ pub(super) async fn list_legal_entities(
     operation_id = "createLegalEntity",
     tag = super::OUTLETS_TAG,
     summary = "Create a legal entity",
-    description = "Creates a legal entity with the `id` the client made. It needs `outlets.manage`. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored legal entity and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `legal_entity.create`.",
+    description = "Creates a legal entity with the `id` the client made. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a legal entity belongs to the tenant and not to an outlet. A tenant in `read_only` gets 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored legal entity and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `legal_entity.create`.",
     request_body(
         content = LegalEntityCreate,
         description = "The new legal entity.",
@@ -201,7 +201,7 @@ pub(super) async fn list_legal_entities(
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored legal entity is returned and nothing changed.", body = LegalEntityBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(WriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = CONFLICT, response = inline(IdConflictRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -214,6 +214,7 @@ pub(super) async fn create_legal_entity(
     body: Result<ApiJson<LegalEntityCreate>, Response>,
 ) -> Result<(StatusCode, Json<LegalEntityBody>), Response> {
     principal.require(Permission::OutletsManage)?;
+    principal.require_all_outlets()?;
     let ApiJson(body) = body?;
     let id = body_uuid(&body.id, "id")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
@@ -265,7 +266,7 @@ pub(super) async fn create_legal_entity(
     operation_id = "updateLegalEntity",
     tag = super::OUTLETS_TAG,
     summary = "Rename a legal entity",
-    description = "Changes the registered name. It needs `outlets.manage`. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. The write is recorded as `legal_entity.update`.",
+    description = "Changes the registered name. It needs `outlets.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a legal entity belongs to the tenant and not to an outlet. A tenant in `read_only` gets 403 `E-100010`. A name equal to the current one changes nothing and records no audit entry. The write is recorded as `legal_entity.update`.",
     params(("legalEntityId" = String, Path, format = "uuid", description = "The legal entity.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2")),
     request_body(
         content = LegalEntityUpdate,
@@ -277,7 +278,7 @@ pub(super) async fn create_legal_entity(
         (status = OK, description = "The legal entity after the change.", body = LegalEntityBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(WriteRefused)),
+        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
         (status = NOT_FOUND, response = inline(LegalEntityMissing)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -291,6 +292,7 @@ pub(super) async fn update_legal_entity(
     body: Result<ApiJson<LegalEntityUpdate>, Response>,
 ) -> Result<Json<LegalEntityBody>, Response> {
     principal.require(Permission::OutletsManage)?;
+    principal.require_all_outlets()?;
     let ApiJson(body) = body?;
     let id = path_uuid(&legal_entity_id, "legalEntityId")?;
     let name = display_text(body.name, "name", NAME_MAX)?;

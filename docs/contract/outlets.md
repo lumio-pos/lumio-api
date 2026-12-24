@@ -132,8 +132,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: body `TenantUpdate`.
 - Response: 200, `result` is `Tenant`.
-- Errors: 403 `tenant_read_only`.
-- Rules: a name equal to the current one changes nothing. Issued invoices keep their `buyerName` (`billing.md`).
+- Errors: 403 `E-180002`. 403 `tenant_read_only`.
+- Rules: a user who does not work in all outlets gets `E-180002`, because the name applies in every outlet (settled by the session on 24 December 2026, LUM-252). A name equal to the current one changes nothing. Issued invoices keep their `buyerName` (`billing.md`).
 - Status: Proposal (PRD LUM-A-34 gap 6).
 
 ### listOutlets
@@ -206,7 +206,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: body `LegalEntityCreate`.
 - Response: 201, `result` is `LegalEntity`. 200 on a repeat of the same `id` and body.
-- Errors: 403 `tenant_read_only`. 409 `id_conflict`.
+- Errors: 403 `E-180002`. 403 `tenant_read_only`. 409 `id_conflict`.
+- Rules: a user who does not work in all outlets gets `E-180002`, because a legal entity belongs to the tenant and not to an outlet (settled by the session on 24 December 2026, LUM-252).
 - Status: Proposal (PRD LUM-A-34 story 6, C86).
 
 ### updateLegalEntity
@@ -216,7 +217,8 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `outlets.manage`.
 - Request: path `legalEntityId` (uuid). Body `LegalEntityUpdate`.
 - Response: 200, `result` is `LegalEntity`.
-- Errors: 403 `tenant_read_only`. 404 `E-180005`.
+- Errors: 403 `E-180002`. 403 `tenant_read_only`. 404 `E-180005`.
+- Rules: a user who does not work in all outlets gets `E-180002`, as in `createLegalEntity`.
 - Status: Proposal (PRD LUM-A-34 story 6).
 
 ### Audit actions

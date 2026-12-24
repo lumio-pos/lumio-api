@@ -1,5 +1,5 @@
 // The CSV file of `exportReport` (RFC 4180): comma between cells, CRLF after every record, and a
-// cell quoted when it holds a comma, a double quote or a line break, or has the guard against a
+// cell quoted when it holds a comma, a double quote or a line break, or has a guard against a
 // formula. Written by hand, because the file has two fixed shapes and no crate is needed.
 
 /// The byte order mark of UTF-8. Excel on Windows reads a file with no mark in the ANSI code page
@@ -38,21 +38,38 @@ fn is_formula_start(character: char) -> bool {
     matches!(character, '=' | '+' | '-' | '@' | '\t' | '\r')
 }
 
+// A PC whose list separator is `;` splits the line there, where the quotes of this file mean
+// nothing, so a text can start a cell of its own after `;`, a tab or a line break. The quotes and
+// spaces in front of a formula are skipped, because a spreadsheet may drop them.
+fn starts_a_cell(character: char) -> bool {
+    matches!(character, ';' | '\t' | '\r' | '\n')
+}
+
+fn needs_guard(rest: &str) -> bool {
+    rest.trim_start_matches(['"', ' '])
+        .starts_with(is_formula_start)
+}
+
 fn text_cell(out: &mut String, text: &str) {
-    let guard = text.starts_with(is_formula_start);
-    let needs_quotes = guard || text.contains([',', '"', '\r', '\n']);
+    let mut cell = String::with_capacity(text.len());
+    let mut guarded = false;
+    let mut at_start = true;
+    for (index, character) in text.char_indices() {
+        if at_start && needs_guard(&text[index..]) {
+            cell.push('\'');
+            guarded = true;
+        }
+        at_start = starts_a_cell(character);
+        if character == '"' {
+            cell.push('"');
+        }
+        cell.push(character);
+    }
+    let needs_quotes = guarded || text.contains([',', '"', '\r', '\n']);
     if needs_quotes {
         out.push('"');
     }
-    if guard {
-        out.push('\'');
-    }
-    for character in text.chars() {
-        if character == '"' {
-            out.push('"');
-        }
-        out.push(character);
-    }
+    out.push_str(&cell);
     if needs_quotes {
         out.push('"');
     }
@@ -99,6 +116,24 @@ mod tests {
         assert_eq!(written(&[Cell::Text("=1,2")]), "\"'=1,2\"\r\n");
         assert_eq!(written(&[Cell::Text("a=b")]), "a=b\r\n");
         assert_eq!(written(&[Cell::Text("\rx")]), "\"'\rx\"\r\n");
+    }
+
+    #[test]
+    fn a_formula_after_a_separator_of_a_spreadsheet_gets_a_quote_in_front() {
+        for (text, cell) in [
+            ("Kopi;=1+1", "\"Kopi;'=1+1\""),
+            ("Kopi; =1", "\"Kopi;' =1\""),
+            ("a;\"=1", "\"a;'\"\"=1\""),
+            ("a;;=1", "\"a;;'=1\""),
+            ("a\n@x", "\"a\n'@x\""),
+            ("a\t-1", "\"a\t'-1\""),
+            (" =1", "\"' =1\""),
+        ] {
+            assert_eq!(written(&[Cell::Text(text)]), format!("{cell}\r\n"));
+        }
+        for text in ["a;b", "a;b=c", "a;", "a - b"] {
+            assert_eq!(written(&[Cell::Text(text)]), format!("{text}\r\n"));
+        }
     }
 
     #[test]

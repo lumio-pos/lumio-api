@@ -142,7 +142,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.
 /// - `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.
 /// - `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
-/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows, 50. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
+/// - `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.
 /// - `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.
 /// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
 /// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
@@ -1341,7 +1341,7 @@ pub(super) struct StreamUnavailable;
 impl<'r> ToResponse<'r> for StreamUnavailable {
     fn response() -> (&'r str, RefOr<OpenApiResponse>) {
         let response = error_examples_response(
-            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or the service already holds 50 open streams (`E-600004`, with `Retry-After`).",
+            "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit (`E-100004`), or a limit on open streams is reached: 50 in all, 10 of one tenant or 5 of one sign-in of the app (`E-600004`, with `Retry-After`).",
             [
                 (
                     "databaseUnavailable",

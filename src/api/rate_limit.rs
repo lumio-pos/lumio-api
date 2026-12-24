@@ -99,6 +99,11 @@ const BROWSER_ERRORS: Budget = Budget::new(30, Duration::from_secs(60));
 // a flood is acceptable (assessment).
 const BROWSER_ERRORS_TOTAL: Budget = Budget::new(60, Duration::from_secs(60));
 
+// `GET /openapi.json` answers anyone with the largest body the API has, and each answer is sent from
+// the one VM. A client reads it once, at build time, and the deploy asks once, so 30 in 10 minutes
+// is far above both (assessment).
+const OPENAPI_DOCUMENT: Budget = Budget::new(30, Duration::from_secs(10 * 60));
+
 // Every scanned address or invented email adds a key, so each map has a hard cap and never grows
 // past it. A key costs about 100 bytes, so a table is about 1 MB.
 const MAX_KEYS: usize = 10_000;
@@ -127,12 +132,14 @@ enum Group {
     DeviceRefresh,
     BrowserErrors,
     PlatformAccess,
+    OpenApiDocument,
 }
 
 // The method of a row is the one that reaches a handler on its paths. Any other method gets 405
 // without work, and counting it would let any web page spend an address's budget with an image
-// tag. A request is counted only when both its method and its route match a row.
-const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 9] = [
+// tag. The one GET row can be spent that way, which costs its visitor only the document. A request
+// is counted only when both its method and its route match a row.
+const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 10] = [
     (
         Group::Registration,
         REGISTRATION,
@@ -195,6 +202,12 @@ const CLIENT_GROUPS: [(Group, Budget, Method, &[&str]); 9] = [
             "/platform/auth/setup/start",
             "/platform/auth/setup",
         ],
+    ),
+    (
+        Group::OpenApiDocument,
+        OPENAPI_DOCUMENT,
+        Method::GET,
+        &["/openapi.json"],
     ),
 ];
 
@@ -271,6 +284,9 @@ impl<K: Eq + Hash> Table<K> {
 #[derive(Default)]
 struct Tables {
     clients: Table<(Group, Option<IpAddr>)>,
+    // Apart from `clients`, because any web page can make its visitors ask for the document, and
+    // their addresses must not take the keys of a sign-in.
+    openapi_clients: Table<(Group, Option<IpAddr>)>,
     // The hash of the normalised address, so the map never holds an address.
     emails: Table<(EmailGroup, [u8; 32])>,
     devices: Table<Uuid>,
@@ -278,9 +294,10 @@ struct Tables {
     browser_errors: Table<()>,
 }
 
-/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error and
-/// console access routes, for the PIN checks of a device and for the browser error reports of the
-/// whole service, kept in memory in one process. The numbers are the constants above.
+/// Fixed-window counters for the sign-up, sign-in, password, staff PIN, device, browser error,
+/// console access and OpenAPI document routes, for the PIN checks of a device and for the browser
+/// error reports of the whole service, kept in memory in one process. The numbers are the constants
+/// above.
 #[derive(Clone, Default)]
 pub(super) struct RateLimiter(Arc<Mutex<Tables>>);
 
@@ -310,13 +327,17 @@ impl RateLimiter {
     fn check_client(&self, group: Group, address: IpAddr, now: Instant) -> Result<(), Duration> {
         let budget = group.budget();
         let mut tables = self.lock();
+        let clients = match group {
+            Group::OpenApiDocument => &mut tables.openapi_clients,
+            _ => &mut tables.clients,
+        };
         let key = (group, Some(address));
-        if tables.clients.has_room(&key, now) {
-            tables.clients.count(key, budget, now)
+        if clients.has_room(&key, now) {
+            clients.count(key, budget, now)
         } else {
             let overflow = Budget::new(budget.limit * OVERFLOW_CLIENTS, budget.window);
             // Not capped: there is one such key per group.
-            tables.clients.count((group, None), overflow, now)
+            clients.count((group, None), overflow, now)
         }
     }
 
@@ -433,6 +454,21 @@ mod tests {
         }
         assert_eq!(Group::of(&Method::POST, "/api/auth/sign-in/email"), None);
         assert_eq!(Group::of(&Method::PUT, "/staff/{staffId}"), None);
+    }
+
+    #[test]
+    fn a_flood_on_the_document_leaves_the_keys_of_a_sign_in_free() {
+        let limiter = RateLimiter::new();
+        let now = Instant::now();
+        for n in 0..MAX_KEYS as u32 {
+            limiter
+                .check_client(Group::OpenApiDocument, ip(n), now)
+                .unwrap();
+        }
+        // More than the shared bucket of the newcomers would allow.
+        for n in 0..=SIGN_IN.limit * OVERFLOW_CLIENTS {
+            sign_in(&limiter, ip(n), now).unwrap();
+        }
     }
 
     #[test]

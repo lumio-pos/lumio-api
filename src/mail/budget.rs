@@ -31,12 +31,25 @@ pub(super) enum Pool {
     Invitation,
 }
 
+/// Whether a message may be sent. The first refusal of a window is told apart from the later ones,
+/// so that a spent pool is reported once and not for every message it turns away.
+pub(super) enum Admission {
+    Sent,
+    FirstRefusal,
+    LaterRefusal,
+}
+
+struct PoolWindow {
+    window: FixedWindow,
+    refused: bool,
+}
+
 /// How many emails the API sends at once and per hour, across all clients and all kinds of
 /// message. It sits in the mailer, so every message, present or future, goes through it.
 pub(super) struct MailBudget {
     pub(super) in_flight: Arc<Semaphore>,
     budgets: [Budget; 3],
-    windows: Mutex<[FixedWindow; 3]>,
+    windows: Mutex<[PoolWindow; 3]>,
 }
 
 impl MailBudget {
@@ -66,18 +79,28 @@ impl MailBudget {
         Self {
             in_flight: Arc::new(Semaphore::new(max_in_flight)),
             budgets,
-            windows: Mutex::new(budgets.map(|budget| FixedWindow::new(budget, now))),
+            windows: Mutex::new(budgets.map(|budget| PoolWindow {
+                window: FixedWindow::new(budget, now),
+                refused: false,
+            })),
         }
     }
 
-    /// Counts one send in its pool, or answers `false` when the pool is spent. A send that is
-    /// refused is not counted. The in-flight limit is not checked here: a send over it waits.
-    pub(super) fn admit(&self, pool: Pool, now: Instant) -> bool {
+    /// Counts one send in its pool, or refuses it when the pool is spent. A send that is refused
+    /// is not counted. The in-flight limit is not checked here: a send over it waits.
+    pub(super) fn admit(&self, pool: Pool, now: Instant) -> Admission {
         // The windows hold only counters, so a panic in another thread leaves nothing broken.
         let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        windows[pool as usize]
-            .hit(self.budgets[pool as usize], now)
-            .is_ok()
+        let slot = &mut windows[pool as usize];
+        match slot.window.hit(self.budgets[pool as usize], now) {
+            // A hit that counts after a refusal can only be the first of a new window.
+            Ok(()) => {
+                slot.refused = false;
+                Admission::Sent
+            }
+            Err(_) if std::mem::replace(&mut slot.refused, true) => Admission::LaterRefusal,
+            Err(_) => Admission::FirstRefusal,
+        }
     }
 }
 
@@ -85,16 +108,42 @@ impl MailBudget {
 mod tests {
     use super::*;
 
+    fn sent(budget: &MailBudget, pool: Pool, now: Instant) -> bool {
+        matches!(budget.admit(pool, now), Admission::Sent)
+    }
+
     #[test]
     fn the_151st_send_of_a_pool_is_refused_and_the_next_window_starts_again() {
         let now = Instant::now();
         let budget = MailBudget::new(now);
         for _ in 0..MAX_SIGN_UP_PER_HOUR {
-            assert!(budget.admit(Pool::SignUp, now));
+            assert!(sent(&budget, Pool::SignUp, now));
         }
-        assert!(!budget.admit(Pool::SignUp, now));
-        assert!(!budget.admit(Pool::SignUp, now + WINDOW - Duration::from_secs(1)));
-        assert!(budget.admit(Pool::SignUp, now + WINDOW));
+        assert!(!sent(&budget, Pool::SignUp, now));
+        assert!(!sent(
+            &budget,
+            Pool::SignUp,
+            now + WINDOW - Duration::from_secs(1)
+        ));
+        assert!(sent(&budget, Pool::SignUp, now + WINDOW));
+    }
+
+    #[test]
+    fn only_the_first_refusal_of_a_window_is_told_apart() {
+        let now = Instant::now();
+        let budget = MailBudget::with_limits(8, 1, 1, 1, now);
+        for window_start in [now, now + WINDOW] {
+            assert!(sent(&budget, Pool::SignUp, window_start));
+            let refusals = [Pool::SignUp; 3].map(|pool| budget.admit(pool, window_start));
+            assert!(matches!(
+                refusals,
+                [
+                    Admission::FirstRefusal,
+                    Admission::LaterRefusal,
+                    Admission::LaterRefusal
+                ]
+            ));
+        }
     }
 
     #[test]
@@ -102,13 +151,13 @@ mod tests {
         let now = Instant::now();
         let budget = MailBudget::new(now);
         for _ in 0..MAX_SIGN_UP_PER_HOUR {
-            assert!(budget.admit(Pool::SignUp, now));
+            assert!(sent(&budget, Pool::SignUp, now));
         }
-        assert!(!budget.admit(Pool::SignUp, now));
+        assert!(!sent(&budget, Pool::SignUp, now));
         for _ in 0..MAX_ACCOUNT_PER_HOUR {
-            assert!(budget.admit(Pool::Account, now));
+            assert!(sent(&budget, Pool::Account, now));
         }
-        assert!(!budget.admit(Pool::Account, now));
+        assert!(!sent(&budget, Pool::Account, now));
     }
 
     #[test]
@@ -116,13 +165,13 @@ mod tests {
         let now = Instant::now();
         let budget = MailBudget::new(now);
         for _ in 0..MAX_INVITATION_PER_HOUR {
-            assert!(budget.admit(Pool::Invitation, now));
+            assert!(sent(&budget, Pool::Invitation, now));
         }
-        assert!(!budget.admit(Pool::Invitation, now));
+        assert!(!sent(&budget, Pool::Invitation, now));
         for _ in 0..MAX_ACCOUNT_PER_HOUR {
-            assert!(budget.admit(Pool::Account, now));
+            assert!(sent(&budget, Pool::Account, now));
         }
-        assert!(!budget.admit(Pool::Account, now));
+        assert!(!sent(&budget, Pool::Account, now));
     }
 
     #[tokio::test]

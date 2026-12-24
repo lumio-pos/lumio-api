@@ -56,7 +56,7 @@ impl PhotoFormat {
         }
     }
 
-    fn image_format(self) -> ImageFormat {
+    pub(super) fn image_format(self) -> ImageFormat {
         match self {
             Self::Jpeg => ImageFormat::Jpeg,
             Self::Png => ImageFormat::Png,
@@ -81,7 +81,10 @@ fn limits() -> Limits {
     limits
 }
 
-fn decoder(bytes: &[u8], format: PhotoFormat) -> Result<impl ImageDecoder + '_, ImageError> {
+pub(super) fn decoder(
+    bytes: &[u8],
+    format: PhotoFormat,
+) -> Result<impl ImageDecoder + '_, ImageError> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format.image_format());
     reader.limits(limits());
     reader.into_decoder()
