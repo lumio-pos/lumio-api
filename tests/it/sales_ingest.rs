@@ -948,6 +948,28 @@ async fn fifty_sales_apply_in_one_push() {
     assert_eq!(s.f.cash_sales(1).await, 50 * 44_000);
 }
 
+#[tokio::test]
+async fn a_line_takes_as_many_options_as_an_item_can_offer() {
+    let mut s = shop().await;
+    let c = s.ctx.clone();
+    // 20 groups of 50 options. None has a price or a change of stock, so the list price holds the
+    // 2000 of the one option of the bill.
+    let mut bill = s.bill(1, 1);
+    let option = changed(
+        bill["lines"][0]["modifiers"][0].clone(),
+        &[("/priceDelta", json!(0)), ("/ingredientDeltas", json!([]))],
+    );
+    bill["lines"][0]["modifiers"] = json!(vec![option; 1000]);
+    bill["lines"][0]["listUnitPrice"] = json!(22_000);
+    let reply = s.push(&[c.open(1, 1, 0), c.sale(2, bill)]).await;
+    assert_eq!(statuses(&reply), ["applied"; 2]);
+    assert_eq!(flags(&reply), [[""; 0]; 2]);
+    assert_eq!(s.f.count("sale_line_modifier").await, 1000);
+    let read = s.f.get(&format!("/sales/{}", id(4001)), &s.owner).await;
+    let options = ok(&read)["lines"][0]["modifiers"].as_array().unwrap().len();
+    assert_eq!(options, 1000);
+}
+
 // ---- The contract ----------------------------------------------------------------------------
 
 #[test]

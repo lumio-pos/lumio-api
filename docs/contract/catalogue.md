@@ -48,7 +48,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `name` | `string` | required | 1 to 120 chars | Name on the grid and the receipt. Not unique. |
 | `categoryId` | `uuid` | nullable | | Category of the item. `null` means uncategorised. |
 | `barcode` | `string` | nullable | 1 to 64 printable ASCII characters (`!` to `~`, so no space), unique among active items of the tenant, compared exactly (case counts) | The one barcode of the item, scanned at the till. `null` means none. The API does not check an EAN checksum. The character set is stricter than "no whitespace" so that a full-width or invisible character cannot make two barcodes that look the same. Settled by the session on 20 December 2026 (LUM-53). |
-| `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | List price in whole rupiah, as the tenant types it. Whether it includes PBJT is the tenant switch `isTaxInclusive` of the bill settings (owner decision of 18 December 2026, selling settings). The API stores the number and never converts it, also when the tenant flips the switch. Proposal (C98). |
+| `price` | `integer`, `int64` | nullable | 0 to 10000000000000. `null` only when `isIngredient` is `true` | List price in whole rupiah, as the tenant types it. Whether it includes PBJT is the tenant switch `isTaxInclusive` of the bill settings (owner decision of 18 December 2026, selling settings). The API stores the number and never converts it, also when the tenant flips the switch. Proposal (C98). |
 | `costAmount` | `string`, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | The typed cost of one unit, rupiah. It counts until goods are received in the outlet, then the moving average counts ([stock.md](stock.md), "Cost of a unit"). For a service it is what the supplier charges for one. `0` is known to cost nothing. `null` means unknown, which keeps the fee of a service out of the profit, or that the caller lacks `costs.view` (C3). |
 | `unit` | `string` | required | 1 to 16 chars | The one unit the item is sold in, such as `pcs`. For an ingredient it is the base unit of its quantities. Free text in release 1. |
 | `isStocked` | `boolean` | required | | `true` when the item keeps its own stock level. A sale of a stocked item that has no recipe deducts the item itself. An item with a recipe, meaning a current recipe version with lines, deducts its ingredients whatever this flag says (stock area). The flag is also kept for the prep items of phase 2. |
@@ -70,7 +70,7 @@ All ids are `string`, `format: uuid`. All timestamps are `string`, `format: date
 | `name` | `string` | required | 1 to 120 chars | |
 | `categoryId` | `uuid` | nullable | must exist | |
 | `barcode` | `string` | nullable | 1 to 64 printable ASCII characters, as `Item.barcode` | |
-| `price` | `integer`, `int64` | nullable | min 0. `null` only when `isIngredient` is `true` | |
+| `price` | `integer`, `int64` | nullable | 0 to 10000000000000. `null` only when `isIngredient` is `true` | |
 | `costAmount` | `string`, decimal | required on update and may be `null`, optional on create | 0 or more, as `Item.costAmount` | It needs `costs.view`. |
 | `unit` | `string` | required | 1 to 16 chars | |
 | `isStocked` | `boolean` | required | | |
@@ -86,6 +86,8 @@ A body that replaces an item (`PUT`) must carry every field, and a nullable fiel
 `Item` has `photo` and `ItemInput` does not, because the photo is written by its own operation. `unavailableOutletIds` is sorted by id. `modifierGroupIds` keeps the order of the body. `Item.updatedAt` moves when a column of the item changes and does not move when only `unavailableOutletIds` or `modifierGroupIds` changes, and a new recipe version moves it, because the item then names another version. A photo change does not move it: the photo has its own `updatedAt`. Settled by the session on 20 December 2026 (LUM-53, LUM-54 and LUM-55).
 
 A replace without `modifierGroupIds`, `saleKind` or `costAmount` is refused as `E-100005` on `_root`, so a client that does not know the field cannot remove the groups, turn a service into goods or clear the cost. A group id that does not exist is `E-210007` on `modifierGroupIds.<n>`, a malformed id is `E-100005` on `modifierGroupIds.<n>`, and a repeated id or more than 20 is `E-100005` on `modifierGroupIds`. Settled by the session on 20 December 2026 (LUM-54).
+
+A `price` below 0 or over 10000000000000, the most a sale takes, is `E-100005` on `price`, and so is it on `rows.<n>.price` of an import. A stored price over it stays until the next save of the item. Settled by the session on 25 December 2026 (LUM-117).
 
 A `costAmount` that is malformed or below 0 is `E-100005` on `costAmount`. A value from a caller without `costs.view` is 403 `E-110011`, checked right after the body is read. `null` from a caller with `costs.view` makes the cost unknown. `null` from a caller without it keeps the stored cost, because that caller reads `null` and cannot know it. A new cost changes no sale that is stored. The typed cost is decided by the owner on 23 December 2026 (LUM-129). These rules are settled by the session on 23 December 2026 (LUM-135).
 
@@ -118,7 +120,7 @@ Every field but `name` is optional. Absent or `null` means that the file does no
 | `name` | `string`, required | 1 to 120 chars, as `Item.name` | |
 | `barcode` | `string` | 1 to 64 printable ASCII characters, as `Item.barcode` | none |
 | `categoryName` | `string` | 1 to 60 chars, as `Category.name` | uncategorised |
-| `price` | `integer`, `int64` | min 0 | none: a new item needs it |
+| `price` | `integer`, `int64` | 0 to 10000000000000 | none: a new item needs it |
 | `costAmount` | `string`, decimal | 0 or more, as `Item.costAmount` | unknown |
 | `unit` | `string` | 1 to 16 chars | `pcs` |
 | `saleKind` | `string`, enum `ItemSaleKind` | | `goods` |
@@ -184,7 +186,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 |---|---|---|---|---|
 | `id` | `uuid` | required | | |
 | `name` | `string` | required | 1 to 80 chars | Name of the option, such as `Extra shot` or `Large`. |
-| `priceDelta` | `integer`, `int64` | required | may be negative | Whole rupiah added to the line price for each unit sold. 0 means free. A negative value lowers the price, as sync and sales allow. |
+| `priceDelta` | `integer`, `int64` | required | -10000000000000 to 10000000000000, may be negative | Whole rupiah added to the line price for each unit sold. 0 means free. A negative value lowers the price, as sync and sales allow. |
 | `isActive` | `boolean` | required | | `false` archives the option. |
 | `ingredientDeltas` | `array` of `IngredientQuantity` | required | | Change to the recipe when the option is picked, in ascending order of `ingredientId`. A negative quantity removes an ingredient, such as `No sugar`. Empty means no stock effect. Proposal (O1.CAT, C62). |
 
@@ -204,7 +206,7 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 |---|---|---|---|---|
 | `id` | `uuid` | nullable | must belong to this group | Id of an existing option to keep. `null` creates a new option. |
 | `name` | `string` | required | 1 to 80 chars | |
-| `priceDelta` | `integer`, `int64` | required | may be negative | |
+| `priceDelta` | `integer`, `int64` | required | -10000000000000 to 10000000000000, may be negative. Outside it: `E-100005` on `options.<n>.priceDelta`. Settled by the session on 25 December 2026 (LUM-117). | |
 | `isActive` | `boolean` | required | | |
 | `ingredientDeltas` | `array` of `IngredientQuantity` | required | no repeated `ingredientId` | |
 

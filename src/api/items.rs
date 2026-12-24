@@ -31,13 +31,14 @@ use super::{
         PermissionRefused, TenantSettingWriteRefused, constraint, database_error, invalid_field,
         invalid_query, response_examples, response_type,
     },
-    fields::{body_uuid, display_text, path_uuid, stored_name, text_param, uuid},
+    fields::{body_uuid, display_text, path_uuid, rupiah, stored_name, text_param, uuid},
     item_photos::{ItemPhoto, photo_of, photo_of_item, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::Principal,
     query::ApiQuery,
     read_only::ensure_writable,
+    shifts::MAX_AMOUNT,
     stock::{Costs, cost_field},
     subscription::utc_text,
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
@@ -62,7 +63,7 @@ const BARCODE_MAX: usize = 64;
 pub(super) const SEARCH_MAX: usize = 120;
 const BARCODE_KEY: &str = "item_tenant_id_barcode_key";
 const CATEGORY_KEY: &str = "item_tenant_id_category_id_fkey";
-const GROUPS_MAX: usize = 20;
+pub(super) const GROUPS_MAX: usize = 20;
 
 // The derive gives an array of strings no example and no `uuid` format on its items.
 pub(super) fn ids_schema(
@@ -341,8 +342,8 @@ pub(super) struct ItemCreate {
         examples("8991234567890")
     )]
     barcode: Option<String>,
-    /// List price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.
-    #[schema(format = Int64, minimum = 0, examples(8000))]
+    /// List price in whole rupiah. Absent or null is allowed only when `isIngredient` is true.
+    #[schema(format = Int64, minimum = 0, maximum = 10000000000000_i64, examples(8000))]
     price: Option<i64>,
     /// The cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Absent or null means it is unknown.
     #[schema(pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$", examples("2800"))]
@@ -392,8 +393,8 @@ pub(super) struct ItemInput {
         examples("8991234567890")
     )]
     barcode: Option<String>,
-    /// New list price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.
-    #[schema(format = Int64, minimum = 0, examples(9000))]
+    /// New list price in whole rupiah. Absent or null is allowed only when `isIngredient` is true.
+    #[schema(format = Int64, minimum = 0, maximum = 10000000000000_i64, examples(9000))]
     price: Option<i64>,
     /// New cost of one unit, with the rules of `costAmount` in `Item`. It needs `costs.view`. Null means it is unknown. From a user without `costs.view`, who reads null, null keeps the stored cost.
     #[serde(deserialize_with = "Option::deserialize")]
@@ -635,8 +636,10 @@ fn barcode_field(raw: String, field: impl Into<Cow<'static, str>>) -> Result<Str
 }
 
 fn price_field(price: Option<i64>, is_ingredient: bool) -> Result<Option<i64>, Response> {
+    let price = price
+        .map(|price| rupiah(price, 0..=MAX_AMOUNT, "price"))
+        .transpose()?;
     match price {
-        Some(price) if price < 0 => Err(invalid_field("price", "`price` is 0 or more.".to_owned())),
         None if !is_ingredient => Err(invalid_field(
             "price",
             "`price` is needed unless `isIngredient` is true.".to_owned(),

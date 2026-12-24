@@ -2849,6 +2849,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "bearer": []
           }
         ]
       }
@@ -3348,6 +3351,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "bearer": []
           }
         ]
       },
@@ -27025,7 +27031,7 @@
           "sales"
         ],
         "summary": "Get a sale with its lines, taxes and payments",
-        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+        "description": "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. `staffName`, `deviceName` and the `tenderName` of each refund are the names now. No other rename or price change shows. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
         "operationId": "getSale",
         "parameters": [
           {
@@ -40963,10 +40969,11 @@
               "null"
             ],
             "format": "int64",
-            "description": "List price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.",
+            "description": "List price in whole rupiah. Absent or null is allowed only when `isIngredient` is true.",
             "examples": [
               8000
             ],
+            "maximum": 10000000000000,
             "minimum": 0
           },
           "saleKind": {
@@ -41296,10 +41303,11 @@
               "null"
             ],
             "format": "int64",
-            "description": "List price in whole rupiah, 0 or more. A new item needs it.",
+            "description": "List price in whole rupiah. A new item needs it.",
             "examples": [
               8000
             ],
+            "maximum": 10000000000000,
             "minimum": 0
           },
           "saleKind": {
@@ -41524,10 +41532,11 @@
               "null"
             ],
             "format": "int64",
-            "description": "New list price in whole rupiah, 0 or more. Absent or null is allowed only when `isIngredient` is true.",
+            "description": "New list price in whole rupiah. Absent or null is allowed only when `isIngredient` is true.",
             "examples": [
               9000
             ],
+            "maximum": 10000000000000,
             "minimum": 0
           },
           "saleKind": {
@@ -43330,7 +43339,9 @@
             "description": "Whole rupiah added to the price of the line for each unit sold. May be 0 or negative.",
             "examples": [
               3000
-            ]
+            ],
+            "maximum": 10000000000000,
+            "minimum": -10000000000000
           }
         }
       },
@@ -50400,6 +50411,7 @@
           "id",
           "shiftId",
           "staffId",
+          "staffName",
           "soldAt",
           "orderNumber",
           "receiptNumber",
@@ -50415,6 +50427,7 @@
           "changeAmount",
           "outletId",
           "deviceId",
+          "deviceName",
           "businessDate",
           "receivedAt",
           "status",
@@ -50446,6 +50459,15 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The name of the till now, not when it made the sale.",
+            "examples": [
+              "Till A"
+            ],
+            "maxLength": 100,
+            "minLength": 1
           },
           "discountAmount": {
             "type": "integer",
@@ -50617,6 +50639,18 @@
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           },
+          "staffName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.",
+            "examples": [
+              "Siti"
+            ],
+            "maxLength": 100,
+            "minLength": 1
+          },
           "status": {
             "type": "string",
             "description": "The refund state of a sale.\n\n- `paid`: no line of the sale is refunded.\n- `partially_refunded`: at least one line quantity is refunded and some quantity remains refundable.\n- `refunded`: every line quantity is refunded.",
@@ -50786,6 +50820,7 @@
                 "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
                 "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
                 "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                "staffName": "Siti",
                 "soldAt": "2026-12-20T10:15:00.000Z",
                 "orderNumber": "A-017",
                 "receiptNumber": "A-000412",
@@ -50840,6 +50875,7 @@
                 "changeAmount": 6000,
                 "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
                 "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                "deviceName": "Till A",
                 "businessDate": "2026-12-20",
                 "receivedAt": "2026-12-20T10:15:02.000Z",
                 "status": "paid",
@@ -51220,7 +51256,7 @@
             "items": {
               "$ref": "#/components/schemas/SaleLineModifier"
             },
-            "description": "The modifier options chosen on the line, 0 to 20.",
+            "description": "The modifier options chosen on the line, 0 to 1000.",
             "examples": [
               [
                 {
@@ -51232,7 +51268,7 @@
                 }
               ]
             ],
-            "maxItems": 20
+            "maxItems": 1000
           },
           "netAmount": {
             "type": "integer",
@@ -51429,7 +51465,7 @@
             "items": {
               "$ref": "#/components/schemas/SaleLineModifier"
             },
-            "description": "The modifier options chosen on the line, 0 to 20.",
+            "description": "The modifier options chosen on the line, 0 to 1000.",
             "examples": [
               [
                 {
@@ -51441,7 +51477,7 @@
                 }
               ]
             ],
-            "maxItems": 20
+            "maxItems": 1000
           },
           "netAmount": {
             "type": "integer",
@@ -51812,6 +51848,7 @@
                   "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
                   "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
                   "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+                  "staffName": "Siti",
                   "soldAt": "2026-12-20T10:15:00.000Z",
                   "orderNumber": "A-017",
                   "receiptNumber": "A-000412",
@@ -51828,6 +51865,7 @@
                   ],
                   "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
                   "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+                  "deviceName": "Till A",
                   "businessDate": "2026-12-20",
                   "status": "paid",
                   "flags": []
@@ -51866,6 +51904,7 @@
           "id",
           "shiftId",
           "staffId",
+          "staffName",
           "soldAt",
           "orderNumber",
           "receiptNumber",
@@ -51875,6 +51914,7 @@
           "tenders",
           "outletId",
           "deviceId",
+          "deviceName",
           "businessDate",
           "status",
           "flags"
@@ -51896,6 +51936,15 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The name of the till now, not when it made the sale.",
+            "examples": [
+              "Till A"
+            ],
+            "maxLength": 100,
+            "minLength": 1
           },
           "discountAmount": {
             "type": "integer",
@@ -51974,6 +52023,18 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "staffName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.",
+            "examples": [
+              "Siti"
+            ],
+            "maxLength": 100,
+            "minLength": 1
           },
           "status": {
             "type": "string",
@@ -52646,6 +52707,7 @@
           "role",
           "permissions",
           "outletIds",
+          "hasAllOutlets",
           "subscriptionStatus"
         ],
         "properties": {
@@ -52684,6 +52746,13 @@
             "description": "When the session ends whatever happens: 12 hours after sign-in. For a bearer token it is the end of the access token.",
             "examples": [
               "2026-12-19T21:00:00.000Z"
+            ]
+          },
+          "hasAllOutlets": {
+            "type": "boolean",
+            "description": "True when the profile works in every outlet, the ones opened later included.",
+            "examples": [
+              false
             ]
           },
           "idleExpiresAt": {
@@ -52918,6 +52987,7 @@
                 "outletIds": [
                   "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
                 ],
+                "hasAllOutlets": false,
                 "subscriptionStatus": {
                   "state": "trial",
                   "sellingAllowed": true,
@@ -54855,6 +54925,7 @@
           "itemId",
           "itemName",
           "isIngredient",
+          "unit",
           "onHand",
           "lowStockThreshold",
           "isLow",
@@ -54927,6 +54998,14 @@
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"
             ],
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "unit": {
+            "type": "string",
+            "description": "The unit of the item now, such as `pcs`, `g` or `ml`.",
+            "examples": [
+              "g"
+            ],
+            "minLength": 1
           }
         }
       },
@@ -55030,6 +55109,7 @@
                   "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                   "itemName": "Sugar",
                   "isIngredient": true,
+                  "unit": "g",
                   "onHand": "2",
                   "lowStockThreshold": "5",
                   "isLow": true,
@@ -55589,6 +55669,7 @@
           "itemId",
           "itemName",
           "unit",
+          "isStocked",
           "onHand",
           "averageCostAmount",
           "lowStockThreshold",
@@ -55620,6 +55701,13 @@
             "description": "True when `onHand` is below 0.",
             "examples": [
               false
+            ]
+          },
+          "isStocked": {
+            "type": "boolean",
+            "description": "False when the item keeps no stock any more. Its level stays, and a write for it answers `E-220002`.",
+            "examples": [
+              true
             ]
           },
           "itemId": {
@@ -55787,6 +55875,7 @@
                 "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                 "itemName": "Sugar",
                 "unit": "g",
+                "isStocked": true,
                 "onHand": "12.5",
                 "averageCostAmount": "1100",
                 "lowStockThreshold": "5",
@@ -55908,6 +55997,7 @@
                   "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
                   "itemName": "Sugar",
                   "unit": "g",
+                  "isStocked": true,
                   "onHand": "12.5",
                   "averageCostAmount": "1100",
                   "lowStockThreshold": "5",

@@ -27,6 +27,7 @@ use super::{
     decimal,
     envelope::{array_result, nullable_result, object_result, success_body},
     error::{ApiError, internal, invalid_field, response_examples},
+    fields::field_name,
     outlets::find_shared_in_scope,
     principal,
     quantity::{field as quantity_field, text as quantity_text},
@@ -209,11 +210,6 @@ async fn open_outlet(tx: &TenantTx, person: &Person, outlet_id: Uuid) -> Result<
         return Err(ApiError::OutletArchived);
     }
     Ok(())
-}
-
-// The last part of a path in a message, so `lines.0.quantity` says `quantity`.
-fn field_name(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
 }
 
 /// A cost in ten-thousandths of a rupiah as the API writes it.

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
-use super::{SaleCaller, SaleFlag, SaleStatus, flags_of, flags_schema, status_of, tenders_of};
+use super::{
+    SaleCaller, SaleFlag, SaleNames, SaleStatus, flags_of, flags_schema, status_of, tenders_of,
+};
 use crate::{
     api::{
         business_dates::filter_range,
@@ -94,6 +96,9 @@ pub(in crate::api) struct SaleSummary {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    /// The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.
+    #[schema(required = true, min_length = 1, max_length = 100, examples("Siti"))]
+    staff_name: Option<String>,
     /// The till clock when the sale was paid, in UTC, to the millisecond.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
@@ -128,6 +133,9 @@ pub(in crate::api) struct SaleSummary {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
     )]
     device_id: String,
+    /// The name of the till now, not when it made the sale.
+    #[schema(min_length = 1, max_length = 100, examples("Till A"))]
+    device_name: String,
     /// The business date of `soldAt` by the cut-off and the time zone the outlet had then. A later change of the cut-off never moves it.
     #[schema(format = Date, examples("2026-12-20"))]
     business_date: String,
@@ -142,6 +150,7 @@ fn summary_example() -> Value {
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "staffName": "Siti",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
         "receiptNumber": "A-000412",
@@ -151,6 +160,7 @@ fn summary_example() -> Value {
         "tenders": [tender_summary_example()],
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+        "deviceName": "Till A",
         "businessDate": "2026-12-20",
         "status": "paid",
         "flags": [],
@@ -273,6 +283,7 @@ fn order_number_is(number: &str) -> Expr {
 fn summary_of(
     row: &sale::Model,
     tenders: Vec<sale_tender::Model>,
+    names: &SaleNames,
 ) -> Result<SaleSummary, ApiError> {
     let tenders = tenders
         .into_iter()
@@ -289,6 +300,7 @@ fn summary_of(
         id: row.id.to_string(),
         shift_id: row.shift_id.to_string(),
         staff_id: row.staff_id.to_string(),
+        staff_name: names.staff.get(&row.staff_id).cloned(),
         sold_at: utc_text(row.sold_at),
         order_number: row.order_number.clone(),
         receipt_number: row.receipt_number.clone(),
@@ -298,6 +310,7 @@ fn summary_of(
         tenders,
         outlet_id: row.outlet_id.to_string(),
         device_id: row.device_id.to_string(),
+        device_name: names.device(row)?,
         business_date: row.business_date.to_string(),
         status: status_of(row)?,
         flags: flags_of(row)?,
@@ -397,10 +410,11 @@ pub(in crate::api) async fn list_sales(
     let mut rows = select.all(&tx).await.map_err(database_error)?;
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.sold_at, row.id));
     let mut tenders = tenders_of(&tx, rows.iter().map(|row| row.id).collect()).await?;
+    let names = SaleNames::of(&tx, &rows).await?;
     tx.commit().await.map_err(database_error)?;
     let sales = rows
         .iter()
-        .map(|row| summary_of(row, tenders.remove(&row.id).unwrap_or_default()))
+        .map(|row| summary_of(row, tenders.remove(&row.id).unwrap_or_default(), &names))
         .collect::<Result<_, _>>()?;
     Ok(Json(SaleListBody::new(sales, meta)))
 }

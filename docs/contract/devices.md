@@ -169,7 +169,7 @@ The server does not see the PIN. It trusts the till for who is signed in, as it 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, `rate_limited`, 500, 503): "Shared failures". Lists: "Paging and sorting". Read-only tenant: "Read-only tenant". Outlet scope: "Outlet scope". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
-- Caller: `createEnrolmentCode`, `listDevices`, `getDevice`, `updateDevice` and `revokeDevice` take the web back office with `session` (and `csrf` on unsafe methods). `enrolDevice` and `refreshDeviceToken` take no credential.
+- Caller: `createEnrolmentCode`, `listDevices`, `getDevice`, `updateDevice` and `revokeDevice` take the web back office with `session` (and `csrf` on unsafe methods). `listDevices` and `getDevice` also take the owner app with `bearer`. Settled by the session on 25 December 2026 (LUM-117). `enrolDevice` and `refreshDeviceToken` take no credential.
 - Permissions: `devices.view` reads, `devices.manage` writes (`roles.md`).
 - Tag: `devices`.
 - Visibility: a device in an outlet that the caller does not hold, or in another tenant, answers 404 `E-170001` (`conventions.md`, "Outlet scope", C110). An `outletId` in a query that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`.
@@ -215,7 +215,7 @@ Rules for every operation below, unless the operation says otherwise:
 ### listDevices
 
 - Method and path: `GET /devices`
-- Security: `session`.
+- Security: `session`, or `bearer`.
 - Permission: `devices.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `enrolledAt`, `lastContactAt`, default `name`), `outletId`, `state` (`DeviceState`).
 - Response: 200, `result` is an array of `Device`, offset paging.
@@ -226,7 +226,7 @@ Rules for every operation below, unless the operation says otherwise:
 ### getDevice
 
 - Method and path: `GET /devices/{deviceId}`
-- Security: `session`.
+- Security: `session`, or `bearer`.
 - Permission: `devices.view`.
 - Request: path `deviceId` (uuid).
 - Response: 200, `result` is `Device`.

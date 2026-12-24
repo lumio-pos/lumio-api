@@ -107,6 +107,7 @@ Stock of one item in one outlet. A row exists once the item has had a movement, 
 | `itemId` | string, uuid | required | | Id of the stocked catalogue item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now, not a snapshot. |
 | `unit` | string | required | | Base unit label from the catalogue, such as `pcs`, `g`, `ml`. |
+| `isStocked` | boolean | required | | False when the item keeps no stock any more: the level stays, and a write for it answers `E-220002`. Settled by the session on 25 December 2026 (LUM-117). |
 | `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. Negative is allowed. |
 | `averageCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). While it is 0, the typed cost of the item counts. Null without `costs.view`, but not for a till that reads the levels of its outlet. |
 | `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null means no alert level. |
@@ -264,6 +265,7 @@ A stored count. It is final once created.
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
 | `isIngredient` | boolean | required | | True when the item is an ingredient. Added for LUM-165. |
+| `unit` | string | required | | Unit of the item now, such as `pcs`, `g` or `ml`. Settled by the session on 25 December 2026 (LUM-117). |
 | `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. |
 | `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null for a negative level that has none. |
 | `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it. |

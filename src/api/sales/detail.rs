@@ -15,7 +15,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::{SaleCaller, SaleFlag, SaleStatus, flags_of, flags_schema, status_of, tenders_of};
+use super::{
+    SaleCaller, SaleFlag, SaleNames, SaleStatus, flags_of, flags_schema, status_of, tenders_of,
+};
 use crate::{
     api::{
         bill_settings::rate_text,
@@ -180,6 +182,9 @@ pub(in crate::api) struct Sale {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     staff_id: String,
+    /// The name of the staff member now, not when the sale was made. Null when the tenant has no profile with `staffId`, and then the sale is flagged `unknown_reference`.
+    #[schema(required = true, min_length = 1, max_length = 100, examples("Siti"))]
+    staff_name: Option<String>,
     /// The till clock when the sale was paid, in UTC, to the millisecond.
     #[schema(format = DateTime, examples("2026-12-20T10:15:00.000Z"))]
     sold_at: String,
@@ -230,6 +235,9 @@ pub(in crate::api) struct Sale {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")
     )]
     device_id: String,
+    /// The name of the till now, not when it made the sale.
+    #[schema(min_length = 1, max_length = 100, examples("Till A"))]
+    device_name: String,
     /// The business date of `soldAt` by the cut-off and the time zone the outlet had then. A later change of the cut-off never moves it.
     #[schema(format = Date, examples("2026-12-20"))]
     business_date: String,
@@ -249,6 +257,7 @@ fn sale_example() -> Value {
         "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01",
         "shiftId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10",
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
+        "staffName": "Siti",
         "soldAt": "2026-12-20T10:15:00.000Z",
         "orderNumber": "A-017",
         "receiptNumber": "A-000412",
@@ -277,6 +286,7 @@ fn sale_example() -> Value {
         "changeAmount": 6_000,
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "deviceId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10",
+        "deviceName": "Till A",
         "businessDate": "2026-12-20",
         "receivedAt": "2026-12-20T10:15:02.000Z",
         "status": "paid",
@@ -463,7 +473,7 @@ fn line_of(
 }
 
 // The reads of a sale are all on the first columns of a key, `(tenant_id, sale_id, ...)`, except the
-// names of the tenders of its refunds, which go by the key of the tender.
+// names of its till and its staff member and of the tenders of its refunds, which go by their keys.
 async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale, ApiError> {
     let lines = sale_line::Entity::find()
         .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
@@ -487,10 +497,12 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         .remove(&row.id)
         .unwrap_or_default();
     let refunds = refunds::read::summaries_of(tx, row.id).await?;
+    let names = SaleNames::of(tx, std::slice::from_ref(&row)).await?;
     Ok(Sale {
         id: row.id.to_string(),
         shift_id: row.shift_id.to_string(),
         staff_id: row.staff_id.to_string(),
+        staff_name: names.staff.get(&row.staff_id).cloned(),
         sold_at: utc_text(row.sold_at),
         order_number: row.order_number.clone(),
         receipt_number: row.receipt_number.clone(),
@@ -522,6 +534,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
         change_amount: row.change_amount,
         outlet_id: row.outlet_id.to_string(),
         device_id: row.device_id.to_string(),
+        device_name: names.device(&row)?,
         business_date: row.business_date.to_string(),
         received_at: utc_text(row.received_at),
         status: status_of(&row)?,
@@ -536,7 +549,7 @@ async fn detail_of(tx: &TenantTx, row: sale::Model, costs: Costs) -> Result<Sale
     operation_id = "getSale",
     tag = crate::api::SALES_TAG,
     summary = "Get a sale with its lines, taxes and payments",
-    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. A later change of the catalogue, a price, a staff name or a tender name never changes it. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
+    description = "Returns one sale as the till pushed it, with its lines, the modifiers and discounts of each line, its taxes and its payments. `staffName`, `deviceName` and the `tenderName` of each refund are the names now. No other rename or price change shows. A user needs `sales.view`. A cashier device needs no permission and reads only the sales of its own outlet. The server does not know who is signed in on the till, so the till shows sales only to a staff member whose role has `sales.refund` or `sales.view`. A sale that does not exist, belongs to another tenant, or is in an outlet the caller does not work in answers 404 `E-400001`. `refundedQuantity` and `refundedAmount` of each line show what is refunded so far, and `status` is the refund state of the whole sale. `refunds` lists the refunds of the sale, oldest first, and is empty when there are none. `costAmount` of a line is null without `costs.view`, always for a device, and when the cost is unknown. `flags` lists what the server found odd when it took the sale, in a fixed order. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`.",
     params(("saleId" = String, Path, format = "uuid", description = "The sale.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")),
     security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(

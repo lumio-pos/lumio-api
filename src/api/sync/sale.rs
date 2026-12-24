@@ -35,6 +35,7 @@ use crate::{
         decimal::{self, PERCENT, RATE},
         discounts::DiscountScope,
         envelope::capped_array_result,
+        items, modifier_groups,
         quantity::{self, IngredientQuantity, capped_quantities_schema},
         refunds::amounts::{LineFacts, line_taxes},
         reports::rollup,
@@ -58,7 +59,11 @@ const TEXT_STORE_MAX: usize = 1000;
 // `TEXT_STORE_MAX` of four-byte characters would fail the insert. The till makes a short code.
 const RECEIPT_NUMBER_MAX: usize = 64;
 const LINES_MAX: usize = 200;
-const MODIFIERS_MAX: usize = 20;
+// The most an item of the catalogue lets a line pick. The body limit of a push bounds the sale as
+// a whole.
+const MODIFIERS_MAX: usize = items::GROUPS_MAX * modifier_groups::OPTIONS_MAX;
+// The description of `modifiers` names the number.
+const _: () = assert!(MODIFIERS_MAX == 1000);
 const DELTAS_MAX: usize = 20;
 const DISCOUNTS_MAX: usize = 5;
 const TAXES_MAX: usize = 4;
@@ -427,7 +432,7 @@ pub(in crate::api) fn tenders_schema() -> Schema {
 pub(in crate::api) fn modifiers_schema() -> Schema {
     capped_array_result(
         "SaleLineModifier",
-        "The modifier options chosen on the line, 0 to 20.",
+        "The modifier options chosen on the line, 0 to 1000.",
         json!([{
             "modifierId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f31",
             "modifierGroupId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f41",

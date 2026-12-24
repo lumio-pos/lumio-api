@@ -143,6 +143,9 @@ pub(in crate::api) struct StockLevel {
     /// The unit of the item, such as `pcs`, `g` or `ml`.
     #[schema(min_length = 1, examples("g"))]
     unit: String,
+    /// False when the item keeps no stock any more. Its level stays, and a write for it answers `E-220002`.
+    #[schema(examples(true))]
+    is_stocked: bool,
     /// The quantity on hand in the unit of the item, with no trailing zero. Below 0 when more was sold or lost than was recorded as received.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("12.5"))]
     on_hand: String,
@@ -195,6 +198,9 @@ pub(in crate::api) struct StockAlert {
     /// True when the item is an ingredient.
     #[schema(examples(true))]
     is_ingredient: bool,
+    /// The unit of the item now, such as `pcs`, `g` or `ml`.
+    #[schema(min_length = 1, examples("g"))]
+    unit: String,
     /// The quantity on hand in the unit of the item.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("2"))]
     on_hand: String,
@@ -219,6 +225,7 @@ fn level_example() -> serde_json::Value {
         "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
         "itemName": "Sugar",
         "unit": "g",
+        "isStocked": true,
         "onHand": "12.5",
         "averageCostAmount": "1100",
         "lowStockThreshold": "5",
@@ -234,6 +241,7 @@ fn alert_example() -> serde_json::Value {
         "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
         "itemName": "Sugar",
         "isIngredient": true,
+        "unit": "g",
         "onHand": "2",
         "lowStockThreshold": "5",
         "isLow": true,
@@ -328,6 +336,7 @@ struct LevelRow {
     item_name: String,
     unit: String,
     is_ingredient: bool,
+    is_stocked: bool,
     on_hand_milli: i64,
     average_cost_e4: i64,
     low_stock_threshold_milli: Option<i64>,
@@ -337,7 +346,7 @@ struct LevelRow {
 }
 
 const LEVEL_COLUMNS: &str = "select l.outlet_id, l.item_id, i.name as item_name, i.unit,
-        i.is_ingredient,
+        i.is_ingredient, i.is_stocked,
         l.on_hand_milli, l.average_cost_e4, l.low_stock_threshold_milli, l.is_low, l.is_negative,
         l.updated_at
     from stock_level l
@@ -350,6 +359,7 @@ impl LevelRow {
             item_id: self.item_id.to_string(),
             item_name: self.item_name.clone(),
             unit: self.unit.clone(),
+            is_stocked: self.is_stocked,
             on_hand: quantity_text(self.on_hand_milli),
             average_cost_amount: costs.show(self.average_cost_e4.into()),
             low_stock_threshold: self.low_stock_threshold_milli.map(quantity_text),
@@ -365,6 +375,7 @@ impl LevelRow {
             item_id: self.item_id.to_string(),
             item_name: self.item_name.clone(),
             is_ingredient: self.is_ingredient,
+            unit: self.unit.clone(),
             on_hand: quantity_text(self.on_hand_milli),
             low_stock_threshold: self.low_stock_threshold_milli.map(quantity_text),
             is_low: self.is_low,

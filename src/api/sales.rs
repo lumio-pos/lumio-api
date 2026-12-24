@@ -17,9 +17,10 @@ use utoipa::{ToSchema, openapi::Schema};
 
 use super::{
     envelope::array_result,
-    error::{ApiError, database_error},
+    error::{ApiError, database_error, internal},
     fields::stored_name,
     principal::{AnyPrincipal, UserOrDevice, user_or_device},
+    shifts::{device_names, staff_names},
     stock::Costs,
 };
 use crate::{
@@ -178,6 +179,30 @@ fn flags_of(row: &sale::Model) -> Result<Vec<SaleFlag>, ApiError> {
         .map(|name| stored_name("sale flag", name))
         .collect::<Result<_, _>>()?;
     Ok(flags.into_iter().collect())
+}
+
+// The names of the tills and the staff members of sales as they are now, one query each for a page.
+struct SaleNames {
+    devices: HashMap<Uuid, String>,
+    staff: HashMap<Uuid, String>,
+}
+
+impl SaleNames {
+    async fn of(tx: &TenantTx, rows: &[sale::Model]) -> Result<Self, ApiError> {
+        Ok(Self {
+            devices: device_names(tx, rows.iter().map(|row| row.device_id)).await?,
+            staff: staff_names(tx, rows.iter().map(|row| row.staff_id)).await?,
+        })
+    }
+
+    // A sale comes from an enrolled till and a till is never deleted, unlike the staff id, which is
+    // whatever the till sent.
+    fn device(&self, row: &sale::Model) -> Result<String, ApiError> {
+        self.devices
+            .get(&row.device_id)
+            .cloned()
+            .ok_or_else(|| internal("device", &row.device_id.to_string()))
+    }
 }
 
 async fn tenders_of(

@@ -1342,3 +1342,22 @@ async fn a_profile_deactivated_while_the_request_ran_leaves_no_live_code() {
     assert_eq!(f.count("device_enrolment_code").await, 0);
     assert_eq!(f.audit_entries("enrolment_code.create").await, 0);
 }
+
+#[tokio::test]
+async fn the_owner_app_reads_the_devices_and_writes_none() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    f.add_devices(1, &["A"]).await;
+    let device = f.device_id(1, "A").await;
+    let token = f.sign_in_app(EMAIL).await.access;
+
+    let listed = send(&f.app, bearer(Method::GET, DEVICES, &token)).await;
+    assert_eq!(column(ok(&listed), "id"), [device.as_str()]);
+    let path = device_path(&device);
+    let read = send(&f.app, bearer(Method::GET, &path, &token)).await;
+    assert_eq!(ok(&read)["id"], device);
+    assert_not_signed_in(&send(&f.app, bearer(Method::PATCH, &path, &token)).await);
+    let revoke = revoke_path(&device);
+    assert_not_signed_in(&send(&f.app, bearer(Method::POST, &revoke, &token)).await);
+}
