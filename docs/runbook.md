@@ -476,7 +476,7 @@ A secret that leaked is rotated at once, and the journal and the heartbeat monit
 
 ## lumio-admin
 
-Lumio staff mark an invoice paid with `sudo /opt/lumio/deploy/bin/lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your own name>" --reference <transfer reference>`. The command runs the binary of the running release as a transient user with `operator.env`, so the credential never reaches a shell. `--staff` is free text that goes into the audit row: use your own name. `sudo` logs who ran it. The refusals are in `docs/contract/billing.md`, "Mark invoice paid".
+Lumio staff mark an invoice paid in the console, or with `sudo /opt/lumio/deploy/bin/lumio-admin mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "<your own name>" --reference <transfer reference>`. The command runs the binary of the running release as a transient user with `operator.env`, so the credential never reaches a shell. `--staff` is free text that goes into the audit row: use your own name. `sudo` logs who ran it. The refusals are in `docs/contract/billing.md`, "Mark invoice paid".
 
 Look the invoice up first. Paid is final, the command asks for no amount, and an open invoice can change its total under the same number:
 

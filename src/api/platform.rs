@@ -3,6 +3,7 @@
 
 mod audit_actors;
 mod audit_entries;
+mod invoices;
 mod principal;
 mod roles;
 mod session;
@@ -49,6 +50,9 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
             staff::delete_platform_staff
         ))
         .routes(routes!(staff::create_platform_setup_link))
+        .routes(routes!(invoices::list_platform_invoices))
+        .routes(routes!(invoices::get_platform_invoice))
+        .routes(routes!(invoices::mark_platform_invoice_paid))
         .merge(public_router())
 }
 
@@ -92,6 +96,8 @@ fn schemas() -> OpenApi {
             ComponentsBuilder::new()
                 .schema_from::<audit_actors::PlatformAuditActor>()
                 .schema_from::<audit_entries::PlatformAuditEntry>()
+                .schema_from::<invoices::PlatformInvoice>()
+                .schema_from::<invoices::PlatformInvoiceTenant>()
                 .schema_from::<PlatformPermission>()
                 .schema_from::<roles::PlatformRole>()
                 .schema_from::<session::PlatformRoleRef>()

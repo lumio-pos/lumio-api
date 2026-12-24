@@ -43,7 +43,7 @@ as applied.
 
 ## Lumio staff
 
-Lumio staff mark an invoice paid after the transfer arrives. There is no route for it: the command runs on the server and connects as `lumio_operator`.
+Lumio staff mark an invoice paid after the transfer arrives, in the console or with the command on the server, which connects as `lumio_operator`.
 
 ```
 LUMIO_OPERATOR_DATABASE_URL=postgres://lumio_operator:<password>@127.0.0.1:5432/lumio cargo run --bin lumio-admin -- mark-invoice-paid --invoice INV-100001 --paid-on 2027-01-20 --staff "Rina" --reference TRF-0001

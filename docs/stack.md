@@ -153,6 +153,7 @@ except where a line names 19 December 2026.
   1. TenantTx for all tenant data: begin, then `SELECT set_config('app.tenant_id', $1, true)`, then all queries on that transaction handle.
   2. A narrow IdentityTx for lookups before a tenant is known (login by email, refresh, device enrolment), through SECURITY DEFINER functions or a separate role limited to those tables.
   3. An owner role used only by the deploy-time migration step.
+  4. The role `lumio_operator`, for the routes of Lumio staff and `lumio-admin`. It has no right on a table of a tenant, and reads and pays across tenants only through the `operator_*` functions, which are SECURITY DEFINER.
 
   Each path is covered by the two-tenant CI test. No PgBouncer: the sqlx pool is capped and `max_connections` is lowered to match. One dedicated direct connection runs LISTEN for the SSE fan-out. NOTIFY carries only the tenant id, and each subscriber re-reads data through TenantTx. On a dropped LISTEN connection the service reconnects and sends a full refresh.
 - **Version.** Not verified (practice, not a versioned component).

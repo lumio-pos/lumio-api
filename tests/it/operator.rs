@@ -19,10 +19,10 @@ use sea_orm::{
     EntityTrait,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::{
-    EMAIL, SignedIn, billing,
+    BUSINESS, EMAIL, PLAN_MONTHLY_PER_OUTLET, SignedIn, billing,
     fixture::{Fixture, id, ok},
     run, sign_up, until_waiting,
 };
@@ -35,7 +35,19 @@ const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
 // Every function that lumio_operator may execute, with the columns it returns.
-const OPERATOR_FUNCTIONS: [&str; 4] = [
+const OPERATOR_FUNCTIONS: [&str; 6] = [
+    "operator_invoice_total: bigint",
+    "operator_invoices: \
+     TABLE(id uuid, number text, status text, billing_interval text, \
+     period_start timestamp with time zone, period_end timestamp with time zone, \
+     issued_at timestamp with time zone, due_at timestamp with time zone, \
+     paid_at timestamp with time zone, payment_reference text, buyer_name text, \
+     tenant_name text, subscription_tenant_id uuid, \
+     subscription_trial_ends_at timestamp with time zone, \
+     subscription_current_period_start timestamp with time zone, \
+     subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
+     subscription_created_at timestamp with time zone, \
+     subscription_updated_at timestamp with time zone)",
     "operator_mark_invoice_paid: \
      TABLE(outcome text, tenant uuid, period_from text, period_to text)",
     "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
@@ -710,24 +722,32 @@ async fn a_payment_changes_nothing_of_another_tenant() {
 }
 
 #[tokio::test]
-async fn the_audit_row_names_the_staff_member_the_tenant_and_the_invoice() {
-    let (mut shop, number) = Shop::with_invoice(1).await;
-    let paid_on = shop.wib_date(0).await;
+async fn the_log_says_who_paid_what_and_no_tenant_can_read_it() {
+    let (mut shop, number) = Shop::with_invoice(2).await;
+    let paid_on = shop.wib_date(-1).await;
+
     shop.pay(&number, &paid_on).await.unwrap();
 
-    let rows: Vec<(String, String, String, String)> =
-        sqlx::query_as("select actor, action, tenant_id::text, invoice_number from platform_audit")
-            .fetch_all(&mut shop.f.superuser)
-            .await
-            .unwrap();
+    let entries: String = shop
+        .f
+        .scalar("select jsonb_agg(to_jsonb(a) - array['id', 'at'])::text from platform_audit a")
+        .await;
     assert_eq!(
-        rows,
-        [(
-            STAFF.to_owned(),
-            "invoice.mark_paid".to_owned(),
-            shop.f.tenant().await,
-            number
-        )]
+        serde_json::from_str::<Value>(&entries).unwrap(),
+        json!([{
+            "actor": STAFF,
+            // The command names a person and has no account of the console.
+            "staff_id": null,
+            "action": "invoice.mark_paid",
+            "tenant_id": shop.f.tenant().await,
+            "tenant_name": BUSINESS,
+            "invoice_number": number,
+            "details": {
+                "total": 2 * PLAN_MONTHLY_PER_OUTLET,
+                "paidOn": paid_on,
+                "reference": REFERENCE,
+            },
+        }])
     );
     assert!(
         shop.f
