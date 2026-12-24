@@ -336,7 +336,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 - Method and path: `GET /shifts`
 - Caller: web back office, owner app.
 - Permission: `shifts.view`.
-- Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
+- Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `hasCashDifference` (boolean, optional: `true` lists the shifts whose `cashDifference` is not 0, `false` those where it is 0, and a shift that is open or was closed without a count is in neither), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
 - Response: 200, `result` is an array of `Shift`. Cursor paging with no total, because shifts keep growing.
 - Errors: `invalid_query` for an unknown `status`, a bad date or `businessDateFrom` after `businessDateTo`. `invalid_cursor`. An `outletId` that the caller does not hold, an unknown or foreign id included, answers 403 `E-180002`.
 - Rules: only outlets the caller's role covers. Reads the shifts as synced, so a shift on an offline device is missing or shows as open until it syncs.

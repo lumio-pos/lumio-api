@@ -917,6 +917,34 @@ async fn shifts_page_by_keyset_in_both_directions_and_filter() {
 }
 
 #[tokio::test]
+async fn shifts_filter_by_a_cash_difference() {
+    let mut s = shop().await;
+    s.add_five_shifts().await;
+    // Shift 1 counts 500 too much and shift 2 is exact. Shift 3 was closed without a count, and
+    // shifts 4 and 5 are open.
+    s.f.run(&format!(
+        "update shift set counted_cash = 500 where id = '{}'",
+        id(1)
+    ))
+    .await;
+    s.f.run(&format!(
+        "update shift set counted_cash = null where id = '{}'",
+        id(3)
+    ))
+    .await;
+    s.f.run(
+        "update shift set status = 'closed', closed_at = opened_at + interval '1 hour',
+             close_received_at = now(), closed_by = opened_by, close_source = 'device'
+         where id = '0196a3f0-7b3c-7d2e-9c1a-000000000003'",
+    )
+    .await;
+
+    assert_eq!(pages(&s, "hasCashDifference=true").await, [id(1)]);
+    assert_eq!(pages(&s, "hasCashDifference=false").await, [id(2)]);
+    assert_eq!(pages(&s, "sort=openedAt").await.len(), 5);
+}
+
+#[tokio::test]
 async fn cash_movements_page_by_number_filter_and_sort() {
     let mut s = shop().await;
     s.add_five_shifts().await;

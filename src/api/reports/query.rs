@@ -203,6 +203,74 @@ pub(super) async fn item_lines(
         .await
 }
 
+/// The sum of the rollup rows of one item over the dates and the outlets of a range.
+#[derive(FromQueryResult)]
+pub(super) struct ItemTotalLine {
+    pub(super) item_id: Uuid,
+    pub(super) item_name: String,
+    pub(super) quantity: i64,
+    pub(super) items_amount: i64,
+    pub(super) discount_amount: i64,
+    pub(super) pass_through_amount: i64,
+    pub(super) costed_amount: i64,
+    pub(super) uncosted_amount: i64,
+    pub(super) cost_e4: CostSum,
+}
+
+/// The page of items that the filter of the range holds, with the number of items in all pages. An
+/// item has the name of its latest business date, and of the greatest outlet id on that date.
+pub(super) async fn item_total_lines(
+    tx: &TenantTx,
+    paging: Paging,
+    order_by: &str,
+    range: &DateRange,
+    outlet_ids: &[Uuid],
+) -> Result<(Vec<ItemTotalLine>, u64), ApiError> {
+    paging
+        .fetch_sql::<ItemTotalLine>(
+            tx,
+            &format!(
+                "select r.item_id,
+                     (array_agg(r.item_name order by r.business_date desc, r.outlet_id desc))[1]
+                         as item_name,
+                     sum(r.quantity)::bigint as quantity,
+                     sum(r.items_amount)::bigint as items_amount,
+                     sum(r.discount_amount)::bigint as discount_amount,
+                     sum(r.pass_through_amount)::bigint as pass_through_amount,
+                     sum(r.costed_amount)::bigint as costed_amount,
+                     sum(r.uncosted_amount)::bigint as uncosted_amount,
+                     sum(r.cost_e4)::text as cost_e4
+                 from daily_item_sales_rollup r
+                 where {RANGE_FILTER}
+                 group by r.item_id"
+            ),
+            order_by,
+            range_values(tx, range, outlet_ids),
+        )
+        .await
+}
+
+/// The `order by` of the item totals: the sort field, then the item.
+pub(super) fn item_total_order(sort: Option<&str>) -> Result<String, Response> {
+    let sort = sort.unwrap_or("-itemsAmount");
+    let (direction, name) = sort
+        .strip_prefix('-')
+        .map_or(("asc", sort), |name| ("desc", name));
+    let column = match name {
+        "quantity" => "quantity",
+        "itemsAmount" => "items_amount",
+        "passThroughAmount" => "pass_through_amount",
+        _ => {
+            return Err(invalid_query(
+                "sort",
+                "`sort` is `quantity`, `itemsAmount` or `passThroughAmount`, with `-` in front for descending order."
+                    .to_owned(),
+            ));
+        }
+    };
+    Ok(format!("{column} {direction}, item_id"))
+}
+
 const TIES: &str = "r.business_date, r.outlet_id, r.item_id";
 
 /// The `order by` of the item list: the sort field, then the date, the outlet and the item from

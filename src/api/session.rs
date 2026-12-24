@@ -43,6 +43,9 @@ pub(super) struct Session {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f")
     )]
     staff_id: String,
+    /// The name of the staff profile now, not the name it had at sign-in.
+    #[schema(min_length = 1, examples("Siti Rahayu"))]
+    staff_name: String,
     /// The email of the account, lowercase.
     #[schema(examples("siti@warungsiti.example"))]
     email: String,
@@ -104,6 +107,7 @@ impl SessionBody {
                 account_id: session.account_id.to_string(),
                 tenant_id: session.tenant_id.to_string(),
                 staff_id: session.staff_id.to_string(),
+                staff_name: session.staff_name,
                 email: session.email,
                 csrf_token: session.csrf_token.map(|token| token.as_str().to_owned()),
                 idle_expires_at: session.idle_expires_at,
@@ -129,6 +133,7 @@ fn result() -> Schema {
             "accountId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9d",
             "tenantId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e",
             "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9f",
+            "staffName": "Siti Rahayu",
             "email": "siti@warungsiti.example",
             "csrfToken": "3f2a9c4e8b1d7f605a2c9e4b8d1f7a3c6e0b5d9f2a4c8e1b7d3f6a0c5e9b2d48",
             "idleExpiresAt": "2026-12-19T09:30:00.000Z",

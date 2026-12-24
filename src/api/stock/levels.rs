@@ -128,6 +128,9 @@ pub(in crate::api) struct StockAlert {
     /// The name of the item now.
     #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
     item_name: String,
+    /// True when the item is an ingredient.
+    #[schema(examples(true))]
+    is_ingredient: bool,
     /// The quantity on hand in the unit of the item.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("2"))]
     on_hand: String,
@@ -166,6 +169,7 @@ fn alert_example() -> serde_json::Value {
         "outletId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0",
         "itemId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01",
         "itemName": "Sugar",
+        "isIngredient": true,
         "onHand": "2",
         "lowStockThreshold": "5",
         "isLow": true,
@@ -241,6 +245,9 @@ pub(in crate::api) struct StockAlertListQuery {
     /// Only the alerts of this outlet.
     #[param(format = "uuid", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")]
     outlet_id: Option<String>,
+    /// `true` lists the levels below 0 only, and `false` the levels that are low and not below 0. Absent lists both.
+    #[param(example = true)]
+    is_negative: Option<bool>,
     /// The page, counted from 1. Default 1.
     #[param(minimum = 1, example = 1)]
     page: Option<u64>,
@@ -256,6 +263,7 @@ struct LevelRow {
     item_id: Uuid,
     item_name: String,
     unit: String,
+    is_ingredient: bool,
     on_hand_milli: i64,
     average_cost_e4: i64,
     low_stock_threshold_milli: Option<i64>,
@@ -265,6 +273,7 @@ struct LevelRow {
 }
 
 const LEVEL_COLUMNS: &str = "select l.outlet_id, l.item_id, i.name as item_name, i.unit,
+        i.is_ingredient,
         l.on_hand_milli, l.average_cost_e4, l.low_stock_threshold_milli, l.is_low, l.is_negative,
         l.updated_at
     from stock_level l
@@ -291,6 +300,7 @@ impl LevelRow {
             outlet_id: self.outlet_id.to_string(),
             item_id: self.item_id.to_string(),
             item_name: self.item_name.clone(),
+            is_ingredient: self.is_ingredient,
             on_hand: quantity_text(self.on_hand_milli),
             low_stock_threshold: self.low_stock_threshold_milli.map(quantity_text),
             is_low: self.is_low,
@@ -553,7 +563,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
     operation_id = "listStockAlerts",
     tag = crate::api::STOCK_TAG,
     summary = "List the items that are low or negative",
-    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
+    description = "Returns one page of the levels that are low or below 0 in the outlets the user works in, the list the owner opens after a low-stock alert. It needs `stock.view`. Only stocked, active items in outlets that are not archived are listed, and an item with no threshold is listed only while it is negative. `outletId` limits the list to one outlet. `isNegative` `true` lists the levels below 0 only, and `false` those that are low and not below 0. An outlet the user does not work in answers 403 `E-180002`, and an unknown one, or one of another tenant, answers 404 `E-180001`. The order is the outlet name, the item name, both without regard to letter case, then the ids, so levels that tie never skip or repeat across pages. It works when the tenant is `read_only`.",
     params(StockAlertListQuery),
     security(("session" = []), ("bearer" = [])),
     responses(
@@ -597,6 +607,12 @@ pub(in crate::api) async fn list_stock_alerts(
             " and l.outlet_id = any(${}::uuid[])",
             values.len()
         ));
+    }
+
+    match query.is_negative {
+        Some(true) => sql.push_str(" and l.is_negative"),
+        Some(false) => sql.push_str(" and not l.is_negative"),
+        None => {}
     }
 
     let tx = TenantTx::begin(&database, session.tenant_id)

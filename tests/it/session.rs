@@ -136,6 +136,8 @@ async fn signing_in_sets_the_cookie_and_returns_the_session() {
     assert_eq!(session["accountId"], account);
     assert_eq!(session["tenantId"], tenant);
     assert_eq!(session["staffId"], staff);
+    let name: String = f.scalar("select name::text from staff").await;
+    assert_eq!(session["staffName"], name);
     assert_eq!(session["role"]["id"], role);
     assert_eq!(session["outletIds"], json!([outlet]));
     assert_eq!(session["subscriptionStatus"]["state"], "trial");

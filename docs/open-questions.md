@@ -11,8 +11,8 @@ removes it here and records the decision where it belongs.
 Q numbers refer to the owner's numbered list of 24 product questions, answered on 10 December
 2026, with further answers on 11, 17 and 18 December 2026. The proposed answers in
 `contract/questions.md` are the basis to build on since 19 December 2026 (`CLAUDE.md`, "Fixed"),
-and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11 and
-Q24. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number have an
+and each decided question lives there or in `CLAUDE.md`. Still open for the owner: Q3b, Q11,
+Q24 and O15. Q3b and Q11 are open but no API work waits on them. Owner items without a Q number have an
 id with the letter O. Team items have a number. Ids are never reused or renumbered, and a new
 item takes the next free one.
 
@@ -30,6 +30,13 @@ their ids, except these, which `stack.md` answers: items 4 in layer 3, 6 in laye
 - **Options.** None recorded yet.
 - **Recommendation.** Assessment: ask them before the launch checklist is written.
 - **What waits on it.** The launch checklist and the support process, which includes how customer service switches add-ons on for a tenant. No endpoint of release 1 waits on it (assessment).
+
+### O15. Names of the role templates
+
+- **Question.** Sign-up makes the role templates `Owner`, `Manager` and `Cashier` (`CLAUDE.md`, "Fixed", 11 December 2026). Should new shops get Indonesian names?
+- **Options.** Keep the English names, or name the roles of new shops `Pemilik`, `Manajer` and `Kasir`.
+- **Recommendation.** Assessment: `Pemilik`, `Manajer`, `Kasir` for new shops.
+- **What waits on it.** A migration that replaces the sign-up function, asked by the web back office (LUM-165). Nothing else waits.
 
 ## Inputs only the owner has
 

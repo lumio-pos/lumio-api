@@ -123,6 +123,22 @@ Only the reason `expense` lowers the profit. Buying stock counts through the cos
 | grossProfitAmount | string, decimal | required, nullable | pattern as `costAmount` | Rupiah, the gross profit of the item (see "Gross profit"). Null without `costs.view`. |
 | uncostedAmount | integer, int64 | required, nullable | | Rupiah of the item, without PBJT and after refunds, whose cost is unknown, as `SalesTotals.uncostedAmount`. Null without `costs.view`. |
 
+### ItemSalesTotal
+
+The sales of one item over the dates and the outlets of a range. Added for LUM-165.
+
+| Field | Type, format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| itemId | string, uuid | required | | Catalogue item. |
+| itemName | string | required | max_length 1000 | `ItemSalesRow.itemName` of the latest business date of the range, and of the greatest outlet id when several outlets have that date. |
+| quantity | integer, int64 | required | | Sum of `ItemSalesRow.quantity`. |
+| itemsAmount | integer, int64 | required | | Sum of `ItemSalesRow.itemsAmount`. |
+| discountAmount | integer, int64 | required | | Sum of `ItemSalesRow.discountAmount`. |
+| passThroughAmount | integer, int64 | required | | Sum of `ItemSalesRow.passThroughAmount`. |
+| costAmount | string, decimal | required, nullable | pattern `^-?[0-9]+(\.[0-9]{1,4})?$` | Sum of `ItemSalesRow.costAmount`. Null without `costs.view`. |
+| grossProfitAmount | string, decimal | required, nullable | pattern as `costAmount` | Sum of `ItemSalesRow.grossProfitAmount`. Null without `costs.view`. |
+| uncostedAmount | integer, int64 | required, nullable | | Sum of `ItemSalesRow.uncostedAmount`. Null without `costs.view`. |
+
 ### ReportKind
 
 Enum for the export path. `sales_summary`: the sales summary report. `item_sales`: the item sales report. `sales_refunds`: every line of every sale and every refund of the range, one row each. It has no JSON report. Settled by the session on 21 December 2026 (LUM-73).
@@ -282,7 +298,7 @@ Settled by the session on 21 December 2026 (LUM-68): lengths count Unicode chara
 
 Every operation is read as described in conventions.md: "Envelope, errors and request id", "Shared failures", "Outlet scope", "Read-only tenant" and "Caching". Operations list only their own failures. Two operations are not envelope responses: `streamOwnerDashboard` (SSE frames) and `exportReport` (a CSV file). Proposal (C74, C73): this is an exception to `.claude/rules/openapi.md`, "Operations", which named `GET /openapi.json` as the only one. Settled by the session on 21 December 2026 (LUM-65): the 200 of `exportReport` is built and is the second exception, named in `.claude/rules/openapi.md`, `README.md` and the description of the API. Its 4xx and 5xx are still `ErrorBody`.
 
-The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the six report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
+The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the seven report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
 
 Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
@@ -319,6 +335,17 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 - Rules: reads the per-product-per-day rollup. Ties sort by `businessDate`, `outletId`, `itemId` so paging is stable. Settled by the session on 21 December 2026 (LUM-65): the sort key comes first and the three tie keys follow in ascending order, whatever the direction of the sort. A sale line that names an item the catalogue does not hold is counted under its id.
   - Settled by the session on 23 December 2026 (LUM-141): `quantity`, `itemsAmount` and `discountAmount` are before refunds. `passThroughAmount`, `costAmount`, `grossProfitAmount` and `uncostedAmount` are after refunds, on the date of the refund, so the lines add up to the day. A date on which an item was only refunded has a line with a `quantity` of 0, under the name on the sale refunded. `sort` takes no cost or profit field, so no order gives a profit away.
 - Status: Proposal.
+
+### listItemSalesTotals
+
+- Method and path: `GET /reports/item-sales/totals`
+- Caller: web back office.
+- Permission: as `getSalesSummaryReport`.
+- Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`, `passThroughAmount`, `-passThroughAmount`; default `-itemsAmount`); `page` and `pageSize`.
+- Response: 200, `result` is `ItemSalesTotal[]`, with `meta.page`, `meta.pageSize` and `meta.total`, which counts items.
+- Errors: as `listItemSalesReport`.
+- Rules: one line for each item of `listItemSalesReport` for the same query, with its figures added up. Ties sort by `itemId`. It is a route of its own, because `ItemSalesRow` requires `businessDate` and `outletId`. It is not in `exportReport`.
+- Status: Settled by the session on 24 December 2026 (LUM-165).
 
 ### exportReport
 

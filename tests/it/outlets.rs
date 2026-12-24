@@ -88,6 +88,7 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
             "timeZone": "Asia/Makassar",
             "businessDayCutoff": "04:00",
             "businessDayEffectiveFrom": null,
+            "currentBusinessDate": outlet["currentBusinessDate"],
             "isActive": true,
             "createdAt": outlet["createdAt"],
             "updatedAt": outlet["updatedAt"],
@@ -533,6 +534,43 @@ async fn a_body_that_breaks_a_rule_is_invalid_body_and_names_the_field() {
 
     let outlets = f.count("outlet").await;
     assert_eq!(outlets, 0);
+}
+
+#[tokio::test]
+async fn the_current_business_date_follows_the_values_in_force() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    // A cut-off of 23:59 has not been reached today, except in the last minute of the day, and one
+    // of 00:00 always has.
+    for (number, name, cutoff) in [(1, "Kedai 1", "23:59"), (2, "Kedai 2", "00:00")] {
+        let mut body = outlet_body(number, name);
+        body["businessDayCutoff"] = json!(cutoff);
+        created(&f.post("/outlets", &owner, &body).await);
+    }
+    let today: String = f
+        .scalar("select (now() at time zone 'Asia/Jakarta')::date::text")
+        .await;
+    let yesterday: String = f
+        .scalar("select ((now() at time zone 'Asia/Jakarta')::date - 1)::text")
+        .await;
+
+    let list = f.get("/outlets", &owner).await;
+    assert_eq!(ok(&list)[0]["currentBusinessDate"], yesterday);
+    assert_eq!(ok(&list)[1]["currentBusinessDate"], today);
+
+    // The new cut-off has started the business date of today already, but it waits.
+    let changed = f
+        .patch(
+            &outlet_path(1),
+            &owner,
+            &json!({"businessDayCutoff": "00:00"}),
+        )
+        .await;
+    assert!(ok(&changed)["businessDayEffectiveFrom"].is_string());
+    assert_eq!(ok(&changed)["businessDayCutoff"], "00:00");
+    assert_eq!(ok(&changed)["currentBusinessDate"], yesterday);
+    let one = f.get(&outlet_path(1), &owner).await;
+    assert_eq!(ok(&one)["currentBusinessDate"], yesterday);
 }
 
 #[tokio::test]

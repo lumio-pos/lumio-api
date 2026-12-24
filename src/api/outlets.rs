@@ -9,7 +9,7 @@ use axum::{
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
     QuerySelect, Set,
-    prelude::{Expr, TimeDateTimeWithTimeZone, TimeTime, Uuid},
+    prelude::{Expr, TimeDate, TimeDateTimeWithTimeZone, TimeTime, Uuid},
     sea_query::LockType,
 };
 use serde::{Deserialize, Deserializer};
@@ -100,6 +100,9 @@ pub(super) struct Outlet {
     /// The instant from which the latest change of `timeZone` or `businessDayCutoff` applies. Instants before it keep the earlier values. Null when they never changed. A value in the future means a change is waiting.
     #[schema(required = true, format = DateTime, examples("2026-12-20T21:00:00.000Z"))]
     business_day_effective_from: Option<String>,
+    /// The business date of the outlet at the time of the request, by the time zone and the cut-off in force then. While a change is waiting, these are not the values of `timeZone` and `businessDayCutoff`.
+    #[schema(format = Date, examples("2026-12-20"))]
+    current_business_date: String,
     /// False when the outlet is archived: no new device, staff assignment or enrolment code, kept for history and reports.
     #[schema(examples(true))]
     is_active: bool,
@@ -121,6 +124,7 @@ fn outlet_example() -> serde_json::Value {
         "timeZone": "Asia/Makassar",
         "businessDayCutoff": "04:00",
         "businessDayEffectiveFrom": null,
+        "currentBusinessDate": "2026-12-20",
         "isActive": true,
         "createdAt": "2026-12-19T09:00:00.000Z",
         "updatedAt": "2026-12-19T09:00:00.000Z",
@@ -407,8 +411,13 @@ pub(super) fn schedule_of(row: &outlet::Model) -> Result<Schedule, ApiError> {
 fn view(
     row: outlet::Model,
     changes: &HashMap<Uuid, TimeDateTimeWithTimeZone>,
+    todays: &HashMap<Uuid, TimeDate>,
 ) -> Result<Outlet, ApiError> {
     let schedule = schedule_of(&row)?;
+    let today = todays.get(&row.id).ok_or_else(|| {
+        tracing::error!(outlet_id = %row.id, "the outlet has no business day schedule");
+        ApiError::Internal
+    })?;
     Ok(Outlet {
         id: row.id.to_string(),
         name: row.name,
@@ -418,6 +427,7 @@ fn view(
         time_zone: schedule.zone,
         business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
         business_day_effective_from: changes.get(&row.id).copied().map(utc_text),
+        current_business_date: today.to_string(),
         is_active: row.archived_at.is_none(),
         created_at: utc_text(row.created_at),
         updated_at: utc_text(row.updated_at),
@@ -426,7 +436,8 @@ fn view(
 
 async fn one(tx: &TenantTx, row: outlet::Model) -> Result<Outlet, ApiError> {
     let changes = business_day::latest_changes(tx, &[row.id]).await?;
-    view(row, &changes)
+    let todays = business_day::todays(tx, &[row.id]).await?;
+    view(row, &changes, &todays)
 }
 
 async fn ensure_legal_entity(tx: &TenantTx, id: Uuid) -> Result<(), Response> {
@@ -566,10 +577,11 @@ pub(super) async fn list_outlets(
     let (rows, total) = paging.fetch(&tx, select).await?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let changes = business_day::latest_changes(&tx, &ids).await?;
+    let todays = business_day::todays(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
     let outlets = rows
         .into_iter()
-        .map(|row| view(row, &changes))
+        .map(|row| view(row, &changes, &todays))
         .collect::<Result<_, _>>()?;
     Ok(Json(OutletListBody::new(outlets, paging.meta(total))))
 }

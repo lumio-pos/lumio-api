@@ -11,6 +11,7 @@ pub struct Session {
     pub account_id: Uuid,
     pub tenant_id: Uuid,
     pub staff_id: Uuid,
+    pub staff_name: String,
     pub email: String,
     /// None for a session of an app access token, which needs none.
     pub csrf_token: Option<CsrfToken>,
@@ -57,6 +58,7 @@ impl Session {
         let profile = Profile::read(tx, self.account_id).await?;
         Ok(profile.map(|profile| Self {
             staff_id: profile.staff_id,
+            staff_name: profile.staff_name,
             role: profile.role,
             permissions: profile.permissions,
             has_all_outlets: profile.has_all_outlets,
@@ -76,6 +78,7 @@ const SESSION_TENANT_SQL: &str = "select identity_session_tenant($1)";
 // What a session takes from the staff profile of its account.
 struct Profile {
     staff_id: Uuid,
+    staff_name: String,
     role: Role,
     permissions: Vec<String>,
     has_all_outlets: bool,
@@ -89,7 +92,7 @@ impl Profile {
         let row = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
+                "select s.id as staff_id, s.name::text as staff_name, r.id as role_id, r.name::text as role_name, r.is_owner,
                         r.permissions, s.has_all_outlets,
                         case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
                              else array(select so.outlet_id from staff_outlet so
@@ -112,6 +115,7 @@ impl Profile {
         };
         Ok(Some(Self {
             staff_id: row.try_get("", "staff_id")?,
+            staff_name: row.try_get("", "staff_name")?,
             role: Role {
                 id: row.try_get("", "role_id")?,
                 name: row.try_get("", "role_name")?,
@@ -208,6 +212,7 @@ impl Identity {
             account_id,
             tenant_id,
             staff_id: profile.staff_id,
+            staff_name: profile.staff_name,
             email: row.try_get("", "email")?,
             csrf_token: row
                 .try_get::<Option<String>>("", "csrf_token")?

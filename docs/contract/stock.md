@@ -257,6 +257,7 @@ A stored count. It is final once created.
 | `outletId` | string, uuid | required | | Outlet. |
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
+| `isIngredient` | boolean | required | | True when the item is an ingredient. Added for LUM-165. |
 | `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. |
 | `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null for a negative level that has none. |
 | `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it. |
@@ -303,7 +304,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Method and path: `GET /stock-alerts`
 - Caller: owner app, web back office
 - Permission: `stock.view`. Returns only outlets in the caller's scope.
-- Request: query `outletId` (optional filter), `page`, `pageSize` (default 50, max 200).
+- Request: query `outletId` (optional filter), `isNegative` (optional: `true` lists the levels below 0, `false` those that are low and not below 0, absent both), `page`, `pageSize` (default 50, max 200).
 - Response: 200, `result` is an array of `StockAlert`, offset paging with a total. Sorted by outlet name, then item name.
 - Errors: `invalid_query`, 403 `E-180002` an `outletId` outside the caller's outlets, 404 `E-180001` an unknown `outletId` or one of another tenant.
 - Rules: the levels that are `isLow` or `isNegative` across the caller's outlets, for items that are stocked and active, in outlets that are not archived. This is the list the owner opens after a low-stock push. Sorted by outlet name, item name, then ids.

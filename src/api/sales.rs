@@ -94,7 +94,7 @@ impl SaleStatus {
 /// device itself, which finds a sale of its outlet to refund. The back office reads with the
 /// session cookie and the owner app with its bearer token, as `AnyPrincipal` takes them.
 pub(super) enum SaleCaller {
-    User(AnyPrincipal),
+    User(Box<AnyPrincipal>),
     Device(DeviceSession),
 }
 
@@ -108,7 +108,7 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         Ok(
             match user_or_device::<AnyPrincipal, _>(parts, state).await? {
-                UserOrDevice::User(principal) => Self::User(principal),
+                UserOrDevice::User(principal) => Self::User(Box::new(principal)),
                 UserOrDevice::Device(session) => Self::Device(session),
             },
         )

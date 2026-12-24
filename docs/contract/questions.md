@@ -214,6 +214,15 @@ Settled by the session on 24 December 2026 (LUM-246), so the owner can overturn 
 | One write for the order of all categories | No | `sortOrder` takes any whole number from 0, so a page that leaves gaps between the numbers writes one category for one move. |
 | The cash method named `Tunai` | Built, for shops made from now on | The other shops can rename theirs. |
 
+Settled by the session on 24 December 2026 (LUM-165), so the owner can overturn it.
+
+| Point | Answer | Reason |
+|---|---|---|
+| Owner name at sign-up | No | The web can set the name of the owner's profile with `updateStaff` after the first sign-in. |
+| `refundCount` in `SalesTotals` | No | The summary reads the daily rollup only, which has no count, and the owner app and its stream share the schema. `listRefunds` has the refunds of a day. |
+| Totals of a past day up to the same time as now | No | The reports read one figure per business date. A cut inside a day would read every sale of that day on each load of the home page. The web may compare whole past days. |
+| Indonesian names of the role templates | Waits for the owner (`../open-questions.md`, O15) | `CLAUDE.md`, "Fixed", names them, so only the owner can change it. |
+
 ## PRD corrections
 
 | PRD | What it says | Decision it must follow |

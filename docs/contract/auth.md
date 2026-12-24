@@ -37,6 +37,7 @@ The signed-in user. `createSession` and `getSession` return it as `result`. `get
 | `accountId` | string, uuid | required | read-only | The back-office account. |
 | `tenantId` | string, uuid | required | read-only | The tenant of the account. |
 | `staffId` | string, uuid | required | read-only | The staff profile linked to the account. Every audit entry of the user names it. |
+| `staffName` | string | required | read-only | The name of the staff profile now. Added for LUM-165. |
 | `email` | string | required | read-only | Email of the account, lowercase. |
 | `csrfToken` | string | nullable | read-only | The value to send in `x-csrf-token`. Null for a bearer token, which needs none. |
 | `idleExpiresAt` | string, date-time | required | read-only | When the session ends if no request comes. Moves to 30 minutes after the latest request, written at most once a minute, never past `expiresAt`. For a bearer token it equals `expiresAt`. |
