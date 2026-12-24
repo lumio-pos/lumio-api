@@ -49,7 +49,7 @@ use crate::{
 
 /// Whether an invoice still waits for the transfer.
 ///
-/// - `open`: issued and not paid. It carries the bank details to pay it, and it changes when outlets are added or archived before the later of the start of its period and its issue, or when the interval changes.
+/// - `open`: issued and not paid. It changes when outlets are added or archived before the later of the start of its period and its issue, or when the interval changes.
 /// - `paid`: paid in full. A paid invoice never changes.
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -61,7 +61,7 @@ pub(super) enum InvoiceStatus {
 
 impl InvoiceStatus {
     // The value is also the text of the `status` column.
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::Paid => "paid",
@@ -406,7 +406,7 @@ fn subscription_status() -> Schema {
     )
 }
 
-fn interval() -> Schema {
+pub(super) fn interval() -> Schema {
     AllOfBuilder::new()
         .item(Ref::from_schema_name("BillingInterval"))
         .schema_type(Type::String)
@@ -777,6 +777,8 @@ fn invoice_of(
         tax_rate_percent: None,
         tax_base: None,
         tax_amount: 0,
+        // `operator_invoice_total` gives the console the same amount, and a payment is checked
+        // against that. Change both together.
         total: subtotal,
         buyer_name: row.buyer_name,
         buyer_tax_id: None,

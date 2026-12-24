@@ -154,6 +154,12 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.
 /// - `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.
 /// - `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.
+/// - `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.
+/// - `E-700013`: status 409. The invoice is already paid.
+/// - `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.
+/// - `E-700015`: status 400, field `paidOn`. The date is after today in WIB.
+/// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
+/// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -385,6 +391,18 @@ pub enum ApiError {
     PlatformRoleIsOwner,
     #[serde(rename = "E-700011")]
     PlatformTenantNotFound,
+    #[serde(rename = "E-700012")]
+    PlatformInvoiceNotFound,
+    #[serde(rename = "E-700013")]
+    InvoiceAlreadyPaid,
+    #[serde(rename = "E-700014")]
+    InvoiceTotalChanged,
+    #[serde(rename = "E-700015")]
+    PaidOnInFuture,
+    #[serde(rename = "E-700016")]
+    PaidOnBeforeIssue,
+    #[serde(rename = "E-700017")]
+    PaidPeriodOver,
 }
 
 /// One reason the request failed.
@@ -804,6 +822,24 @@ impl ApiError {
                 "The Owner role cannot be changed or deleted.",
             ),
             Self::PlatformTenantNotFound => (StatusCode::NOT_FOUND, "The tenant is not found."),
+            Self::PlatformInvoiceNotFound => (StatusCode::NOT_FOUND, "The invoice is not found."),
+            Self::InvoiceAlreadyPaid => (StatusCode::CONFLICT, "The invoice is already paid."),
+            Self::InvoiceTotalChanged => (
+                StatusCode::CONFLICT,
+                "The total of the invoice is not the total that was sent. Read the invoice again.",
+            ),
+            Self::PaidOnInFuture => (
+                StatusCode::BAD_REQUEST,
+                "The date of the transfer is after today in WIB.",
+            ),
+            Self::PaidOnBeforeIssue => (
+                StatusCode::BAD_REQUEST,
+                "The date of the transfer is before the invoice was issued.",
+            ),
+            Self::PaidPeriodOver => (
+                StatusCode::CONFLICT,
+                "The date of the transfer gives a period that has already ended.",
+            ),
         };
         (status, self.body(Cow::Borrowed(message)))
     }
@@ -855,6 +891,8 @@ impl ApiError {
             Self::ReportRangeTooLong => "businessDateTo",
             Self::PlatformStaffEmailTaken => "email",
             Self::PlatformRoleNameTaken => "name",
+            Self::InvoiceTotalChanged => "total",
+            Self::PaidOnInFuture | Self::PaidOnBeforeIssue => "paidOn",
             _ => ROOT_FIELD,
         }
     }

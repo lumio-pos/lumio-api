@@ -37,7 +37,7 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 - `grace`: the trial or the paid period ended unpaid. `sellingAllowed` is `true`. Proposal (C36).
 - `read_only`: `sellingAllowed` is `false`. Selling is blocked. Reports and export stay available. A device still uploads the sales it already made (sync area).
 
-Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then, unless the period would already be over, which refuses the payment (see "Mark invoice paid"). A tenant in `trial` or `active` keeps that state until the new period starts. `changedAt` of `active` is the start of the current paid run, which a payment while `active` keeps. The state is derived from the stored trial end and paid period and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid, because no route does it.
+Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then, unless the period would already be over, which refuses the payment (see "Mark invoice paid"). A tenant in `trial` or `active` keeps that state until the new period starts. `changedAt` of `active` is the start of the current paid run, which a payment while `active` keeps. The state is derived from the stored trial end and paid period and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid: the one route that does it is for Lumio staff (`platform.md`, "markPlatformInvoicePaid").
 
 ### Subscription
 
@@ -221,15 +221,15 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 
 ### Operations that do not exist in this draft
 
-- No operation marks an invoice paid. Lumio staff do it outside this HTTP contract. A tenant can pay but cannot mark its own invoice paid.
+- No operation of this file marks an invoice paid. Lumio staff do it with `markPlatformInvoicePaid` (`platform.md`) or with the server command below. A tenant can pay but cannot mark its own invoice paid.
 - The sign-in and the routes of Lumio staff are in `platform.md`.
 - No operation is made to create an invoice. An hourly job issues and amends invoices (apalis, team item 6), so an outlet change can take an hour to show. `updateSubscriptionInterval` does both at once when the interval changes, so a client reads the invoices again after it.
 - No operation changes the subscription state by hand, for example a trial extension. The state changes only through billing (`client-needs.md`).
 - No add-on operation. Platform staff add-ons wait for phase 2, together with the support process.
 
-### Mark invoice paid (Lumio staff, not an HTTP operation)
+### Mark invoice paid (Lumio staff)
 
-Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the transfer arrives. Proposal (C66): an operator command run on the server, outside the HTTP contract, by named Lumio staff, with an audit row. An HTTP operation behind a platform credential would need a platform sign-in designed first. What the action does:
+Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the transfer arrives, in the console or with a command on the server (C66). Both run one SQL function, so the rules of a payment are the same. The input below is that of the command. The console sends `PlatformInvoiceMarkPaid` (`platform.md`), with the total it showed, and another total refuses the payment. What the action does:
 
 - Input: `lumio-admin mark-invoice-paid --invoice <number> --paid-on <YYYY-MM-DD> --staff <name> [--reference <text>]`. `--paid-on` is the date the transfer was received, a WIB date as on an Indonesian bank statement. It cannot be after today in WIB or before the WIB date the invoice was issued. `--staff` is the person who runs the command, 1 to 100 characters. `--reference` is the optional bank reference (`paymentReference`), 1 to 64 characters.
 - It checks that the invoice is `open` and writes an audit row naming the staff member, in one transaction. The row goes to `platform_audit`, the log of Lumio staff (`platform.md`, "Audit actions"), which no tenant reads. A paid invoice, an unknown number, a date that does not exist, a date after today, a date before the issue and a date that gives a period that has already ended each refuse the call and write nothing.
@@ -270,7 +270,7 @@ The points below are the session's choices, so the owner can overturn them.
 
 - The command connects as the role `lumio_operator`, which owns nothing. It executes the `operator_*` functions and reaches the platform tables through column grants, and no table of a tenant. `operator_mark_invoice_paid` is SECURITY DEFINER and works under the tenant of the invoice, like the identity functions. The credential of the role and who runs the command are LUM-72.
 - `platform_audit` has the actor and the account, the action, the tenant and its name, the invoice number, the details and the time. It has no row-level security, and no foreign key to the tenant or the account, so a row outlives both. `lumio_operator` can read and add rows and nothing else. `lumio_app` has no grant.
-- The function answers with an outcome (`paid`, `not_found`, `not_open`, `paid_on_in_future`, `paid_on_before_issue`) and does not raise, as the identity functions do. The subscription is locked before the invoice, as the job does, so two payments of one invoice run one after the other and the second finds it paid.
+- The function answers with an outcome (`paid`, `not_found`, `not_open`, `total_changed`, `paid_on_in_future`, `paid_on_before_issue` or `period_over`) and does not raise, as the identity functions do. `total_changed` comes only when the caller sends the total it showed, as the console does. The subscription is locked before the invoice, as the job does, so two payments of one invoice run one after the other and the second finds it paid.
 - The transfer date is a WIB date, because that is the date a bank statement shows (assessment), and not 00:00 UTC, which would refuse a transfer dated today in WIB from midnight to 07:00.
 - Paying in `trial` or `grace` starts the period at the end of the trial or of the last paid period, and paying while `active` extends the run from its end. The state at the time of the call is worked out as the API does, and tests at the exact boundaries keep the two copies of the rule together.
 - A `read_only` payment whose date is so old that the period it would start has already ended is refused, because the tenant would stay `read_only` and the job would issue another invoice at once.

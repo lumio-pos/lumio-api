@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet: the operations for invoices, and the shop name and the `details` in the entry of a payment. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
 
 ## Scope
 
@@ -416,9 +416,9 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /platform/invoices`
 - Permission: `invoices.view`.
-- Request: query `status` (`InvoiceStatus`), `search`, `tenantId` (uuid), `page`, `pageSize`, `sort` (`dueAt` or `-dueAt`, default `dueAt`).
+- Request: query `status` (`InvoiceStatus`), `search`, `tenantId` (uuid), `page`, `pageSize`, `sort` (`dueAt`, `-dueAt`, `paidAt`, `-paidAt`, default `dueAt`).
 - Response: 200, `result` is an array of `PlatformInvoice`, offset paging.
-- Rules: the earliest due date is first, then by `id`. `status=open` is the list of unpaid invoices. `search` is a part of the number, of the name of the shop now, or of `buyerName`, as in `listPlatformTenants`. The filters combine with and. An unknown `tenantId` gives an empty list. The invoices of a deleted tenant are not listed (`billing.md`, "Data retention").
+- Rules: the earliest due date is first unless `sort` says otherwise. Invoices with the same value come in the order of `id`, as many payments have the same `paidAt`, midnight in WIB of the transfer date. By `paidAt` the open invoices are last in both directions. `status=open` is the list of unpaid invoices. `search` is a part of the number, of the name of the shop now, or of `buyerName`, as in `listPlatformTenants`. The filters combine with and. An unknown `tenantId` gives an empty list. The invoices of a deleted tenant are not listed (`billing.md`, "Data retention").
 - Status: Decided (PRD, story 5). Settled by the session on 23 December 2026 for the shape.
 
 ### getPlatformInvoice
@@ -499,7 +499,7 @@ The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed f
 | `role.create` | `createPlatformRole` | `roleId`, `name`, `permissions` |
 | `role.update` | `updatePlatformRole` | `roleId`, `name`, `before` and `after` with `name`, `permissions` |
 | `role.delete` | `deletePlatformRole` | `roleId`, `name`, `permissions` |
-| `invoice.mark_paid` | `markPlatformInvoicePaid` and `lumio-admin mark-invoice-paid` | `total`, `paidOn`, `reference`. None in an entry written before the console existed |
+| `invoice.mark_paid` | `markPlatformInvoicePaid` and `lumio-admin mark-invoice-paid` | `total`, `paidOn`, `reference`, which is null when none was entered. None in an entry written before the console existed |
 | `tenant.deleted` | the job that deletes a lapsed tenant (`billing.md`, "Data retention") | none |
 
 `clientAddress` is the address the rate limit uses: an IPv4 address, or the /48 of an IPv6 address. A sign-in with an email that no staff member has writes no entry, because the email may be anybody's. Neither does one with a password that breaks the rule of `auth.md`, because it cannot be right. When both parts were wrong, at most five entries are written for one person in 15 minutes, because anybody who knows the email can send such requests. The reason of a payment is its transfer reference. A change of staff or roles holds no reason, and the actions that need a written one come with slice 2.
