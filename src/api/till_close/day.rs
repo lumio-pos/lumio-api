@@ -30,14 +30,14 @@ pub(super) struct DayFacts {
     tender_totals: Vec<TenderTotal>,
     devices: Vec<DayCloseDevice>,
     open_shift_count: i64,
-    pending_device_count: i64,
+    pending_device_names: Vec<String>,
 }
 
 impl DayFacts {
     // A warning count never changes this: a shift that never arrives would keep the day open for
     // good.
     fn is_complete(&self) -> bool {
-        self.open_shift_count == 0 && self.pending_device_count == 0
+        self.open_shift_count == 0 && self.pending_device_names.is_empty()
     }
 }
 
@@ -152,12 +152,11 @@ pub(super) async fn facts(
     let tender_totals = tender_totals(tx, Scope::Day(&day)).await?;
     let devices = devices(tx, &day).await?;
     let open_shift_count = count_of(shifts.iter().filter(|row| row.status == "open").count());
-    let pending_device_count = count_of(
-        devices
-            .iter()
-            .filter(|device| device.may_have_pending_sales)
-            .count(),
-    );
+    let pending_device_names = devices
+        .iter()
+        .filter(|device| device.may_have_pending_sales)
+        .map(|device| device.device_name.clone())
+        .collect();
     Ok(DayFacts {
         cash: cash_of(&shifts)?,
         day,
@@ -165,7 +164,7 @@ pub(super) async fn facts(
         tender_totals,
         devices,
         open_shift_count,
-        pending_device_count,
+        pending_device_names,
     })
 }
 
@@ -252,7 +251,8 @@ pub(super) async fn summary(
         business_date: date.to_string(),
         is_complete: facts.is_complete(),
         open_shift_count: facts.open_shift_count,
-        pending_device_count: facts.pending_device_count,
+        pending_device_count: count_of(facts.pending_device_names.len()),
+        pending_device_names: facts.pending_device_names,
         cash_difference: facts.cash.cash_difference,
         tender_totals: facts.tender_totals,
     })

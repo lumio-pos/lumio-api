@@ -61,7 +61,7 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | C21 | All-outlets dashboard across business dates | Each outlet's current business date, summed. Settled by the session on 21 December 2026 (LUM-66): the business date of each outlet is read in the database with the same function that stamps a sale, so the dashboard and the reports agree on the date. | Team 21 (business dates per outlet) | One calendar date for all outlets. |
 | C22 | Price per outlet, and a yearly discount | No build waits: the plan stores a monthly and a yearly price per outlet as data, filled from the configuration values `LUMIO_PLAN_MONTHLY_PER_OUTLET` and `LUMIO_PLAN_YEARLY_PER_OUTLET`, which have no default in the code. The API refuses to start when either is missing or is not a whole rupiah amount from 1 to 1,000,000,000 (cap added by the session on 21 December 2026, LUM-69, so a line amount never overflows). An invoice line copies the amount when it is issued (`unitAmount`), so a change applies from the next invoice. Launch prices, settled by the session on 19 December 2026, so the owner can overturn them: Rp 199,000 per outlet per month and Rp 1,990,000 per outlet per year (two months free). PPN is not charged while Lumio is not PKP. | Fixed 10 Dec (priced per outlet, monthly or yearly); BIL `PlanPrice`. Prices from the vendors' own pages, all checked 19 December 2026: [Majoo Starter](https://majoo.id/harga) Rp 249,000 per outlet per month before PPN, [Moka](https://www.mokapos.com/pricing) Rp 299,000 per outlet per month, [Qasir Pro](https://www.qasir.id/en/pricing) Rp 699,000 per 12 months before tax, [Kasir Pintar Pro](https://kasirpintar.co.id/fitur) from about Rp 55,000 per month (its pages print Rp 50,000 to Rp 55,500), [Olsera](https://www.olsera.com/id/pricing) from Rp 1,288,000 per year. Assessment: the price is below the two per-outlet monthly prices and above the cheaper plans. | None for the contract. |
 | C26 | Must the refund tender equal the sale's tender? | No. Any tender the outlet accepts. The client suggests the sale's tender. | Fixed 10 Dec (manual tenders, no gateway, so a non-cash payment cannot be reversed automatically) | A check against the sale's tenders. |
-| C27 | Partial refunds by quantity | Yes. A refund line is prorated from `SaleLine.totalAmount`, tax included, in proportion to the refunded quantity, rounded half up. The last remaining quantity takes the rest. Settled by the session on 21 December 2026 (LUM-63): the amount of a refund line is the running total `A(p + q) - A(p)` with `A(k)` the line total times `k` over the units sold, rounded half up, which gives the same last-unit rule and never goes negative. A free line can be refunded for 0 (`sales-refunds.md`, "RefundLineCreate"). | SAL-R3 proposal; returning one item of a basket is the common case (assessment) | Whole-sale refunds only. |
+| C27 | Partial refunds by quantity | Yes. A refund line is prorated from `SaleLine.totalAmount`, tax included, in proportion to the refunded quantity, rounded half up. Settled by the session on 21 December 2026 (LUM-63): the amount of a refund line is the running total `A(p + q) - A(p)` with `A(k)` the line total times `k` over the units sold, rounded half up, so it never goes negative. A free line can be refunded for 0 (`sales-refunds.md`, "RefundLineCreate"). | SAL-R3 proposal; returning one item of a basket is the common case (assessment) | Whole-sale refunds only. |
 | C28 | Refunded item: back to stock or waste? | Staff pick per line (`stockAction`). | `client-needs.md` "Refunds"; `fnb-and-retail-logic.md` "voids" | A fixed rule. |
 | C29 | Split payment | Yes, up to 5 tenders on one sale. | The sync payload is an array either way; till close already totals per tender (Fixed 11 Dec) | `maxItems` 1. |
 | C30 | Force close of a shift on a lost or silent device | Yes, by a role with the permission. `closeSource` is `back_office`, and no flag is set. | SHF-N1; without it the shift stays open forever | The shift stays open. |
@@ -188,6 +188,31 @@ The parts of O1 (first slice of each feature) are split per area. Each area's dr
 | C132 | How is a service rung up? | As two lines of one item, the amount with `isPassThrough` true and the fee (`sync.md`, "Money that only passes through"). Settled by the session on 23 December 2026 (LUM-139). | The payments cover both lines, so the drawer, the tender totals, the change and the refunds need no rule of their own. | The amount and the fee become fields of one line, and every sum of a sale leaves the amount out. |
 | C133 | Is there a tender for an exchange? | No. A swap is a refund in cash and a new sale (`sales-refunds.md`, "Swap of goods"). Decided by the owner on 23 December 2026 (LUM-129). | The refund and the sale give the right drawer, stock and tax with no rule of their own. | A tender kind that takes the value of returned goods, which every total must leave out. |
 | C134 | Can the payment method of a stored sale change? | No. The till makes a refund by the wrong tender and a new sale by the right one (`sales-refunds.md`, "Wrong payment method"). Decided by the owner on 23 December 2026 (LUM-129). | A stored sale never changes. | An operation that moves a payment from one tender to another. |
+
+## Asked by the web back office (LUM-246)
+
+Settled by the session on 24 December 2026 (LUM-246), so the owner can overturn it.
+
+| Point | Answer | Reason |
+|---|---|---|
+| A count of an item with no stock level | Built: said in the contract, it is counted from 0 | The first stock of an item comes in by a count. |
+| Rounding of a second refund of a line | Built: said in the contract, it follows the running total | The refunds of a line add up to its total. |
+| The `staff.lock` audit entry | Built: described | The page filters on it. |
+| Staff name and tender in `RefundSummary` | Built | A receipt read one `getRefund` for each refund. |
+| Lines in `RefundSummary` | No | `Sale.lines` already says how much of each line came back, and `getRefund` has the rest. |
+| Note of a force close in `Shift` | Built | The dialog says it is kept. |
+| PBJT rate in `listOutlets` | No | The rate needs `sellingSettings.view` and the list of outlets does not. The page may ask `getOutletBillSettings` for its outlets at the same time. |
+| Unit and sold product in `StockMovement` | Built | The ledger could not name them. |
+| Number of lines in `StockCount` | Built | The list has no lines. |
+| Till names in `DayCloseSummary` | Built | The list had only their number. |
+| Outlet name on an `outlet_pro_rata` line | No | An issued invoice never changes, so the name of that day has to be stored with the line, and `description` already holds it. |
+| Whether the next period is paid | No | `SubscriptionStatus` goes into every session and every pull of a till, and an open invoice in `listInvoices` already says it. |
+| Unsent operations in `Device` | Built | The page had no other source. |
+| Several `entityType` and `excludeAction` in `listAuditEvents` | Built | Most entries are sales. |
+| Audit entries by outlet | No | An entry holds no outlet, so every write would have to store one and old entries would have none. |
+| `search` in `listStaff` | Built | A shop finds a profile by name. |
+| One write for the order of all categories | No | `sortOrder` takes any whole number from 0, so a page that leaves gaps between the numbers writes one category for one move. |
+| The cash method named `Tunai` | Built, for shops made from now on | The other shops can rename theirs. |
 
 ## PRD corrections
 

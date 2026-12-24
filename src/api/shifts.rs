@@ -285,6 +285,14 @@ pub(super) struct Shift {
     cash_difference: Option<i64>,
     #[schema(schema_with = flags_schema)]
     flags: Vec<ShiftFlag>,
+    /// The reason the manager gave when closing the shift from the back office. Null while open and when `closeSource` is `device`.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 200,
+        examples("The till was lost")
+    )]
+    force_close_note: Option<String>,
 }
 
 pub(in crate::api) fn shift_example() -> Value {
@@ -307,6 +315,7 @@ pub(in crate::api) fn shift_example() -> Value {
         "countedCash": 745_000,
         "cashDifference": -5000,
         "flags": ["ops_after_close"],
+        "forceCloseNote": null,
     })
 }
 
@@ -763,6 +772,11 @@ fn shift_of(
     let device_name = devices
         .get(&row.device_id)
         .ok_or_else(|| internal("device", &row.device_id.to_string()))?;
+    // A close from the till that follows a force close keeps the note of the manager in the row.
+    let force_close_note = row
+        .force_close_note
+        .clone()
+        .filter(|_| matches!(close_source, Some(ShiftCloseSource::BackOffice)));
     Ok(Shift {
         id: row.id.to_string(),
         outlet_id: row.outlet_id.to_string(),
@@ -782,6 +796,7 @@ fn shift_of(
         counted_cash: row.counted_cash,
         cash_difference: row.cash_difference,
         flags: flags.into_iter().collect(),
+        force_close_note,
     })
 }
 

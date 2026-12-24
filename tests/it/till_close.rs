@@ -588,6 +588,19 @@ async fn the_current_day_waits_for_a_device_that_may_still_hold_sales() {
     assert_eq!(report["devices"][0]["lastSyncAt"], Value::Null);
     assert_eq!(report["isComplete"], false);
 
+    let range = format!("businessDateFrom={today}&businessDateTo={today}");
+    let days = s.get(&list_path(&range)).await;
+    assert_eq!(ok(&days)[0]["pendingDeviceCount"], 1);
+    assert_eq!(
+        ok(&days)[0]["pendingDeviceNames"],
+        json!([report["devices"][0]["deviceName"]])
+    );
+
+    let device = format!("/devices/{}", s.till.device.device);
+    assert_eq!(ok(&s.get(&device).await)["pendingOperationCount"], 0);
+    ok(&s.f.push(&s.till, &[], 3).await);
+    assert_eq!(ok(&s.get(&device).await)["pendingOperationCount"], 3);
+
     let reply = s.f.push(&s.till, &[], 0).await;
     ok(&reply);
     let report = s.report(&today).await;
@@ -721,6 +734,7 @@ async fn the_list_pages_through_the_days_newest_first() {
     assert_eq!(days[8]["isComplete"], true);
     assert_eq!(days[8]["openShiftCount"], 0);
     assert_eq!(days[8]["pendingDeviceCount"], 0);
+    assert_eq!(days[8]["pendingDeviceNames"], json!([]));
     assert_eq!(days[8]["cashDifference"], 0);
     assert_eq!(days[8]["tenderTotals"][0]["tenderName"], "QRIS");
     assert_eq!(days[0]["tenderTotals"], json!([]));

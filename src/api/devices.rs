@@ -54,6 +54,9 @@ pub(super) struct Device {
     /// The last push that left nothing unsent. Null before the first.
     #[schema(required = true, format = DateTime, examples("2026-12-20T10:30:00.000Z"))]
     last_sync_at: Option<String>,
+    /// How many operations the device still held after its last push, as that push said, and those the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.
+    #[schema(format = Int32, minimum = 0, examples(0))]
+    pending_operation_count: i32,
     /// When the device was revoked. Null unless `state` is `revoked`.
     #[schema(required = true, format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     revoked_at: Option<String>,
@@ -77,6 +80,7 @@ impl Device {
             enrolled_at: utc_text(row.enrolled_at),
             last_contact_at: utc_text(row.last_contact_at),
             last_sync_at: row.last_sync_at.map(utc_text),
+            pending_operation_count: row.last_pending_operation_count,
             revoked_at: row.revoked_at.map(utc_text),
             created_at: utc_text(row.created_at),
             updated_at: utc_text(row.updated_at),
@@ -94,6 +98,7 @@ fn device_example() -> Value {
         "enrolledAt": "2026-12-20T09:00:00.000Z",
         "lastContactAt": "2026-12-20T09:00:00.000Z",
         "lastSyncAt": null,
+        "pendingOperationCount": 0,
         "revokedAt": null,
         "createdAt": "2026-12-20T09:00:00.000Z",
         "updatedAt": "2026-12-20T09:00:00.000Z",

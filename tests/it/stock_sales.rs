@@ -238,6 +238,25 @@ async fn a_recipe_and_its_options_take_the_ingredients_out_at_the_average_cost()
     // 72 x 100 and 400 x 20 rupiah, in ten-thousandths.
     assert_eq!(s.cost(5001).await, "152000000");
 
+    // A row of an ingredient holds the name on the sale line, and goods in names none.
+    let path = format!("/outlets/{}/stock-movements?itemId={}", id(1), id(BEANS));
+    let reply = s.f.get(&path, &s.owner).await;
+    let rows = ok(&reply).as_array().unwrap();
+    let sold: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["type"].as_str().unwrap(),
+                row["itemName"].as_str().unwrap(),
+                row["soldItemName"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sold,
+        [("goods_in", "Beans", None), ("sale", "Beans", Some("Item"))]
+    );
+
     // Each row names the sale, the line, the version and the staff member, and has the time and
     // the business day of the sale.
     let refs: String =

@@ -16,8 +16,8 @@ use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{
-    Costs, StockMissing, StockReadRefused, StockThresholdConflict, StockWriteRefused, ledger,
-    open_outlet, quantity_field, quantity_text,
+    Costs, StockLevelMissing, StockMissing, StockReadRefused, StockThresholdConflict,
+    StockWriteRefused, ledger, open_outlet, quantity_field, quantity_text,
 };
 use crate::{
     api::{
@@ -420,7 +420,7 @@ pub(in crate::api) async fn list_stock_levels(
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = inline(StockReadRefused)),
-        (status = NOT_FOUND, response = inline(StockMissing)),
+        (status = NOT_FOUND, response = inline(StockLevelMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),

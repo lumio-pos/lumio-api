@@ -30,9 +30,10 @@ use super::{
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
         InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused, constraint,
-        database_error, invalid_field, response_examples, response_type, sqlstate,
+        database_error, invalid_field, invalid_query, response_examples, response_type, sqlstate,
     },
-    fields::{body_uuid, display_text, path_uuid, uuid},
+    fields::{body_uuid, display_text, path_uuid, text_param, uuid},
+    items::{SEARCH_MAX, contains_pattern},
     json::ApiJson,
     paging::{Paging, Sort},
     principal::Principal,
@@ -271,6 +272,9 @@ pub(super) struct StaffListQuery {
     /// `true` lists active profiles only and `false` deactivated ones only. Absent lists both.
     #[param(example = true)]
     is_active: Option<bool>,
+    /// 1 to 120 characters. Only the profiles whose name holds this text, ignoring letter case.
+    #[param(min_length = 1, max_length = 120, example = "agus")]
+    search: Option<String>,
 }
 
 response_examples!(
@@ -627,7 +631,7 @@ impl StaffUpdate {
     operation_id = "listStaff",
     tag = super::STAFF_TAG,
     summary = "List the staff profiles the user can see",
-    description = "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. The order is `sort`, then `id`.",
+    description = "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. `search` keeps the profiles whose name holds that text, ignoring letter case. The order is `sort`, then `id`.",
     params(StaffListQuery),
     security(("session" = [])),
     responses(
@@ -666,6 +670,15 @@ pub(super) async fn list_staff(
     }
     if let Some(outlet_id) = outlet_id {
         select = select.filter(scope::works_in(outlet_id));
+    }
+    if let Some(search) = text_param(query.search.as_deref(), "search")? {
+        if !(1..=SEARCH_MAX).contains(&search.chars().count()) {
+            return Err(invalid_query(
+                "search",
+                format!("`search` is 1 to {SEARCH_MAX} characters."),
+            ));
+        }
+        select = select.filter(staff::Column::Name.ilike(contains_pattern(search)));
     }
     let select = sort.apply(
         select,

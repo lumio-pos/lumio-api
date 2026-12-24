@@ -901,6 +901,7 @@ async fn a_device_shows_its_fields_and_none_of_its_secrets() {
             "lastSyncAt",
             "name",
             "outletId",
+            "pendingOperationCount",
             "revokedAt",
             "state",
             "updatedAt",

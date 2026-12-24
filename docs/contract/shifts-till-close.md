@@ -72,6 +72,7 @@ One shift of one till. It lags the device by the time the device has not synced.
 | countedCash | integer, int64 | nullable | | Cash counted at close. A negative value is kept and flagged `value_out_of_range`. |
 | cashDifference | integer, int64 | nullable | | `countedCash` minus `expectedCash`. Negative is a shortage. Null while open. |
 | flags | array of ShiftFlag | required | empty when none | Facts the server accepted and flagged. |
+| forceCloseNote | string | nullable | max 200 | The reason the manager gave in `forceCloseShift`. Null while open and when `closeSource` is `device`. |
 
 ### ShiftCashBreakdown
 
@@ -234,6 +235,7 @@ One row of the day list.
 | isComplete | boolean | required | | As in `DayCloseReport`. |
 | openShiftCount | integer | required | min 0 | Open shifts. |
 | pendingDeviceCount | integer | required | min 0 | Devices with `mayHavePendingSales`. |
+| pendingDeviceNames | array of string | required | empty when none | The names now of those devices, in the order of `DayCloseReport.devices`. |
 | cashDifference | integer, int64 | nullable | | Day cash difference, as in `DayCloseCashSummary`. Null if a shift is open or was closed with no count. Settled by the session on 21 December 2026 (LUM-64). |
 | tenderTotals | array of TenderTotal | required | | Totals per tender, on the same basis as `DayCloseReport.tenderTotals`. |
 

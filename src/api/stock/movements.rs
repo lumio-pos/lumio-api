@@ -1,34 +1,70 @@
 // `listStockMovements` (`docs/contract/stock.md`, "Operations"): the ledger of an outlet, which is
 // also the waste log. It is a cursor list, because the ledger only grows.
 
+use std::collections::HashMap;
+
 use axum::{
     Json,
     extract::{Path, State},
     response::Response,
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, prelude::Uuid};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, prelude::Uuid};
 use serde::Deserialize;
 use utoipa::IntoParams;
 
 use super::{
-    Costs, StockMovementListBody, StockMovementType, StockReadRefused, StockReason, ledger,
-    movement_of,
+    Costs, SoldNames, StockMovementListBody, StockMovementType, StockReadRefused, StockReason,
+    ledger, movement_of,
 };
 use crate::{
     api::{
         business_dates::filter_range,
         cursor::{Cursor, CursorPaging, order_of},
         error::{
-            DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn, database_error,
+            ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
+            database_error,
         },
         fields::{path_uuid, uuid_param},
         outlets::{OutletMissing, find_in_scope},
         principal::Principal,
         query::ApiQuery,
     },
-    db::{Database, TenantTx, entity::stock_movement},
+    db::{
+        Database, TenantTx,
+        entity::{sale_line, stock_movement},
+    },
     permission::Permission,
 };
+
+// One query for the page. A sale id and a line id only name a line together, so a line that shares
+// one of the two is read and never looked up.
+async fn sold_names(tx: &TenantTx, rows: &[stock_movement::Model]) -> Result<SoldNames, ApiError> {
+    let (sale_ids, line_ids): (Vec<Uuid>, Vec<Uuid>) = rows
+        .iter()
+        .filter_map(|row| row.sale_id.zip(row.sale_line_id))
+        .unzip();
+    if line_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let lines: Vec<(Uuid, Uuid, String)> = sale_line::Entity::find()
+        .select_only()
+        .columns([
+            sale_line::Column::SaleId,
+            sale_line::Column::Id,
+            sale_line::Column::ItemName,
+        ])
+        .filter(sale_line::Column::TenantId.eq(tx.tenant_id()))
+        .filter(sale_line::Column::SaleId.is_in(sale_ids))
+        .filter(sale_line::Column::Id.is_in(line_ids))
+        .into_tuple()
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(lines
+        .into_iter()
+        .map(|(sale_id, id, name)| ((sale_id, id), name))
+        .collect())
+}
 
 /// Query of `listStockMovements`.
 #[derive(Deserialize, IntoParams)]
@@ -132,10 +168,11 @@ pub(in crate::api) async fn list_stock_movements(
     let meta = paging.finish(&mut rows, |row| Cursor::new(row.occurred_at, row.id));
     let item_ids: Vec<Uuid> = rows.iter().map(|row| row.item_id).collect();
     let items = ledger::items(&tx, &item_ids).await?;
+    let sold = sold_names(&tx, &rows).await?;
     tx.commit().await.map_err(database_error)?;
     let movements = rows
         .iter()
-        .map(|row| movement_of(row, &items, costs))
+        .map(|row| movement_of(row, &items, &sold, costs))
         .collect::<Result<_, _>>()?;
     Ok(Json(StockMovementListBody::new(movements, meta)))
 }

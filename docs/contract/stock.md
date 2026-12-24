@@ -141,6 +141,7 @@ One row of the ledger.
 | `outletId` | string, uuid | required | | Outlet. |
 | `itemId` | string, uuid | required | | Item or ingredient. |
 | `itemName` | string | required | | Name from the catalogue now. |
+| `unit` | string | required | | Unit of the item now, such as `pcs`, `g` or `ml`. |
 | `type` | StockMovementType | required | | Why stock moved. |
 | `quantityDelta` | string, decimal | required | non-zero except on the `waste` row of a refund, where it is `"0"`. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Signed change in the base unit. |
 | `wastedQuantity` | string, decimal | nullable | greater than 0, up to 3 decimals | Quantity lost by a refund line with `stockAction` `waste`. Set only on that `waste` row, null on every other row. Proposal (C116). |
@@ -154,6 +155,7 @@ One row of the ledger.
 | `documentId` | string, uuid | nullable | | Id of the receipt or the stock count that wrote it. |
 | `saleId` | string, uuid | nullable | | Set on `sale`, `refund_return` and the `waste` row of a refund. |
 | `saleLineId` | string, uuid | nullable | | Set on `sale`, `refund_return` and the `waste` row of a refund. |
+| `soldItemName` | string | nullable | | Name of the product on the sale line, as it was sold, also on the row of an ingredient or of an option. Set on every row that has a `saleLineId`, null on every other row. |
 | `recipeVersionId` | string, uuid | nullable | | Recipe version used, when the line had a recipe. |
 | `staffId` | string, uuid | nullable | | Staff member who did it. Null for a system write. |
 | `refundId` | string, uuid | nullable | | Refund that wrote the row, when one did. |
@@ -227,6 +229,7 @@ A stored count. It is final once created.
 | `businessDate` | string, date | required | | Business day of `countedAt`. |
 | `totalDifferenceCostAmount` | string, decimal | nullable | | Sum of `differenceCostAmount` of the lines, rupiah, signed. |
 | `pendingDeviceCount` | integer, int32 | required | min 0 | Devices of the outlet that may still have held unsynced ops when the count was applied: from the `pendingOperationCount` of their last push (sync.md), or an open shift and no sync for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count may be off by it. The back office can warn. Proposal. |
+| `lineCount` | integer, int32 | required | 1 to 500 | How many items the count holds, also in the list. |
 | `lines` | array of StockCountLine | required | | Result per item. Empty in the list operation, full in the get and create operations. |
 
 ### StockCountLine
@@ -281,7 +284,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.view`
 - Request: path `outletId`, `itemId`.
 - Response: 200, `result` is one `StockLevel`.
-- Errors: 404 `E-220001` the item is not in the catalogue or has no stock level in this outlet.
+- Errors: 404 `E-220001` the item is not in the catalogue or has no stock level in this outlet. Only this operation needs a level.
 - Status: Proposal (O1.STK).
 
 ### setLowStockThreshold
@@ -358,7 +361,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Request: path `outletId`. Body `StockCountCreate`.
 - Response: 201, `result` is the `StockCount` with its lines. 200 on a repeat.
 - Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003`, 400 `E-220006`.
-- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. The recorded difference is fixed: sales and refunds that sync late change the stock afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale or a refund made before the count and synced after it counts after it.
+- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, which is 0 for a stocked item with no stock level in the outlet yet, so the first stock of an item can come in by a count, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. The recorded difference is fixed: sales and refunds that sync late change the stock afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale or a refund made before the count and synced after it counts after it.
 - Status: Proposal (O1.STK, C71).
 
 ### listStockCounts

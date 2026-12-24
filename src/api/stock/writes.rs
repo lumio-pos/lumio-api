@@ -443,7 +443,7 @@ pub(in crate::api) async fn create_stock_receipt(
     tx.commit().await.map_err(database_error)?;
     let movements = rows
         .iter()
-        .map(|row| movement_of(row, &items, costs))
+        .map(|row| movement_of(row, &items, &HashMap::new(), costs))
         .collect::<Result<_, _>>()?;
     Ok((
         status,
@@ -628,7 +628,7 @@ async fn write_entry(
         }
     };
     tx.commit().await.map_err(database_error)?;
-    let movement = movement_of(&row, &items, costs)?;
+    let movement = movement_of(&row, &items, &HashMap::new(), costs)?;
     Ok((
         status,
         Json(StockMovementBody::new(movement, Meta::default())),

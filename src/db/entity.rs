@@ -875,8 +875,8 @@ pub mod platform_audit {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// Without `flag_reasons` and the force-close columns, which no response shows. The two sums that
-// are generated columns are read only.
+// Without `flag_reasons` and the force-close columns that no response shows. The two sums that are
+// generated columns are read only.
 pub mod shift {
     use sea_orm::entity::prelude::*;
 
@@ -907,6 +907,7 @@ pub mod shift {
         pub counted_cash: Option<i64>,
         pub cash_difference: Option<i64>,
         pub flags: Vec<String>,
+        pub force_close_note: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

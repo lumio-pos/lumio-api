@@ -59,7 +59,7 @@ pub(super) mod import;
 const NAME_MAX: usize = 120;
 const UNIT_MAX: usize = 16;
 const BARCODE_MAX: usize = 64;
-const SEARCH_MAX: usize = 120;
+pub(super) const SEARCH_MAX: usize = 120;
 const BARCODE_KEY: &str = "item_tenant_id_barcode_key";
 const CATEGORY_KEY: &str = "item_tenant_id_category_id_fkey";
 const GROUPS_MAX: usize = 20;

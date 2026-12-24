@@ -18,7 +18,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix".
 
 ## Resources
 
-Types, formats, money, percent strings and enum naming follow `conventions.md`, "Money, quantities, dates and names". The outlets area creates `OutletBillSettings`, `ReceiptSettings` and the tender list (cash only) with each new outlet. Sign-up creates the `cash` tender, named `Cash`, and the `BillSettings` of the tenant, in the same transaction as the tenant. `createOutlet` creates the `OutletBillSettings` of the new outlet, with no override, and its tender list, the `cash` tender only. The tenant can rename `Cash` but not turn it off. Settled by the session on 20 December 2026 (LUM-50). `DevicePrinter` hangs off a device of the devices area.
+Types, formats, money, percent strings and enum naming follow `conventions.md`, "Money, quantities, dates and names". The outlets area creates `OutletBillSettings`, `ReceiptSettings` and the tender list (cash only) with each new outlet. Sign-up creates the `cash` tender, named `Tunai`, and the `BillSettings` of the tenant, in the same transaction as the tenant. `createOutlet` creates the `OutletBillSettings` of the new outlet, with no override, and its tender list, the `cash` tender only. The tenant can rename `Tunai` but not turn it off. Settled by the session on 20 December 2026 (LUM-50). The name was `Cash` until 24 December 2026, and a tenant made before keeps it (LUM-246). `DevicePrinter` hangs off a device of the devices area.
 
 ### Tender
 

@@ -191,6 +191,19 @@ pub(in crate::api) struct RefundSummary {
     staff_id: String,
     #[schema(schema_with = flags_schema)]
     flags: Vec<RefundFlag>,
+    /// The name of the staff member when the refund was made.
+    #[schema(min_length = 1, examples("Siti"))]
+    staff_name: String,
+    /// The tender the money went back by.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30")
+    )]
+    tender_id: String,
+    /// The name the tender has now.
+    #[schema(min_length = 1, examples("Tunai"))]
+    tender_name: String,
 }
 
 fn summary_example() -> Value {
@@ -206,6 +219,9 @@ fn summary_example() -> Value {
         "taxAmount": 2_000,
         "staffId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20",
         "flags": [],
+        "staffName": "Siti",
+        "tenderId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30",
+        "tenderName": "Tunai",
     })
 }
 

@@ -1731,6 +1731,11 @@ async fn the_item_name_of_a_movement_is_the_name_now() {
     let list = f.get(&movements(1), &owner).await;
     assert_eq!(column(ok(&list), "itemName"), ["Gula"]);
     assert_eq!(
+        ok(&list)[0]["unit"],
+        ok(&f.get(&level(1, SUGAR), &owner).await)["unit"]
+    );
+    assert_eq!(ok(&list)[0]["soldItemName"], Value::Null);
+    assert_eq!(
         ok(&f.get(&level(1, SUGAR), &owner).await)["itemName"],
         "Gula"
     );
@@ -1809,6 +1814,10 @@ async fn a_count_sets_the_quantity_on_hand_and_writes_the_difference() {
     assert_eq!(result["countedBy"], staff);
     assert_eq!(result["pendingDeviceCount"], 0);
     assert_eq!(result["totalDifferenceCostAmount"], "-1500");
+    assert_eq!(result["lineCount"], 2);
+    let listed = f.get(&counts(1), &owner).await;
+    assert_eq!(ok(&listed)[0]["lineCount"], 2);
+    assert_eq!(ok(&listed)[0]["lines"], json!([]));
     // The lines are in the order of the item names.
     assert_eq!(column(&result["lines"], "itemName"), ["Milk", "Sugar"]);
     let sugar = line_of(result, SUGAR);

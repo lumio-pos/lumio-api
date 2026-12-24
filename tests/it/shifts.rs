@@ -175,6 +175,7 @@ async fn a_force_close_is_followed_by_what_the_till_pushes() {
     let detail = ok(&forced);
     assert_eq!(detail["shift"]["status"], "closed");
     assert_eq!(detail["shift"]["closeSource"], "back_office");
+    assert_eq!(detail["shift"]["forceCloseNote"], "The till was lost");
     assert_eq!(detail["shift"]["countedCash"], 90_000);
     assert_eq!(detail["shift"]["cashDifference"], -10_000);
     assert_eq!(detail["shift"]["closedBy"]["id"], s.ctx.staff);
@@ -203,6 +204,7 @@ async fn a_force_close_is_followed_by_what_the_till_pushes() {
     assert_eq!(flags(&reply), [["ops_after_close"]]);
     let shift = &s.shift(1).await["shift"];
     assert_eq!(shift["closeSource"], "device");
+    assert_eq!(shift["forceCloseNote"], Value::Null);
     assert_eq!(shift["countedCash"], 104_000);
     assert_eq!(shift["cashDifference"], -1_000);
     assert_eq!(shift["flags"], json!(["ops_after_close"]));
