@@ -287,15 +287,18 @@ async fn a_sign_out_ends_this_session_only_and_writes_one_entry() {
     )
     .await;
 
-    let reply = send(&p.app, staff.send(Method::POST, SIGN_OUT, json!({}))).await;
-    assert_ok(&reply);
-    assert_eq!(
-        reply.headers[header::SET_COOKIE],
-        format!("{CONSOLE_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
-    );
+    // A double click: the one connection serves both lookups before the first of the two deletes.
+    let sign_out = || send(&p.app, staff.send(Method::POST, SIGN_OUT, json!({})));
+    let (first, repeated) = tokio::join!(sign_out(), sign_out());
+    for reply in [first, repeated] {
+        assert_ok(&reply);
+        assert_eq!(
+            reply.headers[header::SET_COOKIE],
+            format!("{CONSOLE_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+        );
+    }
     assert_not_signed_in(&send(&p.app, staff.get(GET_PLATFORM_SESSION)).await);
-    let again = staff.send(Method::POST, SIGN_OUT, json!({}));
-    assert_not_signed_in(&send(&p.app, again).await);
+    assert_not_signed_in(&sign_out().await);
     let in_second = on_console(Method::GET, GET_PLATFORM_SESSION)
         .header(header::COOKIE, second)
         .body(Body::empty())
