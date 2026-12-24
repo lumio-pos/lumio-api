@@ -39,7 +39,7 @@ use super::{
     tenders::TenderKind,
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{cash_movement, device, shift, staff},
@@ -1069,7 +1069,7 @@ pub(super) async fn force_close_shift(
     .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "shift.force_close",
         "shift",
         shift_id,

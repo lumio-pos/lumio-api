@@ -36,7 +36,7 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Actor},
+    audit,
     db::{Database, TenantTx},
     permission::Permission,
 };
@@ -533,7 +533,7 @@ pub(in crate::api) async fn set_low_stock_threshold(
         .map_err(database_error)?;
         audit::record(
             &tx,
-            Actor::Staff(session.staff_id),
+            session.actor(),
             "stock_level.update",
             "stock_level",
             item_id,

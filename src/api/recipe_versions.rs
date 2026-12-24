@@ -34,7 +34,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{item, recipe_line, recipe_version},
@@ -439,7 +439,7 @@ async fn insert_version(
             .map_err(database_error)?;
             audit::record(
                 tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "recipe_version.create",
                 "recipe_version",
                 id,

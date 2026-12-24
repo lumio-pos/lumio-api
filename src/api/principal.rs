@@ -17,7 +17,7 @@ use crate::{
         Database, TenantTx,
         entity::{role, staff},
     },
-    identity::{AppAccessToken, DeviceSession, Identity, Session, SessionToken},
+    identity::{AppAccessToken, DeviceSession, Identity, Person, Session, SessionToken},
     permission::Permission,
 };
 
@@ -172,9 +172,9 @@ where
     }
 }
 
-// The Owner role holds every permission in its session, even one added after its list was stored.
-pub(super) fn require(session: &Session, permission: Permission) -> Result<(), ApiError> {
-    if session
+// The Owner role holds every permission here, even one added after its list was stored.
+pub(super) fn require(person: &Person, permission: Permission) -> Result<(), ApiError> {
+    if person
         .permissions
         .iter()
         .any(|held| held == permission.name())

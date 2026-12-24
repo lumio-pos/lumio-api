@@ -37,7 +37,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{discount, item},
@@ -835,7 +835,7 @@ pub(super) async fn create_discount(
         Created::New(row) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "discount.create",
                 "discount",
                 id,
@@ -1048,7 +1048,7 @@ pub(super) async fn update_discount(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "discount.update",
                 "discount",
                 discount_id,

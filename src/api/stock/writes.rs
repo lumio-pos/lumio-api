@@ -39,12 +39,12 @@ use crate::{
         principal::Principal,
         read_only::ensure_writable,
     },
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{stock_movement, stock_receipt},
     },
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -481,7 +481,7 @@ async fn stored_movements(
 // new levels and the audit entry written. The rows come back in the order of the lines.
 async fn write_receipt(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     outlet_id: Uuid,
     receipt_id: Uuid,
     receipt: &Receipt,
@@ -502,7 +502,7 @@ async fn write_receipt(
     let stamp = Stamp {
         tenant_id: tx.tenant_id(),
         outlet_id,
-        staff_id: session.staff_id,
+        staff_id: person.staff_id,
         clock: ledger::clock(tx, outlet_id).await?,
     };
 
@@ -555,7 +555,7 @@ async fn write_receipt(
     rows.sort_by_key(|row| position.get(&row.item_id).copied());
     audit::record(
         tx,
-        Actor::Staff(session.staff_id),
+        person.actor(),
         "stock_receipt.create",
         "stock_receipt",
         receipt_id,
@@ -606,25 +606,24 @@ fn entry_hash(outlet_id: Uuid, entry: &SingleEntry) -> Vec<u8> {
 // The movement of one adjustment or waste entry, at the unit cost. It leaves the average as it is.
 async fn write_entry(
     database: &Database,
-    principal: &Principal,
+    person: &Person,
     outlet_id: Uuid,
     entry: SingleEntry,
 ) -> Result<(StatusCode, Json<StockMovementBody>), Response> {
-    let session = &principal.session;
-    let costs = Costs::of(session);
+    let costs = Costs::of(person);
     let hash = entry_hash(outlet_id, &entry);
 
-    let tx = TenantTx::begin(database, session.tenant_id)
+    let tx = TenantTx::begin(database, person.tenant_id)
         .await
         .map_err(database_error)?;
     ensure_writable(&tx).await?;
-    open_outlet(&tx, session, outlet_id).await?;
+    open_outlet(&tx, person, outlet_id).await?;
     let items = ledger::items(&tx, &[entry.item_id]).await?;
     let (status, row) = match create::find::<stock_movement::Entity>(&tx, entry.id, &hash).await? {
         Some(stored) => (StatusCode::OK, stored),
         None => {
             ledger::ensure_one_stocked(&items, entry.item_id)?;
-            apply_new_entry(&tx, session, outlet_id, &entry, &hash).await?
+            apply_new_entry(&tx, person, outlet_id, &entry, &hash).await?
         }
     };
     tx.commit().await.map_err(database_error)?;
@@ -641,7 +640,7 @@ async fn write_entry(
 // no level.
 async fn apply_new_entry(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     outlet_id: Uuid,
     entry: &SingleEntry,
     hash: &[u8],
@@ -657,7 +656,7 @@ async fn apply_new_entry(
     let stamp = Stamp {
         tenant_id: tx.tenant_id(),
         outlet_id,
-        staff_id: session.staff_id,
+        staff_id: person.staff_id,
         clock: ledger::clock(tx, outlet_id).await?,
     };
     let row = Entry {
@@ -689,7 +688,7 @@ async fn apply_new_entry(
             .map_err(database_error)?;
             audit::record(
                 tx,
-                Actor::Staff(session.staff_id),
+                person.actor(),
                 entry.action,
                 "stock_movement",
                 entry.id,
@@ -764,7 +763,7 @@ pub(in crate::api) async fn create_stock_adjustment(
     let note = note_for(body.reason, body.note)?;
     write_entry(
         &database,
-        &principal,
+        &principal.session,
         outlet_id,
         SingleEntry {
             id,
@@ -834,7 +833,7 @@ pub(in crate::api) async fn create_waste_entry(
     let note = note_for(body.reason, body.note)?;
     write_entry(
         &database,
-        &principal,
+        &principal.session,
         outlet_id,
         SingleEntry {
             id,

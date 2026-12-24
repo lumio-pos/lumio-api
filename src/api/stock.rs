@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     db::{TenantTx, entity::stock_movement},
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -170,8 +170,8 @@ impl StockReason {
 pub(super) struct Costs(bool);
 
 impl Costs {
-    pub(super) fn of(session: &Session) -> Self {
-        Self(principal::require(session, Permission::CostsView).is_ok())
+    pub(super) fn of(person: &Person) -> Self {
+        Self(principal::require(person, Permission::CostsView).is_ok())
     }
 
     /// A caller that never holds `costs.view`, such as a cashier device (`docs/contract/conventions.md`,
@@ -191,13 +191,13 @@ impl Costs {
     }
 }
 
-/// The outlet of a stock write: one the user works in that is not archived. The row is locked
+/// The outlet of a stock write: one the person works in that is not archived. The row is locked
 /// `FOR SHARE` until the commit, so a write cannot land in an outlet that is archived at the same
 /// moment, because the archive needs a stronger lock. Stock writes in one outlet still run
 /// together, because shared locks do not conflict. The outlet is locked before any level, which
 /// keeps the order of locks the same for every writer.
-async fn open_outlet(tx: &TenantTx, session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
-    let outlet = find_shared_in_scope(tx, session, outlet_id).await?;
+async fn open_outlet(tx: &TenantTx, person: &Person, outlet_id: Uuid) -> Result<(), ApiError> {
+    let outlet = find_shared_in_scope(tx, person, outlet_id).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived);
     }

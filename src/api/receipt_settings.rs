@@ -29,7 +29,7 @@ use super::{
     sync::change::{SyncChangeAction, stamp_outlet},
 };
 use crate::{
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{Database, TenantTx, entity::receipt_settings},
     display_name,
     permission::Permission,
@@ -382,7 +382,7 @@ pub(super) async fn update_outlet_receipt_settings(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "receipt_settings.update",
                 "receipt_settings",
                 outlet_id,

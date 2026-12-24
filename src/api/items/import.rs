@@ -736,8 +736,7 @@ pub(in crate::api) async fn import_items(
         .map(|(_, name)| name.clone())
         .collect();
     if !is_dry_run {
-        plan.write(&tx, Actor::Staff(principal.session.staff_id))
-            .await?;
+        plan.write(&tx, principal.session.actor()).await?;
         tx.commit().await.map_err(database_error)?;
     }
     Ok(Json(ItemImportBody::new(

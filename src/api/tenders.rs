@@ -40,7 +40,7 @@ use super::{
     sync::change::{SyncChangeAction, stamp_outlet, stamp_outlets},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{outlet_tender, tender},
@@ -627,7 +627,7 @@ pub(super) async fn create_tender(
         Created::New(_) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "tender.create",
                 "tender",
                 id,
@@ -749,7 +749,7 @@ pub(super) async fn update_tender(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "tender.update",
                 "tender",
                 tender_id,
@@ -917,7 +917,7 @@ pub(super) async fn replace_outlet_tenders(
         let texts = |ids: &[Uuid]| ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
         audit::record(
             &tx,
-            Actor::Staff(principal.session.staff_id),
+            principal.session.actor(),
             "outlet_tenders.replace",
             "outlet_tenders",
             outlet_id,

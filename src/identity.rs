@@ -27,7 +27,7 @@ pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;
 use password::PasswordHasher;
 pub use pin::{Pin, PinError, PinIterations};
-pub use session::Session;
+pub use session::{Person, Session};
 pub use staff_access::revoke_staff_access;
 pub use token::{
     AppAccessToken, AppRefreshToken, CsrfToken, DeviceAccessToken, DeviceRefreshToken,

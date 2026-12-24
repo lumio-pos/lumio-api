@@ -98,6 +98,7 @@ pub(super) struct SessionBody {
 
 impl SessionBody {
     pub(super) fn new(session: identity::Session, subscription_status: SubscriptionStatus) -> Self {
+        let person = *session.person;
         Self {
             success: true,
             message: "OK.",
@@ -105,9 +106,9 @@ impl SessionBody {
             errors: [],
             result: Session {
                 account_id: session.account_id.to_string(),
-                tenant_id: session.tenant_id.to_string(),
-                staff_id: session.staff_id.to_string(),
-                staff_name: session.staff_name,
+                tenant_id: person.tenant_id.to_string(),
+                staff_id: person.staff_id.to_string(),
+                staff_name: person.staff_name,
                 email: session.email,
                 csrf_token: session.csrf_token.map(|token| token.as_str().to_owned()),
                 idle_expires_at: session.idle_expires_at,
@@ -116,8 +117,8 @@ impl SessionBody {
                     id: session.role.id.to_string(),
                     name: session.role.name,
                 },
-                permissions: session.permissions,
-                outlet_ids: session.outlet_ids.iter().map(Uuid::to_string).collect(),
+                permissions: person.permissions,
+                outlet_ids: person.outlet_ids.iter().map(Uuid::to_string).collect(),
                 subscription_status,
             },
         }

@@ -21,7 +21,7 @@ use crate::{
         read_only::ensure_writable,
         sync::change::{Reach, stamp_staff},
     },
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{Database, entity::staff::LockState},
     identity::{Identity, Pin, PinError},
     permission::Permission,
@@ -130,13 +130,7 @@ pub(in crate::api) async fn set_staff_pin(
         LockState::None.to_value(),
     );
     changes
-        .write(
-            &tx,
-            Actor::Staff(session.staff_id),
-            "staff.pin_set",
-            "staff",
-            staff_id,
-        )
+        .write(&tx, session.actor(), "staff.pin_set", "staff", staff_id)
         .await
         .map_err(database_error)?;
     // The PIN verifier and the lock state are in the pulled profile. A profile that is

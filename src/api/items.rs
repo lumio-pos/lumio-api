@@ -43,7 +43,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{
@@ -1280,7 +1280,7 @@ pub(super) async fn create_item(
                     add_groups(&tx, id, &fields.modifier_group_ids).await?;
                     audit::record(
                         &tx,
-                        Actor::Staff(principal.session.staff_id),
+                        principal.session.actor(),
                         "item.create",
                         "item",
                         id,
@@ -1479,7 +1479,7 @@ pub(super) async fn update_item(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "item.update",
                 "item",
                 item_id,

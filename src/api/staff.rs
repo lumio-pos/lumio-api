@@ -44,7 +44,7 @@ use super::{
     sync::change::{Reach, stamp_staff},
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{role, sale_line_discount, staff},
@@ -812,7 +812,7 @@ pub(super) async fn create_staff(
             scope::assign(&tx, new.id, &[], &new.outlet_ids).await?;
             audit::record(
                 &tx,
-                Actor::Staff(session.staff_id),
+                session.actor(),
                 "staff.create",
                 "staff",
                 new.id,
@@ -947,16 +947,10 @@ pub(super) async fn update_staff(
             scope::assign(&tx, staff_id, &target.outlet_ids, &outlet_ids).await?;
         }
         if new_role.is_some() {
-            invitations::cancel_pending(&tx, session.staff_id, staff_id).await?;
+            invitations::cancel_pending(&tx, session.actor(), staff_id).await?;
         }
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "staff.update",
-                "staff",
-                staff_id,
-            )
+            .write(&tx, session.actor(), "staff.update", "staff", staff_id)
             .await
             .map_err(database_error)?;
         stamp_staff(
@@ -1029,7 +1023,7 @@ pub(super) async fn deactivate_staff(
         identity::revoke_staff_access(&tx, staff_id)
             .await
             .map_err(database_error)?;
-        invitations::cancel_pending_of_or_by(&tx, session.staff_id, staff_id).await?;
+        invitations::cancel_pending_of_or_by(&tx, session.actor(), staff_id).await?;
         enrolment_code::end_codes_made_by(&tx, staff_id, now).await?;
         record_activity(&tx, session, staff_id, false).await?;
         let after = Reach::of(&target.row, &target.outlet_ids);
@@ -1059,13 +1053,7 @@ async fn record_activity(
     let mut changes = Changes::default();
     changes.record("isActive", !is_active, is_active);
     changes
-        .write(
-            tx,
-            Actor::Staff(session.staff_id),
-            action,
-            "staff",
-            staff_id,
-        )
+        .write(tx, session.actor(), action, "staff", staff_id)
         .await
         .map_err(database_error)
 }
@@ -1187,7 +1175,7 @@ pub(super) async fn delete_staff(
         })?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "staff.delete",
         "staff",
         staff_id,

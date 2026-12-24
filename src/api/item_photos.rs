@@ -43,7 +43,7 @@ use super::{
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide},
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{item, item_photo, photo_blob_deletion},
@@ -526,7 +526,7 @@ async fn publish_upload(
     .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(principal.session.staff_id),
+        principal.session.actor(),
         "item_photo.upload",
         "item",
         item_id,
@@ -606,7 +606,7 @@ pub(super) async fn delete_item_photo(
         remove_photo(&tx, &photo).await?;
         audit::record(
             &tx,
-            Actor::Staff(principal.session.staff_id),
+            principal.session.actor(),
             "item_photo.delete",
             "item",
             item_id,

@@ -47,12 +47,12 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Actor},
+    audit,
     db::{
         Database, TenantTx,
         entity::{stock_count, stock_count_line, stock_movement},
     },
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -612,7 +612,7 @@ pub(in crate::api) async fn create_stock_count(
 // already, so the insert answers with it, and nothing else of this request has been written yet.
 async fn apply(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     outlet_id: Uuid,
     count_id: Uuid,
     count: &Count,
@@ -640,7 +640,7 @@ async fn apply(
         id: Set(count_id),
         outlet_id: Set(outlet_id),
         name: Set(count.name.clone()),
-        counted_by: Set(session.staff_id),
+        counted_by: Set(person.staff_id),
         counted_at: Set(clock.at),
         business_date: Set(clock.business_date),
         total_difference_cost_e4: Set(total_e4),
@@ -655,7 +655,7 @@ async fn apply(
         Created::Repeat(header) => return Ok((StatusCode::OK, Stored::read(tx, header).await?)),
     };
 
-    let movement_ids = write_movements(tx, session, outlet_id, count_id, &clock, &found).await?;
+    let movement_ids = write_movements(tx, person, outlet_id, count_id, &clock, &found).await?;
     stock_count_line::Entity::insert_many(found.iter().map(|line| stock_count_line::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
         stock_count_id: Set(count_id),
@@ -672,7 +672,7 @@ async fn apply(
     .map_err(database_error)?;
     audit::record(
         tx,
-        Actor::Staff(session.staff_id),
+        person.actor(),
         "stock_count.create",
         "stock_count",
         count_id,
@@ -700,7 +700,7 @@ async fn apply(
 // with no difference writes neither. Answers the movement of each item.
 async fn write_movements(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     outlet_id: Uuid,
     count_id: Uuid,
     clock: &Clock,
@@ -737,7 +737,7 @@ async fn write_movements(
             average_cost_after_e4: Set(line.average_cost_e4),
             is_negative_after: Set(false),
             document_id: Set(Some(count_id)),
-            staff_id: Set(Some(session.staff_id)),
+            staff_id: Set(Some(person.staff_id)),
             occurred_at: Set(clock.at),
             business_date: Set(clock.business_date),
             ..Default::default()

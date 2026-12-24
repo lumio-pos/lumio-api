@@ -32,7 +32,7 @@ use super::{
     till_close::in_scope,
 };
 use crate::{
-    audit::{self, Actor},
+    audit,
     db::{Database, TenantTx, entity::expense},
     permission::Permission,
 };
@@ -393,7 +393,7 @@ pub(super) async fn create_expense(
         Created::New(row) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "expense.create",
                 "expense",
                 id,
@@ -456,7 +456,7 @@ pub(super) async fn delete_expense(
         .ok_or(ApiError::ExpenseNotFound)?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "expense.delete",
         "expense",
         expense_id,

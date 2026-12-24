@@ -41,12 +41,12 @@ use super::{
     tenders,
 };
 use crate::{
-    audit::{self, Actor, Changes},
+    audit::{self, Changes},
     db::{
         Database, TenantTx,
         entity::{device, legal_entity, outlet},
     },
-    identity,
+    identity::Person,
     permission::Permission,
 };
 
@@ -359,26 +359,26 @@ response_type!(
 /// sees what the first wrote. `NO KEY UPDATE` leaves the inserts that point at the outlet alone.
 pub(super) async fn find_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
     lock: bool,
 ) -> Result<outlet::Model, ApiError> {
-    find_locked_in_scope(tx, session, id, lock.then_some(LockType::NoKeyUpdate)).await
+    find_locked_in_scope(tx, person, id, lock.then_some(LockType::NoKeyUpdate)).await
 }
 
 /// As `find_in_scope`, with a `SHARE` lock: it waits for a write that holds the outlet, and holds
 /// off the archive and the edits that need `NO KEY UPDATE`, but not another reader that shares it.
 pub(super) async fn find_shared_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
 ) -> Result<outlet::Model, ApiError> {
-    find_locked_in_scope(tx, session, id, Some(LockType::Share)).await
+    find_locked_in_scope(tx, person, id, Some(LockType::Share)).await
 }
 
 async fn find_locked_in_scope(
     tx: &TenantTx,
-    session: &identity::Session,
+    person: &Person,
     id: Uuid,
     lock: Option<LockType>,
 ) -> Result<outlet::Model, ApiError> {
@@ -391,7 +391,7 @@ async fn find_locked_in_scope(
         .await
         .map_err(database_error)?
         .ok_or(ApiError::OutletNotFound)?;
-    if !session.outlet_ids.contains(&id) {
+    if !person.outlet_ids.contains(&id) {
         return Err(ApiError::OutletOutOfScope);
     }
     Ok(row)
@@ -694,7 +694,7 @@ pub(super) async fn create_outlet(
             receipt_settings::start_outlet(&tx, new.id).await?;
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet.create",
                 "outlet",
                 new.id,
@@ -877,7 +877,7 @@ pub(super) async fn update_outlet(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet.update",
                 "outlet",
                 outlet_id,
@@ -958,7 +958,7 @@ pub(super) async fn archive_outlet(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                principal.session.actor(),
                 "outlet.archive",
                 "outlet",
                 outlet_id,

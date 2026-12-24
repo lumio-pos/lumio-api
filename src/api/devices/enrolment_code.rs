@@ -33,7 +33,7 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{self, Actor},
+    audit,
     db::{Database, TenantTx, entity::device_enrolment_code},
     identity::{EnrolmentCode as NewCode, claim_enrolment_handle},
     permission::Permission,
@@ -348,7 +348,7 @@ pub(in crate::api) async fn create_enrolment_code(
         .map_err(database_error)?;
     audit::record(
         &tx,
-        Actor::Staff(session.staff_id),
+        session.actor(),
         "enrolment_code.create",
         "enrolment_code",
         code_id,

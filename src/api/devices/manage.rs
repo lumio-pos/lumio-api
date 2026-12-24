@@ -34,7 +34,7 @@ use crate::{
         read_only::ensure_writable,
         subscription::utc_text,
     },
-    audit::{Actor, Changes},
+    audit::Changes,
     db::{Database, TenantTx, entity::device},
     identity::Session,
     permission::Permission,
@@ -318,13 +318,7 @@ pub(in crate::api) async fn update_device(
         active.name = Set(name);
         row = active.update(&tx).await.map_err(database_error)?;
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "device.update",
-                "device",
-                device_id,
-            )
+            .write(&tx, session.actor(), "device.update", "device", device_id)
             .await
             .map_err(database_error)?;
     }
@@ -384,13 +378,7 @@ pub(in crate::api) async fn revoke_device(
         let mut changes = Changes::default();
         changes.record("revokedAt", Value::Null, row.revoked_at.map(utc_text));
         changes
-            .write(
-                &tx,
-                Actor::Staff(session.staff_id),
-                "device.revoke",
-                "device",
-                device_id,
-            )
+            .write(&tx, session.actor(), "device.revoke", "device", device_id)
             .await
             .map_err(database_error)?;
     }
