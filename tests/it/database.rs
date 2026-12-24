@@ -1331,7 +1331,7 @@ async fn the_quarantine_keys_are_readable_for_the_current_tenant_and_the_operati
             .unwrap(),
         None
     );
-    assert_eq!(rows[0].try_get::<i32>("", "stored_bytes").unwrap(), 1026);
+    assert_eq!(rows[0].try_get::<i32>("", "stored_bytes").unwrap(), 1024);
     drop(tx);
 
     for sql in [

@@ -553,8 +553,9 @@ impl<'a> Ingest<'a> {
                 DbBackend::Postgres,
                 "insert into sync_quarantine
                      (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
-                      op_created_at, operation, payload_hash)
-                 values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::text::jsonb, $10)
+                      op_created_at, operation, payload_hash, stored_bytes)
+                 values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::text::jsonb, $10,
+                         pg_column_size($9::text::jsonb) + 1024)
                  returning stored_bytes::bigint as bytes",
                 [
                     self.tx.tenant_id().into(),

@@ -1164,6 +1164,19 @@ async fn an_operation_without_a_readable_time_is_kept_aside_and_the_batch_goes_o
     assert_eq!(s.f.count("sync_quarantine").await, 5);
 }
 
+// PostgreSQL writes such a number out with all its zeros when it turns the operation into text.
+#[tokio::test]
+async fn a_quarantined_operation_counts_for_its_size_and_not_for_its_text() {
+    let mut s = shop().await;
+    let mut operation = op(&s.till.device.epoch, 1, 1);
+    operation["type"] = json!("refund.update");
+    operation["extra"] = json!(vec![1e300; 10_000]);
+    let reply = s.f.push(&s.till, &[operation], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined"]);
+    let counted: i32 = s.f.scalar("select stored_bytes from sync_quarantine").await;
+    assert!((50_000..300_000).contains(&counted), "{counted}");
+}
+
 #[tokio::test]
 async fn a_spent_quarantine_budget_holds_the_till_until_rows_age_and_touches_no_other_tenant() {
     let mut s = shop().await;
