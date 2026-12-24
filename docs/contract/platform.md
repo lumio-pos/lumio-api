@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, and the end of all access after a restore. Not built yet: every HTTP operation, the emails with a set-up link, and the shop name and the `details` in the entry of a payment. A set-up link opens nothing until the console is served. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio. Built so far: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `getPlatformSession`, `deletePlatformSession`, `listPlatformAuditEntries` and `listPlatformAuditActors`. Not built yet: the operations for the sign-in, the set-up, staff, roles, shops and invoices, the emails with a set-up link, and the shop name and the `details` in the entry of a payment. A set-up link opens nothing until the set-up is built. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
 
 ## Scope
 
