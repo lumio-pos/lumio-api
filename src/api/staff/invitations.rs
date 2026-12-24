@@ -16,7 +16,6 @@ use axum::{
 use sea_orm::{
     ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Set,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
-    sea_query::LockType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,7 +43,7 @@ use crate::{
     audit::{self, Actor, Changes},
     db::{
         Database, TenantTx,
-        entity::{audit_event, invitation, staff},
+        entity::{audit_event, invitation},
     },
     identity::{Email, Identity, InvitationToken, Password},
     mail::{INVITATION_DAYS, Mailer, Message},
@@ -506,21 +505,11 @@ pub(in crate::api) async fn create_invitation(
     principal.require(Permission::StaffManage)?;
     let ApiJson(body) = body?;
     let new = body.check()?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    // `FOR SHARE` waits for the `FOR NO KEY UPDATE` of `deactivateStaff`, which the foreign key on
-    // `created_by` (`FOR KEY SHARE`) does not, so no invitation outlives a deactivation.
-    let maker = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
-        .lock(LockType::Share)
-        .one(&tx)
-        .await
-        .map_err(database_error)?;
-    if maker.is_none_or(|row| row.deactivated_at.is_some()) {
-        return Err(ApiError::NotSignedIn.into());
-    }
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(new.staff_id))
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, new.staff_id).await?;
     guard::ensure_within_outlets(session, &target)?;
@@ -708,19 +697,26 @@ pub(in crate::api) async fn cancel_invitation(
 ) -> Result<Json<InvitationBody>, Response> {
     principal.require(Permission::StaffManage)?;
     let invitation_id = path_uuid(&invitation_id, "invitationId")?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    // The profile of an invitation never changes, so it is read before the locks, which name it.
+    let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    let stored = invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))
+    let staff_id = invitation::Entity::find_by_id((tx.tenant_id(), invitation_id))
         .one(&tx)
         .await
         .map_err(database_error)?
-        .ok_or(ApiError::InvitationNotFound)?;
+        .map(|row| row.staff_id);
+    tx.commit().await.map_err(database_error)?;
+
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, staff_id)
+        .await?;
+    let session = &session;
+    let staff_id = staff_id.ok_or(ApiError::InvitationNotFound)?;
     // The profile first (see the top of the file). A profile the user cannot see hides its
     // invitation too.
-    let target = scope::load(&tx, session, stored.staff_id)
+    let target = scope::load(&tx, session, staff_id)
         .await
         .map_err(|error| match error {
             ApiError::StaffNotFound => ApiError::InvitationNotFound,

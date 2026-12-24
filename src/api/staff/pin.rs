@@ -22,7 +22,7 @@ use crate::{
         sync::change::{Reach, stamp_staff},
     },
     audit::{Actor, Changes},
-    db::{Database, TenantTx, entity::staff::LockState},
+    db::{Database, entity::staff::LockState},
     identity::{Identity, Pin, PinError},
     permission::Permission,
 };
@@ -99,15 +99,15 @@ pub(in crate::api) async fn set_staff_pin(
     let ApiJson(body) = body?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
     let pin = Pin::parse(&body.pin).map_err(pin_error)?;
-    let session = &principal.session;
 
     // The hash runs before the transaction, so it holds neither the profile row nor a connection of
     // the small pool.
     let verifier = identity.pin_verifier(pin).await.map_err(identity_error)?;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;

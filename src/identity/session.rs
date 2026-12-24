@@ -1,4 +1,6 @@
-use sea_orm::{ColumnTrait, Condition, ConnectionTrait, DbBackend, Statement, prelude::Uuid};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid,
+};
 
 use super::{AppAccessToken, CsrfToken, Email, Identity, IdentityError, Password, SessionToken};
 use crate::{db::TenantTx, permission};
@@ -34,11 +36,91 @@ impl Session {
             Condition::all().add(column.is_in(self.outlet_ids.iter().copied()))
         }
     }
+
+    /// The session with the role, the permissions and the outlets that are committed now, or none
+    /// when the token or the profile no longer gives one. It reads in `tx`, so a caller that has
+    /// locked the profile and its role decides on what stays true until the commit.
+    pub async fn reread(self, tx: &TenantTx, token: &SessionToken) -> Result<Option<Self>, DbErr> {
+        let live_tenant: Option<Uuid> = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                SESSION_TENANT_SQL,
+                [token.hash().into()],
+            ))
+            .await?
+            .map(|row| row.try_get_by_index(0))
+            .transpose()?
+            .flatten();
+        if live_tenant.is_none() {
+            return Ok(None);
+        }
+        let profile = Profile::read(tx, self.account_id).await?;
+        Ok(profile.map(|profile| Self {
+            staff_id: profile.staff_id,
+            role: profile.role,
+            permissions: profile.permissions,
+            has_all_outlets: profile.has_all_outlets,
+            outlet_ids: profile.outlet_ids,
+            ..self
+        }))
+    }
 }
 
 pub struct Role {
     pub id: Uuid,
     pub name: String,
+}
+
+const SESSION_TENANT_SQL: &str = "select identity_session_tenant($1)";
+
+// What a session takes from the staff profile of its account.
+struct Profile {
+    staff_id: Uuid,
+    role: Role,
+    permissions: Vec<String>,
+    has_all_outlets: bool,
+    outlet_ids: Vec<Uuid>,
+}
+
+impl Profile {
+    // Row-level security scopes the read to the tenant of the transaction. A deactivated profile
+    // has no session, whatever token is presented.
+    async fn read(tx: &TenantTx, account_id: Uuid) -> Result<Option<Self>, DbErr> {
+        let row = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
+                        r.permissions, s.has_all_outlets,
+                        case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
+                             else array(select so.outlet_id from staff_outlet so
+                                        where so.staff_id = s.id order by so.outlet_id)
+                        end as outlet_ids
+                 from staff s
+                 join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
+                 where s.account_id = $1 and s.deactivated_at is null",
+                [account_id.into()],
+            ))
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        // The Owner role holds every permission, even one added after its list was stored.
+        let permissions = if row.try_get::<bool>("", "is_owner")? {
+            permission::all_names()
+        } else {
+            row.try_get("", "permissions")?
+        };
+        Ok(Some(Self {
+            staff_id: row.try_get("", "staff_id")?,
+            role: Role {
+                id: row.try_get("", "role_id")?,
+                name: row.try_get("", "role_name")?,
+            },
+            permissions,
+            has_all_outlets: row.try_get("", "has_all_outlets")?,
+            outlet_ids: row.try_get("", "outlet_ids")?,
+        }))
+    }
 }
 
 impl Identity {
@@ -84,8 +166,7 @@ impl Identity {
         &self,
         token: &SessionToken,
     ) -> Result<Option<Uuid>, IdentityError> {
-        self.call("select identity_session_tenant($1)", [token.hash().into()])
-            .await
+        self.call(SESSION_TENANT_SQL, [token.hash().into()]).await
     }
 
     /// The live session of an app access token, or none. It is the same session as a cookie gives,
@@ -116,39 +197,17 @@ impl Identity {
         let tenant_id: Uuid = row.try_get("", "tenant_id")?;
         let account_id: Uuid = row.try_get("", "account_id")?;
 
-        // Row-level security scopes the read to the tenant of the session. A deactivated profile
-        // has no session, whatever token is presented.
         let tx = TenantTx::begin(&self.database, tenant_id).await?;
-        let profile = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "select s.id as staff_id, r.id as role_id, r.name::text as role_name, r.is_owner,
-                        r.permissions, s.has_all_outlets,
-                        case when s.has_all_outlets then array(select o.id from outlet o order by o.id)
-                             else array(select so.outlet_id from staff_outlet so
-                                        where so.staff_id = s.id order by so.outlet_id)
-                        end as outlet_ids
-                 from staff s
-                 join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
-                 where s.account_id = $1 and s.deactivated_at is null",
-                [account_id.into()],
-            ))
-            .await?;
+        let profile = Profile::read(&tx, account_id).await?;
         tx.commit().await?;
         let Some(profile) = profile else {
             return Ok(None);
         };
 
-        // The Owner role holds every permission, even one added after its list was stored.
-        let permissions = if profile.try_get::<bool>("", "is_owner")? {
-            permission::all_names()
-        } else {
-            profile.try_get("", "permissions")?
-        };
         Ok(Some(Session {
             account_id,
             tenant_id,
-            staff_id: profile.try_get("", "staff_id")?,
+            staff_id: profile.staff_id,
             email: row.try_get("", "email")?,
             csrf_token: row
                 .try_get::<Option<String>>("", "csrf_token")?
@@ -156,13 +215,10 @@ impl Identity {
             family_id: row.try_get("", "family_id")?,
             idle_expires_at: row.try_get("", "idle_expires_at")?,
             expires_at: row.try_get("", "expires_at")?,
-            role: Role {
-                id: profile.try_get("", "role_id")?,
-                name: profile.try_get("", "role_name")?,
-            },
-            permissions,
-            has_all_outlets: profile.try_get("", "has_all_outlets")?,
-            outlet_ids: profile.try_get("", "outlet_ids")?,
+            role: profile.role,
+            permissions: profile.permissions,
+            has_all_outlets: profile.has_all_outlets,
+            outlet_ids: profile.outlet_ids,
         }))
     }
 

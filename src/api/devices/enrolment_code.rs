@@ -10,9 +10,9 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement,
     prelude::{Expr, TimeDateTimeWithTimeZone, Uuid},
-    sea_query::{LockType, SimpleExpr},
+    sea_query::SimpleExpr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,10 +34,7 @@ use crate::{
         subscription::utc_text,
     },
     audit::{self, Actor},
-    db::{
-        Database, TenantTx,
-        entity::{device_enrolment_code, staff},
-    },
+    db::{Database, TenantTx, entity::device_enrolment_code},
     identity::{EnrolmentCode as NewCode, claim_enrolment_handle},
     permission::Permission,
 };
@@ -287,21 +284,11 @@ pub(in crate::api) async fn create_enrolment_code(
         .as_deref()
         .map(|id| body_uuid(id, "deviceId"))
         .transpose()?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    // `FOR SHARE` waits for the `FOR NO KEY UPDATE` of `deactivateStaff`, which the foreign key
-    // on `created_by` (`FOR KEY SHARE`) does not, so no live code outlives a deactivation.
-    let maker = staff::Entity::find_by_id((tx.tenant_id(), session.staff_id))
-        .lock(LockType::Share)
-        .one(&tx)
-        .await
-        .map_err(database_error)?;
-    if maker.is_none_or(|row| row.deactivated_at.is_some()) {
-        return Err(ApiError::NotSignedIn.into());
-    }
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::DevicesManage, None)
+        .await?;
+    let session = &session;
     // A device that exists may be enrolled again, whatever the subscription, so a till of a lapsed
     // tenant can still sell what it has queued.
     if device_id.is_none() {

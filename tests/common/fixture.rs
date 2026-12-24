@@ -14,6 +14,7 @@ use sqlx::PgConnection;
 use super::{
     APP_SIGN_IN, DEVICE_KEY_A, EMAIL, Inbox, PASSWORD, Reply, SIGN_IN, SignedIn, TestDb,
     app_with_inbox, app_with_photos, app_with_slow_pins, post_json, run, scalar, send, sign_up,
+    until_waiting,
 };
 
 pub struct Fixture {
@@ -391,5 +392,12 @@ pub fn id(number: u32) -> String {
 // Commits the transaction of `held` after a pause, long enough for the waiting request to start.
 pub async fn commit_later(held: &mut PgConnection) {
     tokio::time::sleep(Duration::from_millis(300)).await;
+    run(held, "commit").await;
+}
+
+// Commits the transaction of `held` once `count` requests wait for a lock.
+pub async fn commit_once_waiting(f: &Fixture, held: &mut PgConnection, count: i64) {
+    let mut watch = f.db.connect("postgres").await;
+    until_waiting(&mut watch, count).await;
     run(held, "commit").await;
 }

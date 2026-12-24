@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 
 use crate::common::{
     APP_SIGN_IN, BUSINESS, EMAIL, GET_SESSION, PASSWORD, REFRESH, Reply, SIGN_IN, SignedIn,
-    WRONG_PASSWORD, assert_error, assert_not_signed_in, assert_sign_in_refused, bearer,
+    WRONG_PASSWORD, assert_error, assert_not_signed_in, assert_sign_in_refused, bearer, denied,
     device::{Enrolled, KEY_A, KEY_B, invalid_code},
-    fixture::{Fixture, column, commit_later, created, id, ok},
-    out_of_scope, post_json, request, send, sign_up,
+    fixture::{Fixture, column, commit_later, commit_once_waiting, created, id, ok},
+    out_of_scope, post_json, request, run, send, sign_up,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -764,17 +764,15 @@ async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
         .hold("select id from role where is_owner for no key update")
         .await;
 
-    let demote_second = async {
-        let path = format!("{STAFF}/{second_staff}");
-        f.patch(&path, &first, &json!({"roleId": manager_role}))
-            .await
-    };
-    let demote_first = async {
-        let path = format!("{STAFF}/{first_staff}");
-        f.patch(&path, &second, &json!({"roleId": manager_role}))
-            .await
-    };
-    let (one, two, ()) = tokio::join!(demote_second, demote_first, commit_later(&mut other));
+    // Each owner moves their own profile, so the two requests share no staff row.
+    let change = json!({"roleId": manager_role});
+    let (first_path, second_path) = (
+        format!("{STAFF}/{first_staff}"),
+        format!("{STAFF}/{second_staff}"),
+    );
+    let demote_first = f.patch(&first_path, &first, &change);
+    let demote_second = f.patch(&second_path, &second, &change);
+    let (one, two, ()) = tokio::join!(demote_first, demote_second, commit_later(&mut other));
 
     let statuses = [one.status, two.status];
     assert!(statuses.contains(&StatusCode::OK), "{statuses:?}");
@@ -788,6 +786,126 @@ async fn two_moves_of_the_two_owners_at_once_let_only_one_through() {
         .scalar("select count(*) from staff s join role r on r.id = s.role_id where r.is_owner")
         .await;
     assert_eq!(owners, 1);
+}
+
+#[tokio::test]
+async fn a_person_deactivated_while_their_write_waits_stays_deactivated() {
+    let mut f = Fixture::signed_up().await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let staff = f.staff_id(MANAGER_EMAIL).await;
+    let mut other = f
+        .hold(&format!(
+            "update staff set deactivated_at = now() where id = '{staff}'"
+        ))
+        .await;
+
+    let (path, body) = (format!("{STAFF}/{staff}/reactivate"), json!({}));
+    let (reply, ()) = tokio::join!(
+        f.post(&path, &manager, &body),
+        commit_once_waiting(&f, &mut other, 1)
+    );
+    assert_not_signed_in(&reply);
+    let is_active: bool = f
+        .scalar(&format!(
+            "select deactivated_at is null from staff where id = '{staff}'"
+        ))
+        .await;
+    assert!(!is_active);
+}
+
+#[tokio::test]
+async fn a_session_that_ends_while_its_write_waits_writes_nothing() {
+    let mut f = Fixture::signed_up().await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let staff = f.staff_id(MANAGER_EMAIL).await;
+    let mut other = f.hold("select from staff for no key update").await;
+    run(&mut other, "delete from credential").await;
+
+    let (path, body) = (format!("{STAFF}/{staff}"), json!({"name": "Dewi"}));
+    let (reply, ()) = tokio::join!(
+        f.patch(&path, &manager, &body),
+        commit_once_waiting(&f, &mut other, 1)
+    );
+    assert_not_signed_in(&reply);
+    assert_eq!(f.staff_id(MANAGER_EMAIL).await, staff);
+}
+
+#[tokio::test]
+async fn a_person_demoted_while_their_write_waits_does_not_get_the_role_back() {
+    let mut f = Fixture::signed_up().await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let staff = f.staff_id(MANAGER_EMAIL).await;
+    let manager_role = f.role_id("Manager").await;
+    let cashier_role = f.role_id("Cashier").await;
+    let mut other = f
+        .hold(&format!(
+            "update staff set role_id = '{cashier_role}' where id = '{staff}'"
+        ))
+        .await;
+
+    let (path, body) = (format!("{STAFF}/{staff}"), json!({"roleId": manager_role}));
+    let (reply, ()) = tokio::join!(
+        f.patch(&path, &manager, &body),
+        commit_once_waiting(&f, &mut other, 1)
+    );
+    denied(&reply);
+    let role: String = f
+        .scalar(&format!(
+            "select role_id::text from staff where id = '{staff}'"
+        ))
+        .await;
+    assert_eq!(role, cashier_role);
+}
+
+#[tokio::test]
+async fn a_permission_cut_from_the_role_of_the_caller_counts_in_a_write_that_waits() {
+    let mut f = Fixture::signed_up().await;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let cashier_role = f.role_id("Cashier").await;
+    let before = f.count("staff").await;
+
+    // The first cut leaves the manager without a permission of the Cashier role, and the second
+    // without the one that the write needs.
+    for (permission, code) in [("sales.sell", "E-130005"), ("staff.manage", "E-110011")] {
+        let mut other = f
+            .hold(&format!(
+                "update role set permissions = array_remove(permissions, '{permission}')
+                 where name = 'Manager'"
+            ))
+            .await;
+        let body = body(1, "Agus", &cashier_role, &[]);
+        let (reply, ()) = tokio::join!(
+            f.post(STAFF, &manager, &body),
+            commit_once_waiting(&f, &mut other, 1)
+        );
+        assert_error(&reply, StatusCode::FORBIDDEN, code, "_root");
+    }
+    assert_eq!(f.count("staff").await, before);
+}
+
+#[tokio::test]
+async fn of_two_managers_who_deactivate_each_other_at_once_one_wins() {
+    let mut f = Fixture::signed_up().await;
+    let first = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    let second = f.add_staff(OTHER_EMAIL, "Manager", &[]).await;
+    let first_path = format!("{STAFF}/{}/deactivate", f.staff_id(MANAGER_EMAIL).await);
+    let second_path = format!("{STAFF}/{}/deactivate", f.staff_id(OTHER_EMAIL).await);
+    // Both requests wait for their first lock, so they take their locks at the same time.
+    let mut other = f.hold("select from staff for no key update").await;
+
+    let body = json!({});
+    let (one, two, ()) = tokio::join!(
+        f.post(&second_path, &first, &body),
+        f.post(&first_path, &second, &body),
+        commit_once_waiting(&f, &mut other, 2)
+    );
+    let (won, refused) = if one.status == StatusCode::OK {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(ok(&won)["isActive"], false);
+    assert_not_signed_in(&refused);
 }
 
 // What the owner app keeps after a sign-in.
