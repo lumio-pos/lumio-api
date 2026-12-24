@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
-use super::principal::PlatformPrincipal;
+use super::{ConsoleMissing, principal::PlatformPrincipal};
 use crate::{
     api::{
         billing::{self, Subscription},
         envelope::{Meta, array_result, object_result, success_body},
         error::{
-            ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn,
-            database_error, response_type,
+            ApiError, CrossSiteRequest, DatabaseUnavailable, Internal, InvalidQueryRequest,
+            NotSignedIn, database_error, response_examples,
         },
         fields::{path_uuid, text_param},
         items::contains_pattern,
@@ -99,7 +99,7 @@ pub(super) struct PlatformTenantOwner {
     #[schema(min_length = 1, max_length = 100, examples("Siti"))]
     name: String,
     /// The email the owner signs in to the back office with, lowercase.
-    #[schema(examples("siti@example.com"))]
+    #[schema(min_length = 3, max_length = 254, examples("siti@example.com"))]
     email: String,
 }
 
@@ -211,10 +211,21 @@ pub(super) struct PlatformTenantListQuery {
     sort: Option<String>,
 }
 
-response_type!(
+response_examples!(
     PlatformTenantMissing,
-    ApiError::PlatformTenantNotFound,
-    "The shop does not exist, or is deleted (`E-700011`)."
+    "The shop does not exist, or is deleted (`E-700011`), or the request is not on the host of the console, or the console is off (`E-100002`).",
+    [
+        (
+            "tenant",
+            "The shop does not exist.",
+            ApiError::PlatformTenantNotFound
+        ),
+        (
+            "console",
+            "The request is not on the host of the console.",
+            ApiError::NotFound
+        ),
+    ]
 );
 
 // A row of `operator_tenants`.
@@ -227,7 +238,8 @@ struct TenantRow {
 }
 
 // The shops that the pattern `$1` matches. `operator_tenants` does not count the outlets, because it
-// makes a row for every match, to count and to order them, and only the page needs the number.
+// makes a row for every match, to count and to order them. Here they are counted for the shops up
+// to the end of the page, the ones that `offset` skips included.
 const LISTED: &str = "select *,
         (select count(*) from operator_tenant_outlets(subscription_tenant_id) where is_active)
             as active_outlets
@@ -275,6 +287,8 @@ fn of_tenant(sql: &str, tenant_id: Uuid) -> Statement {
         (status = OK, description = "A page of shops.", body = PlatformTenantListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
@@ -321,6 +335,7 @@ pub(super) async fn list_platform_tenants(
         (status = OK, description = "The shop.", body = PlatformTenantDetailBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = CrossSiteRequest),
         (status = NOT_FOUND, response = inline(PlatformTenantMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
