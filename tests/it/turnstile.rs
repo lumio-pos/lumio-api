@@ -84,13 +84,20 @@ async fn a_token_cloudflare_refuses_answers_e_110017_and_spends_nothing_of_the_a
 }
 
 #[tokio::test]
-async fn a_missing_empty_or_too_long_token_is_refused_without_a_check() {
+async fn a_missing_or_malformed_token_is_refused_without_a_check() {
     let db = TestDb::start().await;
     let (turnstile, mut checks) = siteverify_stand_in(StatusCode::OK, PASSED, Duration::ZERO).await;
     let (app, mut inbox) = app_with_check(&db, Some(turnstile)).await;
 
     assert_challenge_failed(&post_json(&app, START, json!({"email": EMAIL})).await);
-    for token in [json!(null), json!(""), json!("a".repeat(2049))] {
+    for token in [
+        json!(null),
+        json!(""),
+        json!("a".repeat(2049)),
+        json!("\0\n"),
+        json!("a token"),
+        json!("tokén"),
+    ] {
         assert_challenge_failed(&start(&app, token).await);
     }
     assert!(checks.try_recv().is_err(), "Cloudflare was asked");

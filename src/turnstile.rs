@@ -14,6 +14,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // The longest token Cloudflare gives.
 const MAX_TOKEN_CHARS: usize = 2048;
 
+// Refused here, because Cloudflare may call a malformed token a bad request, which reads as a fault
+// of ours and would let the sign-up through with no challenge.
+fn is_well_formed(token: &str) -> bool {
+    (1..=MAX_TOKEN_CHARS).contains(&token.len())
+        && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 // The error codes that say the token is at fault. Every other code is ours or Cloudflare's.
 const VISITOR_FAULTS: [&str; 3] = [
     "missing-input-response",
@@ -109,9 +116,7 @@ impl Turnstile {
     /// an outage of Cloudflare or a wrong key does not stop every sign-up: the rate limit and the
     /// mail budget still hold, and the `ERROR` line raises an alert.
     pub(crate) async fn admits(&self, token: Option<&str>) -> bool {
-        let Some(token) =
-            token.filter(|token| !token.is_empty() && token.chars().nth(MAX_TOKEN_CHARS).is_none())
-        else {
+        let Some(token) = token.filter(|token| is_well_formed(token)) else {
             return false;
         };
         self.verify(token).await.unwrap_or_else(|fault| {
