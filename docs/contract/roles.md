@@ -120,7 +120,7 @@ One entry of the audit log. The log is written, never edited or deleted. Every w
 |---|---|---|---|---|
 | `id` | string, uuid | required | read-only | Entry id. |
 | `at` | string, date-time | required | read-only | When the write happened, UTC. |
-| `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call. |
+| `actorStaffId` | string, uuid | nullable | read-only | The staff member who acted. For a device call it is the `staffId` of the call, or the person of its `x-lumio-staff` header (`devices.md`, "The signed person"). |
 | `actorDeviceId` | string, uuid | nullable | read-only | The device the call came from. At least one of the two actor fields is set. |
 | `action` | string | required | read-only | What happened, as `<entityType>.<verb>`, such as `role.update`, except that `item_photo.upload` and `item_photo.delete` have the entity type `item`, and `stock_adjustment.create` and `waste_entry.create` have `stock_movement`. Each area names its actions with its operations. The entry `staff.lock` is described in `staff.md`, "Audit actions". |
 | `entityType` | string | required | read-only | Kind of record, snake_case, such as `role` or `staff`. |

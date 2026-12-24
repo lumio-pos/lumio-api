@@ -386,11 +386,7 @@ impl CreateHash for role::Model {
 
 // The Owner role holds every permission, even one added after its list was stored.
 pub(super) fn held(row: &role::Model) -> Vec<String> {
-    if row.is_owner {
-        permission::all_names()
-    } else {
-        row.permissions.clone()
-    }
+    permission::held(row.is_owner, row.permissions.clone())
 }
 
 impl From<role::Model> for Role {

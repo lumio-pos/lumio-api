@@ -8,12 +8,12 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
 - One append-only stock ledger holds every change. Movement types: `sale`, `refund_return`, `goods_in`, `adjustment`, `waste`, `count`. A row is never edited or deleted. Basis: Q20 and `client-needs.md`, "Stock ledger". The type list is a proposal (O1.STK).
 - Stock is kept for an item or for an ingredient, under one `itemId`. Proposal (C52): an ingredient is an `Item` with a flag that hides it from the cashier grid, so stock needs no second resource.
 - Moving-average cost: a goods receipt and a refund return recompute the average, other movements use it and never change it. Until goods are received the typed cost of the item counts ("Cost of a unit"). Basis: Q20 (moving-average cost) and C61. The formulas are a proposal (O1.STK).
-- Goods in, manual adjustments, the waste log with reasons and the stock count are written in the back office only. Proposal (C13): a cashier device sends no stock operation.
+- Goods in, manual adjustments, the waste log with reasons and the stock count are written in the back office, and on a till that is online, for the staff member who is signed in on it. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). `pushOperations` holds no stock operation (C13).
 - Stock is deducted at payment, through the recipe version when the item has a recipe. Negative stock is allowed and flagged, never refused. Basis: Q20 and release 1 recipes mixed per order (11 December 2026). The server effect is described below and has no HTTP operation of its own.
 - Low-stock thresholds per outlet and item, a list of low and negative items for the owner, and one push event when an item falls to its threshold. Basis: `client-needs.md`, "Push alerts to the owner app", and team item 24.
 - Transfers between outlets are not in release 1. Proposal (C40): record goods in at one outlet and an adjustment at the other.
 - A lapsed tenant keeps reading stock and its ledger. Its stock writes are refused (`tenant_read_only`, conventions.md, "Read-only tenant"). A sale already made on a device and pushed later is still applied and still deducts stock, because sync never drops a sale (O7).
-- The cashier app does not show on-hand or sold-out, and stock is not pulled to devices. Proposal (C34).
+- Stock is not pulled to devices, and no sale waits for it. Proposal (C34). A till reads the levels of its own outlet with `listStockLevels` and `getStockLevel`, and may keep them to show them without internet. Settled by the session on 24 December 2026 (LUM-294).
 - Built in LUM-57 (goods in, adjustments, waste, levels, thresholds, alerts and the ledger). The sale and refund writes come with their own issues and use the same locks. Settled by the session on 21 December 2026 (LUM-57), as the following points:
   - A quantity is kept as whole thousandths and a cost as whole ten-thousandths of a rupiah, both in a `bigint`, so no decimal type is needed. A request quantity or change has up to 9 whole digits and 3 decimals, a cost up to 9 whole digits and 4 decimals, and the quantity on hand stays within 12 whole digits and 3 decimals either way. A change that would leave that range is refused with `E-220003` on its quantity field, before anything is written.
   - The average and every total are worked out in 128-bit integers. A `totalCostAmount` is `quantityDelta` times `unitCostAmount`, rounded half away from zero to 4 decimals.
@@ -37,6 +37,12 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
   - `pendingDeviceCount` counts the devices that may still hold unsent operations and have been enrolled in the outlet: those with an unsent outbox at their last push (`pendingOperationCount` plus the operations the push skipped, sync.md), and those with an open shift of the outlet whose `lastSyncAt` is more than 30 minutes old, because an online till pushes at least every 15 minutes (settled by the session on 23 December 2026, LUM-124). So a till that moved to another outlet and still holds sales of this one is counted. A revoked device counts while its push window is open, and not after it drained or the window ended, because its operations can no longer arrive. A till that went offline less than 30 minutes ago with a drained outbox is not counted, and neither is one whose shift the server does not hold as open, because it was opened offline or force closed.
   - `E-220001` for a count that is not in the outlet names `stockCountId`. A count of another outlet of the tenant is not found either.
   - The write is recorded as `stock_count.create` with the counted quantities, the differences and the number of pending devices, and no cost.
+
+- Opened to a till in LUM-294. Settled by the session on 24 December 2026 (LUM-294), as the following points:
+  - A till calls goods in, adjustments, waste, the count, the threshold and the alerts for its staff member, whom it names in `x-lumio-staff` (`devices.md`, "The signed person"). The rules of each operation are the same as for the back office: the role of the person needs the permission, `staffId` of a movement and `countedBy` of a count are the person, and the audit entry names the person and the till.
+  - The till itself reads the levels of its outlet, with no staff member and with the costs, because it keeps them for the time without internet and shows them by the role of whoever is signed in then.
+  - `pendingDeviceCount` of a count from a till counts that till like any other. A till pushes what it holds before it counts.
+  - The ledger and the list of the counts stay in the back office.
 
 ## Cost of a unit
 
@@ -102,7 +108,7 @@ Stock of one item in one outlet. A row exists once the item has had a movement, 
 | `itemName` | string | required | | Name from the catalogue now, not a snapshot. |
 | `unit` | string | required | | Base unit label from the catalogue, such as `pcs`, `g`, `ml`. |
 | `onHand` | string, decimal | required | pattern `^-?[0-9]{1,12}(\.[0-9]{1,3})?$` | Quantity on hand in the base unit. Negative is allowed. |
-| `averageCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). While it is 0, the typed cost of the item counts. Null without `costs.view`. |
+| `averageCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Moving-average cost per base unit, rupiah. `"0"` before the first receipt (C59). While it is 0, the typed cost of the item counts. Null without `costs.view`, but not for a till that reads the levels of its outlet. |
 | `lowStockThreshold` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,3})?$` | Alert level. Null means no alert level. |
 | `isLow` | boolean | required | | True when a threshold is set and `onHand` is at or below it, so a negative level with a threshold is low. A negative level with no threshold has `isNegative` true and `isLow` false. |
 | `isNegative` | boolean | required | | True when `onHand` is below zero. |
@@ -159,7 +165,7 @@ One row of the ledger.
 | `recipeVersionId` | string, uuid | nullable | | Recipe version used, when the line had a recipe. |
 | `staffId` | string, uuid | nullable | | Staff member who did it. Null for a system write. |
 | `refundId` | string, uuid | nullable | | Refund that wrote the row, when one did. |
-| `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened. Server time for back-office writes, the sale time for sales. |
+| `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened. Server time for the stock operations, the sale time for sales. |
 | `businessDate` | string, date | required | `YYYY-MM-DD` | Business day of the outlet for `occurredAt`. |
 | `createdAt` | string, date-time | required | | When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`. |
 
@@ -265,33 +271,33 @@ A stored count. It is final once created.
 
 ## Operations
 
-All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the unknown outlet (404) follow conventions.md, "Envelope, errors and request id", "Shared failures" and "Outlet scope". Cost fields follow "Cost fields": every response field whose name contains `Cost` is null without the cost permission `costs.view`, which a device never holds. Permissions `stock.view`, `stock.manage` and `costs.view` follow "Credentials and permissions". An outlet in the path or the query must be in the caller's scope. The read operations work for a lapsed tenant. Every write is refused for a read-only tenant with `tenant_read_only`. Creates follow "Creating a record": the client sends the `id`, a repeat of the same body returns the stored result, the same `id` with another body is `id_conflict`. Lists follow "Paging and sorting".
+All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the unknown outlet (404) follow conventions.md, "Envelope, errors and request id", "Shared failures" and "Outlet scope". Cost fields follow "Cost fields": every response field whose name contains `Cost` is null without the cost permission `costs.view`. Where the caller is "a till for its staff member", the `x-lumio-staff` header names the person, whose role needs the permission, and the outlet is the one of the till. Permissions `stock.view`, `stock.manage` and `costs.view` follow "Credentials and permissions". An outlet in the path or the query must be in the caller's scope. The read operations work for a lapsed tenant. Every write is refused for a read-only tenant with `tenant_read_only`. Creates follow "Creating a record": the client sends the `id`, a repeat of the same body returns the stored result, the same `id` with another body is `id_conflict`. Lists follow "Paging and sorting".
 
 ### listStockLevels
 
 - Method and path: `GET /outlets/{outletId}/stock-levels`
-- Caller: web back office, owner app
-- Permission: `stock.view`
+- Caller: web back office, owner app, a till for its own outlet
+- Permission: `stock.view`, none for a till
 - Request: path `outletId`. Query `search` (text in the item name), `status` (`all` default, `low`, `negative`), `page` (default 1), `pageSize` (default 50, max 200), `sort` (`itemName` default, `-itemName`, `onHand`, `-onHand`).
 - Response: 200, `result` is an array of `StockLevel`. Offset paging with a total (the list is bounded by the catalogue).
-- Errors: `invalid_query`.
-- Rules: lists items that have a stock level row, including items with a threshold only. `status=low` includes negative items.
+- Errors: `invalid_query`. 403 `E-180002` for a till that names any other outlet than its own, an unknown one included.
+- Rules: lists items that have a stock level row, including items with a threshold only. `status=low` includes negative items. A till gets `averageCostAmount` and shows the levels only to a staff member with `stock.view`, and the cost only with `costs.view`.
 - Status: Proposal (O1.STK).
 
 ### getStockLevel
 
 - Method and path: `GET /outlets/{outletId}/stock-levels/{itemId}`
-- Caller: web back office, owner app
-- Permission: `stock.view`
+- Caller: web back office, owner app, a till for its own outlet
+- Permission: `stock.view`, none for a till
 - Request: path `outletId`, `itemId`.
 - Response: 200, `result` is one `StockLevel`.
-- Errors: 404 `E-220001` the item is not in the catalogue or has no stock level in this outlet. Only this operation needs a level.
+- Errors: 404 `E-220001` the item is not in the catalogue or has no stock level in this outlet. Only this operation needs a level. 403 `E-180002` for a till as in `listStockLevels`.
 - Status: Proposal (O1.STK).
 
 ### setLowStockThreshold
 
 - Method and path: `PUT /outlets/{outletId}/stock-levels/{itemId}/low-stock-threshold`
-- Caller: web back office
+- Caller: web back office, a till for its staff member
 - Permission: `stock.manage`
 - Request: path `outletId`, `itemId`. Body `LowStockThresholdUpdate`.
 - Response: 200, `result` is the updated `StockLevel`.
@@ -302,7 +308,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 ### listStockAlerts
 
 - Method and path: `GET /stock-alerts`
-- Caller: owner app, web back office
+- Caller: owner app, web back office, a till for its staff member
 - Permission: `stock.view`. Returns only outlets in the caller's scope.
 - Request: query `outletId` (optional filter), `isNegative` (optional: `true` lists the levels below 0, `false` those that are low and not below 0, absent both), `page`, `pageSize` (default 50, max 200).
 - Response: 200, `result` is an array of `StockAlert`, offset paging with a total. Sorted by outlet name, then item name.
@@ -324,7 +330,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 ### createStockReceipt
 
 - Method and path: `POST /outlets/{outletId}/stock-receipts`
-- Caller: web back office
+- Caller: web back office, a till for its staff member
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockReceiptCreate`.
 - Response: 201, `result` is an array of `StockMovement`, one per line, type `goods_in`. 200 with the stored movements on a repeat of the same `id`.
@@ -335,7 +341,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 ### createStockAdjustment
 
 - Method and path: `POST /outlets/{outletId}/stock-adjustments`
-- Caller: web back office
+- Caller: web back office, a till for its staff member
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockAdjustmentCreate`.
 - Response: 201, `result` is one `StockMovement` of type `adjustment`. 200 on a repeat.
@@ -346,7 +352,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 ### createWasteEntry
 
 - Method and path: `POST /outlets/{outletId}/waste-entries`
-- Caller: web back office
+- Caller: web back office, a till for its staff member
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `WasteEntryCreate`.
 - Response: 201, `result` is one `StockMovement` of type `waste`, negative delta. 200 on a repeat.
@@ -357,7 +363,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 ### createStockCount
 
 - Method and path: `POST /outlets/{outletId}/stock-counts`
-- Caller: web back office
+- Caller: web back office, a till for its staff member
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockCountCreate`.
 - Response: 201, `result` is the `StockCount` with its lines. 200 on a repeat.

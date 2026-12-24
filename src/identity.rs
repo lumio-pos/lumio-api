@@ -21,7 +21,9 @@ pub use device::{
     DeviceRefreshOutcome, DeviceSession, DeviceTokens, EnrolmentTarget, claim_enrolment_handle,
     issue_device_credentials,
 };
-pub use device_key::{DevicePublicKey, verify_enrolment_proof, verify_refresh_proof};
+pub use device_key::{
+    DevicePublicKey, verify_enrolment_proof, verify_refresh_proof, verify_staff_proof,
+};
 pub use enrolment_code::EnrolmentCode;
 pub use input::{BusinessName, Email, Password, RegistrationCode};
 pub use password::HashError;

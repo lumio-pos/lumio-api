@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::{HeaderName, request::Parts},
@@ -9,7 +11,10 @@ use sea_orm::{
 
 use super::{
     bearer, cookie,
-    devices::principal::DevicePrincipal,
+    devices::{
+        principal::{DevicePrincipal, usable_device},
+        staff::{acting_person, signed_person},
+    },
     error::{ApiError, database_error, identity_error},
 };
 use crate::{
@@ -50,10 +55,23 @@ pub(super) struct AppPrincipal {
 }
 
 /// The signed-in back-office user of a request that carries the session cookie. A bearer token
-/// gets 401 `E-110006`. Every route takes this one unless the owner app calls it.
+/// gets 401 `E-110006`. Every route takes this one unless the owner app or a till calls it.
 pub(super) struct Principal {
     pub(super) session: Session,
     pub(super) token: SessionToken,
+}
+
+/// The person who acts on a route that a till calls for its staff member: the signed-in user `P`,
+/// or the staff member whom the till names in the signed `x-lumio-staff` header (`signed_person`).
+/// A route that needs a person is closed to a till until it takes this. The device token alone gets
+/// 401 `E-110006` here, so a till never acts with rights of its own. `P` is `AnyPrincipal` on a read
+/// that the owner app makes too. A read takes `person_for_read`. A write begins with `begin_write`
+/// and is recorded with `Person::actor`, which names the till too.
+pub(super) struct StaffPrincipal<P = Principal> {
+    person: Person,
+    // The till that acts for the person. None for a signed-in user.
+    till: Option<DeviceSession>,
+    user: PhantomData<P>,
 }
 
 impl AnyPrincipal {
@@ -140,6 +158,56 @@ impl Principal {
             .ok_or(ApiError::NotSignedIn)?;
         require(&session, permission)?;
         Ok((tx, session))
+    }
+}
+
+impl<P> StaffPrincipal<P> {
+    /// As `AnyPrincipal::require`.
+    pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
+        require(&self.person, permission)
+    }
+
+    /// The person as the request found them. A write takes the one of `begin_write` instead.
+    pub(super) fn person_for_read(&self) -> &Person {
+        &self.person
+    }
+}
+
+// Not for `AnyPrincipal`, because the owner app writes nothing.
+impl StaffPrincipal {
+    /// Begins the transaction of a write and gives the person who makes it. The till and its staff
+    /// member were read before the body came, so both are read again here, by the rules of
+    /// `signed_person`, and the write decides on the person this returns. One whose role lost
+    /// `permission` gets 403 `E-110011`. A signed-in user is not read again.
+    pub(super) async fn begin_write(
+        self,
+        database: &Database,
+        permission: Permission,
+    ) -> Result<(TenantTx, Person), ApiError> {
+        let tx = TenantTx::begin(database, self.person.tenant_id)
+            .await
+            .map_err(database_error)?;
+        let person = match &self.till {
+            Some(till) => {
+                usable_device(&tx, till).await?;
+                acting_person(&tx, till, self.person.staff_id).await?
+            }
+            None => self.person,
+        };
+        require(&person, permission)?;
+        Ok((tx, person))
+    }
+}
+
+impl From<AnyPrincipal> for Person {
+    fn from(principal: AnyPrincipal) -> Self {
+        *principal.session.person
+    }
+}
+
+impl From<Principal> for Person {
+    fn from(principal: Principal) -> Self {
+        *principal.session.person
     }
 }
 
@@ -236,6 +304,33 @@ where
         };
         let session = cookie_session(parts, state, &token).await?;
         Ok(Self { session, token })
+    }
+}
+
+impl<P, S> FromRequestParts<S> for StaffPrincipal<P>
+where
+    S: Send + Sync,
+    Identity: FromRef<S>,
+    Database: FromRef<S>,
+    P: FromRequestParts<S, Rejection = ApiError> + Send,
+    Person: From<P>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let (person, till) = match user_or_device::<P, _>(parts, state).await? {
+            UserOrDevice::User(user) => (Person::from(user), None),
+            UserOrDevice::Device(session) => {
+                let database = Database::from_ref(state);
+                let person = signed_person(parts, &database, &session).await?;
+                (person, Some(session))
+            }
+        };
+        Ok(Self {
+            person,
+            till,
+            user: PhantomData,
+        })
     }
 }
 

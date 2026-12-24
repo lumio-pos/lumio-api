@@ -1,18 +1,22 @@
 // What the tests of the device enrolment share: the test keys, the signed proofs and the calls that
 // make a code, enrol with it and refresh.
 
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use jsonwebtoken::{Algorithm, EncodingKey, crypto};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     DEVICE_KEY_A, DEVICE_KEY_B, EMAIL, ENROL_DEVICE, REFRESH_DEVICE, Reply, SignedIn, assert_error,
     fixture::{Fixture, created, id},
-    post_json,
+    post_json, send,
 };
 
 // Test keys only: `tests/fixtures/device_keys/README.md`.
@@ -66,6 +70,20 @@ pub fn refresh_proof(key: &TestKey, device: &str, refresh_token_id: &str) -> Str
         &header(),
         &json!({"deviceId": device, "refreshTokenId": refresh_token_id, "iat": 1_797_068_400}),
     )
+}
+
+// What a till signs to act for a staff member in the calls that carry the access token.
+pub fn staff_claims(device: &str, staff: &str, access: &str) -> Value {
+    json!({
+        "deviceId": device,
+        "staffId": staff,
+        "tokenHash": URL_SAFE_NO_PAD.encode(Sha256::digest(access)),
+        "iat": 1_797_068_400,
+    })
+}
+
+pub fn staff_proof(key: &TestKey, claims: &Value) -> String {
+    sign_with(key, &header(), claims)
 }
 
 pub const DEVICES: &str = "/devices";
@@ -185,6 +203,13 @@ pub struct Till {
     pub access: String,
 }
 
+impl Till {
+    // The `x-lumio-staff` header of the till, enrolled with the key, for the staff member.
+    pub fn acts_for(&self, staff: &str, key: &TestKey) -> String {
+        staff_proof(key, &staff_claims(&self.device.device, staff, &self.access))
+    }
+}
+
 impl Fixture {
     // Makes a code for the outlet and enrols a device with it.
     pub async fn till(&self, who: &SignedIn, outlet: u32, key: &TestKey) -> Till {
@@ -209,6 +234,32 @@ impl Fixture {
             device: Enrolled::of(&reply),
             access,
         }
+    }
+
+    // A call with a bearer token, and with an `x-lumio-staff` header when there is one.
+    pub async fn call_with_token(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        proof: Option<&str>,
+        body: Option<&Value>,
+    ) -> Reply {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(proof) = proof {
+            builder = builder.header("x-lumio-staff", proof);
+        }
+        let body = match body {
+            Some(body) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        send(&self.app, builder.body(body).unwrap()).await
     }
 
     // The tenant of the first account.

@@ -28,6 +28,6 @@ behind both. Each file stands alone.
 - `contract/roles.md`: the permission list, roles and their templates, and the audit log.
 - `contract/outlets.md`: the tenant, outlets with their time zone and business-day cut-off, and legal entities.
 - `contract/staff.md`: staff profiles, the 6-digit PIN rules, the PIN verifier, wrong-PIN locks and the staff pull body.
-- `contract/devices.md`: enrolment codes, the device credential and its signed refresh, and listing, renaming and revoking devices.
+- `contract/devices.md`: enrolment codes, the device credential and its signed refresh, how a till acts for its staff member, and listing, renaming and revoking devices.
 - `contract/platform.md`: the sign-in, staff, roles, shops, invoices and log of the console of Lumio staff.
 - `contract/questions.md`: every question the drafts raised: the six the owner answered on 18 December 2026, and a proposed answer for each of the others, accepted on 19 December 2026 as the basis to build on.

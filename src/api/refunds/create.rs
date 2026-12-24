@@ -42,6 +42,7 @@ use super::{
 use crate::{
     api::{
         create::{self, CreateHash, Created},
+        devices::principal::usable_device,
         envelope::{Meta, capped_array_result},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge,
@@ -554,7 +555,7 @@ async fn by_device(
     let tx = TenantTx::begin(database, session.tenant_id)
         .await
         .map_err(database_error)?;
-    pin::ensure_device_usable(&tx, session).await?;
+    usable_device(&tx, session).await?;
     let refunder = pin::refunder(&tx, session, proof.staff_id).await?;
     let scope = Condition::all().add(sale::Column::OutletId.eq(session.outlet_id));
     let created = refund_sale(&tx, &refunder, scope, request).await?;

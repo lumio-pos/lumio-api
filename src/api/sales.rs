@@ -132,7 +132,7 @@ impl SaleCaller {
         }
     }
 
-    /// A device never sees a cost (`docs/contract/conventions.md`, "Cost fields").
+    /// A device sees no cost of a sale (`docs/contract/conventions.md`, "Cost fields").
     fn costs(&self) -> Costs {
         match self {
             Self::User(principal) => Costs::of(&principal.session),

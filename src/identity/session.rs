@@ -14,9 +14,10 @@ pub struct Person {
     pub staff_id: Uuid,
     pub staff_name: String,
     pub permissions: Vec<String>,
-    /// Whether the profile works in every outlet, the ones opened later included.
+    /// Whether the profile works in every outlet, the ones opened later included. Never on a till.
     pub has_all_outlets: bool,
     /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
+    /// On a till only its outlet, whatever the profile says.
     pub outlet_ids: Vec<Uuid>,
     /// The till the person is signed in on. None in the back office and the owner app.
     pub device_id: Option<Uuid>,
@@ -66,17 +67,14 @@ impl Person {
         let Some(row) = row else {
             return Ok(None);
         };
-        // The Owner role holds every permission, even one added after its list was stored.
-        let permissions = if row.try_get::<bool>("", "is_owner")? {
-            permission::all_names()
-        } else {
-            row.try_get("", "permissions")?
-        };
         let person = Self {
             tenant_id: tx.tenant_id(),
             staff_id: row.try_get("", "staff_id")?,
             staff_name: row.try_get("", "staff_name")?,
-            permissions,
+            permissions: permission::held(
+                row.try_get("", "is_owner")?,
+                row.try_get("", "permissions")?,
+            ),
             has_all_outlets: row.try_get("", "has_all_outlets")?,
             outlet_ids: row.try_get("", "outlet_ids")?,
             device_id: None,

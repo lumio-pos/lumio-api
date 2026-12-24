@@ -2,14 +2,15 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
-use sea_orm::prelude::TimeDateTimeWithTimeZone;
+use sea_orm::{EntityTrait, prelude::TimeDateTimeWithTimeZone};
 
 use super::DRAIN_WINDOW;
 use crate::{
     api::{
         bearer, cookie,
-        error::{ApiError, identity_error},
+        error::{ApiError, database_error, identity_error},
     },
+    db::{TenantTx, entity::device},
     identity::{DeviceAccessToken, DeviceSession, Identity},
 };
 
@@ -58,6 +59,27 @@ where
         .await
         .map_err(identity_error)?
         .ok_or(ApiError::NotSignedIn)
+}
+
+/// The device of `session` as it is now. The credential was read before the transaction, so an
+/// enrolment that committed in between is found here and gets 401 `E-110006`, and a revoke gets 403
+/// `E-170005`. A device that is locked for being offline too long passes, because it is online now.
+pub(in crate::api) async fn usable_device(
+    tx: &TenantTx,
+    session: &DeviceSession,
+) -> Result<device::Model, ApiError> {
+    let row = device::Entity::find_by_id((tx.tenant_id(), session.device_id))
+        .one(tx)
+        .await
+        .map_err(database_error)?
+        .ok_or(ApiError::NotSignedIn)?;
+    if row.epoch != session.epoch {
+        return Err(ApiError::NotSignedIn);
+    }
+    if row.revoked_at.is_some() {
+        return Err(ApiError::DeviceRevoked);
+    }
+    Ok(row)
 }
 
 /// Whether a device may no longer push: it is revoked and has confirmed an empty queue, or the

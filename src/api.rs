@@ -658,7 +658,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(STOCK_TAG)
-                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments, waste and counts written in the back office, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
+                .description(Some("The stock of each item in each outlet and the ledger of every change to it: goods received, adjustments, waste and counts written in the back office or by a staff member on a cashier device, the levels with their average cost and low-stock thresholds, and the list of items that are low or negative. A sale takes stock out when the server applies it."))
                 .build(),
             TagBuilder::new()
                 .name(SYNC_TAG)

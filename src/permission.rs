@@ -88,6 +88,12 @@ pub const ALL: [Permission; 37] = [
     Permission::AuditView,
 ];
 
+/// The permissions a role gives: every one for the Owner role, even one added after its list was
+/// stored, and the ones it lists for any other role.
+pub(crate) fn held(is_owner: bool, listed: Vec<String>) -> Vec<String> {
+    if is_owner { all_names() } else { listed }
+}
+
 /// Whether a role holds the permission: the Owner role holds every one, even one added after its
 /// list was stored, and any other role holds the ones it lists.
 pub(crate) fn role_holds(is_owner: bool, listed: &[String], permission: Permission) -> bool {

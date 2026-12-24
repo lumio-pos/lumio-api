@@ -20,21 +20,26 @@
 use std::{collections::BTreeSet, time::Instant};
 
 use axum::response::Response;
-use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Statement, prelude::Uuid};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
 use serde_json::json;
 
 use super::create::Refunder;
 use crate::{
     api::{
+        devices::{
+            principal::usable_device,
+            staff::{active_here, locked, staff_here},
+        },
         error::{ApiError, database_error, identity_error, rate_limited},
+        principal::require,
         rate_limit::RateLimiter,
         read_only::ensure_writable,
         sync::stamp_locked,
     },
     audit::{self, Actor},
-    db::{Database, TenantTx, entity::device},
+    db::{Database, TenantTx},
     identity::{DeviceSession, Identity, Pin},
-    permission::{Permission, role_holds},
+    permission::Permission,
 };
 
 /// The staff member a device names and the PIN it typed.
@@ -43,22 +48,10 @@ pub(super) struct StaffProof {
     pub(super) pin: Pin,
 }
 
-// A profile that is not deactivated and works in the outlet, with the outlet as `$3`. It is the
-// scope of the pull of a till, which is what a device knows of the staff.
-macro_rules! active_here {
-    () => {
-        "s.deactivated_at is null
-         and (s.has_all_outlets
-              or exists (select 1 from staff_outlet o
-                         where o.tenant_id = s.tenant_id and o.staff_id = s.id
-                           and o.outlet_id = $3))"
-    };
-}
-
 const PIN_STATE: &str = concat!(
-    "select s.pin_verifier,
-            s.lock_state <> 'none' or coalesce(s.pin_locked_until > now(), false) as locked,
-            ",
+    "select s.pin_verifier, ",
+    locked!(),
+    " as locked, ",
     active_here!(),
     " as active_here
      from staff s
@@ -86,8 +79,9 @@ const COUNT: &str = concat!(
              when not $4 and s.failed_pin_count + 1 >= 10 then now()
              else s.locked_at end
      where s.tenant_id = $1 and s.id = $2 and s.pin_verifier = $5
-       and s.lock_state = 'none'
-       and (s.pin_locked_until is null or s.pin_locked_until <= now())
+       and not ",
+    locked!(),
+    "
        and (not $4 or s.failed_pin_count <> 0 or s.pin_locked_until is not null)
        and ",
     active_here!(),
@@ -99,27 +93,6 @@ const COUNT: &str = concat!(
 struct Stored {
     verifier: Option<String>,
     locked: bool,
-}
-
-// The credential was read before this transaction, so an enrolment or a revoke that committed in
-// between is found here, as `printers` finds it. A device that is locked for being offline too long
-// may still refund, because it is online now.
-pub(super) async fn ensure_device_usable(
-    tx: &TenantTx,
-    session: &DeviceSession,
-) -> Result<(), ApiError> {
-    let row = device::Entity::find_by_id((tx.tenant_id(), session.device_id))
-        .one(tx)
-        .await
-        .map_err(database_error)?
-        .ok_or(ApiError::NotSignedIn)?;
-    if row.epoch != session.epoch {
-        return Err(ApiError::NotSignedIn);
-    }
-    if row.revoked_at.is_some() {
-        return Err(ApiError::DeviceRevoked);
-    }
-    Ok(())
 }
 
 // A profile that does not work in the outlet is not there: a device pulls the profiles of its
@@ -166,7 +139,7 @@ pub(super) async fn prove(
         let tx = TenantTx::begin(database, session.tenant_id)
             .await
             .map_err(database_error)?;
-        ensure_device_usable(&tx, session).await?;
+        usable_device(&tx, session).await?;
         ensure_writable(&tx).await?;
         read_state(&tx, proof.staff_id, session.outlet_id).await?
     };
@@ -204,7 +177,7 @@ async fn count(
         .map_err(database_error)?;
     // The state of the device and the tenant may have changed since the read, and nothing is counted
     // after either.
-    ensure_device_usable(&tx, session).await?;
+    usable_device(&tx, session).await?;
     ensure_writable(&tx).await?;
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
@@ -260,55 +233,23 @@ async fn record_hard_lock(
     Ok(())
 }
 
-// The same scope as the PIN check, read again in the transaction of the refund. A profile that was in
-// the outlet at the check and is not now is the one case of `E-160007`.
-const REFUNDER: &str = concat!(
-    "select s.name, ",
-    active_here!(),
-    " as is_active_here, r.is_owner, r.permissions
-     from staff s
-     join role r on r.tenant_id = s.tenant_id and r.id = s.role_id
-     where s.tenant_id = $1 and s.id = $2"
-);
-
 /// The staff member of a device refund, after the PIN was right: the profile must be active and
 /// work in the outlet of the device, and its role must hold `sales.refund`. It is read inside the
 /// transaction of the refund, so a deactivation or a role change that committed since the PIN check
-/// is found, and it takes no lock on the profile.
+/// is found, and it takes no lock on the profile. A profile that was in the outlet at the check and
+/// is not now gets `E-160007`.
 pub(super) async fn refunder(
     tx: &TenantTx,
     session: &DeviceSession,
     staff_id: Uuid,
 ) -> Result<Refunder, ApiError> {
-    let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            REFUNDER,
-            [
-                tx.tenant_id().into(),
-                staff_id.into(),
-                session.outlet_id.into(),
-            ],
-        ))
-        .await
-        .map_err(database_error)?;
-    let Some(row) = row else {
-        return Err(ApiError::StaffNotInOutlet);
-    };
-    if !row
-        .try_get::<bool>("", "is_active_here")
-        .map_err(database_error)?
-    {
-        return Err(ApiError::StaffNotInOutlet);
-    }
-    let is_owner: bool = row.try_get("", "is_owner").map_err(database_error)?;
-    let permissions: Vec<String> = row.try_get("", "permissions").map_err(database_error)?;
-    if !role_holds(is_owner, &permissions, Permission::SalesRefund) {
-        return Err(ApiError::PermissionDenied);
-    }
+    let staff = staff_here(tx, session, staff_id)
+        .await?
+        .ok_or(ApiError::StaffNotInOutlet)?;
+    require(&staff.person, Permission::SalesRefund)?;
     Ok(Refunder {
         staff_id,
-        staff_name: row.try_get("", "name").map_err(database_error)?,
+        staff_name: staff.person.staff_name,
         device_id: Some(session.device_id),
     })
 }

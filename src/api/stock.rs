@@ -1,8 +1,9 @@
 // The stock of an item in an outlet and the ledger of every change to it
 // (`docs/contract/stock.md`). A back-office user records goods received, adjustments and waste,
 // and counts the shelves, and reads the levels, the low and negative items, the ledger and the
-// counts. A paid sale writes the same ledger through `sales`, and a refund through `refunds`.
-// A cashier device sends no stock operation, and stock is not pulled to devices.
+// counts. A staff member on a till records the same and reads the low and negative items, and the
+// till itself reads the levels of its outlet. A paid sale writes the same ledger through `sales`,
+// and a refund through `refunds`. A push holds no stock operation, and stock is not pulled.
 
 pub(super) mod counts;
 mod ledger;
@@ -178,6 +179,12 @@ impl Costs {
     /// "Cost fields").
     pub(super) fn none() -> Self {
         Self(false)
+    }
+
+    /// A cashier device that reads the stock levels of its own outlet. It shows the costs by the
+    /// role of the staff member, also while it is offline.
+    fn all() -> Self {
+        Self(true)
     }
 
     /// A cost in ten-thousandths of a rupiah as the API writes it, or none without `costs.view`.
@@ -363,7 +370,7 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b04")
     )]
     refund_id: Option<String>,
-    /// When the change happened: the server clock for an entry made in the back office.
+    /// When the change happened: the server clock for goods in, an adjustment, a waste entry and a count.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     occurred_at: String,
     /// The business day of the outlet that holds `occurredAt`, by the cut-off and the time zone the outlet had then.
@@ -494,7 +501,7 @@ fn movement_of(
 
 response_examples!(
     StockWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
     [
         (
             "crossSite",
@@ -503,18 +510,33 @@ response_examples!(
         ),
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
         (
             "readOnly",
             "The tenant is read-only.",
             ApiError::TenantReadOnly
+        ),
+        (
+            "deviceRevoked",
+            "The device is revoked.",
+            ApiError::DeviceRevoked
+        ),
+        (
+            "staffNotInOutlet",
+            "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+            ApiError::StaffNotInOutlet
+        ),
+        (
+            "staffPinLocked",
+            "The staff member is locked.",
+            ApiError::StaffPinLocked
         ),
     ]
 );

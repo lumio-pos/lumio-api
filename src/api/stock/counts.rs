@@ -42,7 +42,7 @@ use crate::{
         json::ApiJson,
         outlets::{OutletMissing, find_in_scope},
         paging::sort_key,
-        principal::Principal,
+        principal::{Principal, StaffPrincipal},
         query::ApiQuery,
         read_only::ensure_writable,
         subscription::utc_text,
@@ -546,8 +546,11 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, so the back office can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, the one that calls included, so the client can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = StockCountCreate,
         description = "The count and its lines.",
@@ -560,7 +563,7 @@ fn work_out(
             }],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The count is recorded.", body = StockCountBody),
         (status = OK, description = "The `id` and the values repeat an earlier count, so the stored count is returned and nothing changed.", body = StockCountBody),
@@ -575,7 +578,7 @@ fn work_out(
     ),
 )]
 pub(in crate::api) async fn create_stock_count(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<StockCountCreate>, Response>,
@@ -585,18 +588,17 @@ pub(in crate::api) async fn create_stock_count(
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let id = body_uuid(&body.id, "id")?;
     let count = read_count(body)?;
-    let session = &principal.session;
-    let costs = Costs::of(session);
     let hash = count_hash(outlet_id, &count);
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::StockManage)
+        .await?;
+    let costs = Costs::of(&person);
     ensure_writable(&tx).await?;
-    open_outlet(&tx, session, outlet_id).await?;
+    open_outlet(&tx, &person, outlet_id).await?;
     let (status, stored) = match create::find::<stock_count::Entity>(&tx, id, &hash).await? {
         Some(header) => (StatusCode::OK, Stored::read(&tx, header).await?),
-        None => apply(&tx, session, outlet_id, id, &count, &hash).await?,
+        None => apply(&tx, &person, outlet_id, id, &count, &hash).await?,
     };
     tx.commit().await.map_err(database_error)?;
     Ok((

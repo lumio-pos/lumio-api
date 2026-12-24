@@ -24,7 +24,7 @@ One security scheme is added to the document (`auth.md`, "Credentials", names th
 |---|---|---|
 | `device` | Header `Authorization: Bearer <accessToken>`, with the `accessToken` of `DeviceTokens`. | The cashier device. |
 
-A device token is an opaque string of 64 lowercase hex characters, stored only as a hash, and looked up on every request. Nothing about the device state is cached, so a revoke or a new enrolment applies to the next request. A device token sent to a route that does not take `device`, and a `session` or `bearer` credential sent to a route that takes only `device`, answer 401 `E-110006`. An expired, unknown or replaced access token answers 401 `E-110006` too, and the device then refreshes.
+A device token is an opaque string of 64 lowercase hex characters, stored only as a hash, and looked up on every request. Nothing about the device state is cached, so a revoke or a new enrolment applies to the next request. A device token sent to a route that does not take `device`, and a `session` or `bearer` credential sent to a route that takes only `device`, answer 401 `E-110006`. Some routes take `device` only together with the staff member it acts for ("The signed person"). An expired, unknown or replaced access token answers 401 `E-110006` too, and the device then refreshes.
 
 ### Enum DeviceState
 
@@ -138,6 +138,31 @@ The proof is a compact JWS (RFC 7515) signed with the device key. It is sent in 
 What binds the proof. The signature binds it to the device key, which only that till holds. `deviceId` binds it to the device. `refreshTokenId` binds it to one refresh token, which the server issued, which is used once and which changes at every refresh, so it is the fresh challenge: a proof made for an earlier token proves nothing for the current one, and the same proof cannot be used with another token. A refresh token without the key is useless. The server does not check `iat` and stores nothing for the proof, because the till clock can be wrong after days offline (assessment). `iat` is there so a log can tell two proofs apart.
 
 Replay. A call whose proof is not valid for the presented token answers `E-170004` and changes nothing: it does not spend the token and does not revoke the family. Reuse detection runs only for a valid proof, so only a holder of the device key can trigger it (`refreshDeviceToken`). Capturing a valid proof needs the refresh token in the same request, so it needs the TLS session.
+
+### The signed person
+
+The device credential names only the till. When a till calls a route for the staff member who is signed in on it, it names that person in the header `x-lumio-staff` and signs the header with the key of the device. No PIN goes over the wire, and the person need not be there when a call that waited is sent. Settled by the session on 24 December 2026 (LUM-294), as the following points:
+
+- The value is a compact JWS of at most 1024 characters, with the header and the signature of "The device proof".
+- Payload: a JSON object with exactly these members, each once. `deviceId` is the device id and `staffId` the id of the staff profile, both as lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of the call, taken over its 64 characters as they are sent and not over the 32 bytes they stand for, in base64url without padding. `iat` is the device time in whole seconds since 1970, an integer, and is not compared.
+- Test vector for the clients: the access token `5c8e2b0d4f6a1937e2b4d6f8a0c3e5b71d9f2a4c6e8b0d3f5a7c9e1b3d5f7a92` gives the `tokenHash` `rBTYI4ZbFpPCGZCbwQlebwbambRw7W1JVyl0ZEPfrUs`.
+- When: the till signs after the PIN was right on the till, once for each staff member and access token, and sends the same value on every call until one of the two changes. A refresh ends the access token, so the till then signs again.
+- The server finds the device by the access token, and checks the signature with the current key of the device, then `deviceId` and `tokenHash`. A header that is missing or fails one of these answers 401 `E-110006`, and the causes are not told apart. The till refreshes its token and signs again. A revoked device answers 403 `E-170005` whatever the header says.
+- The profile is read on every call. The person must be active, have a PIN and work in the outlet of the device, else 403 `E-160007`, which is also the answer for an unknown id. A person who is locked, for a while or until a new PIN, answers 403 `E-160006`. So a deactivation, a lock, a new role or a move to another outlet counts from the next call.
+- A write reads the device and the profile again in the transaction that writes, so a change that commits while the body of the call arrives refuses that call too, with the same answers.
+- The role of the person decides what the call may do, cost fields included, and a missing permission answers 403 `E-110011`. Two limits hold for everyone on a till, the Owner included: the person works in the outlet of the device only, whatever the profile says, and nobody holds `roles.manage`.
+- The audit entry names the person and the device.
+- A till opens these routes this way: `createStockReceipt`, `createStockAdjustment`, `createWasteEntry`, `createStockCount`, `setLowStockThreshold` and `listStockAlerts` (`stock.md`). A route has to name the header in the document to be open to a till. Every other route that needs a signed-in user refuses a till with the header and without it: 401 `E-110006`, and 403 `E-120001` for billing. `createRefund` does not read the header and keeps its PIN. For a user of the back office or the owner app the header changes nothing.
+
+The server does not see the PIN. It trusts the till for who is signed in, as it does for a sale that a till pushes. What somebody can do with a part of a till that was copied (assessment):
+
+| Copied | What it opens |
+|---|---|
+| The access token | None of the routes above. Until the token ends, at most 15 minutes, it reads the subscription state and the sales and stock levels of the outlet, costs of the levels included, and it changes the printers of the till. With the epoch it also pulls, the typed costs of the items included, and pushes, refunds included. |
+| The access token and a signed header | Also the routes above, for that one person, until the token ends or the till refreshes it. |
+| The key of the device without a token | Nothing. |
+| The key and the tokens | The whole till: it signs for every person who works in the outlet and has a PIN, the Owner included. It reaches that outlet only and no roles, and `revokeDevice` closes the routes above at the next call. |
+| The decrypted database of the till | Every PIN of the outlet (`staff.md`, C126), so whoever stands at the till can sign in as anybody. From another place it opens no route above, because the key is not in the database. A till that cannot keep the key in a key store that never hands it out has to count it as copied too. |
 
 ## Operations
 
@@ -272,5 +297,5 @@ The questions and their proposed answers are in `questions.md`. This table maps 
 | Enrolment code bound to a till, enrolment proof | C128 |
 | Re-enrolment in a read-only tenant | C129 |
 | Outlet scope | C110 |
-| Audit | C88, C114 |
+| Audit, and the person a till acts for | C88, C114 |
 | Read-only tenant | C1, O7 |
