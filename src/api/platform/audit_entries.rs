@@ -11,7 +11,7 @@ use utoipa::{
     openapi::{ObjectBuilder, Schema, Type, schema::SchemaType},
 };
 
-use super::principal::PlatformPrincipal;
+use super::{ConsoleMissing, ReadRefused, principal::PlatformPrincipal};
 use crate::{
     api::{
         audit_events::json_of,
@@ -19,7 +19,7 @@ use crate::{
         envelope::{array_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest, NotSignedIn,
-            PermissionRefused, database_error,
+            database_error,
         },
         fields::{text_param, uuid_param},
         query::ApiQuery,
@@ -186,7 +186,8 @@ impl TryFrom<Row> for PlatformAuditEntry {
         (status = OK, description = "A page of the log.", body = PlatformAuditEntryListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryOrCursorRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(ReadRefused)),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),

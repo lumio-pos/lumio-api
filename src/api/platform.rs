@@ -13,7 +13,10 @@ use axum::{
 use utoipa::openapi::{ComponentsBuilder, OpenApi, OpenApiBuilder};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{AppState, error::ApiError};
+use super::{
+    AppState,
+    error::{ApiError, response_examples, response_type},
+};
 use crate::platform::{Console, permission::PlatformPermission};
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -23,6 +26,30 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_entries::list_platform_audit_entries))
         .routes(routes!(audit_actors::list_platform_audit_actors))
 }
+
+// What `origin.rs` answers before any other check, so every operation here lists it.
+response_type!(
+    ConsoleMissing,
+    ApiError::NotFound,
+    "The request is not on the host of the console, or the console is off (`E-100002`)."
+);
+
+response_examples!(
+    ReadRefused,
+    "A request from another site (`E-110007`), or a staff member whose role lacks the permission the operation needs (`E-110011`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The role lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+    ]
+);
 
 // The tag and the security scheme are in `base_document`, next to those of the other routes.
 fn schemas() -> OpenApi {

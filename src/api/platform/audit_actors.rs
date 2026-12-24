@@ -7,14 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
-use super::principal::PlatformPrincipal;
+use super::{ConsoleMissing, ReadRefused, principal::PlatformPrincipal};
 use crate::{
     api::{
         envelope::{array_result, success_body},
-        error::{
-            DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PermissionRefused,
-            database_error,
-        },
+        error::{DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, database_error},
         paging::Paging,
         query::ApiQuery,
     },
@@ -104,7 +101,8 @@ const ACTORS: &str = "
         (status = OK, description = "A page of accounts.", body = PlatformAuditActorListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(ReadRefused)),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),

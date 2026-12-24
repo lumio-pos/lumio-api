@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::{ToSchema, openapi::Schema};
 
-use super::principal::PlatformPrincipal;
+use super::{ConsoleMissing, principal::PlatformPrincipal};
 use crate::{
     api::{
         cookie,
@@ -150,6 +150,8 @@ impl From<session::PlatformSession> for PlatformSession {
     responses(
         (status = OK, description = "The signed-in staff member.", body = PlatformSessionBody),
         (status = UNAUTHORIZED, response = NotSignedIn),
+        (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
@@ -181,6 +183,7 @@ pub(super) async fn get_platform_session(
         ),
         (status = UNAUTHORIZED, response = NotSignedIn),
         (status = FORBIDDEN, response = CrossSiteRequest),
+        (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),

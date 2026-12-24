@@ -25,13 +25,15 @@ pub(super) struct Origins {
 //
 // A platform path exists on the host of the console only. The check is here and not only in the
 // proxy, so a mistake in the proxy cannot open these paths on the host of the API or of the web
-// back office.
+// back office. A read is checked there too, because it moves the idle limit of the session: a page
+// of the back office gets the cookie of the console sent along, and could keep that session alive.
 pub(super) async fn refuse_cross_site(
     State(origins): State<Origins>,
     request: Request,
     next: Next,
 ) -> Response {
-    let origin = if is_platform(request.uri().path()) {
+    let platform = is_platform(request.uri().path());
+    let origin = if platform {
         match origins.console {
             Some(console) if is_host_of(&console, request.headers()) => console,
             _ => return ApiError::NotFound.into_response(),
@@ -39,7 +41,8 @@ pub(super) async fn refuse_cross_site(
     } else {
         origins.web
     };
-    if !request.method().is_safe() && !from_origin(&origin, request.headers()) {
+    let checked = platform || !request.method().is_safe();
+    if checked && !from_origin(&origin, request.headers()) {
         return ApiError::CrossSiteRequest.into_response();
     }
     next.run(request).await
