@@ -178,9 +178,12 @@ async fn signing_up_creates_the_tenant_its_roles_the_owner_and_one_audit_event()
         permissions(0),
         [
             "sales.sell",
+            "sales.refund",
             "shifts.open",
             "shifts.close",
-            "shifts.cash-movement"
+            "shifts.cash-movement",
+            "stock.view",
+            "stock.manage"
         ]
     );
     assert_eq!(permissions(2), ALL_PERMISSIONS);

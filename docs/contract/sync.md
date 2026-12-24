@@ -118,7 +118,7 @@ The cost snapshot is not sent. The moving-average cost and the typed cost of an 
 
 A service is an item with the `saleKind` `pass_through` or `cash_withdrawal` ([catalogue.md](catalogue.md)). Only its fee is sales, and the reports show the money that the shop hands on apart. Decided by the owner on 23 December 2026 (LUM-129). How the till sends it is settled by the session on 23 December 2026 (LUM-139):
 
-- The till sends two lines of the item: the amount with `isPassThrough` true, and directly after it the fee. It sends the fee line also when the fee is 0, so the `quantity` of the fee lines counts every service. The payments cover both lines.
+- The till sends two lines of the item: the amount with `isPassThrough` true, and directly after it the fee. The `unitPrice` of the fee line is the fee the till took: the `price` of the item, or what the cashier typed (owner decision of 24 December 2026, LUM-288). It sends the fee line also when the fee is 0, so the `quantity` of the fee lines counts every service. The payments cover both lines.
 - The amount line has no tax rate and no discount, and an order discount leaves it out ("Split across lines"). A discount may lower the fee.
 - A sale has one receipt number and one order number. The receipt prints the amount and the fee. The lines of a service are not on the order ticket, and a sale of services alone prints none.
 - For a cash withdrawal (tarik tunai) the payments that are not cash cover at least the amount. The `pay_out` of the amount ([shifts-till-close.md](shifts-till-close.md), "Ingest rules") has the note `Tarik tunai <receipt number>` and needs `shifts.cash-movement`, which the Cashier template holds.
@@ -216,7 +216,7 @@ A refund that the till made. Version 1. Settled by the session on 23 December 20
 
 | Field | Type | Required | Quarantined when | Meaning |
 |---|---|---|---|---|
-| `id` | uuid | required | not a lowercase hyphenated UUID | Refund id, the one `createRefund` was called with. |
+| `id` | uuid | required | not a lowercase hyphenated UUID | Refund id, made by the till. A till that called `createRefund` uses the same one. |
 | `saleId`, `shiftId`, `staffId`, `tenderId` | uuid | required | as `id` | The sale, the open shift of the till, who refunded, the tender paid back by. |
 | `refundedAt` | date-time | required | not a UTC instant with a final `Z`, or in year 9999 | The till clock when the money was paid back. |
 | `reason` | `RefundReason` | required | unknown value | Reason. `other` needs no note here. |
@@ -238,17 +238,23 @@ Quarantined is `E-200003` with the field, such as `refundCreate.lines.0.amount`.
 
 #### How a till refunds
 
-Settled by the session on 23 December 2026 (LUM-140 and LUM-155):
+Settled by the session on 23 December 2026 (LUM-140 and LUM-155), and changed on 24 December 2026 (LUM-289):
 
-1. The till asks for the PIN of a staff member whose pulled role holds `sales.refund`, and checks it itself. The PIN is never in the operation.
-2. Online it pushes its outbox, so the sale and the shift are on the server. When that push gets no answer, a 5xx or a 429 with a `Retry-After` of more than a minute, the till goes on as offline, with step 4 (the 429 is settled by the session on 24 December 2026, LUM-249). Then it stores the refund id, the values and the amounts by the rule of step 6, and calls `createRefund`. An answer from 400 to 499 is a no: nothing is paid and nothing is queued. Two are not: after a 429 it waits, after a 401 it refreshes its token, and it sends the same call again. When the app stops before it has stored the answer, that counts as no answer: after the restart it goes on with step 3 for the stored refund, before it starts another.
-3. After a 200 or 201, and when no answer or a 5xx came, it pays, records the refund and queues `refund.create`, in one local transaction, with the same refund id and the same values. After a 200 or 201 the operation changes nothing on the server, but the till has it to send again after a database restore.
-4. Offline it skips step 2, only for a sale of its own outlet whose lines it holds, and only up to what is left by its own record.
-5. It names its open shift in both calls, whatever the tender.
-6. The amounts are those in the answer of `createRefund`. Without an answer it works them out by the rule of `RefundLineCreate` ([sales-refunds.md](sales-refunds.md)).
+1. The staff member who is signed in refunds, if their pulled role holds `sales.refund`. The till asks for no PIN and no approval, on Android too. Decided by the owner on 24 December 2026 (LUM-289).
+2. With internet the till pushes its outbox, so the sale and the shift are on the server, and then reads `getSale`, to show what is left to refund.
+3. It pays, records the refund and queues `refund.create`, in one local transaction, with and without internet.
+4. Without an answer from `getSale` it refunds only a sale of its own outlet whose lines it holds, and only up to what is left by its own record.
+5. It names its open shift, whatever the tender.
+6. It works the amounts out by the rule of `RefundLineCreate` ([sales-refunds.md](sales-refunds.md)).
 7. It counts the cash once: its own record and the `cash_refund` change of a pull have the same id, the id of the refund. When the amounts differ, the pulled one is right.
 8. Refunds lock with selling: not past `offlineLockAt`, and not while `deviceSellingAllowed` is false.
 9. A `refund.create` that answers `unknown_reference` is queued again once a day as a new op: a new op `id`, the same `createdEpoch` with its next `sequence`, the same refund id and values. A `duplicate` has no flags and says nothing about the reference, so the refund is queued again after it too. This stops when an `applied` answer has no `unknown_reference`, or when the 14 days for which a till keeps an op end. A repeat counts nothing twice. The refund can arrive before its sale, for example after a restore when the sale is on another till.
+
+When two tills, or a till and the web back office, refund the same goods in between, the second refund of a till is stored and flagged, never stopped ("How the server takes a refund").
+
+What is lost without a PIN: a cashier can refund a real sale in cash and keep the money. What stays is the trace: the person, the till, the time and the reason.
+
+`createRefund` from a device still takes `staffId` and `staffPin`, and a till does not need it any more. A later change lets a till sign for its person instead of a PIN (LUM-288). A till that does call it checks first that it has a sale and a shift on the server, stores the refund id, the values and the amounts, and then calls. An answer from 400 to 499 is a no: nothing is paid and nothing is queued. Two are not: after a 429 it waits, after a 401 it refreshes its token, and it sends the same call again. A 429 with a `Retry-After` of more than a minute counts as no answer (settled by the session on 24 December 2026, LUM-249). After a 200 or 201, and when no answer or a 5xx came, it pays and queues `refund.create` with the same refund id and values, and after a 200 or 201 takes the amounts of the answer. When the app stops before it has stored the answer, that counts as no answer: after the restart it goes on with the stored refund before it starts another.
 
 #### How the server takes a refund
 

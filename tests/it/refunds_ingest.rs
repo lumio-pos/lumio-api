@@ -330,6 +330,8 @@ async fn an_amount_off_the_rule_is_kept_and_flagged() {
 #[tokio::test]
 async fn a_role_without_the_permission_and_a_far_clock_are_flagged() {
     let mut s = sold().await;
+    s.f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     let cashier = s.f.role_id("Cashier").await;
     s.f.create_profile(&s.owner, 40, &cashier, &[1]).await;
     let at = s.f.at("-8 days").await;
@@ -344,6 +346,20 @@ async fn a_role_without_the_permission_and_a_far_clock_are_flagged() {
     assert_eq!(s.expected_cash(1).await, 122_000);
     let day = s.day_of(&at).await;
     assert_eq!(s.stored(1).await["businessDate"], day);
+}
+
+#[tokio::test]
+async fn a_cashier_of_the_template_role_refunds_with_no_flag() {
+    let mut s = sold().await;
+    let cashier = s.f.role_id("Cashier").await;
+    s.f.create_profile(&s.owner, 40, &cashier, &[1]).await;
+    let refund = changed(
+        s.in_cash(1, 1, &[(5001, 1, 22_000)]),
+        &[("/staffId", json!(id(40)))],
+    );
+    assert_eq!(s.refund(0, &refund).await, NONE);
+    assert_eq!(s.stored(1).await["staffId"], id(40));
+    assert_eq!(s.expected_cash(1).await, 122_000);
 }
 
 #[tokio::test]
@@ -828,6 +844,8 @@ async fn a_refund_after_a_force_close_counts_and_flags_the_shift() {
 #[tokio::test]
 async fn a_refund_that_cannot_be_stored_puts_its_flags_on_the_shift() {
     let mut s = shop().await;
+    s.f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     let cashier = s.f.role_id("Cashier").await;
     s.f.create_profile(&s.owner, 40, &cashier, &[1]).await;
     let forced = json!({"countedCash": FLOAT, "note": "The till was lost"});

@@ -249,11 +249,14 @@ const MANAGER_LACKS: [Permission; 4] = [
     Permission::BillingManage,
 ];
 
-const CASHIER_HOLDS: [Permission; 4] = [
+const CASHIER_HOLDS: [Permission; 7] = [
     Permission::SalesSell,
+    Permission::SalesRefund,
     Permission::ShiftsOpen,
     Permission::ShiftsClose,
     Permission::ShiftsCashMovement,
+    Permission::StockView,
+    Permission::StockManage,
 ];
 
 /// The permission names of each template, as the sign-up function takes them.

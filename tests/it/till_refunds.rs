@@ -478,6 +478,8 @@ async fn the_staff_member_must_hold_the_permission_and_work_in_the_outlet() {
     let mut s = shop().await;
     s.bill(FIRST, 1, 1).await;
     let cashier = s.profile(41, "Cashier", &[1]).await;
+    s.f.run("update role set permissions = '{sales.sell}' where name = 'Cashier'")
+        .await;
     let far_manager = s.profile(42, "Manager", &[2]).await;
     let gone_manager = s.profile(43, "Manager", &[1]).await;
     s.f.run(&format!(
