@@ -11,7 +11,7 @@ use crate::common::{
         DEVICES, Enrolled, KEY_A, KEY_B, TestKey, Till, codes_path, device_path, enrol_proof,
         invalid_code, invalid_key, invalid_proof, refresh_proof, revoke_path, wrong_secret,
     },
-    fixture::{Fixture, column, commit_later, created, id, ok},
+    fixture::{Fixture, column, commit_later, commit_once_waiting, created, id, ok},
     is_token, key_der, out_of_scope, post_json, request, run, send, sign_up,
     sync::{op, statuses, till_shop},
 };
@@ -1292,6 +1292,31 @@ async fn a_revoke_is_later_than_a_push_that_it_waited_for() {
         .scalar("select revoked_at > last_sync_at from device")
         .await;
     assert!(later, "the push looks like one since the revoke");
+}
+
+#[tokio::test]
+async fn a_person_deactivated_while_their_revoke_waits_revokes_nothing() {
+    let mut f = Fixture::signed_up().await;
+    let owner = f.sign_in(EMAIL).await;
+    f.add_outlet(&owner, 1, "Kedai 1").await;
+    let device = f.enrolled(&owner, 1, &KEY_A).await.device;
+    let manager = f.add_staff(MANAGER_EMAIL, "Manager", &[]).await;
+    // The device is locked too, so a revoke that does not look at the profile waits as well.
+    let mut other = f.hold("select from device for no key update").await;
+    run(
+        &mut other,
+        &format!("update staff set deactivated_at = now() where name = '{MANAGER_EMAIL}'"),
+    )
+    .await;
+
+    let (path, body) = (revoke_path(&device), json!({}));
+    let (reply, ()) = tokio::join!(
+        f.post(&path, &manager, &body),
+        commit_once_waiting(&f, &mut other, 1)
+    );
+    assert_not_signed_in(&reply);
+    let is_live: bool = f.scalar("select revoked_at is null from device").await;
+    assert!(is_live);
 }
 
 #[tokio::test]

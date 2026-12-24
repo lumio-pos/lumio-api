@@ -156,7 +156,8 @@ pub(super) async fn read(
     find(tx, session, id, false).await
 }
 
-/// The profile `id` for a write, locked until the commit, with its role.
+/// The profile `id` for a write, locked until the commit, with its role. `begin_access_write` has
+/// locked it already, in the order that keeps two writes from waiting on each other.
 pub(super) async fn load(tx: &TenantTx, session: &Session, id: Uuid) -> Result<Target, ApiError> {
     let (row, outlet_ids) = find(tx, session, id, true).await?;
     let role = role::Entity::find_by_id((tx.tenant_id(), row.role_id))

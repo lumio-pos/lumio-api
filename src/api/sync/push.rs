@@ -836,11 +836,11 @@ impl Reader {
 // The device row, locked until the commit, so two pushes of one device run one after the other.
 // `NO KEY UPDATE` is what every other writer of the device takes (`FOR UPDATE` would also block the
 // inserts that point at it). A push holds it while it locks a staff profile, and a manager who
-// makes an enrolment code for a till locks the profile and then the till, so the two can wait on
-// each other. Two devices that send the same operation ids in opposite order (cloned outboxes) wait
-// on each other at the unique index of the ids in the same way. The database ends one after a
-// second, and a push that is ended is a 500, which the device answers by sending the same batch
-// again. That retry is accepted.
+// makes an enrolment code for a till or revokes it locks the profile and then the till, so the two
+// can wait on each other. Two devices that send the same operation ids in opposite order (cloned
+// outboxes) wait on each other at the unique index of the ids in the same way. The database ends
+// one after a second, and a push that is ended is a 500, which the device answers by sending the
+// same batch again. That retry is accepted.
 async fn lock_device(
     tx: &TenantTx,
     device_id: Uuid,

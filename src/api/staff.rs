@@ -766,11 +766,11 @@ pub(super) async fn create_staff(
     principal.require(Permission::StaffManage)?;
     let ApiJson(body) = body?;
     let new = body.check()?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, None)
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     if !session.has_all_outlets && new.has_all_outlets {
         return Err(ApiError::OutletOutOfScope.into());
@@ -858,11 +858,11 @@ pub(super) async fn update_staff(
     let ApiJson(body) = body?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
     let change = body.check()?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, staff_id).await?;
     if !session.has_all_outlets && change.has_all_outlets == Some(true) {
@@ -988,14 +988,14 @@ pub(super) async fn deactivate_staff(
 ) -> Result<Json<StaffBody>, Response> {
     principal.require(Permission::StaffManage)?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
-    let session = &principal.session;
     let now = TimeDateTimeWithTimeZone::now_utc();
 
     // No `ensure_writable`: a lapsed tenant may still lock people out (`docs/contract/conventions.md`,
     // "Read-only tenant").
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
+        .await?;
+    let session = &session;
     let mut target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
@@ -1083,11 +1083,11 @@ pub(super) async fn reactivate_staff(
 ) -> Result<Json<StaffBody>, Response> {
     principal.require(Permission::StaffManage)?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     let mut target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;
@@ -1135,11 +1135,11 @@ pub(super) async fn delete_staff(
 ) -> Result<Json<EmptySuccessBody>, Response> {
     principal.require(Permission::StaffManage)?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
-    let session = &principal.session;
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
+        .await?;
+    let session = &session;
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, staff_id).await?;
     guard::ensure_within_rights(session, &target.role)?;

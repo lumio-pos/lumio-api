@@ -358,15 +358,14 @@ pub(in crate::api) async fn revoke_device(
 ) -> Result<Json<DeviceBody>, Response> {
     principal.require(Permission::DevicesManage)?;
     let device_id = path_uuid(&device_id, "deviceId")?;
-    let session = &principal.session;
     let now = TimeDateTimeWithTimeZone::now_utc();
 
     // No `ensure_writable`: a lapsed tenant may still cut a till off (`docs/contract/conventions.md`,
     // "Read-only tenant").
-    let tx = TenantTx::begin(&database, session.tenant_id)
-        .await
-        .map_err(database_error)?;
-    let mut row = find(&tx, session, device_id, true).await?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::DevicesManage, None)
+        .await?;
+    let mut row = find(&tx, &session, device_id, true).await?;
     if row.revoked_at.is_none() {
         row = device::Entity::update_many()
             // Read under the row lock, so a push that held it has a `last_sync_at` before the revoke.

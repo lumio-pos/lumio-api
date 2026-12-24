@@ -2,14 +2,21 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::{HeaderName, request::Parts},
 };
-use sea_orm::prelude::Uuid;
+use sea_orm::{
+    ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, prelude::Uuid,
+    sea_query::LockType,
+};
 
 use super::{
     bearer, cookie,
     devices::principal::DevicePrincipal,
-    error::{ApiError, identity_error},
+    error::{ApiError, database_error, identity_error},
 };
 use crate::{
+    db::{
+        Database, TenantTx,
+        entity::{role, staff},
+    },
     identity::{AppAccessToken, DeviceSession, Identity, Session, SessionToken},
     permission::Permission,
 };
@@ -78,6 +85,61 @@ impl Principal {
         } else {
             Err(ApiError::OutletOutOfScope)
         }
+    }
+
+    /// Begins the transaction of a write that gives or takes access: staff, roles, invitations,
+    /// enrolment codes and the revoke of a device. The session was read before the body came and
+    /// before any lock, so it is read again here, and the write decides on the session this
+    /// returns. One that has ended by then gets 401 `E-110006`, and one whose role lost
+    /// `permission` gets 403 `E-110011`.
+    ///
+    /// Such writes take their locks in one order, so they never deadlock each other: the staff rows
+    /// of the caller and of `target` by id, the caller's role, the Owner role
+    /// (`guard::ensure_owner_stays`), and the other records after those. `NO KEY UPDATE` and
+    /// `SHARE` leave the inserts that point at the rows alone, such as a sale of the caller. A sync
+    /// push locks its device first and staff rows in the order of its operations, so a deadlock
+    /// with one is possible but rare: PostgreSQL ends one side, and a push rolls back whole and is
+    /// sent again.
+    pub(super) async fn begin_access_write(
+        self,
+        database: &Database,
+        permission: Permission,
+        target: Option<Uuid>,
+    ) -> Result<(TenantTx, Session), ApiError> {
+        let caller = self.session.staff_id;
+        let tx = TenantTx::begin(database, self.session.tenant_id)
+            .await
+            .map_err(database_error)?;
+        let locked = staff::Entity::find()
+            .filter(staff::Column::Id.is_in([caller, target.unwrap_or(caller)]))
+            .order_by_asc(staff::Column::Id)
+            .lock(LockType::NoKeyUpdate)
+            .all(&tx)
+            .await
+            .map_err(database_error)?;
+        let role_id = locked
+            .into_iter()
+            .find(|row| row.id == caller)
+            .ok_or(ApiError::NotSignedIn)?
+            .role_id;
+        // The Owner role never changes, so it needs no lock here. Two owners who both shared it
+        // would block each other in `guard::ensure_owner_stays`.
+        role::Entity::find_by_id((tx.tenant_id(), role_id))
+            .filter(role::Column::IsOwner.eq(false))
+            .lock(LockType::Share)
+            .one(&tx)
+            .await
+            .map_err(database_error)?;
+        // A statement of its own: one that waits for a lock sees the locked row as it is after the
+        // wait, but the rows it joins as they were before.
+        let session = self
+            .session
+            .reread(&tx, &self.token)
+            .await
+            .map_err(database_error)?
+            .ok_or(ApiError::NotSignedIn)?;
+        require(&session, permission)?;
+        Ok((tx, session))
     }
 }
 

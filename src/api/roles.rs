@@ -568,9 +568,9 @@ pub(super) async fn create_role(
     let source_id = body_uuid(&body.source_role_id, "sourceRoleId")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let values = json!({"name": name, "sourceRoleId": source_id.to_string()});
     let hash = create::hash(&values);
@@ -589,7 +589,7 @@ pub(super) async fn create_role(
         .into_iter()
         .filter(|name| name != Permission::RolesManage.name())
         .collect();
-    if permission::exceeds(&permissions, &principal.session.permissions) {
+    if permission::exceeds(&permissions, &session.permissions) {
         return Err(ApiError::RoleExceedsOwnPermissions.into());
     }
     let row = role::ActiveModel {
@@ -605,7 +605,7 @@ pub(super) async fn create_role(
         Created::New(_) => {
             audit::record(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                Actor::Staff(session.staff_id),
                 "role.create",
                 "role",
                 id,
@@ -707,9 +707,9 @@ pub(super) async fn update_role(
     let role_id = path_uuid(&role_id, "roleId")?;
     let change = body.check()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
@@ -739,7 +739,7 @@ pub(super) async fn update_role(
             .filter(|name| !row.permissions.contains(name))
             .cloned()
             .collect();
-        if permission::exceeds(&added, &principal.session.permissions) {
+        if permission::exceeds(&added, &session.permissions) {
             return Err(ApiError::RoleExceedsOwnPermissions.into());
         }
         if !added.is_empty() || wanted.len() != row.permissions.len() {
@@ -759,7 +759,7 @@ pub(super) async fn update_role(
         changes
             .write(
                 &tx,
-                Actor::Staff(principal.session.staff_id),
+                Actor::Staff(session.staff_id),
                 "role.update",
                 "role",
                 role_id,
@@ -803,9 +803,9 @@ pub(super) async fn delete_role(
     principal.require(Permission::RolesManage)?;
     let role_id = path_uuid(&role_id, "roleId")?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, session) = principal
+        .begin_access_write(&database, Permission::RolesManage, None)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<role::Entity>(&tx, role_id, true, ApiError::RoleNotFound).await?;
@@ -824,7 +824,7 @@ pub(super) async fn delete_role(
         })?;
     audit::record(
         &tx,
-        Actor::Staff(principal.session.staff_id),
+        Actor::Staff(session.staff_id),
         "role.delete",
         "role",
         role_id,
