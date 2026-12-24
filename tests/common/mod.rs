@@ -288,6 +288,7 @@ pub fn link_in(text: &str) -> String {
 }
 
 pub struct Mail {
+    pub to: String,
     pub subject: String,
     pub text: String,
 }
@@ -301,6 +302,7 @@ impl Inbox {
             .expect("no email arrived")
             .unwrap();
         Mail {
+            to: received.body["to"][0].as_str().unwrap().to_owned(),
             subject: received.body["subject"].as_str().unwrap().to_owned(),
             text: received.body["text"].as_str().unwrap().to_owned(),
         }

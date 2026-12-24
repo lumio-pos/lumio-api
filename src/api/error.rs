@@ -46,7 +46,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
-/// - `E-100007`: status 429. A request budget of the client is used up. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
+/// - `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.
 /// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
@@ -146,6 +146,9 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.
 /// - `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.
 /// - `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.
+/// - `E-700004`: status 404. The member of the Lumio staff is not found.
+/// - `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.
+/// - `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.
 /// - `E-700007`: status 404. The role of the Lumio staff is not found.
 /// - `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.
 /// - `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.
@@ -366,6 +369,12 @@ pub enum ApiError {
     InvalidSetupLink,
     #[serde(rename = "E-700003")]
     InvalidSetupCode,
+    #[serde(rename = "E-700004")]
+    PlatformStaffNotFound,
+    #[serde(rename = "E-700005")]
+    PlatformLastOwner,
+    #[serde(rename = "E-700006")]
+    PlatformStaffEmailTaken,
     #[serde(rename = "E-700007")]
     PlatformRoleNotFound,
     #[serde(rename = "E-700008")]
@@ -433,7 +442,7 @@ impl ApiError {
             ),
             Self::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many requests from this client. Retry after the time in the Retry-After header.",
+                "Too many requests. Retry after the time in the Retry-After header.",
             ),
             Self::InvalidQuery => (
                 StatusCode::BAD_REQUEST,
@@ -770,6 +779,17 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "The code is wrong or its 30 seconds are over. Type the code the app shows now.",
             ),
+            Self::PlatformStaffNotFound => {
+                (StatusCode::NOT_FOUND, "The staff member is not found.")
+            }
+            Self::PlatformLastOwner => (
+                StatusCode::CONFLICT,
+                "This is the last Owner who has finished the set-up. Another one must finish it first.",
+            ),
+            Self::PlatformStaffEmailTaken => (
+                StatusCode::CONFLICT,
+                "A staff member with this email exists.",
+            ),
             Self::PlatformRoleNotFound => (StatusCode::NOT_FOUND, "The role is not found."),
             Self::PlatformRoleNameTaken => (
                 StatusCode::CONFLICT,
@@ -833,6 +853,7 @@ impl ApiError {
             Self::RefundNoteRequired => "note",
             Self::ReportRangeReversed => "businessDateFrom",
             Self::ReportRangeTooLong => "businessDateTo",
+            Self::PlatformStaffEmailTaken => "email",
             Self::PlatformRoleNameTaken => "name",
             _ => ROOT_FIELD,
         }
@@ -1107,7 +1128,7 @@ fn rate_limited_example() -> serde_json::Value {
 
 fn rate_limited_response() -> ResponseBuilder {
     ResponseBuilder::new()
-        .description("A request budget of the client is used up. Nothing of the request was done. Retry after `Retry-After` seconds.")
+        .description("A request budget is used up: one of the client, or one of the whole service where the operation says so. Nothing of the request was done. Retry after `Retry-After` seconds.")
         .header(RETRY_AFTER.as_str(), retry_after_header().build())
         .content(
         "application/json",

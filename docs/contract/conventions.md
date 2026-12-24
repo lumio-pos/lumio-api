@@ -31,7 +31,7 @@ Every code below exists in `src/api/error.rs`. The area files use the name in br
 | `E-100009` (`id_conflict`) | 409 | A create repeats an `id` with another body (see "Creating a record"). |
 | `E-100010` (`tenant_read_only`) | 403 | The tenant is `read_only` and the write is not on the allow-list (see "Read-only tenant"). |
 | `E-100006` (`payload_too_large`) | 413 | The body is over the limit of the operation: 16 KiB where no credential is needed, and 256 KiB elsewhere. `pushOperations` takes 1 MiB, `uploadItemPhoto` 6 MiB and `createBrowserError` 64 KiB. Settled by the session on 23 December 2026 (LUM-114). |
-| `E-100007` (`rate_limited`) | 429 | A budget of the client is used up. `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
+| `E-100007` (`rate_limited`) | 429 | A budget is used up: one of the client, or the hourly limit of set-up links, which is one for the whole service (`platform.md`, "Set-up link"). `Retry-After` and `meta.retryAfterSeconds` give the whole seconds to wait, at least 1. `meta.retryAfterSeconds` is in no other response. |
 
 A proxy in front of the API can answer by itself, for example with a status from 520 to 526 (<https://developers.cloudflare.com/fundamentals/reference/error-responses/>, checked 22 December 2026). Its body is not an `ErrorBody` and it has no `x-request-id`, so clients go by the status. After a 524 or an `E-100004` the write may already be stored, so a client repeats a write with the same `id`, as in "Creating a record": a repeat with the same body returns the same record. Settled by the session on 23 December 2026 (LUM-128).
 

@@ -212,11 +212,7 @@ async fn a_refused_change_writes_nothing() {
 async fn not_even_an_owner_changes_or_deletes_the_owner_role() {
     let mut p = Platform::start().await;
     let owner = p.owner().await;
-    let owner_role: String = scalar(
-        &mut p.superuser,
-        "select id::text from platform_role where is_owner",
-    )
-    .await;
+    let owner_role = p.owner_role().await.to_string();
     let before = written(&mut p).await;
 
     for request in [

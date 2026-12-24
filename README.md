@@ -85,7 +85,7 @@ Both answer `200` with `{"success":true,"message":"OK.","meta":{},"errors":[],"r
 | `LUMIO_DATABASE_URL` | none, required | PostgreSQL URL of the `lumio_app` role. |
 | `LUMIO_WEB_ORIGIN` | none, required | Origin of the web back office, such as `https://app.example.com`: scheme, host and optional port, no path. A browser request that changes data (any method but GET, HEAD, OPTIONS and TRACE) from another origin or site answers `403` with `E-110007`. A request with no `Origin` and no `Sec-Fetch-Site` header, as the apps send, is not checked. |
 | `LUMIO_ENV` | `production` | `development` or `production`. Without a Resend key, production refuses to start and development logs which email would go out and sends none. A development run needs `LUMIO_ENV=development` unless it has a key. Production also requires an `https` `LUMIO_WEB_ORIGIN`. |
-| `LUMIO_RESEND_API_KEY` | none, required in production | Resend API key, used to send the sign-up code and the password reset link. Printable ASCII with no spaces. Never logged. |
+| `LUMIO_RESEND_API_KEY` | none, required in production | Resend API key, used to send the sign-up code and the links of a password reset, an invitation and a set-up of Lumio staff. Printable ASCII with no spaces. Never logged. |
 | `LUMIO_MAIL_FROM` | none, required with the key | Sender of every email, such as `Lumio <no-reply@example.com>` or `no-reply@example.com`, on a domain verified in Resend. |
 | `LUMIO_PHOTO_CONTAINER_URL` | none, required in production | URL of the public blob container that holds item photos, such as `https://account.blob.core.windows.net/photos`: a path, no query and no credentials, and `https` in production. Set together with `LUMIO_PHOTO_CONTAINER_SAS`. When both are unset in development, photos are off: `uploadItemPhoto` answers `503` and items show no photo. |
 | `LUMIO_PHOTO_CONTAINER_SAS` | none, required in production | Query string of a container SAS for that container (`sr=c`, a signature, permissions with `r`, `c`, `w` and `d`), without the leading `?`. An account SAS is refused. Never logged and never sent to a client. |
@@ -125,6 +125,12 @@ After an invitation, open `<LUMIO_WEB_ORIGIN>/accept-invitation#token=<token>` w
 
 ```sql
 with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as token) update invitation set token_hash = sha256(token::bytea) from fresh where email = 'budi@example.com' and accepted_at is null and cancelled_at is null and replaced_at is null returning token;
+```
+
+After an invitation or a new set-up link in the console of Lumio staff, open `<LUMIO_CONSOLE_ORIGIN>/setup#token=<token>` with the token of:
+
+```sql
+with fresh as (select encode(sha256(gen_random_uuid()::text::bytea), 'hex') as token) update platform_setup_link set token_hash = sha256(token::bytea) from fresh where staff_id = (select id from platform_staff where email = 'rina@example.com') returning token;
 ```
 
 ## Deploy
