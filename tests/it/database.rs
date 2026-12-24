@@ -93,8 +93,9 @@ const TABLES: [&str; 57] = [
     "invoice_line",
     "expense",
 ];
-// The app role inserts into these and cannot read the rows back. `sync_quarantine` has a column
-// grant for the day-close counts, which never reaches the operation.
+// The app role inserts into these and cannot read the rows back. `sync_quarantine` has column
+// grants for the day-close counts, the repeat check and the budget, which never reach the
+// operation.
 const INSERT_ONLY_TABLES: [&str; 1] = ["sync_quarantine"];
 // Sign-up runs before a tenant exists, and Lumio staff and their log belong to no tenant, so these
 // sit outside row-level security. The app role has no grant on them and reaches them only through
@@ -1302,7 +1303,7 @@ async fn a_snapshot_transaction_reads_one_state_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_operation_is_not() {
+async fn the_quarantine_keys_are_readable_for_the_current_tenant_and_the_operation_is_not() {
     let test_db = TestDb::start().await;
     let a = test_db.seed("A").await;
     test_db.seed("B").await;
@@ -1311,7 +1312,9 @@ async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_opera
     let tx = TenantTx::begin(&database, a.tenant).await.unwrap();
     let rows = tx
         .query_all_raw(raw(
-            "select tenant_id as id, outlet_id, op_created_at, received_at from sync_quarantine",
+            "select tenant_id as id, outlet_id, op_created_at, received_at, device_id, created_epoch,
+                    sequence, op_id, payload_hash, stored_bytes
+             from sync_quarantine",
             [],
         ))
         .await
@@ -1321,11 +1324,18 @@ async fn the_quarantine_counts_are_readable_for_the_current_tenant_and_the_opera
         rows[0].try_get::<Option<Uuid>>("", "outlet_id").unwrap(),
         Some(a.outlet)
     );
+    // The seed names no hash, as a binary from before the column does, and still counts.
+    assert_eq!(
+        rows[0]
+            .try_get::<Option<Vec<u8>>>("", "payload_hash")
+            .unwrap(),
+        None
+    );
+    assert_eq!(rows[0].try_get::<i32>("", "stored_bytes").unwrap(), 1024);
     drop(tx);
 
     for sql in [
         "select operation from sync_quarantine",
-        "select op_id as id from sync_quarantine",
         "select code from sync_quarantine",
         "select * from sync_quarantine",
     ] {

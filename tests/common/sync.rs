@@ -107,6 +107,20 @@ pub fn op(epoch: &str, sequence: i64, number: u32) -> Value {
 }
 
 impl Fixture {
+    // Gives the till the quarantined operations that leave 1 byte of the 64 MiB a tenant has.
+    pub async fn fill_quarantine(&mut self, till: &Till) {
+        self.run(&format!(
+            "insert into sync_quarantine
+                 (tenant_id, device_id, created_epoch, sequence, op_id, code, operation,
+                  stored_bytes)
+             select tenant_id, id, 'seeded', n, gen_random_uuid(), 'E-200003', '{{}}',
+                    1048576 - (n = 1)::int
+             from device, generate_series(1, 64) n where id = '{}'",
+            till.device.device
+        ))
+        .await;
+    }
+
     pub async fn push_with(&self, access: &str, app: Option<&str>, body: &Value) -> Reply {
         send(&self.app, sync_post(PUSH, access, app, body.to_string())).await
     }

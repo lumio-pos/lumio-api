@@ -17,6 +17,10 @@
 // `budget::MAX_BATCH_MOVEMENTS`, and that one and every later operation are `not_processed`, as
 // they are after a gap. The device sends them again, and the transaction that held the stock lock
 // of the outlet ends sooner.
+//
+// It stops the same way at an operation that must be quarantined when the tenant has spent
+// `budget::MAX_QUARANTINE_BYTES`, so nothing is stored and no sequence is used up. An operation that
+// is in the quarantine already gets its answer again and is not stored twice.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -24,6 +28,7 @@ use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement, prelude::Uuid};
 use serde_json::Value;
 
 use super::{
+    budget::MAX_QUARANTINE_BYTES,
     instant::is_utc_instant,
     push::{
         PushedOp, Refusal, SyncOperationErrorCode, SyncOperationFlag, SyncOperationResult,
@@ -63,12 +68,16 @@ pub(super) struct Ingested {
     pub(super) last_acked_sequence: i64,
     // The profiles that this batch locked, which the caller stamps after everything else.
     pub(super) locked_staff: BTreeSet<Uuid>,
+    // The first operation had to be quarantined and the budget for that is spent, so nothing was
+    // processed and sending the batch again at once would change nothing.
+    pub(super) quarantine_blocked: bool,
 }
 
-/// Processes the operations in the order of the request. The first gap, or the first sale or refund
-/// that would pass the movement budget of the request, stops the processing, and that operation and
-/// every later one is `not_processed`. A database error that no operation caused is returned and
-/// ends the batch, so nothing of it is stored.
+/// Processes the operations in the order of the request. The first gap, the first sale or refund
+/// that would pass the movement budget of the request, or the first operation that the quarantine
+/// has no room for, stops the processing, and that operation and every later one is
+/// `not_processed`. A database error that no operation caused is returned and ends the batch, so
+/// nothing of it is stored.
 pub(super) async fn run(
     tx: &TenantTx,
     device_id: Uuid,
@@ -83,6 +92,9 @@ pub(super) async fn run(
         epochs: HashMap::new(),
         locked_staff: BTreeSet::new(),
         movements: 0,
+        quarantined: Vec::new(),
+        quarantine_bytes: None,
+        quarantine_blocked: false,
     };
     let mut results = Vec::with_capacity(operations.len());
     let mut stopped = false;
@@ -109,9 +121,15 @@ pub(super) async fn run(
         Some(epoch) => ingest.epoch(epoch).await?.map_or(0, |epoch| epoch.acked),
         None => 0,
     };
+    ingest.alert();
+    let quarantine_blocked = ingest.quarantine_blocked
+        && results
+            .first()
+            .is_some_and(|first| first.status == SyncOperationStatus::NotProcessed);
     Ok(Ingested {
         results,
         last_acked_sequence,
+        quarantine_blocked,
         locked_staff: ingest.locked_staff,
     })
 }
@@ -133,12 +151,17 @@ struct Ingest<'a> {
     locked_staff: BTreeSet<Uuid>,
     // The stock movements that the sales and refunds of this request have written.
     movements: usize,
+    // What this request added to the quarantine, for its one alert.
+    quarantined: Vec<(&'a PushedOp, Refusal)>,
+    // What the tenant has stored in the quarantine in the last 24 hours, read when first needed.
+    quarantine_bytes: Option<i64>,
+    quarantine_blocked: bool,
 }
 
-impl Ingest<'_> {
-    // None means the operation is past a gap, or would pass the movement budget, and must be told
-    // so.
-    async fn process(&mut self, op: &PushedOp) -> Result<Option<SyncOperationResult>, ApiError> {
+impl<'a> Ingest<'a> {
+    // None means the operation is past a gap, or would pass the movement budget or the quarantine
+    // budget, and must be told so.
+    async fn process(&mut self, op: &'a PushedOp) -> Result<Option<SyncOperationResult>, ApiError> {
         let epoch = match op.epoch {
             Some(id) => self.epoch(id).await?,
             None => None,
@@ -148,11 +171,10 @@ impl Ingest<'_> {
                 SyncOperationErrorCode::InvalidPayload,
                 "createdEpoch".to_owned(),
             );
-            self.quarantine(op, None, &refusal).await?;
-            return Ok(Some(quarantined(op, refusal)));
+            return self.quarantine(op, None, refusal).await;
         };
         if op.sequence <= epoch.acked {
-            return self.replay(op, epoch).await.map(Some);
+            return self.replay(op, epoch).await;
         }
         if op.sequence > epoch.acked + 1 {
             return Ok(None);
@@ -172,8 +194,7 @@ impl Ingest<'_> {
             },
             Err(refusal) => refusal,
         };
-        self.park(op, epoch, &refusal).await?;
-        Ok(Some(quarantined(op, refusal)))
+        self.park(op, epoch, refusal).await
     }
 
     // What the server holds for an epoch, read once per request.
@@ -222,7 +243,11 @@ impl Ingest<'_> {
     // A sequence the server already acknowledged: the same operation answers as it was answered
     // before, and another one is a clash. The row exists, because the acknowledged sequences of an
     // epoch have no gap.
-    async fn replay(&self, op: &PushedOp, epoch: Epoch) -> Result<SyncOperationResult, ApiError> {
+    async fn replay(
+        &mut self,
+        op: &'a PushedOp,
+        epoch: Epoch,
+    ) -> Result<Option<SyncOperationResult>, ApiError> {
         let row = self
             .tx
             .query_one_raw(Statement::from_sql_and_values(
@@ -248,20 +273,21 @@ impl Ingest<'_> {
         let code: Option<String> = row.try_get("", "code").map_err(database_error)?;
         if stored_id != op.id || stored_hash != op.hash {
             let refusal = Refusal::root(SyncOperationErrorCode::ContentClash);
-            self.quarantine(op, Some(epoch.outlet_id), &refusal).await?;
-            return Ok(quarantined(op, refusal));
+            return self.quarantine(op, Some(epoch.outlet_id), refusal).await;
         }
         // A quarantined operation stays quarantined when the answer is lost and the device asks
         // again, so the device parks it and does not think it was applied.
-        match code.as_deref().and_then(SyncOperationErrorCode::parse) {
-            Some(code) if outcome == "quarantined" => Ok(quarantined(op, Refusal::root(code))),
-            _ => Ok(SyncOperationResult::new(
-                op.id,
-                op.sequence,
-                SyncOperationStatus::Duplicate,
-                None,
-            )),
-        }
+        Ok(Some(
+            match code.as_deref().and_then(SyncOperationErrorCode::parse) {
+                Some(code) if outcome == "quarantined" => quarantined(op, Refusal::root(code)),
+                _ => SyncOperationResult::new(
+                    op.id,
+                    op.sequence,
+                    SyncOperationStatus::Duplicate,
+                    None,
+                ),
+            },
+        ))
     }
 
     // Applies the operation and stores it as applied, in a savepoint of its own so that what it
@@ -396,28 +422,104 @@ impl Ingest<'_> {
         Ok(())
     }
 
-    // Keeps an operation aside and acknowledges its sequence.
+    // Keeps an operation aside and acknowledges its sequence, or does neither when the quarantine
+    // has no room.
     async fn park(
         &mut self,
-        op: &PushedOp,
+        op: &'a PushedOp,
         epoch: Epoch,
-        refusal: &Refusal,
-    ) -> Result<(), ApiError> {
-        self.quarantine(op, Some(epoch.outlet_id), refusal).await?;
-        self.store(op, epoch, "quarantined", Some(refusal.code.as_str()))
-            .await
-            .map_err(database_error)?;
-        self.acknowledge(epoch, op.sequence);
-        Ok(())
+        refusal: Refusal,
+    ) -> Result<Option<SyncOperationResult>, ApiError> {
+        let code = refusal.code;
+        let result = self.quarantine(op, Some(epoch.outlet_id), refusal).await?;
+        if result.is_some() {
+            self.store(op, epoch, "quarantined", Some(code.as_str()))
+                .await
+                .map_err(database_error)?;
+            self.acknowledge(epoch, op.sequence);
+        }
+        Ok(result)
     }
 
-    // The operation as received, kept aside, and its alert.
+    // Keeps the operation aside as received, once however often it is sent. None when the budget of
+    // the tenant is spent, and then nothing is stored.
     async fn quarantine(
+        &mut self,
+        op: &'a PushedOp,
+        outlet_id: Option<Uuid>,
+        refusal: Refusal,
+    ) -> Result<Option<SyncOperationResult>, ApiError> {
+        if self.is_quarantined(op).await? {
+            return Ok(Some(quarantined(op, refusal)));
+        }
+        let used = self.quarantine_bytes().await?;
+        if used >= MAX_QUARANTINE_BYTES {
+            self.quarantine_blocked = true;
+            // Not an `ERROR`, which would email Lumio staff at every retry of every till. The
+            // operation that spent the budget has logged one.
+            tracing::warn!(
+                tenant_id = %self.tx.tenant_id(),
+                device_id = %self.device_id,
+                op_id = %op.id,
+                "operation not taken, the quarantine budget of the tenant is spent"
+            );
+            return Ok(None);
+        }
+        let bytes = self.keep_aside(op, outlet_id, &refusal).await?;
+        self.quarantine_bytes = Some(used + bytes);
+        self.quarantined.push((op, refusal.clone()));
+        Ok(Some(quarantined(op, refusal)))
+    }
+
+    async fn is_quarantined(&self, op: &PushedOp) -> Result<bool, ApiError> {
+        let row = self
+            .tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "select 1 from sync_quarantine
+                 where tenant_id = $1 and device_id = $2 and op_id = $3 and sequence = $4
+                   and payload_hash = $5 and created_epoch = $6
+                 limit 1",
+                [
+                    self.tx.tenant_id().into(),
+                    self.device_id.into(),
+                    op.id.into(),
+                    op.sequence.into(),
+                    op.hash.clone().into(),
+                    op.operation.created_epoch.as_str().into(),
+                ],
+            ))
+            .await
+            .map_err(database_error)?;
+        Ok(row.is_some())
+    }
+
+    async fn quarantine_bytes(&self) -> Result<i64, ApiError> {
+        if let Some(bytes) = self.quarantine_bytes {
+            return Ok(bytes);
+        }
+        self.tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "select coalesce(sum(stored_bytes), 0) as bytes from sync_quarantine
+                 where tenant_id = $1 and received_at > now() - interval '24 hours'",
+                [self.tx.tenant_id().into()],
+            ))
+            .await
+            .and_then(|row| {
+                row.ok_or_else(|| DbErr::RecordNotFound("quarantine bytes".to_owned()))?
+                    .try_get("", "bytes")
+            })
+            .map_err(database_error)
+    }
+
+    // Writes the row of the operation and gives what it counts for in the budget.
+    async fn keep_aside(
         &self,
         op: &PushedOp,
         outlet_id: Option<Uuid>,
         refusal: &Refusal,
-    ) -> Result<(), ApiError> {
+    ) -> Result<i64, ApiError> {
         let created_at = op
             .operation
             .created_at
@@ -447,12 +549,14 @@ impl Ingest<'_> {
             Value::String(raw).to_string()
         };
         self.tx
-            .execute_raw(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "insert into sync_quarantine
                      (tenant_id, device_id, created_epoch, sequence, op_id, code, outlet_id,
-                      op_created_at, operation)
-                 values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::text::jsonb)",
+                      op_created_at, operation, payload_hash, stored_bytes)
+                 values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::text::jsonb, $10,
+                         pg_column_size($9::text::jsonb) + 1024)
+                 returning stored_bytes::bigint as bytes",
                 [
                     self.tx.tenant_id().into(),
                     self.device_id.into(),
@@ -463,20 +567,34 @@ impl Ingest<'_> {
                     outlet_id.into(),
                     created_at.filter(|_| instant).map(str::to_owned).into(),
                     stored.into(),
+                    op.hash.clone().into(),
                 ],
             ))
             .await
-            .map_err(database_error)?;
-        self.alert(op, refusal);
-        Ok(())
+            .and_then(|row| {
+                row.ok_or_else(|| DbErr::RecordNotFound("quarantine row".to_owned()))?
+                    .try_get("", "bytes")
+            })
+            .map_err(database_error)
     }
 
-    // The alert that tells Lumio staff to look at a quarantined operation. It names the operation
-    // and never holds its payload, nor the text of a database error, which can quote the key values
-    // of the row.
-    fn alert(&self, op: &PushedOp, refusal: &Refusal) {
+    // The one alert of a request that tells Lumio staff to look at what it added to the quarantine.
+    // It names the first operation, and the rows of the others have the same device and
+    // `received_at`. It never holds a payload, nor the text of a database error, which can quote the
+    // key values of the row.
+    fn alert(&self) {
+        let Some((op, refusal)) = self.quarantined.first() else {
+            return;
+        };
+        let codes: BTreeSet<&str> = self
+            .quarantined
+            .iter()
+            .map(|(_, refusal)| refusal.code.as_str())
+            .collect();
         tracing::error!(
             alert = "sync_quarantine",
+            count = self.quarantined.len(),
+            codes = Vec::from_iter(codes).join(","),
             code = refusal.code.as_str(),
             tenant_id = %self.tx.tenant_id(),
             device_id = %self.device_id,
@@ -488,6 +606,19 @@ impl Ingest<'_> {
             sqlstate = refusal.sqlstate.as_deref(),
             "operation quarantined"
         );
+        // This request found room and left none. Two tills that push at once do not see the rows of
+        // each other, so what they spend together can go without this line.
+        if self
+            .quarantine_bytes
+            .is_some_and(|bytes| bytes >= MAX_QUARANTINE_BYTES)
+        {
+            tracing::error!(
+                alert = "sync_quarantine_budget",
+                tenant_id = %self.tx.tenant_id(),
+                device_id = %self.device_id,
+                "quarantine budget spent"
+            );
+        }
     }
 }
 

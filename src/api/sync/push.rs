@@ -23,7 +23,7 @@ use utoipa::{
 };
 
 use super::{
-    budget::{MAX_OPERATIONS, PushSlot},
+    budget::{MAX_OPERATIONS, PushSlot, QUARANTINE_RETRY_AFTER},
     canonical, contact, ingest,
     instant::is_utc_instant,
     pull::{
@@ -39,7 +39,7 @@ use crate::{
         envelope::{Meta, array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, PayloadTooLarge, RateLimited,
-            database_error, invalid_field, response_examples, response_type,
+            database_error, invalid_field, rate_limited, response_examples, response_type,
         },
         json::JsonBytes,
         refunds::RefundFlag,
@@ -223,7 +223,7 @@ pub(in crate::api) struct SyncPushRequest {
 /// - `applied`: stored now. A problem the server found in a sale, a refund or a shift operation is in `flags`, and the status stays `applied`.
 /// - `duplicate`: stored by an earlier push, nothing changed.
 /// - `quarantined`: the server cannot read the operation, or already holds its id or sequence with other content. It is kept aside and its sequence is acknowledged. The device parks it and does not send it again unless a pull answers `reset` true.
-/// - `not_processed`: skipped because an earlier sequence is missing, or because the sales and refunds before it used up the stock movement budget of the request. The device keeps it and sends it again.
+/// - `not_processed`: skipped because an earlier sequence is missing, because the sales and refunds before it used up the stock movement budget of the request, or because the server cannot read it, or something before it, and the quarantine of the tenant is full for now. The device keeps it and sends it again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("applied"))]
@@ -239,7 +239,7 @@ pub(in crate::api) enum SyncOperationStatus {
 /// - `E-200002`: the type or the version of the operation is not supported.
 /// - `E-200003`: the payload is missing, is not valid for the type, or fills another payload field than the type says, or the `createdEpoch` is no enrolment of this device.
 /// - `E-200004`: the id of the operation is already applied under another sequence, or its sequence already holds an operation with other content, as a cloned or restored device sends. Also when the server holds the sale, refund, shift or movement that it names with other values.
-/// - `E-200005`: the operation was not processed because an earlier sequence is missing, or because the sales and refunds before it in the request used up its budget of stock movements and it is sent again.
+/// - `E-200005`: the operation was not processed because an earlier sequence is missing, because the sales and refunds before it in the request used up its budget of stock movements, or because the quarantine of the tenant is full for now. The device sends it again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 #[schema(examples("E-200004"))]
 pub(in crate::api) enum SyncOperationErrorCode {
@@ -249,8 +249,8 @@ pub(in crate::api) enum SyncOperationErrorCode {
     InvalidPayload,
     #[serde(rename = "E-200004")]
     ContentClash,
-    // Also the answer for an operation that waits for the next request because what came before it
-    // used up the movement budget, so the name says only the first of its two causes.
+    // Also the answer for an operation that waits for a later request because the movement budget or
+    // the quarantine budget is used up, so the name says only the first of its causes.
     #[serde(rename = "E-200005")]
     SequenceGap,
 }
@@ -313,6 +313,7 @@ pub(in crate::api) struct SyncOperationError {
 }
 
 /// The reason the server refused to apply an operation as it is, before it becomes the result.
+#[derive(Clone)]
 pub(super) struct Refusal {
     pub(super) code: SyncOperationErrorCode,
     pub(super) field: String,
@@ -548,7 +549,7 @@ response_type!(
     operation_id = "pushOperations",
     tag = crate::api::SYNC_TAG,
     summary = "Push the queued operations of the device",
-    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an `applied` answer has no `unknown_reference` or the 14 days end. A `duplicate` does not end it, because it has no flags. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+    description = "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. One tenant can have at most 64 MiB of operations kept aside in 24 hours. Past that, an operation that would be kept aside and every later one answer `not_processed` with `E-200005`, and when it is the first operation of the request the answer is 429 `E-100007` with a `Retry-After` of 15 minutes. Nothing is stored and no sequence is used up, so the device keeps its operations and sends them again after the wait. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an `applied` answer has no `unknown_reference` or the 14 days end. A `duplicate` does not end it, because it has no flags. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPushRequest,
@@ -644,6 +645,11 @@ pub(in crate::api) async fn push_operations(
     write_sync(&tx, session.device_id, synced, confirms_drain, still_unsent)
         .await
         .map_err(database_error)?;
+    if ingested.quarantine_blocked {
+        // Committed for the contact and the count of unsent operations. Nothing else was written.
+        tx.commit().await.map_err(database_error)?;
+        return Err(rate_limited(QUARANTINE_RETRY_AFTER));
+    }
     let state = SyncDeviceState::new(
         device.revoked_at,
         last_contact_at,

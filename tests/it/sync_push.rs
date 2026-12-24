@@ -1,7 +1,10 @@
 // `pushOperations`: what a cashier device uploads, and the acknowledgement that keeps a retry, a
 // replay and a gap from losing or doubling an operation.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use axum::{
     body::Body,
@@ -1055,7 +1058,7 @@ async fn an_epoch_that_is_no_enrolment_of_the_device_is_quarantined_and_not_ackn
             .await;
     assert_eq!(statuses(&reply), ["quarantined", "applied"]);
     assert_eq!(acked(&reply), 1);
-    // Sent again, it is quarantined again: the server has nothing to say it held it.
+    // Sent again, it gets the same answer.
     let reply = s.f.push(&s.till, &[op(&id(77), 2, 4)], 0).await;
     assert_eq!(statuses(&reply), ["quarantined"]);
     assert_eq!(acked(&reply), 0);
@@ -1159,6 +1162,91 @@ async fn an_operation_without_a_readable_time_is_kept_aside_and_the_batch_goes_o
             .await;
     assert_eq!(timed, 0);
     assert_eq!(s.f.count("sync_quarantine").await, 5);
+}
+
+// PostgreSQL writes such a number out with all its zeros when it turns the operation into text.
+#[tokio::test]
+async fn a_quarantined_operation_counts_for_its_size_and_not_for_its_text() {
+    let mut s = shop().await;
+    let mut operation = op(&s.till.device.epoch, 1, 1);
+    operation["type"] = json!("refund.update");
+    operation["extra"] = json!(vec![1e300; 10_000]);
+    let reply = s.f.push(&s.till, &[operation], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined"]);
+    let counted: i32 = s.f.scalar("select stored_bytes from sync_quarantine").await;
+    assert!((50_000..300_000).contains(&counted), "{counted}");
+}
+
+#[tokio::test]
+async fn a_spent_quarantine_budget_holds_the_till_until_rows_age_and_touches_no_other_tenant() {
+    let mut s = shop().await;
+    sign_up(&s.f.app, &mut s.f.inbox, OTHER_EMAIL).await;
+    let other = s.f.sign_in(OTHER_EMAIL).await;
+    s.f.add_outlet(&other, 1, "Warung").await;
+    let warung = s.f.till(&other, 1, &KEY_B).await;
+    let device = s.till.device.device.clone();
+    let epoch = s.till.device.epoch.clone();
+    let unreadable = |epoch: &str, sequence: i64, number: u32| {
+        let mut operation = op(epoch, sequence, number);
+        operation["type"] = json!("refund.update");
+        operation
+    };
+    s.f.fill_quarantine(&s.till).await;
+
+    // One byte is left, so the first unreadable operation is taken and spends it. What the server
+    // can read goes on around it, and the second one stops the request.
+    let batch = [
+        op(&epoch, 1, 1),
+        unreadable(&epoch, 2, 2),
+        op(&epoch, 3, 3),
+        unreadable(&epoch, 4, 4),
+        op(&epoch, 5, 5),
+    ];
+    let reply = s.f.push(&s.till, &batch, 0).await;
+    assert_eq!(
+        statuses(&reply),
+        [
+            "applied",
+            "quarantined",
+            "applied",
+            "not_processed",
+            "not_processed"
+        ]
+    );
+    assert_eq!(error(&results(&reply)[3]), ("E-200005", "_root"));
+    assert_eq!(acked(&reply), 3);
+    assert_eq!(s.f.count("sync_quarantine").await, 65);
+
+    // The till goes on from there and is told to wait, whichever way the operation is unreadable.
+    // It is contact, it is no sync, and nothing is stored.
+    s.f.contact_at(&device, "2 hours").await;
+    let silent = s.f.last_contact(&device).await;
+    for first in [batch[3].clone(), op(&id(77), 1, 6), op(&epoch, 1, 7)] {
+        let reply = s.f.push(&s.till, &[first, batch[4].clone()], 1).await;
+        assert_error(&reply, StatusCode::TOO_MANY_REQUESTS, "E-100007", "_root");
+        assert_eq!(reply.headers["retry-after"], "900");
+    }
+    assert_ne!(s.f.last_contact(&device).await, silent);
+    assert_eq!(s.f.last_sync_at(&device).await, None);
+    assert_eq!(s.f.unsent(&device).await, 3);
+    assert_eq!(s.f.count("sync_quarantine").await, 65);
+    assert_eq!(s.f.stored("sync_operation", &epoch).await, 3);
+    // A sequence that is acknowledged gets its answer again.
+    let reply = s.f.push(&s.till, &batch[..3], 0).await;
+    assert_eq!(statuses(&reply), ["duplicate", "quarantined", "duplicate"]);
+
+    let theirs = unreadable(&warung.device.epoch, 1, 1);
+    let reply = s.f.push(&warung, &[theirs], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined"]);
+
+    s.f.run(
+        "update sync_quarantine set received_at = now() - interval '24 hours'
+         where created_epoch = 'seeded' and sequence = 1",
+    )
+    .await;
+    let reply = s.f.push(&s.till, &batch[3..], 0).await;
+    assert_eq!(statuses(&reply), ["quarantined", "applied"]);
+    assert_eq!(acked(&reply), 5);
 }
 
 // ---- Tenants -----------------------------------------------------------------------------
@@ -1626,11 +1714,12 @@ enum Slot {
 }
 
 // What the server must hold, written down without looking at the server: what is stored at each
-// sequence, in order, and how many ops were set aside as a clash.
+// sequence, in order, and the ops that were set aside as a clash, each once however often it came:
+// the sequence, and the variant or none for a reused id.
 #[derive(Default)]
 struct Model {
     stored: Vec<Slot>,
-    clashes: i64,
+    clashes: HashSet<(i64, Option<u8>)>,
 }
 
 impl Model {
@@ -1646,8 +1735,14 @@ impl Model {
                     (Slot::Applied(held), Content::Variant(sent)) if held == sent => {
                         Expect::Duplicate
                     }
-                    _ => {
-                        self.clashes += 1;
+                    (_, content) => {
+                        self.clashes.insert((
+                            sequence,
+                            match content {
+                                Content::Variant(sent) => Some(sent),
+                                Content::ReusedId(_) => None,
+                            },
+                        ));
                         Expect::Clash
                     }
                 }
@@ -1659,7 +1754,7 @@ impl Model {
                     }
                     Content::ReusedId(_) => {
                         self.stored.push(Slot::Clash);
-                        self.clashes += 1;
+                        self.clashes.insert((sequence, None));
                         Expect::Clash
                     }
                 }
@@ -1790,7 +1885,7 @@ async fn run_case(
                 "select count(*) from sync_quarantine where created_epoch = '{epoch}'"
             ))
             .await;
-        prop_assert_eq!(aside, model.clashes);
+        prop_assert_eq!(aside, model.clashes.len() as i64);
     }
     Ok(())
 }
