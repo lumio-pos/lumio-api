@@ -272,7 +272,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Security: `platformSession`.
 - Request: no parameters.
 - Response: 200, `result` is `PlatformSession`.
-- Errors: none besides the shared 401.
+- Errors: none besides the shared 401 and 403.
 - Rules: it moves `idleExpiresAt` like any request.
 - Status: Settled by the session on 23 December 2026.
 
@@ -543,10 +543,11 @@ The points below are the session's choices, so the owner can overturn them.
 
 ### Settled by the session on 24 December 2026
 
-The designer of the console asked for the first point below, and the review of the sign-in found the second. The owner can overturn both.
+The designer of the console asked for the first point below, and reviews found the other two. The owner can overturn all three.
 
 - `listPlatformAuditActors` fills the filter of the log by person. The ids came only from `listPlatformStaff`, which only an Owner may call and which leaves out removed people. It gives no email and no role, because it is there to pick a person and not to manage one.
-- Only the Owner role sees the failed sign-ins in the log. With them, a staff member who may read the log could guess the password of a colleague. A sign-in with a guess and a wrong code always writes an entry when the guess is right, and writes none after five wrong ones in 15 minutes. To leave out only `factor` is not enough, because the entry itself is the answer. An Owner still sees them, because somebody has to learn that a password is known. `listPlatformAuditActors` leaves nobody out for it: an account that can fail a sign-in has finished the set-up, and that is an entry as well.
+- Only the Owner role sees the failed sign-ins in the log. With them, a staff member who may read the log could guess the password of a colleague. A sign-in with a guess and a wrong code always writes an entry when the guess is right, and writes none after five wrong ones in 15 minutes. To leave out only `factor` is not enough, because the entry itself is the answer. An Owner still sees them, because somebody has to learn that a password is known. `listPlatformAuditActors` leaves nobody out for it. An account whose other entries are older than 3 years can be there for a failed sign-in alone, and that does not say whether the password was right.
+- The origin check covers reads under `/platform` as well, and not only writes as on the tenant routes. "Operations" says why.
 
 ## Open questions
 
