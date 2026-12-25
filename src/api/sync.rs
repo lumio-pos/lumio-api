@@ -18,7 +18,7 @@ mod state;
 
 pub(super) use body::{
     DeviceIngredient, DeviceItem, DeviceModifier, DeviceModifierGroup, DeviceOutletConfig,
-    DeviceStaffProfile, DeviceTender,
+    DeviceSaleRefund, DeviceSaleRefundLine, DeviceStaffProfile, DeviceTender,
 };
 pub(super) use pull::{ClientApp, SyncPullChange, SyncPullResult};
 pub(super) use push::{

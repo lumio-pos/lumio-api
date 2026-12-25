@@ -68,6 +68,9 @@ pub(super) struct Ingested {
     pub(super) last_acked_sequence: i64,
     // The profiles that this batch locked, which the caller stamps after everything else.
     pub(super) locked_staff: BTreeSet<Uuid>,
+    // The refunds, each with its outlet, of sales that another till made, which the caller stamps
+    // after everything else.
+    pub(super) refunded_elsewhere: BTreeSet<(Uuid, Uuid)>,
     // The first operation had to be quarantined and the budget for that is spent, so nothing was
     // processed and sending the batch again at once would change nothing.
     pub(super) quarantine_blocked: bool,
@@ -91,6 +94,7 @@ pub(super) async fn run(
         device_revoked,
         epochs: HashMap::new(),
         locked_staff: BTreeSet::new(),
+        refunded_elsewhere: BTreeSet::new(),
         movements: 0,
         quarantined: Vec::new(),
         quarantine_bytes: None,
@@ -131,6 +135,7 @@ pub(super) async fn run(
         last_acked_sequence,
         quarantine_blocked,
         locked_staff: ingest.locked_staff,
+        refunded_elsewhere: ingest.refunded_elsewhere,
     })
 }
 
@@ -149,6 +154,7 @@ struct Ingest<'a> {
     // None for an epoch that is no enrolment of the device.
     epochs: HashMap<Uuid, Option<Epoch>>,
     locked_staff: BTreeSet<Uuid>,
+    refunded_elsewhere: BTreeSet<(Uuid, Uuid)>,
     // The stock movements that the sales and refunds of this request have written.
     movements: usize,
     // What this request added to the quarantine, for its one alert.
@@ -372,6 +378,7 @@ impl<'a> Ingest<'a> {
                     op.id,
                     refund,
                     &mut self.movements,
+                    &mut self.refunded_elsewhere,
                 )
                 .await
             }

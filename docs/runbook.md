@@ -385,10 +385,16 @@ sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update role set p
 
 A shop that signed up while the older release ran has a Cashier role without refunds and stock, because that release makes the roles of its own template. Run the statements of `migrations/20261224900002_let_cashiers_refund_and_record_stock.sql` once more after you went forward. They change only a role that lacks one of the three.
 
-A release that adds an entity to the pull needs a step too. An older binary answers 500 to a till that still holds a cursor of its own and reads a change it does not know. After a rollback to a release without `ingredient` (added by LUM-298) run this. A till that goes forward again downloads the ingredients anew:
+A release that adds an entity to the pull needs a step too. An older binary answers 500 to a till that still holds a cursor of its own and reads a change it does not know. After a rollback run this with the names that the older release does not know, of `ingredient` (added by LUM-298) and `sale_refund` (added by LUM-306):
 
 ```
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "delete from sync_change where entity = 'ingredient'"
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "delete from sync_change where entity in ('ingredient', 'sale_refund')"
+```
+
+The older release stamps no change of these records. So after you went forward again run this, and every till downloads everything once:
+
+```
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 --dbname=lumio -c "update tenant_change_seq set v = v + 1, purged_through = v + 1"
 ```
 
 ## Backup

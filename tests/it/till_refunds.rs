@@ -1,6 +1,8 @@
 // `createRefund` from a cashier device (`docs/contract/sales-refunds.md` and `docs/contract/staff.md`,
 // "Wrong PINs and locks"): the staff PIN, the locks, the shift of the device and the cash refund
-// that the till pulls. Every sale is pushed through `pushOperations`, as a till does.
+// that the till pulls. Also the refunds of its own sales that a till pulls
+// (`docs/contract/sync.md`, "pullChanges"). Every sale is pushed through `pushOperations`, as a
+// till does.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -8,12 +10,14 @@ use serde_json::{Value, json};
 use crate::common::{
     APP_SIGN_IN, EMAIL, PASSWORD, Reply, SignedIn, assert_error, bad_body, denied,
     device::{KEY_A, KEY_B, Till},
-    fixture::{Fixture, ITEMS, created, id, item, ok},
+    fixture::{Fixture, ITEMS, commit_once_waiting, created, id, item, ok},
     id_conflict, post_json, send,
     sync::{
-        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, first_cursor, outlet_changes,
-        pushed_refund, refund_body, shift_path, statuses, sync_post, till_shop,
+        COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, first_cursor, free_sale,
+        outlet_changes, plain_line, pushed_refund, refund_body, shift_path, statuses, sync_post,
+        till_shop,
     },
+    until_waiting,
 };
 
 const PIN: &str = "482916";
@@ -589,7 +593,7 @@ async fn a_till_refunds_only_a_sale_of_its_outlet_and_a_shift_of_its_own() {
     let result = created(&s.till_refund(FIRST, 1, &body).await).clone();
     assert_eq!(result["shiftId"], id(1001));
     assert_eq!(result["kind"], "edc_qris");
-    // It moved no cash, so nothing is stamped for a till.
+    // It moved no cash.
     assert_eq!(s.f.count("cash_movement").await, 0);
     assert_eq!(s.count_of(&staff).await, 0);
 
@@ -915,4 +919,237 @@ async fn two_wrong_pins_at_once_never_pass_the_bound() {
         assert_eq!(s.count_of(&staff).await, end);
         assert_eq!(s.lock_state_of(&staff).await, hard);
     }
+}
+
+fn sale_refunds(changes: &[Value]) -> Vec<&Value> {
+    changes
+        .iter()
+        .filter(|change| change["entity"] == "sale_refund")
+        .collect()
+}
+
+fn refund_ids(changes: &[Value]) -> Vec<String> {
+    sale_refunds(changes)
+        .iter()
+        .map(|change| change["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+impl Shop {
+    // Pushes the refund `n` of one unit of the sale `sale` that the till `which` made.
+    async fn push_refund(&mut self, which: usize, n: u32, sale: u32, shift: u32) -> Value {
+        let c = &mut self.tills[which];
+        let line = [(5000 + sale, 1, 22_000)];
+        let mut payload = pushed_refund(&c.ctx, n, sale, &line, &self.qris, "edc_qris");
+        payload["shiftId"] = json!(id(1000 + shift));
+        let operation = c.ctx.refund(c.next, payload);
+        c.next += 1;
+        let reply = self
+            .f
+            .push(&c.till, std::slice::from_ref(&operation), 0)
+            .await;
+        assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+        operation
+    }
+
+    async fn version(&mut self) -> i64 {
+        let tenant = self.f.tenant().await;
+        self.f.version(&tenant).await
+    }
+
+    // The ids of the refunds in a full download of the till `which`, read in pages of `limit`.
+    async fn downloaded_refunds(&self, which: usize, limit: i64) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let reply = self
+                .f
+                .pull(&self.tills[which].till, cursor.as_deref(), limit)
+                .await;
+            let result = ok(&reply);
+            ids.extend(refund_ids(result["changes"].as_array().unwrap()));
+            cursor = Some(result["nextCursor"].as_str().unwrap().to_owned());
+            if result["hasMore"] == false {
+                return ids;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refund_by_another_tender_reaches_the_till_that_made_the_sale_and_no_other() {
+    let mut s = shop().await;
+    accept_tender(&mut s.f, &s.qris).await;
+    s.bill(FIRST, 1, 1).await;
+    let cursor = first_cursor(&s.f, &s.tills[FIRST].till).await;
+    let second = first_cursor(&s.f, &s.tills[SECOND].till).await;
+    let body = refund(1, &[(5001, 1)], &s.qris, None);
+    let first = created(&s.f.post(&refunds_path(1), &s.owner, &body).await).clone();
+
+    let (changes, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &cursor).await;
+    let pulled = sale_refunds(&changes);
+    assert_eq!(pulled.len(), 1, "{changes:?}");
+    assert_eq!(pulled[0]["action"], "upsert");
+    assert_eq!(pulled[0]["id"], id(8001));
+    assert_eq!(
+        pulled[0]["saleRefund"],
+        json!({
+            "id": id(8001),
+            "saleId": sale_id(1),
+            "createdAt": first["createdAt"],
+            "lines": [{"saleLineId": id(5001), "quantity": 1}],
+        })
+    );
+    assert!(cash_refunds(&changes).is_empty());
+
+    let (others, next) = outlet_changes(&s.f, &s.tills[SECOND].till, &second).await;
+    assert!(others.is_empty(), "{others:?}");
+    assert_ne!(next, second);
+    assert!(s.downloaded_refunds(SECOND, 500).await.is_empty());
+
+    // A repeat stamps nothing.
+    let before = s.version().await;
+    ok(&s.f.post(&refunds_path(1), &s.owner, &body).await);
+    assert_eq!(s.version().await, before);
+}
+
+#[tokio::test]
+async fn a_cash_refund_of_the_back_office_comes_as_both_changes_with_one_id() {
+    let mut s = shop().await;
+    s.bill(FIRST, 1, 1).await;
+    let cursor = first_cursor(&s.f, &s.tills[FIRST].till).await;
+    let body = refund(1, &[(5001, 1)], &s.cash, Some(1));
+    created(&s.f.post(&refunds_path(1), &s.owner, &body).await);
+
+    let (changes, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &cursor).await;
+    assert_eq!(refund_ids(&changes), [id(8001)]);
+    assert_eq!(cash_refunds(&changes)[0]["id"], id(8001));
+}
+
+#[tokio::test]
+async fn a_pushed_refund_comes_to_the_till_of_the_sale_only_when_another_till_made_it() {
+    let mut s = shop().await;
+    accept_tender(&mut s.f, &s.qris).await;
+    s.bill(FIRST, 1, 1).await;
+    let cursor = first_cursor(&s.f, &s.tills[FIRST].till).await;
+
+    let before = s.version().await;
+    s.push_refund(FIRST, 1, 1, 1).await;
+    assert_eq!(s.version().await, before);
+
+    let operation = s.push_refund(SECOND, 2, 1, 2).await;
+    let (changes, next) = outlet_changes(&s.f, &s.tills[FIRST].till, &cursor).await;
+    assert_eq!(refund_ids(&changes), [id(8002)]);
+
+    // Neither the same operation nor the same refund in a new one stamps it again.
+    let reply = s.f.push(&s.tills[SECOND].till, &[operation], 0).await;
+    assert_eq!(statuses(&reply), ["duplicate"], "{}", reply.body);
+    s.push_refund(SECOND, 2, 1, 2).await;
+    let (again, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &next).await;
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[tokio::test]
+async fn a_full_download_holds_the_refunds_of_the_sales_of_the_last_14_days() {
+    let mut s = shop().await;
+    accept_tender(&mut s.f, &s.qris).await;
+    for n in 1..=4 {
+        s.bill(FIRST, n, 1).await;
+        s.push_refund(FIRST, n, n, 1).await;
+    }
+    let cursor = first_cursor(&s.f, &s.tills[FIRST].till).await;
+    s.f.run(&format!(
+        "update sale set sold_at = now() - interval '15 days' where id = '{}';
+         update sale set sold_at = now() - interval '13 days' where id = '{}'",
+        sale_id(1),
+        sale_id(2)
+    ))
+    .await;
+
+    assert_eq!(
+        s.downloaded_refunds(FIRST, 1).await,
+        [id(8002), id(8003), id(8004)]
+    );
+    assert!(s.downloaded_refunds(SECOND, 1).await.is_empty());
+
+    // A page of changes also holds the refund of an older sale.
+    let mut body = refund(1, &[(5001, 1)], &s.qris, None);
+    body["id"] = json!(id(8005));
+    created(&s.f.post(&refunds_path(1), &s.owner, &body).await);
+    let (changes, _) = outlet_changes(&s.f, &s.tills[FIRST].till, &cursor).await;
+    assert_eq!(refund_ids(&changes), [id(8005)]);
+
+    // A till that moved to another outlet refunds no sale of the first one there.
+    let device = s.tills[FIRST].till.device.device.clone();
+    s.tills[FIRST].till = s.f.till_of(&s.owner, 2, &KEY_A, Some(&device)).await;
+    assert!(s.downloaded_refunds(FIRST, 500).await.is_empty());
+}
+
+// The first refund is applied when the second one waits for its sale. The counter of the tenant must
+// still be free then.
+#[tokio::test]
+async fn a_push_takes_the_change_counter_only_after_its_last_operation() {
+    let mut s = shop().await;
+    accept_tender(&mut s.f, &s.qris).await;
+    s.bill(FIRST, 1, 1).await;
+    s.bill(FIRST, 2, 1).await;
+    let c = &mut s.tills[SECOND];
+    let operations: Vec<Value> = [1, 2]
+        .into_iter()
+        .map(|n| {
+            let line = [(5000 + n, 1, 22_000)];
+            let mut payload = pushed_refund(&c.ctx, n, n, &line, &s.qris, "edc_qris");
+            payload["shiftId"] = json!(id(1002));
+            let operation = c.ctx.refund(c.next, payload);
+            c.next += 1;
+            operation
+        })
+        .collect();
+    let mut held =
+        s.f.hold(&format!(
+            "select 1 from sale where id = '{}' for update",
+            sale_id(2)
+        ))
+        .await;
+    let f = &s.f;
+    let till = &s.tills[SECOND].till;
+    let release = async {
+        until_waiting(&mut f.db.connect("postgres").await, 1).await;
+        // Fails at once when the push holds the counter.
+        let mut counter = f
+            .hold("select 1 from tenant_change_seq for update nowait")
+            .await;
+        commit_once_waiting(f, &mut counter, 1).await;
+        commit_once_waiting(f, &mut held, 1).await;
+    };
+    let (reply, ()) = tokio::join!(f.push(till, &operations, 0), release);
+    assert_eq!(statuses(&reply), ["applied", "applied"], "{}", reply.body);
+}
+
+#[tokio::test]
+async fn the_lines_of_a_pulled_refund_are_in_the_order_of_the_receipt() {
+    let mut s = shop().await;
+    accept_tender(&mut s.f, &s.qris).await;
+    // The first line of the receipt has the higher id.
+    let c = &mut s.tills[FIRST];
+    let lines = vec![
+        plain_line(5902, 1, COFFEE, 1, 0),
+        plain_line(5901, 2, COFFEE, 1, 0),
+    ];
+    let sale = c.ctx.sale(c.next, free_sale(&c.ctx, 1, lines));
+    c.next += 1;
+    let reply = s.f.push(&s.tills[FIRST].till, &[sale], 0).await;
+    assert_eq!(statuses(&reply), ["applied"], "{}", reply.body);
+    let body = refund(1, &[(5901, 1), (5902, 1)], &s.qris, None);
+    created(&s.f.post(&refunds_path(1), &s.owner, &body).await);
+
+    let reply = s.f.pull(&s.tills[FIRST].till, None, 500).await;
+    let changes = ok(&reply)["changes"].as_array().unwrap();
+    assert_eq!(
+        sale_refunds(changes)[0]["saleRefund"]["lines"],
+        json!([
+            {"saleLineId": id(5902), "quantity": 1},
+            {"saleLineId": id(5901), "quantity": 1},
+        ])
+    );
 }

@@ -21,7 +21,7 @@ use utoipa::{ToSchema, openapi::Schema};
 use super::{
     body::{
         self, Body, DeviceIngredient, DeviceItem, DeviceModifier, DeviceModifierGroup,
-        DeviceOutletConfig, DeviceStaffProfile, Puller, Which,
+        DeviceOutletConfig, DeviceSaleRefund, DeviceStaffProfile, Puller, Which,
     },
     change::{SyncChangeAction, SyncEntityType},
     contact,
@@ -213,6 +213,9 @@ pub(in crate::api) struct SyncPullChange {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = ingredient_body)]
     ingredient: Option<DeviceIngredient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = sale_refund_body)]
+    sale_refund: Option<DeviceSaleRefund>,
 }
 
 pub(super) fn device_state_example() -> serde_json::Value {
@@ -317,6 +320,13 @@ fn ingredient_body() -> Schema {
     )
 }
 
+fn sale_refund_body() -> Schema {
+    nullable_body(
+        "DeviceSaleRefund",
+        "Filled when `entity` is `sale_refund` and `action` is `upsert`, else absent. It is a refund of a sale that this device made, whoever refunded and by any tender. The device counts what is left of each line from its own refunds and these, each once by `id`. A refund of the sale of another device is never sent, and a refund is never a `delete`.",
+    )
+}
+
 impl SyncPullChange {
     fn new(entity: SyncEntityType, id: Uuid, version: i64, body: Option<Body>) -> Self {
         let action = if body.is_some() {
@@ -339,6 +349,7 @@ impl SyncPullChange {
             modifier: None,
             cash_refund: None,
             ingredient: None,
+            sale_refund: None,
         };
         match body {
             Some(Body::Outlet(outlet)) => change.outlet = Some(outlet),
@@ -351,6 +362,7 @@ impl SyncPullChange {
             Some(Body::Modifier(modifier)) => change.modifier = Some(modifier),
             Some(Body::CashRefund(movement)) => change.cash_refund = Some(movement),
             Some(Body::Ingredient(ingredient)) => change.ingredient = Some(ingredient),
+            Some(Body::SaleRefund(refund)) => change.sale_refund = Some(refund),
             None => {}
         }
         change
@@ -370,7 +382,7 @@ pub(in crate::api) struct SyncPullResult {
     #[schema(
         min_length = 1,
         max_length = 512,
-        examples("v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
+        examples("v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42")
     )]
     next_cursor: String,
     /// True when another page follows. Keep pulling until it is false.
@@ -415,7 +427,7 @@ success_body!(
                 "modifier": null,
                 "cashRefund": null,
             }],
-            "nextCursor": "v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+            "nextCursor": "v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
             "hasMore": false,
             "serverTime": "2026-12-20T09:00:00.000Z",
             "deviceState": device_state_example(),
@@ -454,7 +466,7 @@ response_type!(
     operation_id = "pullChanges",
     tag = crate::api::SYNC_TAG,
     summary = "Pull the reference data of the outlet of the device",
-    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet and the cash refunds paid out of the shifts of the device, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+    description = "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet, the cash refunds paid out of the shifts of the device and the refunds of the sales that the device made in the outlet, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. A refund of a sale that the device made arrives as `upsert` in `saleRefund`, whatever its tender, and the full download holds those of the sales of the last 14 days. A refund that the device itself pushed for its own sale is in no page of changes. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
     params(("x-lumio-app" = ClientApp, Header, description = "The app that calls: `cashier-android` or `cashier-desktop`.", example = "cashier-android")),
     request_body(
         content = SyncPullRequest,
@@ -703,14 +715,19 @@ async fn changes_page(
         (true, Some(last)) => last.version,
         _ => version,
     };
-    // A record the device may not see now is a delete, whatever the writer saw. A cash refund is
-    // the exception: it is stamped for every device of the outlet and only one of them owns its
-    // shift, so for the others it is not a record they held and nothing is sent.
+    // A record the device may not see now is a delete, whatever the writer saw. A cash refund and a
+    // refund of a sale are the exceptions: each is stamped for every device of the outlet and only
+    // one of them owns its shift or made its sale, so for the others it is not a record they held
+    // and nothing is sent.
     let changes = rows
         .iter()
         .filter_map(|row| {
             let body = bodies.remove(&(row.entity, row.id));
-            (body.is_some() || row.entity != SyncEntityType::CashRefund)
+            let is_refund = matches!(
+                row.entity,
+                SyncEntityType::CashRefund | SyncEntityType::SaleRefund
+            );
+            (body.is_some() || !is_refund)
                 .then(|| SyncPullChange::new(row.entity, row.id, row.version, body))
         })
         .collect();

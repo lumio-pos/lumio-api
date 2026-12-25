@@ -3534,6 +3534,8 @@ async fn the_change_log_takes_each_pulled_entity_and_refuses_another() {
         "modifier_group",
         "modifier",
         "cash_refund",
+        "ingredient",
+        "sale_refund",
     ]
     .into_iter()
     .enumerate()

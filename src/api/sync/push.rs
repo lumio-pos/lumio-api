@@ -24,7 +24,9 @@ use utoipa::{
 
 use super::{
     budget::{MAX_OPERATIONS, PushSlot, QUARANTINE_RETRY_AFTER},
-    canonical, contact, ingest,
+    canonical,
+    change::{self, SyncEntityType},
+    contact, ingest,
     instant::is_utc_instant,
     pull::{
         ClientApp, DEVICE_EPOCH_MAX_LEN, StaleEpoch, check_client_version, check_device_epoch,
@@ -659,6 +661,14 @@ pub(in crate::api) async fn push_operations(
     );
     // Last, because a stamp holds the change counter of the tenant until the commit.
     staff_lock::stamp_locked(&tx, &ingested.locked_staff).await?;
+    let refunds: Vec<_> = ingested
+        .refunded_elsewhere
+        .iter()
+        .map(|&(id, outlet_id)| (SyncEntityType::SaleRefund, id, outlet_id))
+        .collect();
+    change::stamp_refunds(&tx, &refunds)
+        .await
+        .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(SyncPushBody::new(
         SyncPushResult {

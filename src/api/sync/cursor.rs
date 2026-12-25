@@ -1,7 +1,7 @@
 // The cursor of `pullChanges`, which a client keeps and sends back unchanged.
 //
-// `v7.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
-// `v7.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
+// `v8.<fingerprint>.<epoch>.c.<version>` says the device holds every change up to a version.
+// `v8.<fingerprint>.<epoch>.s.<snapshot version>.<entity>.<id>` says a full download that was fixed
 // at the snapshot version has sent every record up to the one named, in the order of `ALL`.
 //
 // A cursor that does not parse, that names another epoch or fingerprint, or whose version the
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use super::{change::SyncEntityType, pull::ClientApp};
 use crate::{api::fields::uuid, permission};
 
-const PREFIX: &str = "v7";
+const PREFIX: &str = "v8";
 // The shape of the bodies that only the desktop pulls. Android has no such number, so the cursors it
 // holds stay as they are.
 const DESKTOP_SHAPE: &str = "cashier-desktop.1";
