@@ -892,3 +892,34 @@ async fn a_shift_and_a_sale_read_during_a_write_add_up() {
     let sale = ok(&reply);
     assert_eq!(sale["totalAmount"], sale["tenders"][0]["amount"]);
 }
+
+#[tokio::test]
+async fn a_sale_shows_the_names_of_the_staff_member_and_the_till_as_they_are_now() {
+    let mut s = shop().await;
+    let bill = s.bill(1, 1);
+    s.sell(0, bill).await;
+    let mut unknown = s.bill(2, 1);
+    unknown["staffId"] = json!(id(99));
+    s.sell(0, unknown).await;
+    let staff = s.counters[0].ctx.staff.clone();
+    let device = s.counters[0].till.device.device.clone();
+    s.f.run(&format!(
+        "update staff set name = 'Siti Baru' where id = '{staff}'"
+    ))
+    .await;
+    s.f.run(&format!(
+        "update device set name = 'Kasir depan' where id = '{device}'"
+    ))
+    .await;
+
+    let list = s.list("sort=soldAt").await;
+    let rows = ok(&list);
+    assert_eq!(column(rows, "deviceName"), ["Kasir depan", "Kasir depan"]);
+    assert_eq!(rows[0]["staffName"], "Siti Baru");
+    assert_eq!(rows[1]["staffName"], Value::Null);
+    for (n, name) in [(1, json!("Siti Baru")), (2, Value::Null)] {
+        let reply = s.f.get(&sale_path(n), &s.owner).await;
+        assert_eq!(ok(&reply)["staffName"], name);
+        assert_eq!(ok(&reply)["deviceName"], "Kasir depan");
+    }
+}

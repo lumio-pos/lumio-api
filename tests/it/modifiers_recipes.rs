@@ -183,10 +183,16 @@ async fn the_largest_modifier_group_is_stored_and_a_body_over_256_kib_is_refused
         );
     }
     let name = |number: u32| format!("{number:02}{}", "\u{1F600}".repeat(78));
+    // The first two have the largest price changes a sale takes.
     let options = (0..50)
         .map(|number| {
             let deltas = (301..321).map(|i| delta(i, "-123456789.123")).collect();
-            option(&name(number), 0, deltas)
+            let price_delta = match number {
+                0 => 10_000_000_000_000,
+                1 => -10_000_000_000_000,
+                _ => 0,
+            };
+            option(&name(number), price_delta, deltas)
         })
         .collect();
     let largest = group(401, &name(50), options)
@@ -259,6 +265,20 @@ async fn createmodifiergroup_and_replacemodifiergroup_refuse_what_the_rules_do_n
         (with("minChoices", json!(-1)), "minChoices"),
         (with("maxChoices", json!(0)), "maxChoices"),
         (with("id", json!("not-an-id")), "id"),
+        (
+            with(
+                "options",
+                json!([option("Large", 10_000_000_000_001, vec![])]),
+            ),
+            "options.0.priceDelta",
+        ),
+        (
+            with(
+                "options",
+                json!([option("Large", -10_000_000_000_001, vec![])]),
+            ),
+            "options.0.priceDelta",
+        ),
         (
             with_delta(vec![delta(301, "1.2345")]),
             "options.0.ingredientDeltas.0.quantity",

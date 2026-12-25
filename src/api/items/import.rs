@@ -33,10 +33,11 @@ use crate::{
             PayloadTooLarge, TenantSettingWriteRefused, database_error, invalid_field,
             response_examples,
         },
-        fields::{display_text, optional_text, stored_name},
+        fields::{display_text, optional_text, rupiah, stored_name},
         json::ApiJson,
         principal::Principal,
         read_only::ensure_writable,
+        shifts::MAX_AMOUNT,
         stock::Costs,
         sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
     },
@@ -103,8 +104,8 @@ pub(in crate::api) struct ItemImportRow {
     /// Name of the category, with the rules of `name` in `createCategory`. Letter case is ignored, and a category that does not exist is created. A new item is uncategorised by default.
     #[schema(min_length = 1, max_length = 60, examples("Drinks"))]
     category_name: Option<String>,
-    /// List price in whole rupiah, 0 or more. A new item needs it.
-    #[schema(format = Int64, minimum = 0, examples(8000))]
+    /// List price in whole rupiah. A new item needs it.
+    #[schema(format = Int64, minimum = 0, maximum = 10000000000000_i64, examples(8000))]
     price: Option<i64>,
     /// Typed cost of one unit. 0 is read as null, because another app can write 0 where nobody entered a cost, and a cost of 0 would count the whole price as profit. A cost that really is 0, as for a service, is typed in the item.
     #[schema(pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$", examples("2800"))]
@@ -285,12 +286,10 @@ impl ItemImportRow {
             path("categoryName"),
             categories::NAME_MAX,
         )?;
-        if self.price.is_some_and(|price| price < 0) {
-            return Err(invalid_field(
-                path("price"),
-                "`price` is 0 or more.".to_owned(),
-            ));
-        }
+        let price = self
+            .price
+            .map(|price| rupiah(price, 0..=MAX_AMOUNT, path("price")))
+            .transpose()?;
         let cost_e4 = self
             .cost_amount
             .map(|raw| typed_cost_field(raw, path("costAmount")))
@@ -300,7 +299,7 @@ impl ItemImportRow {
             name,
             barcode,
             category_name,
-            price: self.price,
+            price,
             cost_e4: cost_e4.filter(|cost_e4| *cost_e4 != 0),
             unit,
             sale_kind: self.sale_kind,

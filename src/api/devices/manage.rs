@@ -29,7 +29,7 @@ use crate::{
         fields::{display_text, path_uuid},
         json::ApiJson,
         paging::{Paging, sort_key},
-        principal::Principal,
+        principal::{AnyPrincipal, Principal},
         query::ApiQuery,
         read_only::ensure_writable,
         subscription::utc_text,
@@ -181,7 +181,7 @@ fn sort_order(raw: Option<&str>) -> Result<(device::Column, Order), Response> {
     summary = "List the cashier devices the user can see",
     description = "Returns one page of the devices of the outlets the user works in, and `meta.total` counts only those. It needs `devices.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. `state` is the state a device has at the time of the call, and it filters before the page is cut. The order is `sort`, then `id`.",
     params(DeviceListQuery),
-    security(("session" = [])),
+    security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "A page of devices.", body = DeviceListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -192,7 +192,7 @@ fn sort_order(raw: Option<&str>) -> Result<(device::Column, Order), Response> {
     ),
 )]
 pub(in crate::api) async fn list_devices(
-    principal: Principal,
+    principal: AnyPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<DeviceListQuery>, Response>,
 ) -> Result<Json<DeviceListBody>, Response> {
@@ -239,7 +239,7 @@ pub(in crate::api) async fn list_devices(
     summary = "Get a cashier device",
     description = "Returns one device, revoked or not. It needs `devices.view`. A device that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-170001`.",
     params(("deviceId" = String, Path, format = "uuid", description = "The device.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d10")),
-    security(("session" = [])),
+    security(("session" = []), ("bearer" = [])),
     responses(
         (status = OK, description = "The device.", body = DeviceBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -251,7 +251,7 @@ pub(in crate::api) async fn list_devices(
     ),
 )]
 pub(in crate::api) async fn get_device(
-    principal: Principal,
+    principal: AnyPrincipal,
     State(database): State<Database>,
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceBody>, Response> {

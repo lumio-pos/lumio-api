@@ -70,6 +70,9 @@ pub(super) struct Session {
     permissions: Vec<String>,
     #[schema(schema_with = outlet_ids)]
     outlet_ids: Vec<String>,
+    /// True when the profile works in every outlet, the ones opened later included.
+    #[schema(examples(false))]
+    has_all_outlets: bool,
     #[schema(schema_with = subscription_status)]
     subscription_status: SubscriptionStatus,
 }
@@ -119,6 +122,7 @@ impl SessionBody {
                 },
                 permissions: person.permissions,
                 outlet_ids: person.outlet_ids.iter().map(Uuid::to_string).collect(),
+                has_all_outlets: person.has_all_outlets,
                 subscription_status,
             },
         }
@@ -142,6 +146,7 @@ fn result() -> Schema {
             "role": {"id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca1", "name": "Owner"},
             "permissions": ["sales.sell", "shifts.open"],
             "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"],
+            "hasAllOutlets": false,
             "subscriptionStatus": subscription::example(),
         })])
         .into()

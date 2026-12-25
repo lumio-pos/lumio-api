@@ -443,6 +443,11 @@ async fn a_change_to_the_profile_applies_at_the_next_request() {
     permissions.sort();
     assert_eq!(reply.body["result"]["role"]["name"], "Manager");
     assert_eq!(permissions, manager_permissions);
+    assert_eq!(reply.body["result"]["hasAllOutlets"], true);
+
+    f.run("update staff set has_all_outlets = false").await;
+    let reply = f.get_session(Some(&signed_in.cookie)).await;
+    assert_eq!(reply.body["result"]["hasAllOutlets"], false);
 
     f.run("update staff set account_id = null").await;
     assert_not_signed_in(&f.get_session(Some(&signed_in.cookie)).await);

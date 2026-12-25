@@ -441,8 +441,12 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     free["price"] = json!(0);
     assert_eq!(add_item(&f, &owner, &free).await["price"], 0);
     let mut large = item(205, "Gold");
-    large["price"] = json!(i64::MAX);
-    assert_eq!(add_item(&f, &owner, &large).await["price"], i64::MAX);
+    // The most a sale takes.
+    large["price"] = json!(10_000_000_000_000_i64);
+    assert_eq!(
+        add_item(&f, &owner, &large).await["price"],
+        10_000_000_000_000_i64
+    );
 
     let with = |key: &str, value: Value| {
         let mut body = item(206, "Coffee");
@@ -453,6 +457,7 @@ async fn an_item_is_made_with_its_defaults_and_createitem_refuses_what_the_rules
     for (body, field) in [
         (with("price", Value::Null), "price"),
         (with("price", json!(-1)), "price"),
+        (with("price", json!(10_000_000_000_001_i64)), "price"),
         (with("name", json!("")), "name"),
         (with("name", json!("a".repeat(121))), "name"),
         (with("name", json!("Coffee ")), "name"),

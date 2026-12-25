@@ -20,7 +20,7 @@ use super::{
         InvalidQueryRequest, NotSignedIn, PayloadTooLarge, WriteRefused, database_error,
         invalid_field, response_type,
     },
-    fields::{body_uuid, optional_text, path_uuid, stored_name, uuid_param},
+    fields::{body_uuid, optional_text, path_uuid, rupiah, stored_name, uuid_param},
     json::ApiJson,
     outlets::{OutletReadRefused, OutletSettingWriteRefused},
     paging::{Paging, SortBy},
@@ -348,12 +348,7 @@ pub(super) async fn create_expense(
         .map(|raw| body_uuid(raw, "outletId"))
         .transpose()?;
     let business_date = body_date(&body.business_date, "businessDate")?;
-    if !(1..=MAX_AMOUNT).contains(&body.amount) {
-        return Err(invalid_field(
-            "amount",
-            format!("`amount` is from 1 to {MAX_AMOUNT}."),
-        ));
-    }
+    rupiah(body.amount, 1..=MAX_AMOUNT, "amount")?;
     let note = optional_text(body.note, "note", NOTE_MAX)?;
     if matches!(body.kind, ExpenseKind::Other) && note.is_none() {
         return Err(invalid_field(

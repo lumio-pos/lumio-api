@@ -327,6 +327,10 @@ async fn a_fault_of_the_request_refuses_all_of_it() {
             "rows.0.price",
         ),
         (
+            json!([good(0), {"name": "Teh", "price": 10_000_000_000_001_i64}]),
+            "rows.1.price",
+        ),
+        (
             json!([{"name": "Teh", "price": 1000, "costAmount": "1.00001"}, good(1)]),
             "rows.0.costAmount",
         ),
@@ -499,7 +503,7 @@ async fn the_largest_import_fits_the_body_limit() {
                 "name": format!("{row:x>120}"),
                 "barcode": format!("{row:0>64}"),
                 "categoryName": format!("{row:x>60}"),
-                "price": i64::MAX,
+                "price": 10_000_000_000_000_i64,
                 "costAmount": "999999999.9999",
                 "unit": "x".repeat(16),
                 "saleKind": "cash_withdrawal",

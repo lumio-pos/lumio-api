@@ -26,10 +26,10 @@ use super::{
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest,
         InvalidQueryOrCursorRequest, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, WriteRefused, database_error, internal, invalid_field,
-        response_examples, response_type,
+        PermissionRefused, WriteRefused, database_error, internal, response_examples,
+        response_type,
     },
-    fields::{display_text, path_uuid, stored_name, uuid_param},
+    fields::{display_text, path_uuid, rupiah, stored_name, uuid_param},
     json::ApiJson,
     paging::{Paging, SortBy},
     principal::{AnyPrincipal, Principal},
@@ -732,20 +732,25 @@ pub(in crate::api) async fn staff_names(
     Ok(rows.into_iter().map(|row| (row.id, row.name)).collect())
 }
 
+pub(in crate::api) async fn device_names(
+    tx: &TenantTx,
+    ids: impl IntoIterator<Item = Uuid>,
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    let ids: BTreeSet<Uuid> = ids.into_iter().collect();
+    let rows = device::Entity::find()
+        .filter(device::Column::Id.is_in(ids))
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    Ok(rows.into_iter().map(|row| (row.id, row.name)).collect())
+}
+
 // The names a shift shows: the till and the staff members, looked up once for a page.
 async fn lookups(
     tx: &TenantTx,
     rows: &[shift::Model],
 ) -> Result<(HashMap<Uuid, String>, HashMap<Uuid, String>), ApiError> {
-    let device_ids: BTreeSet<Uuid> = rows.iter().map(|row| row.device_id).collect();
-    let devices = device::Entity::find()
-        .filter(device::Column::Id.is_in(device_ids))
-        .all(tx)
-        .await
-        .map_err(database_error)?
-        .into_iter()
-        .map(|row| (row.id, row.name))
-        .collect();
+    let devices = device_names(tx, rows.iter().map(|row| row.device_id)).await?;
     let names = staff_names(
         tx,
         rows.iter()
@@ -1032,13 +1037,8 @@ pub(super) async fn force_close_shift(
     let ApiJson(body) = body?;
     let shift_id = path_uuid(&shift_id, "shiftId")?;
     let note = display_text(body.note, "note", NOTE_MAX)?;
-    if let Some(counted) = body.counted_cash
-        && !(0..=MAX_AMOUNT).contains(&counted)
-    {
-        return Err(invalid_field(
-            "countedCash",
-            format!("`countedCash` is from 0 to {MAX_AMOUNT}."),
-        ));
+    if let Some(counted) = body.counted_cash {
+        rupiah(counted, 0..=MAX_AMOUNT, "countedCash")?;
     }
     let session = &principal.session;
 

@@ -79,6 +79,8 @@ Server fields on `Sale`:
 |---|---|---|---|
 | `outletId` | string, uuid | required | Outlet of the sale. Comes from the enrolment of the `createdEpoch` of the op that carried the sale (`sync.md`, C115). |
 | `deviceId` | string, uuid | required | Device that sold it. Comes from the device credential of the push. |
+| `staffName` | string | required, nullable | Name of the staff member now. Null when the tenant has no profile with `staffId`. Settled by the session on 25 December 2026 (LUM-117). |
+| `deviceName` | string | required | Name of the device now. Settled by the session on 25 December 2026 (LUM-117). |
 | `businessDate` | string, date | required | Business date computed at ingest from the outlet time zone and cut-off. |
 | `receivedAt` | string, date-time | required | Time the sale was ingested. |
 | `status` | `SaleStatus` | required | Refund state. |
@@ -93,7 +95,7 @@ Server fields on each line of `Sale`:
 | `refundedQuantity` | integer, int32 | required | Quantity refunded so far, a whole number. |
 | `refundedAmount` | integer, int64 | required | Amount refunded so far, by the rule of `RefundLineCreate` for `refundedQuantity`. A pushed refund can have paid back another amount, and is then flagged. |
 
-`SaleSummary` is one row of the sale list. It carries the sync fields `id`, `shiftId`, `staffId`, `soldAt`, `orderNumber`, `receiptNumber`, `discountAmount`, `taxAmount`, `totalAmount` and `tenders` (as `SaleTenderSummary`), and the server fields `outletId`, `deviceId`, `businessDate`, `status` and `flags`.
+`SaleSummary` is one row of the sale list. It carries the sync fields `id`, `shiftId`, `staffId`, `soldAt`, `orderNumber`, `receiptNumber`, `discountAmount`, `taxAmount`, `totalAmount` and `tenders` (as `SaleTenderSummary`), and the server fields `outletId`, `deviceId`, `staffName`, `deviceName`, `businessDate`, `status` and `flags`.
 
 `SaleTenderSummary`: the `SaleTender` fields `tenderId`, `kind`, `name` and `amount`.
 
@@ -213,7 +215,7 @@ Read `conventions.md`, "Envelope, errors and request id", "Shared failures", "Pa
 - Request: path parameter `saleId`, uuid.
 - Response: 200, `result` is `Sale`.
 - Errors: 404 `E-400001`: no such sale for this tenant, or the sale is in an outlet outside the caller's scope. The two cases look the same.
-- Rules: returns the snapshots as pushed. A later catalogue, price, staff or tender rename never changes it. `lines[].refundedQuantity`, `refundedAmount` and `refunds` show the refund state.
+- Rules: returns the snapshots as pushed. `staffName`, `deviceName` and the `tenderName` of each refund are the names now. No other rename or price change shows. Settled by the session on 25 December 2026 (LUM-117). `lines[].refundedQuantity`, `refundedAmount` and `refunds` show the refund state.
   - Settled by the session on 21 December 2026 (LUM-62): the read is done in one transaction. `lines` are in the order of `position`, then `id`. `lines[].costAmount` is null for a caller without `costs.view`, always for a device, and when the cost is unknown. A rate or a percent has no trailing zero (`12.5`, `10`). `refunds` lists the refunds of the sale oldest first, for every caller, and `refundedQuantity` and `refundedAmount` of a line count them (LUM-63). `feeAmount` of a tender is not shown. `costAmount` is the cost of the whole line, so it has no cap of 9 whole digits: 3 units at a cost of Rp 500,000,000 each give `"1500000000"`.
 - Status: Proposal (O1.SAL, O4, O6).
 

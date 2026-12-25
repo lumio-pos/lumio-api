@@ -520,6 +520,7 @@ async fn the_alerts_say_what_is_an_ingredient_and_filter_the_negative_ones() {
     let negative = f.get(&format!("{ALERTS}?isNegative=true"), &owner).await;
     assert_eq!(listed(&negative), [(id(BEANS), true)]);
     assert_eq!(negative.body["meta"]["total"], 1);
+    assert_eq!(column(ok(&all), "unit"), ["pcs", "pcs"]);
     let low = f.get(&format!("{ALERTS}?isNegative=false"), &owner).await;
     assert_eq!(listed(&low), [(id(SUGAR), false)]);
     assert_eq!(low.body["meta"]["total"], 1);
@@ -1296,19 +1297,21 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
     }
 
     // An item that stops being stocked keeps its level and its ledger, and takes no more writes.
+    assert_eq!(
+        ok(&f.get(&level(1, SUGAR), &owner).await)["isStocked"],
+        true
+    );
     f.run(&format!(
         "update item set is_stocked = false where id = '{}'",
         id(SUGAR)
     ))
     .await;
-    assert_eq!(
-        ok(&f.get(&levels(1), &owner).await)
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
-    assert_eq!(ok(&f.get(&level(1, SUGAR), &owner).await)["onHand"], "10");
+    let all = f.get(&levels(1), &owner).await;
+    assert_eq!(column(ok(&all), "itemName"), ["Beans", "Milk", "Sugar"]);
+    assert_eq!(ok(&all)[2]["isStocked"], false);
+    let sugar = f.get(&level(1, SUGAR), &owner).await;
+    assert_eq!(ok(&sugar)["isStocked"], false);
+    assert_eq!(ok(&sugar)["onHand"], "10");
     let movements_of = f
         .get(&format!("{}?itemId={}", movements(1), id(SUGAR)), &owner)
         .await;

@@ -22,7 +22,7 @@ use super::{
         NotSignedIn, PayloadTooLarge, PermissionRefused, TenantSettingWriteRefused, database_error,
         invalid_field, response_examples, response_type,
     },
-    fields::{body_uuid, display_text, path_uuid},
+    fields::{body_uuid, display_text, path_uuid, rupiah},
     items::ingredients_among,
     json::ApiJson,
     paging::{Paging, SortBy},
@@ -30,6 +30,7 @@ use super::{
     quantity::{self, IngredientQuantity, capped_quantities_schema, quantities_schema},
     query::ApiQuery,
     read_only::ensure_writable,
+    shifts::MAX_AMOUNT,
     subscription::utc_text,
     sync::change::{SyncChangeAction, SyncEntityType, stamp_tenant_wide_many},
 };
@@ -43,7 +44,7 @@ use crate::{
 };
 
 const NAME_MAX: usize = 80;
-const OPTIONS_MAX: usize = 50;
+pub(super) const OPTIONS_MAX: usize = 50;
 const DELTAS_MAX: usize = 20;
 
 fn option_deltas_of_group() -> Schema {
@@ -202,7 +203,7 @@ pub(super) struct ModifierOptionInput {
     #[schema(min_length = 1, max_length = 80, examples("Large"))]
     name: String,
     /// Whole rupiah added to the price of the line for each unit sold. May be 0 or negative.
-    #[schema(format = Int64, examples(3000))]
+    #[schema(format = Int64, minimum = -10000000000000_i64, maximum = 10000000000000_i64, examples(3000))]
     price_delta: i64,
     /// False keeps the option archived or creates it archived.
     #[schema(examples(true))]
@@ -537,6 +538,11 @@ fn option_fields(
         ));
     }
     let name = display_text(option.name, format!("options.{position}.name"), NAME_MAX)?;
+    let price_delta = rupiah(
+        option.price_delta,
+        -MAX_AMOUNT..=MAX_AMOUNT,
+        format!("options.{position}.priceDelta"),
+    )?;
     let deltas_field = format!("options.{position}.ingredientDeltas");
     if option.ingredient_deltas.len() > DELTAS_MAX {
         return Err(invalid_field(
@@ -559,7 +565,7 @@ fn option_fields(
     Ok(OptionFields {
         id,
         name,
-        price_delta: option.price_delta,
+        price_delta,
         is_active: option.is_active,
         deltas_as_sent,
         deltas,
