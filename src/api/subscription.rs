@@ -179,7 +179,7 @@ where
     operation_id = "getSubscriptionStatus",
     tag = super::BILLING_TAG,
     summary = "Get the subscription state of the tenant",
-    description = "Returns the state of the tenant of the cookie, of the owner-app bearer token or of a cashier device's access token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. A device that is locked can call it too, and the call is not a contact that unlocks it. A revoked device gets 403 `E-170005`. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. An instant that ends a state already belongs to the next one. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
+    description = "Returns the state of the tenant of the cookie, of the owner-app bearer token or of a cashier device's access token, and whether it may sell. It needs no permission beyond a live session and works in every state, `read_only` included. A device that is locked can call it too, and the call is not a contact that unlocks it. A revoked device gets 403 `E-170005`. The state is worked out from the stored trial and paid period and the time of the request, so it moves on its own at each end. While Lumio staff have suspended the tenant it is `read_only`, whatever the stored dates give. An instant that ends a state already belongs to the next one. `createSession` and `getSession` return the same object as `subscriptionStatus`.",
     security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The subscription state of the tenant.", body = SubscriptionStatusBody),

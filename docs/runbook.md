@@ -371,6 +371,12 @@ The VM keeps three releases. An older one is still on its GitHub Release.
 
 Never roll back to `v0.1.0` once a shop sells with the release after it (`select count(*) from sale` is above 0). Fix forward with a patch release. `v0.1.0` starts on the newer schema, but the tills then send and expect what it does not know: it parks a pushed `refund.create` for good (`E-200002`), gives the `cash_refund` of a refund an id of its own, so the till counts that cash twice, sends every item again without `saleKind`, and counts the amount of a top-up as sales. Settled by the session on 23 December 2026 (LUM-155). A discount of the kind `buy_get` closes this way back too, before any sale: `v0.1.0` does not know the kind, so `/discounts` and the pull of every till of that shop answer 500 while one is stored, and it cannot be switched off there.
 
+A release without the suspension of a shop (added by LUM-357) lets a suspended shop sell and write again, and its console neither shows nor ends a suspension. The data of such a shop is still not deleted, and the suspension counts again once you go forward. Tell every Owner which shops it is about:
+
+```
+sudo -u postgres psql -X --dbname=lumio -c "select t.name, s.suspended_at from subscription s join tenant t on t.id = s.tenant_id where s.suspended_at is not null"
+```
+
 A release that adds a permission needs one more step, because an older binary's Owner holds only the names that binary knows. It refuses the Owner, with `E-130005`, every action on a role, or on a staff member whose role, that holds the new name. After a rollback to a release without `sales.manual-price` and `expenses.manage` (added by LUM-133 and LUM-136), run this and keep the list that it prints, each role with the names it had:
 
 ```
