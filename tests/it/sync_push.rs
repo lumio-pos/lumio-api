@@ -240,8 +240,9 @@ async fn a_revoked_device_is_refused_when_the_week_after_the_revoke_is_over() {
     ))
     .await;
     ok(&s.f.push(&s.till, &[], 5).await);
+    // A minute more, because the clock of a database in a virtual machine can run ahead of the API.
     s.f.run(&format!(
-        "update device set revoked_at = now() - interval '7 days' where id = '{device}'"
+        "update device set revoked_at = now() - interval '7 days 1 minute' where id = '{device}'"
     ))
     .await;
     let reply = s.f.push(&s.till, &[], 5).await;
