@@ -25,6 +25,7 @@ use crate::common::{
         profit,
     },
     invalid_query, out_of_scope, query_refused, send, sign_up,
+    stock::outlet_lock,
     sync::{
         COFFEE, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale, paid_sale,
         plain_line, refund_body, service_lines, statuses, sync_post, till_shop,
@@ -1575,14 +1576,6 @@ async fn a_sale_the_server_refuses_leaves_no_figure() {
         s.f.scalar("select sales_count from daily_sales_rollup")
             .await;
     assert_eq!(counted, 1);
-}
-
-// The lock that every writer of the stock of the first outlet takes.
-fn outlet_lock() -> String {
-    format!(
-        "select pg_advisory_xact_lock(hashtextextended('stock:' || '{}', 0))",
-        id(1)
-    )
 }
 
 #[tokio::test]

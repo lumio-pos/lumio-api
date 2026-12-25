@@ -10,9 +10,9 @@
 // shift and the stock of an earlier operation when it waits. So two cycles remain: a push against
 // another refund of the same sale at the same moment, and a push of a till with two open shifts
 // (the flag `second_open_on_device`) that takes the second one against a refund that names it.
-// PostgreSQL stops one of the two. The push is sent again, and `createRefund` answers 500 and is
-// safe to repeat. The refund itself is claimed after the levels, because its time is read once the
-// locks are held (`stock/ledger.rs`), and the app has no right to change that time later.
+// PostgreSQL stops one of the two, which answers 503 and is safe to repeat. The refund itself is
+// claimed after the levels, because its time is read once the locks are held (`stock/ledger.rs`),
+// and the app has no right to change that time later.
 
 use std::collections::HashSet;
 

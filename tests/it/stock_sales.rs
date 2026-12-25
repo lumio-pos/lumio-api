@@ -9,6 +9,7 @@ use crate::common::{
     Reply, SignedIn,
     device::{KEY_B, Till, revoke_path},
     fixture::{Fixture, ITEMS, commit_later, created, id, ingredient, item, ok},
+    stock::outlet_lock,
     sync::{
         Ctx, error, flags, free_line as line, free_sale, pushed_refund, results, statuses,
         till_shop,
@@ -548,13 +549,6 @@ async fn a_read_only_tenant_and_a_revoked_device_still_take_stock_out() {
 
 // The writers of an outlet take one lock before any level, so a sale waits for a writer that holds
 // it even when its own levels are free.
-fn outlet_lock() -> String {
-    format!(
-        "select pg_advisory_xact_lock(hashtextextended('stock:' || '{}', 0))",
-        id(1)
-    )
-}
-
 #[tokio::test]
 async fn a_sale_waits_for_the_stock_lock_of_its_outlet_before_any_level() {
     let mut s = shop().await;

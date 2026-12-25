@@ -849,7 +849,7 @@ impl Reader {
 // makes an enrolment code for a till or revokes it locks the profile and then the till, so the two
 // can wait on each other. Two devices that send the same operation ids in opposite order (cloned
 // outboxes) wait on each other at the unique index of the ids in the same way. The database ends
-// one after a second, and a push that is ended is a 500, which the device answers by sending the
+// one after a second, and a push that is ended is a 503, which the device answers by sending the
 // same batch again. That retry is accepted.
 async fn lock_device(
     tx: &TenantTx,

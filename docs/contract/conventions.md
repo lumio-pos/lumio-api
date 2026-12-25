@@ -24,7 +24,7 @@ Every code below exists in `src/api/error.rs`. The area files use the name in br
 | `E-100001` | 500 | An unexpected error in the service. |
 | `E-100002` | 404 | No route matches the path. |
 | `E-100003` | 405 | The path exists but not for this method. The `Allow` header lists the methods it accepts. |
-| `E-100004` | 503 | The database cannot serve the request now, or a statement ran past its time limit. Retry later. Settled by the session on 21 December 2026 (LUM-64). |
+| `E-100004` | 503 | The database cannot serve the request now, a statement ran past its time limit, or PostgreSQL stopped the request to end a deadlock. Retry later. Settled by the session on 21 December 2026 (LUM-64), the deadlock on 25 December 2026 (LUM-323). |
 | `E-100005` (`invalid_body`) | 400 | The body does not match its schema or breaks a rule that no area owns. `field` names the cause. A JSON body that has not arrived after 30 seconds answers it too, on `_root`, except on `pushOperations`. Nothing is stored then, and the same request may be sent again. Settled by the session on 23 December 2026 (LUM-114). |
 | `E-100008` (`invalid_query`) | 400 | A query or path parameter is missing, malformed or out of range. `field` names the parameter, a path parameter included. A query that cannot be read as a whole, such as a number that is not a number, an unknown enum value or a missing required parameter, is on `_root`, as a body is. Settled by the session on 22 December 2026 (LUM-90). |
 | `E-100011` (`invalid_cursor`) | 400 | The cursor is malformed. `field` is `cursor`. A cursor time before 4714 BC, which no row has, is malformed too. |
