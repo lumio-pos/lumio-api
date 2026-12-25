@@ -284,7 +284,7 @@ pub(in crate::api) async fn get_profit_report(
     let tx = report_tx(&database, session.tenant_id).await?;
     let sales = summary_lines(&tx, &range, &outlet_ids).await?;
     let mut values = range_values(&tx, &range, &outlet_ids);
-    values.push((session.has_all_outlets && outlet_id.is_none()).into());
+    values.push((session.has_all_outlets() && outlet_id.is_none()).into());
     let costs = cost_lines(&tx, values).await?;
     tx.commit().await.map_err(database_error)?;
     let report = profit_report(range, &sales, costs, data_as_of)?;

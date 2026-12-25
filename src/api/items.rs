@@ -28,14 +28,14 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, TenantSettingWriteRefused, constraint, database_error, invalid_field,
+        StaffReadRefused, StaffTenantWriteRefused, constraint, database_error, invalid_field,
         invalid_query, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, rupiah, stored_name, text_param, uuid},
     item_photos::{ItemPhoto, photo_of, photo_of_item, photo_rows, photo_schema},
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::Principal,
+    principal::{StaffPrincipal, require},
     query::ApiQuery,
     read_only::ensure_writable,
     shifts::MAX_AMOUNT,
@@ -1124,20 +1124,20 @@ pub(super) fn contains_pattern(text: &str) -> String {
     operation_id = "listItems",
     tag = super::CATALOGUE_TAG,
     summary = "List the items of the tenant",
-    description = "Returns one page of the items of the tenant, the archived ones and the ingredients included unless a filter says otherwise. It needs `catalogue.view`. The order is `sort`, then `id`. `search` finds a part of a name and a whole barcode, and `barcode` finds one barcode. A `categoryId` that no category has lists nothing. A cashier device does not call it: it gets the items that are on sale in its outlet in its pull.",
-    params(ItemListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the items of the tenant, the archived ones and the ingredients included unless a filter says otherwise. It needs `catalogue.view`. The order is `sort`, then `id`. `search` finds a part of a name and a whole barcode, and `barcode` finds one barcode. A `categoryId` that no category has lists nothing. A cashier device calls it for its staff member. The items that it sells come in its pull.",
+    params(ItemListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of items.", body = ItemListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_items(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     State(urls): State<Option<PhotoUrls>>,
     query: Result<ApiQuery<ItemListQuery>, Response>,
@@ -1183,7 +1183,8 @@ pub(super) async fn list_items(
     }
     let select = sort.apply(select, &[item::Column::Id]);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -1192,7 +1193,7 @@ pub(super) async fn list_items(
     let mut groups = groups_of_items(&tx, &ids).await?;
     let photos = photo_rows(&tx, &ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let costs = Costs::of(&principal.session);
+    let costs = Costs::of(person);
     let items = rows
         .into_iter()
         .map(|row| {
@@ -1211,7 +1212,8 @@ pub(super) async fn list_items(
     operation_id = "createItem",
     tag = super::CATALOGUE_TAG,
     summary = "Create an item",
-    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An archived item and an item turned off everywhere reach none, and an ingredient that is on reaches the desktop cashier only. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
+    description = "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A cashier device calls it for its staff member. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An archived item and an item turned off everywhere reach none, and an ingredient that is on reaches the desktop cashier only. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
+    params(StaffPrincipal),
     request_body(
         content = ItemCreate,
         description = "The new item.",
@@ -1230,13 +1232,13 @@ pub(super) async fn list_items(
             "unavailableOutletIds": [],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The item is created.", body = ItemBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored item is returned and nothing changed.", body = ItemBody),
         (status = BAD_REQUEST, response = inline(CreateItemInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = CONFLICT, response = inline(CreateItemConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -1244,7 +1246,7 @@ pub(super) async fn list_items(
     ),
 )]
 pub(super) async fn create_item(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     State(urls): State<Option<PhotoUrls>>,
     body: Result<ApiJson<ItemCreate>, Response>,
@@ -1256,12 +1258,14 @@ pub(super) async fn create_item(
     }
     let id = body_uuid(&body.id, "id")?;
     let fields = ItemInput::from(body).check()?;
-    principal.require_all_outlets()?;
-    let costs = Costs::of(&principal.session);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
+    if fields.cost_e4.is_some() {
+        require(&person, Permission::CostsView)?;
+    }
+    let costs = Costs::of(&person);
     ensure_writable(&tx).await?;
     let hash = fields.create_hash();
     // A repeat is answered before the category, the outlets and the groups are checked, so it
@@ -1283,7 +1287,7 @@ pub(super) async fn create_item(
                     add_groups(&tx, id, &fields.modifier_group_ids).await?;
                     audit::record(
                         &tx,
-                        principal.session.actor(),
+                        person.actor(),
                         "item.create",
                         "item",
                         id,
@@ -1323,33 +1327,37 @@ pub(super) async fn create_item(
     operation_id = "getItem",
     tag = super::CATALOGUE_TAG,
     summary = "Get an item",
-    description = "Returns one item, whether it is on, archived or an ingredient. It needs `catalogue.view`. An item that does not exist, or belongs to another tenant, answers 404 `E-210009`.",
-    params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
-    security(("session" = [])),
+    description = "Returns one item, whether it is on, archived or an ingredient. It needs `catalogue.view`. An item that does not exist, or belongs to another tenant, answers 404 `E-210009`. A cashier device calls it for its staff member.",
+    params(
+        ("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The item.", body = ItemBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = NOT_FOUND, response = inline(ItemMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_item(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     State(urls): State<Option<PhotoUrls>>,
     Path(item_id): Path<String>,
 ) -> Result<Json<ItemBody>, Response> {
     principal.require(Permission::CatalogueView)?;
     let item_id = path_uuid(&item_id, "itemId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     let row =
         create::find_locked::<item::Entity>(&tx, item_id, false, ApiError::ItemNotFound).await?;
-    let item = stored_item(&tx, row, urls.as_ref(), Costs::of(&principal.session)).await?;
+    let item = stored_item(&tx, row, urls.as_ref(), Costs::of(person)).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ItemBody::new(item, Meta::default())))
 }
@@ -1360,8 +1368,11 @@ pub(super) async fn get_item(
     operation_id = "updateItem",
     tag = super::CATALOGUE_TAG,
     summary = "Replace an item or archive it",
-    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount. A change of an ingredient, its cost included, reaches the desktop cashier, and one that is archived or made an item on sale leaves it. The Android cashier gets no cost and no ingredient.",
-    params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
+    description = "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A cashier device calls it for its staff member. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a person without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount. A change of an ingredient, its cost included, reaches the desktop cashier, and one that is archived or made an item on sale leaves it. The Android cashier gets no cost and no ingredient.",
+    params(
+        ("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = ItemInput,
         description = "The whole item.",
@@ -1381,12 +1392,12 @@ pub(super) async fn get_item(
             "unavailableOutletIds": [],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The item after the change.", body = ItemBody),
         (status = BAD_REQUEST, response = inline(UpdateItemInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(ItemMissing)),
         (status = CONFLICT, response = inline(UpdateItemConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -1395,7 +1406,7 @@ pub(super) async fn get_item(
     ),
 )]
 pub(super) async fn update_item(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     State(urls): State<Option<PhotoUrls>>,
     Path(item_id): Path<String>,
@@ -1408,11 +1419,13 @@ pub(super) async fn update_item(
     }
     let item_id = path_uuid(&item_id, "itemId")?;
     let mut fields = body.check()?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
+    if fields.cost_e4.is_some() {
+        require(&person, Permission::CostsView)?;
+    }
     ensure_writable(&tx).await?;
     // The category before the item, and the counter last, as in every writer of the catalogue.
     check_category(&tx, fields.category_id, fields.is_active).await?;
@@ -1424,7 +1437,7 @@ pub(super) async fn update_item(
     let before_groups = groups_of_item_id(&tx, item_id).await?;
 
     // A caller without `costs.view` reads null, so its null does not mean unknown.
-    if principal.require(Permission::CostsView).is_err() {
+    if require(&person, Permission::CostsView).is_err() {
         fields.cost_e4 = row.cost_e4;
     }
     let (mut changes, active) = column_changes(&row, &fields);
@@ -1480,13 +1493,7 @@ pub(super) async fn update_item(
             add_groups(&tx, item_id, &fields.modifier_group_ids).await?;
         }
         changes
-            .write(
-                &tx,
-                principal.session.actor(),
-                "item.update",
-                "item",
-                item_id,
-            )
+            .write(&tx, person.actor(), "item.update", "item", item_id)
             .await
             .map_err(database_error)?;
         // The stamp is the last statement.
@@ -1503,7 +1510,7 @@ pub(super) async fn update_item(
             &fields.unavailable_outlet_ids,
             &fields.modifier_group_ids,
             photo,
-            Costs::of(&principal.session),
+            Costs::of(&person),
         )?,
         Meta::default(),
     )))

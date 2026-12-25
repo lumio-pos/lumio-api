@@ -151,8 +151,9 @@ The device credential names only the till. When a till calls a route for the sta
 - The profile is read on every call. The person must be active, have a PIN and work in the outlet of the device, else 403 `E-160007`, which is also the answer for an unknown id. A person who is locked, for a while or until a new PIN, answers 403 `E-160006`. So a deactivation, a lock, a new role or a move to another outlet counts from the next call.
 - A write reads the device and the profile again in the transaction that writes, so a change that commits while the body of the call arrives refuses that call too, with the same answers. A change that commits after this read counts from the next call.
 - The role of the person decides what the call may do, cost fields included, and a missing permission answers 403 `E-110011`. Two limits hold for everyone on a till, the Owner included: the person works in the outlet of the device only, whatever the profile says, and nobody holds `roles.manage`.
+- What applies in every outlet, such as an item, follows the profile and not the outlet of the till (`conventions.md`, "Outlet scope"). Settled by the session on 25 December 2026 (LUM-296).
 - The audit entry names the person and the device.
-- A till opens these routes this way: `createStockReceipt`, `createStockAdjustment`, `createWasteEntry`, `createStockCount`, `setLowStockThreshold` and `listStockAlerts` (`stock.md`). A route has to name the header in the document to be open to a till. Every other route that needs a signed-in user refuses a till with the header and without it: 401 `E-110006`, and 403 `E-120001` for billing. `createRefund` does not read the header and keeps its PIN. For a user of the back office or the owner app the header changes nothing.
+- A till opens the routes this way that stand with `x-lumio-staff` in the table of `conventions.md`, "Credentials and permissions". A route has to name the header in the document to be open to a till. Every other route that needs a signed-in user refuses a till with the header and without it: 401 `E-110006`, and 403 `E-120001` for billing. `createRefund` does not read the header and keeps its PIN. For a user of the back office or the owner app the header changes nothing.
 
 The server does not see the PIN. It trusts the till for who is signed in, as it does for a sale that a till pushes. What somebody can do with a part of a till that was copied (assessment):
 
@@ -161,7 +162,7 @@ The server does not see the PIN. It trusts the till for who is signed in, as it 
 | The access token | None of the routes above. Until the token ends, at most 15 minutes, it reads the subscription state and the sales and stock levels of the outlet, costs of the levels included, and it changes the printers of the till. With the epoch it also pulls, the typed costs of the items included, and pushes, refunds included. |
 | The access token and a signed header | Also the routes above, for that one person, until the token ends or the till refreshes it. |
 | The key of the device without a token | Nothing. |
-| The key and the tokens | The whole till: it signs for every person who works in the outlet and has a PIN, the Owner included. It reaches that outlet only and no roles, and `revokeDevice` closes the routes above at the next call. |
+| The key and the tokens | The whole till: it signs for every person who works in the outlet and has a PIN, the Owner included. It reaches that outlet and, through a person who works in all outlets, the catalogue of the whole business, and no roles. `revokeDevice` closes the routes above at the next call. |
 | The decrypted database of the till | Every PIN of the outlet (`staff.md`, C126), so whoever stands at the till can sign in as anybody. From another place it opens no route above, because the key is not in the database. A till that cannot keep the key in a key store that never hands it out has to count it as copied too. |
 
 ## Operations

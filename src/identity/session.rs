@@ -14,11 +14,12 @@ pub struct Person {
     pub staff_id: Uuid,
     pub staff_name: String,
     pub permissions: Vec<String>,
-    /// Whether the profile works in every outlet, the ones opened later included. Never on a till.
-    pub has_all_outlets: bool,
     /// The outlets the profile works in, archived ones too, because archiving keeps the assignment.
     /// On a till only its outlet, whatever the profile says.
     pub outlet_ids: Vec<Uuid>,
+    /// Whether the profile works in every outlet, also while the person is on a till. It says who
+    /// may write what applies in every outlet, such as an item.
+    pub profile_has_all_outlets: bool,
     /// The till the person is signed in on. None in the back office and the owner app.
     pub device_id: Option<Uuid>,
 }
@@ -36,10 +37,16 @@ impl Person {
         }
     }
 
+    /// Whether the call reaches every outlet, the ones opened later included. Never on a till, which
+    /// reaches its own outlet only.
+    pub fn has_all_outlets(&self) -> bool {
+        self.profile_has_all_outlets && self.device_id.is_none()
+    }
+
     /// Keeps the rows whose outlet `column` is one the profile works in. A profile that works in
     /// every outlet needs no filter, and an outlet opened later is covered too.
     pub fn outlet_filter(&self, column: impl ColumnTrait) -> Condition {
-        if self.has_all_outlets {
+        if self.has_all_outlets() {
             Condition::all()
         } else {
             Condition::all().add(column.is_in(self.outlet_ids.iter().copied()))
@@ -67,6 +74,7 @@ impl Person {
         let Some(row) = row else {
             return Ok(None);
         };
+        let profile_has_all_outlets = row.try_get("", "has_all_outlets")?;
         let person = Self {
             tenant_id: tx.tenant_id(),
             staff_id: row.try_get("", "staff_id")?,
@@ -75,8 +83,8 @@ impl Person {
                 row.try_get("", "is_owner")?,
                 row.try_get("", "permissions")?,
             ),
-            has_all_outlets: row.try_get("", "has_all_outlets")?,
             outlet_ids: row.try_get("", "outlet_ids")?,
+            profile_has_all_outlets,
             device_id: None,
         };
         let role = Role {

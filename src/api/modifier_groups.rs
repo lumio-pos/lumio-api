@@ -7,8 +7,10 @@ use axum::{
     response::Response,
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Unchanged, ColumnTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, Set, prelude::Uuid,
+    ActiveModelTrait,
+    ActiveValue::{NotSet, Set, Unchanged},
+    ColumnTrait, DbErr, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
+    prelude::Uuid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,15 +20,15 @@ use super::{
     create::{self, CreateHash, Created},
     envelope::{Meta, array_result, capped_array_result, object_result, success_body},
     error::{
-        ApiError, DatabaseUnavailable, IdConflictRefused, Internal, InvalidQueryRequest,
-        NotSignedIn, PayloadTooLarge, PermissionRefused, TenantSettingWriteRefused, database_error,
-        invalid_field, response_examples, response_type,
+        ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
+        StaffReadRefused, StaffTenantWriteRefused, constraint, database_error, invalid_field,
+        response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, rupiah},
     items::ingredients_among,
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::Principal,
+    principal::StaffPrincipal,
     quantity::{self, IngredientQuantity, capped_quantities_schema, quantities_schema},
     query::ApiQuery,
     read_only::ensure_writable,
@@ -46,6 +48,7 @@ use crate::{
 const NAME_MAX: usize = 80;
 pub(super) const OPTIONS_MAX: usize = 50;
 const DELTAS_MAX: usize = 20;
+const OPTION_KEY: &str = "modifier_option_pkey";
 
 fn option_deltas_of_group() -> Schema {
     quantities_schema(
@@ -71,7 +74,7 @@ fn options_of_group() -> Schema {
 fn options_of_create() -> Schema {
     capped_array_result(
         ModifierOptionInput::name(),
-        "The options of the new group, in display order, at most 50. Every `id` is null. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+        "The options of the new group, in display order, at most 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
         json!([option_input_example()]),
         OPTIONS_MAX,
     )
@@ -80,7 +83,7 @@ fn options_of_create() -> Schema {
 fn options_of_update() -> Schema {
     capped_array_result(
         ModifierOptionInput::name(),
-        "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+        "The full list of options, in display order, at most 50. An option whose `id` the group has is kept and changed, any other one is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
         json!([option_input_example()]),
         OPTIONS_MAX,
     )
@@ -90,7 +93,7 @@ fn options_of_update() -> Schema {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ModifierOption {
-    /// Option id, made by the server.
+    /// Option id, made by the client, or by the server for an option that was sent without one.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -192,7 +195,7 @@ success_body!(
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ModifierOptionInput {
-    /// The option to keep, which must belong to this group. Null or absent creates a new option. In `createModifierGroup` it is always null.
+    /// Id of the option, a UUID in its 36-character form. One that the group has keeps and changes that option, and one that no group has creates an option with this `id`. Null or absent creates an option with an `id` that the server makes, so a repeat of `updateModifierGroup` creates one more.
     #[schema(
         format = "uuid",
         pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -214,7 +217,7 @@ pub(super) struct ModifierOptionInput {
 
 fn option_input_example() -> Value {
     json!({
-        "id": null,
+        "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11",
         "name": "Large",
         "priceDelta": 3000,
         "isActive": true,
@@ -290,7 +293,7 @@ pub(super) struct ModifierGroupListQuery {
 
 response_examples!(
     CreateModifierGroupInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), `minChoices` is above `maxChoices` (`E-210012`), an active group has too few active options (`E-210013`), an option names an ingredient twice (`E-210014`), an option has an `id` (`E-210016`), or an ingredient does not exist or is not an ingredient (`E-210007`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), `minChoices` is above `maxChoices` (`E-210012`), an active group has too few active options (`E-210013`), an option names an ingredient twice (`E-210014`), or an ingredient does not exist or is not an ingredient (`E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -309,11 +312,6 @@ response_examples!(
             ApiError::IngredientRepeated
         ),
         (
-            "optionNotInGroup",
-            "An option of a new group has an `id`.",
-            ApiError::OptionNotInGroup
-        ),
-        (
             "referenceMissing",
             "An ingredient does not exist or is not an ingredient.",
             ApiError::CatalogueReferenceMissing
@@ -323,7 +321,7 @@ response_examples!(
 
 response_examples!(
     UpdateModifierGroupInvalid,
-    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or a rule of `createModifierGroup` is broken (`E-210012`, `E-210013`, `E-210014`, `E-210007`), or an option `id` is not an option of the group (`E-210016`).",
+    "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or a rule of `createModifierGroup` is broken (`E-210012`, `E-210013`, `E-210014`, `E-210007`).",
     [
         ("invalidBody", "The body is refused.", ApiError::InvalidBody),
         (
@@ -347,11 +345,6 @@ response_examples!(
             ApiError::IngredientRepeated
         ),
         (
-            "optionNotInGroup",
-            "An option `id` is not an option of this group.",
-            ApiError::OptionNotInGroup
-        ),
-        (
             "referenceMissing",
             "An ingredient does not exist or is not an ingredient.",
             ApiError::CatalogueReferenceMissing
@@ -363,6 +356,18 @@ response_type!(
     ModifierGroupMissing,
     ApiError::ModifierGroupNotFound,
     "The modifier group does not exist, or belongs to another tenant (`E-210015`)."
+);
+
+response_type!(
+    CreateModifierGroupConflict,
+    ApiError::IdConflict,
+    "The `id` belongs to a group with other values, or the `id` of an option belongs to an option of another group (`E-100009`). The `field` is `_root` for the group and names the option, such as `options.0.id`."
+);
+
+response_type!(
+    UpdateModifierGroupConflict,
+    ApiError::IdConflict,
+    "The `id` of an option belongs to an option of another group (`E-100009`). The `field` names it, such as `options.0.id`."
 );
 
 impl CreateHash for modifier_group::Model {
@@ -382,9 +387,9 @@ struct OptionState {
     deltas: Vec<(Uuid, i64)>,
 }
 
-// What an option is to become. An existing option has its id, a new one has none yet.
+// What an option is to become. One that came without an id has none yet.
 struct Draft {
-    existing: Option<Uuid>,
+    id: Option<Uuid>,
     name: String,
     price_delta: i64,
     is_active: bool,
@@ -648,18 +653,23 @@ fn states_json(states: &[OptionState]) -> Vec<Value> {
 
 impl Fields {
     // The one form of the values of a new group, which the hash of a create and the audit entry of
-    // its `after` both use. The options have no id yet, so they are told apart by their place.
+    // its `after` both use. An option that came without an id has none here, so it is told apart by
+    // its place, and the hash of such a create stays what it was before an option could have one.
     fn values(&self) -> Value {
         let options: Vec<Value> = self
             .options
             .iter()
             .map(|option| {
-                json!({
+                let mut values = json!({
                     "name": option.name,
                     "priceDelta": option.price_delta,
                     "isActive": option.is_active,
                     "ingredientDeltas": quantity::lines_json(&option.deltas),
-                })
+                });
+                if let Some(id) = option.id {
+                    values["id"] = json!(id.to_string());
+                }
+                values
             })
             .collect();
         json!({
@@ -671,19 +681,6 @@ impl Fields {
         })
     }
 
-    // The first option `id` that is not in `known`, named by its position in the body.
-    fn require_options_in(&self, known: &HashSet<Uuid>) -> Result<(), Response> {
-        for (position, option) in self.options.iter().enumerate() {
-            if let Some(id) = option.id
-                && !known.contains(&id)
-            {
-                return Err(ApiError::OptionNotInGroup
-                    .into_response_in_field(format!("options.{position}.id")));
-            }
-        }
-        Ok(())
-    }
-
     // The options of the body come first, in its order, and the options it leaves out follow in
     // their old order, archived, so the positions stay dense and an option is never deleted.
     fn drafts(&self, stored: &[OptionState]) -> Vec<Draft> {
@@ -691,7 +688,7 @@ impl Fields {
             .options
             .iter()
             .map(|option| Draft {
-                existing: option.id,
+                id: option.id,
                 name: option.name.clone(),
                 price_delta: option.price_delta,
                 is_active: option.is_active,
@@ -699,13 +696,13 @@ impl Fields {
                 deltas: option.deltas.clone(),
             })
             .collect();
-        let kept: HashSet<Uuid> = drafts.iter().filter_map(|draft| draft.existing).collect();
+        let kept: HashSet<Uuid> = drafts.iter().filter_map(|draft| draft.id).collect();
         drafts.extend(
             stored
                 .iter()
                 .filter(|old| !kept.contains(&old.id))
                 .map(|old| Draft {
-                    existing: Some(old.id),
+                    id: Some(old.id),
                     name: old.name.clone(),
                     price_delta: old.price_delta,
                     is_active: false,
@@ -768,6 +765,17 @@ async fn write_deltas(
     Ok(())
 }
 
+// The ids of the options of a tenant are one set, so an `id` that the group does not have can still
+// be taken by another group. The key says so, which holds for two requests at once too. A new option
+// comes from the body, so its position is its place there.
+fn insert_error(error: DbErr, position: i32) -> Response {
+    if constraint(&error).as_deref() == Some(OPTION_KEY) {
+        ApiError::IdConflict.into_response_in_field(format!("options.{position}.id"))
+    } else {
+        database_error(error).into()
+    }
+}
+
 // Writes what differs between the stored options and the drafts, and returns the options as they
 // are now, in display order. A group that was just created has no stored option.
 async fn write_options(
@@ -775,35 +783,31 @@ async fn write_options(
     group_id: Uuid,
     drafts: Vec<Draft>,
     stored: &HashMap<Uuid, &OptionState>,
-) -> Result<Vec<OptionState>, ApiError> {
+) -> Result<Vec<OptionState>, Response> {
     let mut states = Vec::with_capacity(drafts.len());
     for draft in drafts {
-        let id = match draft.existing {
+        let id = match draft.id.and_then(|id| stored.get(&id)) {
             None => {
                 let row = modifier_option::ActiveModel {
                     tenant_id: Set(tx.tenant_id()),
+                    id: draft.id.map_or(NotSet, Set),
                     group_id: Set(group_id),
                     name: Set(draft.name.clone()),
                     price_delta: Set(draft.price_delta),
                     is_active: Set(draft.is_active),
                     position: Set(draft.position),
-                    ..Default::default()
                 }
                 .insert(tx)
                 .await
-                .map_err(database_error)?;
+                .map_err(|error| insert_error(error, draft.position))?;
                 write_deltas(tx, row.id, &draft.deltas).await?;
                 row.id
             }
-            Some(id) => {
-                let Some(old) = stored.get(&id) else {
-                    tracing::error!(%id, "an option that the body names is not in the group");
-                    return Err(ApiError::Internal);
-                };
+            Some(old) => {
                 if !draft.is_the_row_of(old) {
                     modifier_option::ActiveModel {
                         tenant_id: Unchanged(tx.tenant_id()),
-                        id: Unchanged(id),
+                        id: Unchanged(old.id),
                         name: Set(draft.name.clone()),
                         price_delta: Set(draft.price_delta),
                         is_active: Set(draft.is_active),
@@ -816,13 +820,13 @@ async fn write_options(
                 }
                 if draft.deltas != old.deltas {
                     modifier_option_ingredient::Entity::delete_many()
-                        .filter(modifier_option_ingredient::Column::OptionId.eq(id))
+                        .filter(modifier_option_ingredient::Column::OptionId.eq(old.id))
                         .exec(tx)
                         .await
                         .map_err(database_error)?;
-                    write_deltas(tx, id, &draft.deltas).await?;
+                    write_deltas(tx, old.id, &draft.deltas).await?;
                 }
-                id
+                old.id
             }
         };
         states.push(draft.into_state(id));
@@ -888,20 +892,20 @@ fn stamps(
     operation_id = "listModifierGroups",
     tag = super::CATALOGUE_TAG,
     summary = "List the modifier groups of the tenant",
-    description = "Returns one page of the modifier groups of the tenant with their options, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. Every group lists all its options, the archived ones too, in display order. The order of the groups is `sort`, then `id`. A cashier device does not call it: it gets the groups that are on in its pull.",
-    params(ModifierGroupListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the modifier groups of the tenant with their options, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. Every group lists all its options, the archived ones too, in display order. The order of the groups is `sort`, then `id`. A cashier device calls it for its staff member. The groups that it sells with come in its pull.",
+    params(ModifierGroupListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of modifier groups.", body = ModifierGroupListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_modifier_groups(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<ModifierGroupListQuery>, Response>,
 ) -> Result<Json<ModifierGroupListBody>, Response> {
@@ -919,7 +923,7 @@ pub(super) async fn list_modifier_groups(
     }
     let select = sort.apply(select, &[modifier_group::Column::Id]);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -942,7 +946,8 @@ pub(super) async fn list_modifier_groups(
     operation_id = "createModifierGroup",
     tag = super::CATALOGUE_TAG,
     summary = "Create a modifier group",
-    description = "Creates a modifier group and its options with the `id` the client made. The server makes the id of each option. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. `minChoices` above `maxChoices` answers 400 `E-210012` on `minChoices`. An active group needs at least as many active options as the larger of `minChoices` and 1, or it answers 400 `E-210013` on `options`. An option that names an ingredient twice answers 400 `E-210014`, and one that names an item that does not exist or is not an ingredient answers 400 `E-210007`, both on the field of the ingredient. An option `id` answers 400 `E-210016`, because a new group has no option yet. A group is offered on an item through `modifierGroupIds` of the item, and a group on no item is allowed. A group that is on reaches the tills at their next pull with its active options, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored group and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `modifier_group.create`.",
+    description = "Creates a modifier group with its options. The client makes the `id` of the group and of each option, and the server makes one for an option that comes without it. An option `id` that another group of the tenant has answers 409 `E-100009`, and one that the body repeats answers 400 `E-100005`, both on the field of that `id`, such as `options.0.id`. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. A cashier device calls it for its staff member. `minChoices` above `maxChoices` answers 400 `E-210012` on `minChoices`. An active group needs at least as many active options as the larger of `minChoices` and 1, or it answers 400 `E-210013` on `options`. An option that names an ingredient twice answers 400 `E-210014`, and one that names an item that does not exist or is not an ingredient answers 400 `E-210007`, both on the field of the ingredient. A group is offered on an item through `modifierGroupIds` of the item, and a group on no item is allowed. A group that is on reaches the tills at their next pull with its active options, and one that is created archived reaches none. A repeat of the same `id` with the same values, the ids of the options included, answers 200 with the group as it is now and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `modifier_group.create`.",
+    params(StaffPrincipal),
     request_body(
         content = ModifierGroupCreate,
         description = "The new modifier group with its options.",
@@ -955,21 +960,21 @@ pub(super) async fn list_modifier_groups(
             "options": [option_input_example()],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The group is created.", body = ModifierGroupBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored group is returned and nothing changed.", body = ModifierGroupBody),
         (status = BAD_REQUEST, response = inline(CreateModifierGroupInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
-        (status = CONFLICT, response = inline(IdConflictRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
+        (status = CONFLICT, response = inline(CreateModifierGroupConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn create_modifier_group(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     body: Result<ApiJson<ModifierGroupCreate>, Response>,
 ) -> Result<(StatusCode, Json<ModifierGroupBody>), Response> {
@@ -977,13 +982,10 @@ pub(super) async fn create_modifier_group(
     let ApiJson(body) = body?;
     let id = body_uuid(&body.id, "id")?;
     let fields = ModifierGroupInput::from(body).check()?;
-    // A new group has no option, so no option `id` can be one of its own.
-    fields.require_options_in(&HashSet::new())?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
     ensure_writable(&tx).await?;
     let values = fields.values();
     let hash = create::hash(&values);
@@ -1012,7 +1014,7 @@ pub(super) async fn create_modifier_group(
                         write_options(&tx, id, fields.drafts(&[]), &HashMap::new()).await?;
                     audit::record(
                         &tx,
-                        principal.session.actor(),
+                        person.actor(),
                         "modifier_group.create",
                         "modifier_group",
                         id,
@@ -1046,27 +1048,30 @@ pub(super) async fn create_modifier_group(
     operation_id = "getModifierGroup",
     tag = super::CATALOGUE_TAG,
     summary = "Get a modifier group",
-    description = "Returns one modifier group with all its options, whether the group is on or archived. It needs `catalogue.view`. A group that does not exist, or belongs to another tenant, answers 404 `E-210015`.",
-    params(("modifierGroupId" = String, Path, format = "uuid", description = "The modifier group.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
-    security(("session" = [])),
+    description = "Returns one modifier group with all its options, whether the group is on or archived. It needs `catalogue.view`. A group that does not exist, or belongs to another tenant, answers 404 `E-210015`. A cashier device calls it for its staff member.",
+    params(
+        ("modifierGroupId" = String, Path, format = "uuid", description = "The modifier group.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The modifier group.", body = ModifierGroupBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = NOT_FOUND, response = inline(ModifierGroupMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_modifier_group(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(group_id): Path<String>,
 ) -> Result<Json<ModifierGroupBody>, Response> {
     principal.require(Permission::CatalogueView)?;
     let group_id = path_uuid(&group_id, "modifierGroupId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let row = create::find_locked::<modifier_group::Entity>(
@@ -1090,8 +1095,11 @@ pub(super) async fn get_modifier_group(
     operation_id = "updateModifierGroup",
     tag = super::CATALOGUE_TAG,
     summary = "Replace a modifier group and its options",
-    description = "Replaces the group and its list of options: every field of the body is needed. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. The checks of `createModifierGroup` apply, except that an option `id` is allowed when it belongs to this group, and any other `id` answers 400 `E-210016` on its field. An ingredient that an option of the group already names is accepted after it stops being an ingredient. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
-    params(("modifierGroupId" = String, Path, format = "uuid", description = "The modifier group.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
+    description = "Replaces the group and its list of options: every field of the body is needed. An option whose `id` the group has is kept and changed. Any other one is created, and the server makes its `id` when the body has none. An existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. A cashier device calls it for its staff member. The checks of `createModifierGroup` apply. A repeat finds the options by the ids that the client made and creates none, but it writes the values of its body again, also over a change that came in between. An ingredient that an option of the group already names is accepted after it stops being an ingredient. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
+    params(
+        ("modifierGroupId" = String, Path, format = "uuid", description = "The modifier group.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = ModifierGroupInput,
         description = "The whole group with its options.",
@@ -1100,29 +1108,24 @@ pub(super) async fn get_modifier_group(
             "minChoices": 1,
             "maxChoices": 1,
             "isActive": true,
-            "options": [{
-                "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11",
-                "name": "Large",
-                "priceDelta": 3000,
-                "isActive": true,
-                "ingredientDeltas": [quantity::example()],
-            }],
+            "options": [option_input_example()],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The modifier group after the change.", body = ModifierGroupBody),
         (status = BAD_REQUEST, response = inline(UpdateModifierGroupInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(ModifierGroupMissing)),
+        (status = CONFLICT, response = inline(UpdateModifierGroupConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn update_modifier_group(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(group_id): Path<String>,
     body: Result<ApiJson<ModifierGroupInput>, Response>,
@@ -1131,11 +1134,10 @@ pub(super) async fn update_modifier_group(
     let ApiJson(body) = body?;
     let group_id = path_uuid(&group_id, "modifierGroupId")?;
     let fields = body.check()?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
     ensure_writable(&tx).await?;
     let row = create::find_locked::<modifier_group::Entity>(
         &tx,
@@ -1145,8 +1147,6 @@ pub(super) async fn update_modifier_group(
     )
     .await?;
     let before = options_of_group_id(&tx, group_id).await?;
-    let known: HashSet<Uuid> = before.iter().map(|option| option.id).collect();
-    fields.require_options_in(&known)?;
     let held: HashSet<Uuid> = before
         .iter()
         .flat_map(|option| option.deltas.iter().map(|(id, _)| *id))
@@ -1157,7 +1157,7 @@ pub(super) async fn update_modifier_group(
         before.iter().map(|option| (option.id, option)).collect();
     let drafts = fields.drafts(&before);
     let options_changed = drafts.iter().any(|draft| {
-        let old = draft.existing.and_then(|id| stored.get(&id));
+        let old = draft.id.and_then(|id| stored.get(&id));
         old.is_none_or(|old| !draft.is_the_row_of(old) || draft.deltas != old.deltas)
     });
     let was_on = row.is_active;
@@ -1200,7 +1200,7 @@ pub(super) async fn update_modifier_group(
         changes
             .write(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "modifier_group.update",
                 "modifier_group",
                 group_id,

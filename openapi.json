@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lumio API",
-    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console, and while the console is off, they get the `NotFound` response before every other check. Their `Origin` has to be the console in place of the web back office, and is checked on every method, as is `Sec-Fetch-Site`. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
+    "description": "HTTP API of Lumio, a multi-tenant cloud point of sale. A PUT replaces the whole record and the last one wins, so a form that stayed open undoes what someone else changed since. A client reads the record again right before it saves and asks the user when it differs from what the form was opened with. A cashier device that sends a change from the time it was offline reads the record again too, decides for each field which change is the last one, and tells the staff member where there were two. `updatedAt` does not show every change. A later release can add a field to a response or a value to an enum of a response, such as a permission, a flag or an error code. A client ignores a field it does not know, reads an unknown value as unknown, and never refuses the response for it. Every response carries `Cache-Control: no-store`, because responses hold one tenant's sales and money data, except the hyper rejections described below. Every response body except the OpenAPI document of `getOpenApiDocument`, the CSV file that `exportReport` sends and the event stream of `streamOwnerDashboard` has the same five fields: `success`, `message`, `meta`, `errors` and `result`. A success has `success` true, an empty `errors` and its data in `result`. An error is an `ErrorBody`, and clients branch on the `code` of each entry in its `errors`. A request to a path no route matches gets the `NotFound` response (404), a known path called with a method it does not accept gets the `MethodNotAllowed` response (405), and a request that hits an unexpected error gets the `Internal` response (500). A request with any method but GET, HEAD, OPTIONS or TRACE whose `Origin` is not the web back office, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, gets the `CrossSiteRequest` response (403) before any other outcome, 404 and 405 included. A request with neither header, as the apps send, is not checked. The paths under `/platform` are for the console of Lumio staff. On any host but the one of the console, and while the console is off, they get the `NotFound` response before every other check. Their `Origin` has to be the console in place of the web back office, and is checked on every method, as is `Sec-Fetch-Site`. Every response carries an `x-request-id` header, as the `x-request-id` parameter of each operation describes, except one case: hyper rejects malformed HTTP before routing with 400 (bad request line or headers), 414 (request target longer than 65534 bytes) or 431 (headers too large or too many), an empty body, no `x-request-id` and no `Cache-Control`. A proxy in front of the API can also answer by itself, for example with a status from 520 to 526, with a body that is not an `ErrorBody` and no `x-request-id`, so clients go by the status. After a 524 the write may already be stored, so a client repeats a write with the same `id`. Every GET route also answers HEAD with the same status and headers and no body.",
     "version": "0.1.0"
   },
   "paths": {
@@ -1803,7 +1803,7 @@
           "catalogue"
         ],
         "summary": "List the categories of the tenant",
-        "description": "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device does not call it: it gets the categories that are on in its pull.",
+        "description": "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device calls it for its staff member. The categories that it sells with come in its pull.",
         "operationId": "listCategories",
         "parameters": [
           {
@@ -1850,6 +1850,17 @@
               "type": "boolean"
             },
             "example": true
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -1909,7 +1920,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "description": "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -1923,18 +1934,71 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "The signed-in user lacks the permission this operation needs.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-110011",
-                      "field": "_root",
-                      "message": "The signed-in user lacks the permission this operation needs."
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permission": {
+                    "summary": "The user or the staff member lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -1949,6 +2013,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       },
@@ -1957,9 +2024,20 @@
           "catalogue"
         ],
         "summary": "Create a category",
-        "description": "Creates a category with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A name that another category has, ignoring letter case, answers 409 `E-210003`, an archived category included. A category that is on reaches the tills at their next pull, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored category and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `category.create`.",
+        "description": "Creates a category with the `id` the client made. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A cashier device calls it for its staff member. A name that another category has, ignoring letter case, answers 409 `E-210003`, an archived category included. A category that is on reaches the tills at their next pull, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored category and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `category.create`.",
         "operationId": "createCategory",
         "parameters": [
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
+          },
           {
             "$ref": "#/components/parameters/RequestId"
           }
@@ -2053,7 +2131,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -2084,8 +2162,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -2101,7 +2195,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -2127,6 +2221,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -2202,6 +2328,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -2363,7 +2492,7 @@
           "catalogue"
         ],
         "summary": "Replace a category or archive it",
-        "description": "Replaces the name, the position and the switch of the category: every field of the body is needed. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. Archiving a category that holds an active item answers 409 `E-210005` on `isActive`. A name that another category has, ignoring letter case, answers 409 `E-210003`, and an unknown category answers 404 `E-210004`. A change reaches the tills at their next pull: a category that is archived leaves them, and one that is turned on again returns. A body that changes nothing records no audit entry. The write is recorded as `category.update`, with the changed fields only.",
+        "description": "Replaces the name, the position and the switch of the category: every field of the body is needed. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A cashier device calls it for its staff member. Archiving a category that holds an active item answers 409 `E-210005` on `isActive`. A name that another category has, ignoring letter case, answers 409 `E-210003`, and an unknown category answers 404 `E-210004`. A change reaches the tills at their next pull: a category that is archived leaves them, and one that is turned on again returns. A body that changes nothing records no audit entry. The write is recorded as `category.update`, with the changed fields only.",
         "operationId": "updateCategory",
         "parameters": [
           {
@@ -2376,6 +2505,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -2472,7 +2612,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -2503,8 +2643,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -2520,7 +2676,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -2546,6 +2702,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -2652,6 +2840,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -7725,7 +7916,7 @@
           "catalogue"
         ],
         "summary": "List the items of the tenant",
-        "description": "Returns one page of the items of the tenant, the archived ones and the ingredients included unless a filter says otherwise. It needs `catalogue.view`. The order is `sort`, then `id`. `search` finds a part of a name and a whole barcode, and `barcode` finds one barcode. A `categoryId` that no category has lists nothing. A cashier device does not call it: it gets the items that are on sale in its outlet in its pull.",
+        "description": "Returns one page of the items of the tenant, the archived ones and the ingredients included unless a filter says otherwise. It needs `catalogue.view`. The order is `sort`, then `id`. `search` finds a part of a name and a whole barcode, and `barcode` finds one barcode. A `categoryId` that no category has lists nothing. A cashier device calls it for its staff member. The items that it sells come in its pull.",
         "operationId": "listItems",
         "parameters": [
           {
@@ -7817,6 +8008,17 @@
             "example": "8991234567890"
           },
           {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
+          },
+          {
             "$ref": "#/components/parameters/RequestId"
           }
         ],
@@ -7874,7 +8076,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "description": "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -7888,18 +8090,71 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "The signed-in user lacks the permission this operation needs.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-110011",
-                      "field": "_root",
-                      "message": "The signed-in user lacks the permission this operation needs."
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permission": {
+                    "summary": "The user or the staff member lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -7914,6 +8169,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       },
@@ -7922,9 +8180,20 @@
           "catalogue"
         ],
         "summary": "Create an item",
-        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An archived item and an item turned off everywhere reach none, and an ingredient that is on reaches the desktop cashier only. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
+        "description": "Creates an item with the `id` the client made. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A cashier device calls it for its staff member. A `price` that is null while `isIngredient` is false answers 400 `E-100005` on `price`. A `saleKind` of `pass_through` or `cash_withdrawal` is a service, and `isTaxed`, `isStocked` or `isIngredient` true on it answers 400 `E-100005` on that field. A `costAmount` needs `costs.view` too: without it any value answers 403 `E-110011`, and a value below 0 answers 400 `E-100005` on `costAmount`. A category, an outlet or a modifier group that does not exist answers 400 `E-210007` on the field that names it, and an archived category answers 409 `E-210005` on `categoryId` while the item is active. A barcode that another active item has answers 409 `E-210006`, and an archived item never blocks a barcode. An item that is on sale reaches the tills of every outlet except the ones in `unavailableOutletIds` at their next pull. An archived item and an item turned off everywhere reach none, and an ingredient that is on reaches the desktop cashier only. A repeat of the same `id` with the same values answers 200 with the stored item and changes nothing, and the same `id` with other values answers 409 `E-100009`. `modifierGroupIds` lists the modifier groups the item offers, at most 20, in display order, and may be left out for none. An archived group is accepted. The write is recorded as `item.create`, without the cost.",
         "operationId": "createItem",
         "parameters": [
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
+          },
           {
             "$ref": "#/components/parameters/RequestId"
           }
@@ -8049,7 +8318,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -8080,8 +8349,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -8097,7 +8382,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -8123,6 +8408,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -8214,6 +8531,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -8471,7 +8791,7 @@
           "catalogue"
         ],
         "summary": "Get an item",
-        "description": "Returns one item, whether it is on, archived or an ingredient. It needs `catalogue.view`. An item that does not exist, or belongs to another tenant, answers 404 `E-210009`.",
+        "description": "Returns one item, whether it is on, archived or an ingredient. It needs `catalogue.view`. An item that does not exist, or belongs to another tenant, answers 404 `E-210009`. A cashier device calls it for its staff member.",
         "operationId": "getItem",
         "parameters": [
           {
@@ -8484,6 +8804,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -8543,7 +8874,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "description": "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -8557,18 +8888,71 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "The signed-in user lacks the permission this operation needs.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-110011",
-                      "field": "_root",
-                      "message": "The signed-in user lacks the permission this operation needs."
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permission": {
+                    "summary": "The user or the staff member lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -8614,6 +8998,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       },
@@ -8622,7 +9009,7 @@
           "catalogue"
         ],
         "summary": "Replace an item or archive it",
-        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a user without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount. A change of an ingredient, its cost included, reaches the desktop cashier, and one that is archived or made an item on sale leaves it. The Android cashier gets no cost and no ingredient.",
+        "description": "Replaces the fields of the item: every field of the body is needed, and a field that can be null counts as null when it is left out. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A cashier device calls it for its staff member. The checks of `createItem` apply, except that `modifierGroupIds`, `saleKind` and `costAmount` are needed: leaving one out answers 400 `E-100005` on the body, so a client that does not know the field cannot remove the groups of an item, turn a service into goods or clear the cost by mistake. A `costAmount` of null makes the cost unknown, but from a person without `costs.view`, who reads null, it keeps the stored cost. A new cost counts from the next sale and changes no sale that is stored. Turning an archived item on again checks its barcode and its category again. An unknown item answers 404 `E-210009`, but the category is checked first, so an unknown item sent with a category that does not exist or is archived answers 400 `E-210007` or 409 `E-210005` instead. A change reaches the tills at their next pull: an item that is archived, made an ingredient or turned off in an outlet leaves the tills it was on, and one that is turned on again or made available returns. A new list of `modifierGroupIds`, or the same groups in another order, reaches them too. The recipe of the item is not part of the body: `createRecipeVersion` changes it. A sale that a till made offline with the old price is still accepted. A body that changes nothing records no audit entry. The write is recorded as `item.update`, with the changed fields only, so a change of the price records the old and the new price. A change of the cost records `isCostChanged` and no amount. A change of an ingredient, its cost included, reaches the desktop cashier, and one that is archived or made an item on sale leaves it. The Android cashier gets no cost and no ingredient.",
         "operationId": "updateItem",
         "parameters": [
           {
@@ -8635,6 +9022,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -8759,7 +9157,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -8790,8 +9188,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -8807,7 +9221,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -8833,6 +9247,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -8939,6 +9385,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -9714,7 +10163,7 @@
           "catalogue"
         ],
         "summary": "Create a recipe version for an item",
-        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. A sale of an item with a recipe takes its ingredients out of stock and not the item itself, also when `isStocked` is true. A recipe of an ingredient is stored, but a sale of an item that uses the ingredient does not read it. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed, and the desktop cashier gets the new lines with it. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
+        "description": "Creates the next recipe version of the item with the `id` the client made, and makes it the recipe that new sales use, in one step. This is how a recipe is changed: a version is never edited. The version number is one above the last, and `validFrom` is the server time. It needs `recipes.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a recipe applies in every outlet. A cashier device calls it for its staff member. An empty `lines` is allowed and means the item has no recipe, which is how a recipe is removed. A quantity of zero or below answers 400 `E-210017` on its field, an ingredient named twice answers 400 `E-210014` on the second one, and an `ingredientId` that names no item, or an item that is not an ingredient, answers 400 `E-210007` on its field. The item may be archived. An unknown item answers 404 `E-210009`. A sale of an item with a recipe takes its ingredients out of stock and not the item itself, also when `isStocked` is true. A recipe of an ingredient is stored, but a sale of an item that uses the ingredient does not read it. The item reaches the tills again at their next pull when it is on sale, because the recipe it points at changed, and the desktop cashier gets the new lines with it. A repeat of the same `id` with the same lines on the same item answers 200 with the stored version and makes no new one, and the same `id` with other lines or another item answers 409 `E-100009`. The write is recorded as `recipe_version.create`.",
         "operationId": "createRecipeVersion",
         "parameters": [
           {
@@ -9727,6 +10176,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -9893,7 +10353,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -9924,8 +10384,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -9941,7 +10417,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -9967,6 +10443,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -10052,6 +10560,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -10686,7 +11197,7 @@
           "catalogue"
         ],
         "summary": "List the modifier groups of the tenant",
-        "description": "Returns one page of the modifier groups of the tenant with their options, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. Every group lists all its options, the archived ones too, in display order. The order of the groups is `sort`, then `id`. A cashier device does not call it: it gets the groups that are on in its pull.",
+        "description": "Returns one page of the modifier groups of the tenant with their options, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. Every group lists all its options, the archived ones too, in display order. The order of the groups is `sort`, then `id`. A cashier device calls it for its staff member. The groups that it sells with come in its pull.",
         "operationId": "listModifierGroups",
         "parameters": [
           {
@@ -10733,6 +11244,17 @@
               "type": "boolean"
             },
             "example": true
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -10792,7 +11314,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "description": "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -10806,18 +11328,71 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "The signed-in user lacks the permission this operation needs.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-110011",
-                      "field": "_root",
-                      "message": "The signed-in user lacks the permission this operation needs."
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permission": {
+                    "summary": "The user or the staff member lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -10832,6 +11407,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       },
@@ -10840,9 +11418,20 @@
           "catalogue"
         ],
         "summary": "Create a modifier group",
-        "description": "Creates a modifier group and its options with the `id` the client made. The server makes the id of each option. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. `minChoices` above `maxChoices` answers 400 `E-210012` on `minChoices`. An active group needs at least as many active options as the larger of `minChoices` and 1, or it answers 400 `E-210013` on `options`. An option that names an ingredient twice answers 400 `E-210014`, and one that names an item that does not exist or is not an ingredient answers 400 `E-210007`, both on the field of the ingredient. An option `id` answers 400 `E-210016`, because a new group has no option yet. A group is offered on an item through `modifierGroupIds` of the item, and a group on no item is allowed. A group that is on reaches the tills at their next pull with its active options, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored group and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `modifier_group.create`.",
+        "description": "Creates a modifier group with its options. The client makes the `id` of the group and of each option, and the server makes one for an option that comes without it. An option `id` that another group of the tenant has answers 409 `E-100009`, and one that the body repeats answers 400 `E-100005`, both on the field of that `id`, such as `options.0.id`. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. A cashier device calls it for its staff member. `minChoices` above `maxChoices` answers 400 `E-210012` on `minChoices`. An active group needs at least as many active options as the larger of `minChoices` and 1, or it answers 400 `E-210013` on `options`. An option that names an ingredient twice answers 400 `E-210014`, and one that names an item that does not exist or is not an ingredient answers 400 `E-210007`, both on the field of the ingredient. A group is offered on an item through `modifierGroupIds` of the item, and a group on no item is allowed. A group that is on reaches the tills at their next pull with its active options, and one that is created archived reaches none. A repeat of the same `id` with the same values, the ids of the options included, answers 200 with the group as it is now and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `modifier_group.create`.",
         "operationId": "createModifierGroup",
         "parameters": [
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
+          },
           {
             "$ref": "#/components/parameters/RequestId"
           }
@@ -10862,7 +11451,7 @@
                 "isActive": true,
                 "options": [
                   {
-                    "id": null,
+                    "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11",
                     "name": "Large",
                     "priceDelta": 3000,
                     "isActive": true,
@@ -10917,7 +11506,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), `minChoices` is above `maxChoices` (`E-210012`), an active group has too few active options (`E-210013`), an option names an ingredient twice (`E-210014`), an option has an `id` (`E-210016`), or an ingredient does not exist or is not an ingredient (`E-210007`).",
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), `minChoices` is above `maxChoices` (`E-210012`), an active group has too few active options (`E-210013`), an option names an ingredient twice (`E-210014`), or an ingredient does not exist or is not an ingredient (`E-210007`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -10980,22 +11569,6 @@
                       "result": null
                     }
                   },
-                  "optionNotInGroup": {
-                    "summary": "An option of a new group has an `id`.",
-                    "value": {
-                      "success": false,
-                      "message": "The option id is not an option of this modifier group.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-210016",
-                          "field": "_root",
-                          "message": "The option id is not an option of this modifier group."
-                        }
-                      ],
-                      "result": null
-                    }
-                  },
                   "referenceMissing": {
                     "summary": "An ingredient does not exist or is not an ingredient.",
                     "value": {
@@ -11036,7 +11609,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -11067,8 +11640,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -11084,7 +11673,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -11114,13 +11703,45 @@
                       ],
                       "result": null
                     }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
                   }
                 }
               }
             }
           },
           "409": {
-            "description": "The `id` belongs to a record with other values (`E-100009`).",
+            "description": "The `id` belongs to a group with other values, or the `id` of an option belongs to an option of another group (`E-100009`). The `field` is `_root` for the group and names the option, such as `options.0.id`.",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -11164,6 +11785,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -11174,7 +11798,7 @@
           "catalogue"
         ],
         "summary": "Get a modifier group",
-        "description": "Returns one modifier group with all its options, whether the group is on or archived. It needs `catalogue.view`. A group that does not exist, or belongs to another tenant, answers 404 `E-210015`.",
+        "description": "Returns one modifier group with all its options, whether the group is on or archived. It needs `catalogue.view`. A group that does not exist, or belongs to another tenant, answers 404 `E-210015`. A cashier device calls it for its staff member.",
         "operationId": "getModifierGroup",
         "parameters": [
           {
@@ -11187,6 +11811,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -11246,7 +11881,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The signed-in user lacks the permission the operation needs (`E-110011`).",
+            "description": "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -11260,18 +11895,71 @@
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
-                "example": {
-                  "success": false,
-                  "message": "The signed-in user lacks the permission this operation needs.",
-                  "meta": {},
-                  "errors": [
-                    {
-                      "code": "E-110011",
-                      "field": "_root",
-                      "message": "The signed-in user lacks the permission this operation needs."
+                "examples": {
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
                     }
-                  ],
-                  "result": null
+                  },
+                  "permission": {
+                    "summary": "The user or the staff member lacks the permission.",
+                    "value": {
+                      "success": false,
+                      "message": "The signed-in user lacks the permission this operation needs.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-110011",
+                          "field": "_root",
+                          "message": "The signed-in user lacks the permission this operation needs."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
+                        }
+                      ],
+                      "result": null
+                    }
+                  }
                 }
               }
             }
@@ -11317,6 +12005,9 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       },
@@ -11325,7 +12016,7 @@
           "catalogue"
         ],
         "summary": "Replace a modifier group and its options",
-        "description": "Replaces the group and its list of options: every field of the body is needed. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. The checks of `createModifierGroup` apply, except that an option `id` is allowed when it belongs to this group, and any other `id` answers 400 `E-210016` on its field. An ingredient that an option of the group already names is accepted after it stops being an ingredient. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
+        "description": "Replaces the group and its list of options: every field of the body is needed. An option whose `id` the group has is kept and changed. Any other one is created, and the server makes its `id` when the body has none. An existing option that the list leaves out is archived, never deleted, because past sales name it. The options of the body come first in its order, and the archived ones follow in their old order. The list of `ingredientDeltas` of an option replaces its old one. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a group applies in every outlet. A cashier device calls it for its staff member. The checks of `createModifierGroup` apply. A repeat finds the options by the ids that the client made and creates none, but it writes the values of its body again, also over a change that came in between. An ingredient that an option of the group already names is accepted after it stops being an ingredient. An unknown group answers 404 `E-210015`. A change reaches the tills at their next pull: a group or an option that is archived leaves them, and one that is turned on again returns. A change of an ingredient amount applies to sales made after a till pulls it, and a sale line keeps the amounts it used. A body that changes nothing records no audit entry. The write is recorded as `modifier_group.update`, with the changed fields of the group and, when an option changed, the whole list of options before and after.",
         "operationId": "updateModifierGroup",
         "parameters": [
           {
@@ -11338,6 +12029,17 @@
               "format": "uuid"
             },
             "example": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"
+          },
+          {
+            "name": "x-lumio-staff",
+            "in": "header",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "example": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJkZXZpY2VJZCI6IjAxOTZhM2YwLTdiM2MtN2QyZS05YzFhLTVlNGY2YTdiOGQxMCIsInN0YWZmSWQiOiIwMTk2YTNmMC03YjNjLTdkMmUtOWMxYS01ZTRmNmE3YjhjMjAiLCJ0b2tlbkhhc2giOiJyQlRZSTRaYkZwUENHWkNid1FsZWJ3YmFtYlJ3N1cxSlZ5bDBaRVBmclVzIiwiaWF0IjoxNzk3MDY4NDAwfQ._HaX9j3yjp5HJ_woSbzJ_OeYRy9dbMT5iDsnI3UQ-3o4hnka9Lr8koMjRQaJ6WPFjVCZn_euqoC5kdwx6D-qjg"
           },
           {
             "$ref": "#/components/parameters/RequestId"
@@ -11394,7 +12096,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or a rule of `createModifierGroup` is broken (`E-210012`, `E-210013`, `E-210014`, `E-210007`), or an option `id` is not an option of the group (`E-210016`).",
+            "description": "The body is not valid JSON, does not match the schema, or breaks a rule of one field (`E-100005`, which names the field), a path parameter is malformed (`E-100008`), or a rule of `createModifierGroup` is broken (`E-210012`, `E-210013`, `E-210014`, `E-210007`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -11473,22 +12175,6 @@
                       "result": null
                     }
                   },
-                  "optionNotInGroup": {
-                    "summary": "An option `id` is not an option of this group.",
-                    "value": {
-                      "success": false,
-                      "message": "The option id is not an option of this modifier group.",
-                      "meta": {},
-                      "errors": [
-                        {
-                          "code": "E-210016",
-                          "field": "_root",
-                          "message": "The option id is not an option of this modifier group."
-                        }
-                      ],
-                      "result": null
-                    }
-                  },
                   "referenceMissing": {
                     "summary": "An ingredient does not exist or is not an ingredient.",
                     "value": {
@@ -11529,7 +12215,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a user who does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -11560,8 +12246,24 @@
                       "result": null
                     }
                   },
+                  "deviceRevoked": {
+                    "summary": "The device is revoked.",
+                    "value": {
+                      "success": false,
+                      "message": "The device is revoked.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-170005",
+                          "field": "_root",
+                          "message": "The device is revoked."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
                   "outOfScope": {
-                    "summary": "The user does not work in all outlets.",
+                    "summary": "The user or the staff member does not work in all outlets.",
                     "value": {
                       "success": false,
                       "message": "The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all outlets.",
@@ -11577,7 +12279,7 @@
                     }
                   },
                   "permission": {
-                    "summary": "The user lacks the permission.",
+                    "summary": "The user or the staff member lacks the permission.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -11603,6 +12305,38 @@
                           "code": "E-100010",
                           "field": "_root",
                           "message": "The subscription of the tenant is read-only, so this write is refused. Reads stay open."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffNotInOutlet": {
+                    "summary": "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160007",
+                          "field": "_root",
+                          "message": "The staff member cannot act on this device: unknown, deactivated, without a PIN or not in its outlet."
+                        }
+                      ],
+                      "result": null
+                    }
+                  },
+                  "staffPinLocked": {
+                    "summary": "The staff member is locked.",
+                    "value": {
+                      "success": false,
+                      "message": "The staff profile is locked. Try again later or ask a manager.",
+                      "meta": {},
+                      "errors": [
+                        {
+                          "code": "E-160006",
+                          "field": "_root",
+                          "message": "The staff profile is locked. Try again later or ask a manager."
                         }
                       ],
                       "result": null
@@ -11643,6 +12377,37 @@
               }
             }
           },
+          "409": {
+            "description": "The `id` of an option belongs to an option of another group (`E-100009`). The `field` names it, such as `options.0.id`.",
+            "headers": {
+              "cache-control": {
+                "$ref": "#/components/headers/CacheControl"
+              },
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "success": false,
+                  "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged.",
+                  "meta": {},
+                  "errors": [
+                    {
+                      "code": "E-100009",
+                      "field": "_root",
+                      "message": "A record with this id exists with other values. Use a new id, or repeat the first request unchanged."
+                    }
+                  ],
+                  "result": null
+                }
+              }
+            }
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -11657,6 +12422,9 @@
           {
             "csrf": [],
             "session": []
+          },
+          {
+            "device": []
           }
         ]
       }
@@ -14666,7 +15434,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -14821,7 +15589,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -15354,7 +16122,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -15512,7 +16280,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -16513,7 +17281,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -16630,7 +17398,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -17217,7 +17985,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -17393,7 +18161,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -18180,7 +18948,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -18335,7 +19103,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+            "description": "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -30741,7 +31509,7 @@
           {
             "name": "x-lumio-staff",
             "in": "header",
-            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+            "description": "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -30807,7 +31575,7 @@
             "$ref": "#/components/responses/NotSignedIn"
           },
           "403": {
-            "description": "The user or the staff member of a device lacks `stock.view` (`E-110011`), the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`), the device is revoked (`E-170005`), or the staff member of a device is not one who can sign in on it (`E-160007`) or is locked (`E-160006`).",
+            "description": "The user or the staff member of a device lacks `stock.view` (`E-110011`), or the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`). A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
             "headers": {
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
@@ -30823,7 +31591,7 @@
                 },
                 "examples": {
                   "deviceRevoked": {
-                    "summary": "The cashier device is revoked.",
+                    "summary": "The device is revoked.",
                     "value": {
                       "success": false,
                       "message": "The device is revoked.",
@@ -38818,7 +39586,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.",
+            "description": "Machine-readable error code, `E-` then a 2-digit feature block and a 4-digit serial. Block `10` holds the codes any route can return. The HTTP status is not part of the code. Clients branch on this value, never on `message`.\n\n- `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.\n- `E-100002`: status 404. No route matches the path.\n- `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.\n- `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.\n- `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.\n- `E-100006`: status 413. The request body is over the size limit of the operation.\n- `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.\n- `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.\n- `E-100009`: status 409. A create repeats the `id` of an existing record with other values, or an option of a modifier group has the `id` of an option of another group, and `field` names it. The same `id` with the same values answers like the first create.\n- `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.\n- `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.\n- `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.\n- `E-110002`: status 400, field `password`, or `newPassword` on `changePassword`. Not 8 to 128 characters.\n- `E-110003`: status 400, field `businessName`. Empty, over 100 characters, blank at either end, or holding a control character.\n- `E-110004`: status 400, field `code`. The code is wrong, expired or tried too often.\n- `E-110005`: status 401. Wrong email or password, locked account or deactivated profile. The causes are not told apart.\n- `E-110006`: status 401. No live session: no cookie and no bearer token, both of them, or a credential that is unknown, of another kind, signed out, revoked or expired. Also a cashier device whose `x-lumio-staff` header is missing or does not fit, on an operation that needs the staff member.\n- `E-110007`: status 403. A browser request that comes from another site, or an unsafe request whose `x-csrf-token` header is missing or does not match its session.\n- `E-110008`: status 400, field `token`. The reset link is unknown, used or expired.\n- `E-110009`: status 429. Too many password checks or PIN hashes at once. Retry after a few seconds.\n- `E-110010`: status 400, field `currentPassword`. The current password is wrong, or the account is locked.\n- `E-110011`: status 403. The signed-in user lacks the permission the operation needs.\n- `E-110012`: status 401. The refresh token is unknown, expired or reused.\n- `E-110013`: status 400, field `token`. The invitation link is malformed, unknown, used, cancelled or expired, or its staff profile is inactive. The causes are not told apart.\n- `E-110014`: status 409. The email of the invitation already has an account.\n- `E-110015`: status 404. The invitation is not found. An invitation of another tenant, or of a staff profile outside the outlets the caller works in, is not found either.\n- `E-110016`: status 409. The staff profile cannot be invited: it is inactive, has an account, or has a pending invitation.\n- `E-110017`: status 400, field `turnstileToken`. The Turnstile token is missing, too long, not valid, expired or used already. Get a new token from the widget and send the request again.\n- `E-120001`: status 403. A billing operation is called with a bearer token or a device credential. Billing is for the web back office only.\n- `E-120002`: status 404. The invoice is not found. An invoice of another tenant is not found either.\n- `E-130001`: status 403. The Owner role cannot be edited or deleted.\n- `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.\n- `E-130003`: status 404. The role is not found. A role of another tenant is not found either.\n- `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.\n- `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.\n- `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.\n- `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.\n- `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.\n- `E-140002`: status 400, field `kind`. A `cash` tender cannot be created, because every tenant has one.\n- `E-140003`: status 404. The tender is not found. A tender of another tenant is not found either.\n- `E-140004`: status 409, field `isActive`. The `cash` tender cannot be made inactive.\n- `E-140005`: status 400, field `tenderIds`. The list of tenders of an outlet lacks the `cash` tender or holds an inactive or unknown tender.\n- `E-140006`: status 400, field `pbjtRate`. The PBJT rate is above 10.\n- `E-140007`: status 409, field `name`. A discount with this name exists, ignoring letter case.\n- `E-140008`: status 400, the field that is wrong. A value does not fit the `kind` of the discount, or `percent` is 0.\n- `E-140009`: status 404. The discount is not found. A discount of another tenant is not found either.\n- `E-140010`: status 409. The device already holds the most printers it may, which is 5.\n- `E-140011`: status 404. The printer is not found on this device. A printer of another device or tenant is not found either.\n- `E-150001`: status 404. The shift is not found. A shift of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-150003`: status 409. The shift is closed already, so it cannot be closed again.\n- `E-160001`: status 404. The staff profile is not found. A profile of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-160002`: status 400, field `pin`. The PIN is not exactly 6 digits.\n- `E-160003`: status 400, field `pin`. The PIN is too easy. The rule that matched is not told.\n- `E-160004`: status 409. The staff profile cannot be deleted, because a record names it.\n- `E-160005`: status 403. The staff PIN of a device call is wrong. An unknown profile, a profile with no PIN and a profile that is deactivated or does not work in the outlet of the device are not told apart from a wrong PIN.\n- `E-160006`: status 403. The staff profile is locked, for a while or until a manager sets a new PIN. The right PIN does not help.\n- `E-160007`: status 403. The staff member that a device names in `x-lumio-staff` is unknown, deactivated, without a PIN or not in the outlet of the device. The causes are not told apart. `createRefund` answers it when the PIN was right and the profile stopped being active in that outlet before the refund was written.\n- `E-170001`: status 404. The device is not found. A device of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-170002`: status 400, field `code`. The enrolment code is unknown, expired, used or ended, or its device is not the one the till names. The causes are not told apart.\n- `E-170003`: status 400, field `publicKey`. Not a P-256 public key in the format of `publicKey` in `enrolDevice`, or the proof does not verify with it.\n- `E-170004`: status 401. The device proof is invalid, or the refresh token is unknown, expired or reused. The causes are not told apart.\n- `E-170005`: status 403. The device is revoked.\n- `E-170006`: status 409. All 26 device letters of the outlet are in use.\n- `E-180001`: status 404. The outlet is not found. An outlet of another tenant is not found either.\n- `E-180002`: status 403. The outlet is outside the outlets the caller works in, or the operation needs a caller who works in all of them.\n- `E-180003`: status 409. The outlet has a device that is not revoked, so it cannot be archived.\n- `E-180004`: status 409. The outlet is archived, so it cannot be changed or given to a staff profile.\n- `E-180005`: status 404. The legal entity is not found.\n- `E-200001`: status 409. The `deviceEpoch` of the request is not the current enrolment of the device, so it was reset or enrolled again. Nothing is done. The device asks for a new enrolment.\n- `E-210003`: status 409, field `name`. A category with this name exists, ignoring letter case.\n- `E-210004`: status 404. The category is not found. A category of another tenant is not found either.\n- `E-210005`: status 409, field `isActive` or `categoryId`, or field `categoryName` of a row that `importItems` skipped. The category cannot be archived while it holds an active item, and an active item cannot be put in an archived category.\n- `E-210006`: status 409, field `barcode`. Another active item has this barcode.\n- `E-210007`: status 400, the field names which. A category, outlet, modifier group, item or ingredient that the body names does not exist, the ingredient is not an ingredient, or the item is not sold as goods.\n- `E-210009`: status 404. The item is not found. An item of another tenant is not found either.\n- `E-210010`: status 415, field `content-type`. The content type of the photo is not `image/jpeg`, `image/png` or `image/webp`.\n- `E-210011`: status 400. The bytes are not a readable JPEG, PNG or WebP image.\n- `E-210012`: status 400, field `minChoices`. `minChoices` is above `maxChoices`.\n- `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.\n- `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.\n- `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.\n- `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.\n- `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.\n- `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.\n- `E-220001`: status 404, the field names which. An item that a stock operation names does not exist in the tenant, or has no stock level in the outlet where `getStockLevel` asks for it, or a stock count that is asked for is not in the outlet. An item or a count of another tenant is not found either.\n- `E-220002`: status 409, the field names which. The item is not stocked, so it has no stock to change. A recipe does not change this.\n- `E-220003`: status 400, the field names which. A quantity is zero or negative where it must be above 0, a quantity change is zero, a threshold is negative, or the change would take the quantity on hand out of the range the API keeps, or a cost worked out from a count is too large to keep.\n- `E-220004`: status 400, the field names which. A unit cost is negative.\n- `E-220005`: status 400, field `reason` or `note`. The reason does not fit the operation or is `refund`, or the reason is `other` and there is no note.\n- `E-220006`: status 400, field `lines`, or the position of the line. The lines are empty, more than the operation takes (200 for goods in, 500 for a count), or name an item twice.\n- `E-400001`: status 404. The sale is not found. A sale of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400002`: status 404. The refund is not found. A refund of another tenant, or in an outlet outside the outlets the caller works in, is not found either.\n- `E-400003`: status 400, field `lines.<n>.saleLineId`. A refund line names a line that is not on the sale, or names a line twice.\n- `E-400004`: status 409, field `lines.<n>.quantity`. The quantity is above what remains refundable on the line.\n- `E-400005`: status 400, field `tenderId`. The tender is unknown, is off, or is not accepted at the outlet of the sale.\n- `E-400006`: status 400, field `shiftId`. The refund names no shift, and its tender is cash or a cashier device makes it.\n- `E-400007`: status 409, field `shiftId`. The shift is unknown, is closed, or is not a shift of the outlet of the sale.\n- `E-400008`: status 400, field `note`. The reason is `other` and there is no note.\n- `E-600001`: status 400, field `businessDateFrom`. The first business date is after the last.\n- `E-600002`: status 400, field `businessDateTo`. The range is longer than 93 days.\n- `E-600003`: status 503. Another export holds the one export slot of the service, and it did not come free in 30 seconds. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600004`: status 503. The service already holds as many open owner dashboard streams as it allows: 50 in all, 10 of one tenant and 5 of one sign-in of the app. Nothing of the request was done. The `Retry-After` header gives the whole seconds to wait.\n- `E-600005`: status 404. The expense is not found. One of another tenant, or outside the outlets the caller works in, is not found either.\n- `E-700001`: status 401. The email, the password or the code of a member of the Lumio staff is wrong, or the account is locked.\n- `E-700002`: status 400, field `token`. The set-up link is malformed, unknown, used, replaced or past its 24 hours.\n- `E-700003`: status 400, field `code`. The code does not belong to the latest secret of the set-up link, or its 30 seconds are over.\n- `E-700004`: status 404. The member of the Lumio staff is not found.\n- `E-700005`: status 409. The change would leave the console without an Owner who has finished the set-up.\n- `E-700006`: status 409, field `email`. A member of the Lumio staff with this email exists.\n- `E-700007`: status 404. The role of the Lumio staff is not found.\n- `E-700008`: status 409, field `name`. A role of the Lumio staff with this name exists, ignoring letter case.\n- `E-700009`: status 409. A member of the Lumio staff has the role, so it cannot be deleted.\n- `E-700010`: status 403. The Owner role of the Lumio staff cannot be changed or deleted.\n- `E-700011`: status 404. The tenant is not found. A deleted tenant is not found either.\n- `E-700012`: status 404. The invoice is not found. An invoice of a deleted tenant is not found either.\n- `E-700013`: status 409. The invoice is already paid.\n- `E-700014`: status 409, field `total`. The total of the invoice is not the total that was sent. Nothing is paid.\n- `E-700015`: status 400, field `paidOn`. The date is after today in WIB.\n- `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.\n- `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.",
             "enum": [
               "E-100001",
               "E-100002",
@@ -38901,7 +39669,6 @@
               "E-210013",
               "E-210014",
               "E-210015",
-              "E-210016",
               "E-210017",
               "E-210018",
               "E-210019",
@@ -42993,11 +43760,11 @@
             "items": {
               "$ref": "#/components/schemas/ModifierOptionInput"
             },
-            "description": "The options of the new group, in display order, at most 50. Every `id` is null. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+            "description": "The options of the new group, in display order, at most 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
             "examples": [
               [
                 {
-                  "id": null,
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11",
                   "name": "Large",
                   "priceDelta": 3000,
                   "isActive": true,
@@ -43064,11 +43831,11 @@
             "items": {
               "$ref": "#/components/schemas/ModifierOptionInput"
             },
-            "description": "The full list of options, in display order, at most 50. An option with an `id` is kept and changed, one with a null `id` is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
+            "description": "The full list of options, in display order, at most 50. An option whose `id` the group has is kept and changed, any other one is created, and an existing option that the list leaves out is archived and stays archived, so a client leaves the archived options out when a read holds more than 50. At least as many must be active as the larger of `minChoices` and 1, unless the group is archived.",
             "examples": [
               [
                 {
-                  "id": null,
+                  "id": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11",
                   "name": "Large",
                   "priceDelta": 3000,
                   "isActive": true,
@@ -43232,7 +43999,7 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "description": "Option id, made by the server.",
+            "description": "Option id, made by the client, or by the server for an option that was sent without one.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11"
             ],
@@ -43295,7 +44062,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The option to keep, which must belong to this group. Null or absent creates a new option. In `createModifierGroup` it is always null.",
+            "description": "Id of the option, a UUID in its 36-character form. One that the group has keeps and changes that option, and one that no group has creates an option with this `id`. Null or absent creates an option with an `id` that the server makes, so a repeat of `updateModifierGroup` creates one more.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d11"
             ],
@@ -59438,7 +60205,7 @@
     },
     {
       "name": "catalogue",
-      "description": "The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office, and the tills get them in their pull."
+      "description": "The categories and items a tenant sells: a name, a price, a unit, a barcode, whether PBJT applies and the outlets where an item is not sold. Also the modifier groups with their options that a cashier picks from, and the versioned recipes that say which ingredients an item uses. A manager edits them in the back office or on a cashier device that is online, and the tills get them in their pull."
     },
     {
       "name": "client-reports",

@@ -30,7 +30,7 @@ pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Res
 /// Refuses a caller who does not work in every outlet of `target`, because its role and its login
 /// hold in all of them.
 pub(super) fn ensure_within_outlets(session: &Session, target: &Target) -> Result<(), ApiError> {
-    if !session.has_all_outlets
+    if !session.has_all_outlets()
         && target
             .outlet_ids
             .iter()

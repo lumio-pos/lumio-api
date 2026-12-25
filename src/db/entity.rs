@@ -464,7 +464,7 @@ pub mod modifier_group {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-// The server makes the id of an option.
+// The client makes the id of an option, or the default of the column when it sends none.
 pub mod modifier_option {
     use sea_orm::entity::prelude::*;
 

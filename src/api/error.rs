@@ -48,7 +48,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
 /// - `E-100008`: status 400. A query or path parameter is missing, malformed or out of range. `field` names the parameter, or is `_root` when the query cannot be read as a whole.
-/// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values. The same `id` with the same values answers like the first create.
+/// - `E-100009`: status 409. A create repeats the `id` of an existing record with other values, or an option of a modifier group has the `id` of an option of another group, and `field` names it. The same `id` with the same values answers like the first create.
 /// - `E-100010`: status 403. The tenant is `read_only`, so the write is refused. Reads and the writes that keep the account in order stay open.
 /// - `E-100011`: status 400, field `cursor`. The cursor is malformed. Take it from `meta.nextCursor` of the previous page and send it unchanged.
 /// - `E-110001`: status 400, field `email`. Not a plain ASCII address `local@domain` of 3 to 254 characters: the local part is dot-separated atoms of letters, digits and the RFC 5322 symbols, 1 to 64 characters, and the domain has two or more labels of letters, digits and hyphens, none starting or ending with a hyphen.
@@ -121,7 +121,6 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-210013`: status 400, field `options`. An active modifier group has fewer active options than the larger of `minChoices` and 1.
 /// - `E-210014`: status 400, the field names which. An option or a recipe names the same ingredient twice.
 /// - `E-210015`: status 404. The modifier group is not found. A group of another tenant is not found either.
-/// - `E-210016`: status 400, the field names which. An option `id` is not an option of this modifier group.
 /// - `E-210017`: status 400, the field names which. A recipe quantity is zero or negative.
 /// - `E-210018`: status 400. The image is more than 8000 pixels on a side or more than 16 megapixels.
 /// - `E-210019`: status 503. The photo storage cannot take the file now, or is not set up. Nothing is stored. Retry later.
@@ -326,8 +325,6 @@ pub enum ApiError {
     IngredientRepeated,
     #[serde(rename = "E-210015")]
     ModifierGroupNotFound,
-    #[serde(rename = "E-210016")]
-    OptionNotInGroup,
     #[serde(rename = "E-210017")]
     RecipeQuantityNotPositive,
     #[serde(rename = "E-210018")]
@@ -712,10 +709,6 @@ impl ApiError {
             Self::ModifierGroupNotFound => {
                 (StatusCode::NOT_FOUND, "The modifier group is not found.")
             }
-            Self::OptionNotInGroup => (
-                StatusCode::BAD_REQUEST,
-                "The option id is not an option of this modifier group.",
-            ),
             Self::RecipeQuantityNotPositive => (
                 StatusCode::BAD_REQUEST,
                 "A recipe quantity must be above 0.",
@@ -1034,8 +1027,37 @@ macro_rules! response_type {
 }
 pub(super) use response_type;
 
-// A response whose status more than one code can fill, with one named example for each.
+// A response whose status more than one code can fill, with one named example for each. A 403 of a
+// route that a till calls for its staff member ends with `staff_on_till`, which adds what the route
+// refuses such a call for (`StaffPrincipal`).
 macro_rules! response_examples {
+    ($vis:vis $name:ident, $text:literal, [$($example:tt),+ $(,)?], staff_on_till) => {
+        $crate::api::error::response_examples!(
+            $vis $name,
+            concat!(
+                $text,
+                " A cashier device gets it too when it is revoked (`E-170005`), and when the staff member it calls for cannot sign in on it (`E-160007`) or is locked (`E-160006`).",
+            ),
+            [
+                $($example,)+
+                (
+                    "deviceRevoked",
+                    "The device is revoked.",
+                    $crate::api::error::ApiError::DeviceRevoked
+                ),
+                (
+                    "staffNotInOutlet",
+                    "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
+                    $crate::api::error::ApiError::StaffNotInOutlet
+                ),
+                (
+                    "staffPinLocked",
+                    "The staff member is locked.",
+                    $crate::api::error::ApiError::StaffPinLocked
+                ),
+            ]
+        );
+    };
     ($vis:vis $name:ident, $text:expr, [$(($key:literal, $summary:literal, $error:expr)),+ $(,)?]) => {
         $vis struct $name;
 
@@ -1095,6 +1117,17 @@ response_type!(
 );
 
 response_examples!(
+    pub(super) StaffReadRefused,
+    "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`).",
+    [(
+        "permission",
+        "The user or the staff member lacks the permission.",
+        ApiError::PermissionDenied
+    )],
+    staff_on_till
+);
+
+response_examples!(
     pub(super) WriteRefused,
     "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a tenant whose subscription is read-only (`E-100010`).",
     [
@@ -1113,6 +1146,34 @@ response_examples!(
         ("outOfScope", "The user does not work in all outlets.", ApiError::OutletOutOfScope),
         ("readOnly", "The tenant is read-only.", ApiError::TenantReadOnly),
     ]
+);
+
+response_examples!(
+    pub(super) StaffTenantWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`) or does not work in all outlets (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The user or the staff member does not work in all outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+    ],
+    staff_on_till
 );
 
 fn error_details() -> Schema {

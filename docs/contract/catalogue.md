@@ -4,7 +4,7 @@ Release 1, built. Paths, the envelope, shared failures, paging, money and name r
 
 ## Scope
 
-- Catalogue edits are online-only, made in the web back office. The cashier device never calls these routes. It gets the catalogue through the sync pull. Basis: owner decision 10 December 2026 (catalogue edits and staff management are online-only).
+- Catalogue edits are online-only (owner decision of 10 December 2026). They are made in the web back office, and on a till that is online, for the staff member who is signed in on it. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). A till sells with the catalogue of its sync pull. `importItems` and the photos stay in the back office. Settled by the session on 25 December 2026 (LUM-296).
 - Retail items have one unit, one barcode and one price. No variants, multiple units, price levels or customer debt. Basis: owner decision 11 December 2026 (Q22).
 - Weighed items (a decimal sale quantity, scale barcodes) are not in release 1. Proposal (C19).
 - PBJT is set per item with the flag `isTaxed`, on by default and off for a service (`ItemSaleKind`). Basis: owner decision of 18 December 2026 (C107).
@@ -204,11 +204,17 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 
 | Field | Type and format | Required or nullable | Constraints | Meaning |
 |---|---|---|---|---|
-| `id` | `uuid` | nullable | must belong to this group | Id of an existing option to keep. `null` creates a new option. |
+| `id` | `uuid` | nullable | once in a body, and not the id of an option of another group | Id of the option, made by the client. One that the group has keeps and changes that option, and a new one creates an option with this id. `null` or left out creates an option with an id that the server makes. |
 | `name` | `string` | required | 1 to 80 chars | |
 | `priceDelta` | `integer`, `int64` | required | -10000000000000 to 10000000000000, may be negative. Outside it: `E-100005` on `options.<n>.priceDelta`. Settled by the session on 25 December 2026 (LUM-117). | |
 | `isActive` | `boolean` | required | | |
 | `ingredientDeltas` | `array` of `IngredientQuantity` | required | no repeated `ingredientId` | |
+
+The id of an option, settled by the session on 25 December 2026 (LUM-296):
+
+- An id of an option of another group answers 409 `E-100009` on `options.<i>.id`, and one that the body repeats `E-100005` on the second one. Nothing is stored.
+- A repeat of `createModifierGroup` is compared with the ids of the options too, and answers the group as it is now.
+- A repeat of `updateModifierGroup` makes an option without an id again and archives the one before it.
 
 ### IngredientQuantity
 
@@ -235,7 +241,16 @@ Enum `PhotoStatus`: `processing` (upload stored, thumbnails not made yet), `read
 
 ### Create bodies
 
-A create body is the Input schema plus a required `id` (`uuid`), made by the client, as conventions.md, "Creating a record", describes: `CategoryCreate`, `ItemCreate`, `ModifierGroupCreate` and `RecipeVersionCreate`. Update bodies carry no `id`.
+A create body is the Input schema plus a required `id` (`uuid`), made by the client, as conventions.md, "Creating a record", describes: `CategoryCreate`, `ItemCreate`, `ModifierGroupCreate` and `RecipeVersionCreate`. Update bodies carry no `id` of their own.
+
+### A change that waits on a till
+
+A till that holds a change of a product until it is online decides field by field, as conventions.md, "Replacing a record", describes. What is special for the catalogue, settled by the session on 25 December 2026 (LUM-296):
+
+- It reads an item with `getItem`, a group with `getModifierGroup` and the categories with `listCategories`.
+- `updatedAt` does not move for `unavailableOutletIds`, `modifierGroupIds` and the options of a group.
+- The options of a group are compared one by one, by their id. A new option of the till is added to the list that it just read, with the id that the till made.
+- A recipe has no fields of its own to compare: `currentRecipeVersionId` of the item says whether it is still the recipe that the till found. When it is another one, `updatedAt` of the item decides, and the till sends its recipe whole with `createRecipeVersion` or not at all.
 
 ### What the sync pull carries for the catalogue
 
@@ -275,8 +290,9 @@ How the photo of an item is stored and made, as built in LUM-55. Each point is s
 
 Every operation below:
 
-- Tag `catalogue`. Caller: the web back office. The cashier device and the owner app do not call these routes.
-- Auth: back-office session, see conventions.md, "Credentials and permissions". Reads need `catalogue.view`, writes `catalogue.manage`, recipe writes `recipes.manage`. The Owner and Manager templates hold them and the Cashier template does not (`roles.md`).
+- Tag `catalogue`. Caller: the web back office, and a till for its staff member where the table of conventions.md, "Credentials and permissions", says so. The owner app calls none.
+- Auth: back-office session, or the device credential with the `x-lumio-staff` header, see conventions.md, "Credentials and permissions". Reads need `catalogue.view`, writes `catalogue.manage`, recipe writes `recipes.manage`. The Owner and Manager templates hold them and the Cashier template does not (`roles.md`). A till gets the answers that a user of the back office gets with the same role: archived records, the outlets where an item is not sold, and `costAmount` with `costs.view`. Settled by the session on 25 December 2026 (LUM-296).
+- A write needs a person who works in all outlets, else 403 `E-180002`, because the catalogue applies in every outlet (conventions.md, "Outlet scope").
 - Every write is refused with `tenant_read_only` in a read-only tenant (conventions.md, "Read-only tenant"). Reads still work.
 - Shared failures by name (conventions.md, "Shared failures"): a field shape error is `invalid_body` or `invalid_query`, a create repeated with another body is `id_conflict`.
 - Every write runs in one tenant transaction, writes an audit entry with before and after values in the same transaction, and stamps the changed rows with the next change counter value for the sync pull in that same transaction (the gap-free counter of `docs/research/sync.md`, assessment).
@@ -423,9 +439,9 @@ Every operation below:
 
 - Method and path: `POST /modifier-groups`
 - Permission: `catalogue.manage`
-- Request: body `ModifierGroupCreate`. Every option `id` is `null` or left out. At most 50 options and 20 `ingredientDeltas` for each option.
+- Request: body `ModifierGroupCreate`. At most 50 options and 20 `ingredientDeltas` for each option.
 - Response: `201`, `result` is `ModifierGroup`.
-- Errors: `400` `E-210012` `minChoices` is above `maxChoices`. `400` `E-210013` the group has fewer active options than `max(minChoices, 1)`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` an option repeats an `ingredientId`, named on the second one. `400` `E-210016` an option has an `id`, because a new group has none.
+- Errors: `400` `E-210012` `minChoices` is above `maxChoices`. `400` `E-210013` the group has fewer active options than `max(minChoices, 1)`. `400` `E-210007` an `ingredientId` does not exist or is not an ingredient. `400` `E-210014` an option repeats an `ingredientId`, named on the second one. `409` `E-100009` on `options.<i>.id` an option of another group has the id ("ModifierOptionInput").
 - Rules: the group names are not unique. A user who works in some outlets only gets `E-180002`, because a group applies in every outlet. A repeat of the same `id` and body answers 200 and makes nothing. Audit entry `modifier_group.create`. Settled by the session on 20 December 2026 (LUM-54). The group is attached to items by `ItemInput.modifierGroupIds`. A group on no item is allowed. A drink size is a group such as `Size` with `minChoices` 1, `maxChoices` 1 and options that carry a `priceDelta` and `ingredientDeltas`. Proposal (O4): no link field between items, no size grouping in reports, and no size recipes per item are needed. A tenant that makes one item per size has its own recipe and price per item.
 - Status: Built (LUM-54). Proposal (O4).
 
@@ -444,8 +460,8 @@ Every operation below:
 - Permission: `catalogue.manage`
 - Request: path `modifierGroupId`, body `ModifierGroupInput`.
 - Response: `200`, `result` is `ModifierGroup`.
-- Errors: `404` `E-210015`. `400` `E-210012`, `E-210013`, `E-210007`, `E-210014` as in `createModifierGroup`. `400` `E-210016` an option `id` does not belong to this group.
-- Rules: the body replaces the group. An option with an `id` is updated. An option with `id` `null` is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. So a client may leave the archived options out of a replace, and they stay archived, which keeps a body under the cap of 50 options when the read-back holds more. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62). Built as follows. An option that the body repeats is `E-100005` on `options.<i>.id`, and an `id` that is not an option of the group is `E-210016` on `options.<i>.id`. The options of the body come first in its order and the ones it leaves out follow in their old order, archived, so the positions stay dense. A group reads back with every option it ever had. The `ingredientDeltas` of an option are replaced as a whole. A zero or negative delta is allowed. The group `updatedAt` moves when a column of the group changes and does not move when only an option changes. A write that changes nothing writes nothing and records no audit entry. A user who works in some outlets only gets `E-180002`. Audit entry `modifier_group.update` with the changed fields and, when the options changed, the options before and after. The checks run in this order: the shape of the body, the scope, the group (`E-210015`), the option ids (`E-210016`), then the ingredients (`E-210007`). Settled by the session on 20 December 2026 (LUM-54). An `ingredientId` that a stored option of the group already names is accepted after that item stops being an ingredient, so the group can still be saved as read back. Settled by the session on 23 December 2026 (LUM-122).
+- Errors: `404` `E-210015`. `400` `E-210012`, `E-210013`, `E-210007`, `E-210014` as in `createModifierGroup`. `409` `E-100009` on `options.<i>.id` an option of another group has the id ("ModifierOptionInput").
+- Rules: the body replaces the group. An option whose `id` the group has is updated, and any other one is created. An existing option missing from the list is archived, never deleted, because past sale lines refer to it. So a client may leave the archived options out of a replace, and they stay archived, which keeps a body under the cap of 50 options when the read-back holds more. The order of `options` is the display order. A change to `ingredientDeltas` applies to sales made after the devices sync. It is not versioned: the sale line copies the deltas it used. Proposal (C62). Built as follows. An option that the body repeats is `E-100005` on `options.<i>.id`. The options of the body come first in its order and the ones it leaves out follow in their old order, archived, so the positions stay dense. A group reads back with every option it ever had. The `ingredientDeltas` of an option are replaced as a whole. A zero or negative delta is allowed. The group `updatedAt` moves when a column of the group changes and does not move when only an option changes. A write that changes nothing writes nothing and records no audit entry. A user who works in some outlets only gets `E-180002`. Audit entry `modifier_group.update` with the changed fields and, when the options changed, the options before and after. The checks run in this order: the shape of the body, the scope, the group (`E-210015`), the ingredients (`E-210007`), then the ids of new options (`E-100009`). Settled by the session on 20 December 2026 (LUM-54). An `ingredientId` that a stored option of the group already names is accepted after that item stops being an ingredient, so the group can still be saved as read back. Settled by the session on 23 December 2026 (LUM-122).
 - Status: Built (LUM-54).
 
 ### listRecipeVersions

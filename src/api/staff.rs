@@ -785,7 +785,7 @@ pub(super) async fn create_staff(
         .await?;
     let session = &session;
     ensure_writable(&tx).await?;
-    if !session.has_all_outlets && new.has_all_outlets {
+    if !session.has_all_outlets() && new.has_all_outlets {
         return Err(ApiError::OutletOutOfScope.into());
     }
     let outlets = scope::lock_outlets(&tx, session, &new.outlet_ids).await?;
@@ -878,7 +878,7 @@ pub(super) async fn update_staff(
     let session = &session;
     ensure_writable(&tx).await?;
     let target = scope::load(&tx, session, staff_id).await?;
-    if !session.has_all_outlets && change.has_all_outlets == Some(true) {
+    if !session.has_all_outlets() && change.has_all_outlets == Some(true) {
         return Err(ApiError::OutletOutOfScope.into());
     }
 

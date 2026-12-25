@@ -552,7 +552,7 @@ pub(super) async fn list_outlets(
         .transpose()?;
 
     let mut select = outlet::Entity::find();
-    if !principal.session.has_all_outlets {
+    if !principal.session.has_all_outlets() {
         select =
             select.filter(outlet::Column::Id.is_in(principal.session.outlet_ids.iter().copied()));
     }

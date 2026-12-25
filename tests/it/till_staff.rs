@@ -1,7 +1,7 @@
 // A cashier device that acts for the staff member who is signed in on it
 // (`docs/contract/devices.md`, "The signed person"): what the signature is bound to, what the
 // person may do and where, and the stock operations that take it. Also the stock levels that a till
-// reads for itself.
+// reads for itself. The operations of the catalogue are in `till_catalogue.rs`.
 
 use std::convert::Infallible;
 
@@ -38,15 +38,15 @@ fn level(outlet: u32) -> String {
     format!("{}/{}", levels(outlet), id(SUGAR))
 }
 
-// A stock operation that a till calls for its staff member, with the action of its audit entry.
-struct Call {
-    method: Method,
-    path: String,
-    body: Option<Value>,
-    action: Option<&'static str>,
+// An operation that a till calls for its staff member, with the action of its audit entry.
+pub struct Call {
+    pub method: Method,
+    pub path: String,
+    pub body: Option<Value>,
+    pub action: Option<&'static str>,
 }
 
-// All of them, in the outlet. The ids of the writes start at `first`.
+// Those of the stock, in the outlet. The ids of the writes start at `first`.
 fn calls(outlet: u32, first: u32) -> Vec<Call> {
     let post = |name: &str, body: Value, action| Call {
         method: Method::POST,
@@ -101,16 +101,16 @@ fn calls(outlet: u32, first: u32) -> Vec<Call> {
     ]
 }
 
-struct Shop {
-    f: Fixture,
-    owner: SignedIn,
+pub struct Shop {
+    pub f: Fixture,
+    pub owner: SignedIn,
     // Enrolled in the first outlet with the key `KEY_A`.
-    till: Till,
+    pub till: Till,
     // Of the first outlet, with a PIN. The Cashier template records stock and sees no cost.
     cashier: String,
 }
 
-async fn shop() -> Shop {
+pub async fn shop() -> Shop {
     let (f, owner, till, _) = till_shop(&["Kedai 1", "Kedai 2"]).await;
     let mut sugar = item(SUGAR, "Sugar");
     sugar["isStocked"] = json!(true);
@@ -127,7 +127,7 @@ async fn shop() -> Shop {
 
 impl Shop {
     // A profile with a PIN that works in the outlets named, or in all of them.
-    async fn profile(&mut self, number: u32, role: &str, outlets: &[u32]) -> String {
+    pub async fn profile(&mut self, number: u32, role: &str, outlets: &[u32]) -> String {
         let role = self.f.role_id(role).await;
         self.f
             .create_profile(&self.owner, number, &role, outlets)
@@ -141,7 +141,7 @@ impl Shop {
         ok(&self.f.put(&path, &self.owner, &json!({"pin": PIN})).await);
     }
 
-    async fn by_till(&self, call: &Call, proof: Option<&str>) -> Reply {
+    pub async fn by_till(&self, call: &Call, proof: Option<&str>) -> Reply {
         self.f
             .call_with_token(
                 call.method.clone(),
@@ -155,7 +155,7 @@ impl Shop {
 
     // A write whose body arrives when `change` is done. `change` starts when the API has checked who
     // calls and waits for the body.
-    async fn by_till_during(
+    pub async fn by_till_during(
         &self,
         call: &Call,
         proof: &str,
@@ -204,7 +204,7 @@ impl Shop {
         }
     }
 
-    async fn read_by_till(&self, path: &str, proof: Option<&str>) -> Reply {
+    pub async fn read_by_till(&self, path: &str, proof: Option<&str>) -> Reply {
         let access = &self.till.access;
         self.f
             .call_with_token(Method::GET, path, access, proof, None)
@@ -212,7 +212,7 @@ impl Shop {
     }
 
     // The staff member and the device of the latest entry of the action.
-    async fn actors(&self, action: &str) -> (Value, Value) {
+    pub async fn actors(&self, action: &str) -> (Value, Value) {
         let path = format!("/audit-events?limit=1&action={action}");
         let log = self.f.get(&path, &self.owner).await;
         let entry = &ok(&log)[0];
@@ -223,7 +223,7 @@ impl Shop {
     }
 }
 
-fn done(reply: &Reply) -> bool {
+pub fn done(reply: &Reply) -> bool {
     matches!(reply.status, StatusCode::OK | StatusCode::CREATED)
 }
 
@@ -663,12 +663,24 @@ async fn a_route_that_does_not_name_the_header_refuses_a_till_and_one_that_does_
     assert_eq!(
         opened,
         [
+            "createCategory",
+            "createItem",
+            "createModifierGroup",
+            "createRecipeVersion",
             "createStockAdjustment",
             "createStockCount",
             "createStockReceipt",
             "createWasteEntry",
+            "getItem",
+            "getModifierGroup",
+            "listCategories",
+            "listItems",
+            "listModifierGroups",
             "listStockAlerts",
             "setLowStockThreshold",
+            "updateCategory",
+            "updateItem",
+            "updateModifierGroup",
         ]
     );
 }

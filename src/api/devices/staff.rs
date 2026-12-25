@@ -50,7 +50,7 @@ macro_rules! locked {
 pub(in crate::api) use locked;
 
 const STAFF_HERE: &str = concat!(
-    "select s.name, s.pin_verifier is not null as has_pin, ",
+    "select s.name, s.has_all_outlets, s.pin_verifier is not null as has_pin, ",
     locked!(),
     " as is_locked, r.is_owner, r.permissions
      from staff s
@@ -93,21 +93,23 @@ pub(in crate::api) async fn staff_here(
     let is_owner = row.try_get("", "is_owner").map_err(database_error)?;
     let listed = row.try_get("", "permissions").map_err(database_error)?;
     let held = permission::held(is_owner, listed);
+    let profile_has_all_outlets = row.try_get("", "has_all_outlets").map_err(database_error)?;
     Ok(Some(StaffHere {
-        person: person_on_till(session, staff_id, staff_name, held),
+        person: person_on_till(session, staff_id, staff_name, held, profile_has_all_outlets),
         has_pin: row.try_get("", "has_pin").map_err(database_error)?,
         is_locked: row.try_get("", "is_locked").map_err(database_error)?,
     }))
 }
 
-// On a till a person works in the outlet of the till and nowhere else, whatever the profile says.
-// Nobody manages roles there, not even the Owner, so somebody who takes a till over cannot change
-// what a role may do.
+// On a till a person reaches the outlet of the till and nothing else, whatever the profile says.
+// The profile still says whether they may write what applies in every outlet. Nobody manages roles
+// there, not even the Owner, so somebody who takes a till over cannot change what a role may do.
 fn person_on_till(
     session: &DeviceSession,
     staff_id: Uuid,
     staff_name: String,
     mut permissions: Vec<String>,
+    profile_has_all_outlets: bool,
 ) -> Person {
     permissions.retain(|name| name != Permission::RolesManage.name());
     Person {
@@ -115,8 +117,8 @@ fn person_on_till(
         staff_id,
         staff_name,
         permissions,
-        has_all_outlets: false,
         outlet_ids: vec![session.outlet_id],
+        profile_has_all_outlets,
         device_id: Some(session.device_id),
     }
 }
@@ -178,7 +180,7 @@ impl<P> IntoParams for StaffPrincipal<P> {
                 .parameter_in(ParameterIn::Header)
                 .required(Required::False)
                 .description(Some(
-                    "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. One who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
+                    "Required from a cashier device and ignored from every other caller. It names the staff member who is signed in on the till: a compact JWS of at most 1024 characters, signed with the key of the device. The header is `{\"alg\":\"ES256\",\"typ\":\"JWT\"}` and nothing else, and the payload is `{\"deviceId\": <deviceId>, \"staffId\": <the staff member>, \"tokenHash\": <hash>, \"iat\": <seconds>}` and nothing else. Both ids are lowercase UUID strings. `tokenHash` is the SHA-256 of the access token of this request, taken over the 64 characters as they are sent, in base64url without padding. The signature has the format of `enrolDevice`. The till signs once for each staff member and access token, and sends the same value until one of the two changes. A value that is missing, does not verify or was made for another access token answers 401 `E-110006`: the till refreshes its token and signs again. The staff member acts with the permissions of the role, without `roles.manage`, and in the outlet of the device only. A staff member who is unknown, deactivated, without a PIN or not in that outlet answers 403 `E-160007`, and one who is locked 403 `E-160006`.",
                 ))
                 .schema(Some(
                     ObjectBuilder::new()
@@ -209,7 +211,7 @@ mod tests {
         };
         let listed = listed.iter().map(|held| held.name().to_owned()).collect();
         let held = permission::held(is_owner, listed);
-        person_on_till(&session, Uuid::from_u128(5), "Siti".to_owned(), held).permissions
+        person_on_till(&session, Uuid::from_u128(5), "Siti".to_owned(), held, true).permissions
     }
 
     // No route that a till calls asks for `roles.manage`, so only this shows that it is not there.

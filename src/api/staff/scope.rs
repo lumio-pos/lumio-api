@@ -30,7 +30,7 @@ pub(super) struct Target {
 // A caller who works in all outlets sees every profile. One who works in some outlets sees a
 // profile that does not work in all of them and shares an outlet with the caller (C125).
 fn sees(session: &Session, row: &staff::Model, outlet_ids: &[Uuid]) -> bool {
-    session.has_all_outlets
+    session.has_all_outlets()
         || (!row.has_all_outlets
             && outlet_ids
                 .iter()
@@ -40,7 +40,7 @@ fn sees(session: &Session, row: &staff::Model, outlet_ids: &[Uuid]) -> bool {
 /// The profiles `sees` lets the caller see, as a condition of a query. It is always true for a
 /// caller who works in all outlets.
 pub(super) fn visible_to(session: &Session) -> Condition {
-    if session.has_all_outlets {
+    if session.has_all_outlets() {
         return Condition::all();
     }
     let shared = Query::select()
@@ -82,7 +82,7 @@ pub(super) fn shown(session: &Session, outlet_ids: &[Uuid]) -> Vec<Uuid> {
     outlet_ids
         .iter()
         .copied()
-        .filter(|outlet_id| session.has_all_outlets || session.outlet_ids.contains(outlet_id))
+        .filter(|outlet_id| session.has_all_outlets() || session.outlet_ids.contains(outlet_id))
         .collect()
 }
 
@@ -186,7 +186,7 @@ pub(super) async fn lock_outlets(
     session: &Session,
     outlet_ids: &[Uuid],
 ) -> Result<Vec<outlet::Model>, Response> {
-    if !session.has_all_outlets
+    if !session.has_all_outlets()
         && outlet_ids
             .iter()
             .any(|outlet_id| !session.outlet_ids.contains(outlet_id))
@@ -234,7 +234,7 @@ pub(super) fn merged(session: &Session, current: &[Uuid], requested: &[Uuid]) ->
     let mut outlet_ids: Vec<Uuid> = current
         .iter()
         .copied()
-        .filter(|outlet_id| !session.has_all_outlets && !session.outlet_ids.contains(outlet_id))
+        .filter(|outlet_id| !session.has_all_outlets() && !session.outlet_ids.contains(outlet_id))
         .chain(requested.iter().copied())
         .collect();
     outlet_ids.sort();
