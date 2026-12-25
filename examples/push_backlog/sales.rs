@@ -237,7 +237,8 @@ impl Product {
     }
 }
 
-// An option of a modifier group. The server makes the id of an option, so `Menu` holds them.
+// An option of a modifier group. It is sent without an id, so the server makes one and `Menu` holds
+// it.
 #[derive(Clone, Copy)]
 enum Choice {
     Normal,

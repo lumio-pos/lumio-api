@@ -69,6 +69,7 @@ mod sync_pull;
 mod sync_push;
 mod sync_push_logs;
 mod sync_stamps;
+mod till_catalogue;
 mod till_close;
 mod till_refunds;
 mod till_refunds_logs;

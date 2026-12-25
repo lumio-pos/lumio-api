@@ -65,8 +65,9 @@ pub(super) struct Principal {
 /// or the staff member whom the till names in the signed `x-lumio-staff` header (`signed_person`).
 /// A route that needs a person is closed to a till until it takes this. The device token alone gets
 /// 401 `E-110006` here, so a till never acts with rights of its own. `P` is `AnyPrincipal` on a read
-/// that the owner app makes too. A read takes `person_for_read`. A write begins with `begin_write`
-/// and is recorded with `Person::actor`, which names the till too.
+/// that the owner app makes too. A read takes `person_for_read`. A write begins with `begin_write`,
+/// or with `begin_tenant_write` when it applies in every outlet, and is recorded with
+/// `Person::actor`, which names the till too.
 pub(super) struct StaffPrincipal<P = Principal> {
     person: Person,
     // The till that acts for the person. None for a signed-in user.
@@ -95,14 +96,10 @@ impl Principal {
         require(&self.session, permission)
     }
 
-    /// Refuses with 403 `E-180002` a caller who does not work in all outlets. A write that reaches
-    /// every outlet of the tenant needs it.
+    /// Refuses with 403 `E-180002` a caller who does not work in all outlets. A write that applies
+    /// in every outlet of the tenant needs it.
     pub(super) fn require_all_outlets(&self) -> Result<(), ApiError> {
-        if self.session.has_all_outlets {
-            Ok(())
-        } else {
-            Err(ApiError::OutletOutOfScope)
-        }
+        require_all_outlets(&self.session)
     }
 
     /// Begins the transaction of a write that gives or takes access: staff, roles, invitations,
@@ -197,6 +194,18 @@ impl StaffPrincipal {
         require(&person, permission)?;
         Ok((tx, person))
     }
+
+    /// As `begin_write`, for a write that applies in every outlet of the tenant. A person who does
+    /// not work in all outlets gets 403 `E-180002`.
+    pub(super) async fn begin_tenant_write(
+        self,
+        database: &Database,
+        permission: Permission,
+    ) -> Result<(TenantTx, Person), ApiError> {
+        let (tx, person) = self.begin_write(database, permission).await?;
+        require_all_outlets(&person)?;
+        Ok((tx, person))
+    }
 }
 
 impl From<AnyPrincipal> for Person {
@@ -250,6 +259,16 @@ pub(super) fn require(person: &Person, permission: Permission) -> Result<(), Api
         Ok(())
     } else {
         Err(ApiError::PermissionDenied)
+    }
+}
+
+// The profile decides and not the scope of the call: the scope of a till is its own outlet, and a
+// person who works in every outlet may still change an item there.
+fn require_all_outlets(person: &Person) -> Result<(), ApiError> {
+    if person.profile_has_all_outlets {
+        Ok(())
+    } else {
+        Err(ApiError::OutletOutOfScope)
     }
 }
 

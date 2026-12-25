@@ -745,7 +745,7 @@ async fn every_table_is_tenant_scoped_with_forced_rls() {
                 -- Outlets, legal entities and roles get the id the client made.
                 or (a.attname = 'id'
                     and not (p.privilege = 'INSERT'
-                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund', 'expense')))
+                             and c.relname in ('outlet', 'legal_entity', 'role', 'staff', 'invitation', 'tender', 'discount', 'device_printer', 'category', 'item', 'modifier_group', 'modifier_option', 'recipe_version', 'shift', 'cash_movement', 'stock_movement', 'stock_receipt', 'stock_count', 'sale', 'sale_line', 'sale_tender', 'refund', 'expense')))
                 -- A generated column would refuse the write anyway, and a grant on it is a mistake.
                 or a.attgenerated <> ''
                 or (p.privilege = 'UPDATE' and a.attname in ('tenant_id', 'create_hash')))
@@ -1648,17 +1648,14 @@ async fn the_app_role_cannot_write_beyond_its_columns_or_edit_the_audit_log() {
         "update item_unavailable_outlet set outlet_id = outlet_id",
         "truncate item_unavailable_outlet",
         // A group keeps its key and its hash and is never deleted, and an option keeps its id and
-        // its group and is archived and never deleted, because an old sale names them. The server
-        // makes the id of an option. The deltas of an option and the groups of an item are replaced
-        // by delete and insert.
+        // its group and is archived and never deleted, because an old sale names them. The deltas of
+        // an option and the groups of an item are replaced by delete and insert.
         "update modifier_group set id = gen_random_uuid()",
         "update modifier_group set tenant_id = tenant_id",
         "update modifier_group set create_hash = decode(repeat('01', 32), 'hex')",
         "update modifier_group set created_at = now()",
         "delete from modifier_group",
         "truncate modifier_group",
-        "insert into modifier_option (tenant_id, id, group_id, name, price_delta, is_active, position)
-         select tenant_id, gen_random_uuid(), group_id, 'Id', 0, true, 1 from modifier_option",
         "update modifier_option set id = gen_random_uuid()",
         "update modifier_option set tenant_id = tenant_id",
         "update modifier_option set group_id = group_id",

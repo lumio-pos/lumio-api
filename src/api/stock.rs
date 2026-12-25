@@ -497,7 +497,7 @@ fn movement_of(
 
 response_examples!(
     StockWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), a tenant whose subscription is read-only (`E-100010`), a revoked device (`E-170005`), or a device call whose staff member is not one who can sign in on the device (`E-160007`) or is locked (`E-160006`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another outlet than the one of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
     [
         (
             "crossSite",
@@ -519,22 +519,8 @@ response_examples!(
             "The tenant is read-only.",
             ApiError::TenantReadOnly
         ),
-        (
-            "deviceRevoked",
-            "The device is revoked.",
-            ApiError::DeviceRevoked
-        ),
-        (
-            "staffNotInOutlet",
-            "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
-            ApiError::StaffNotInOutlet
-        ),
-        (
-            "staffPinLocked",
-            "The staff member is locked.",
-            ApiError::StaffPinLocked
-        ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(

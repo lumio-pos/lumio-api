@@ -102,6 +102,7 @@ pub(super) struct SessionBody {
 impl SessionBody {
     pub(super) fn new(session: identity::Session, subscription_status: SubscriptionStatus) -> Self {
         let person = *session.person;
+        let has_all_outlets = person.has_all_outlets();
         Self {
             success: true,
             message: "OK.",
@@ -122,7 +123,7 @@ impl SessionBody {
                 },
                 permissions: person.permissions,
                 outlet_ids: person.outlet_ids.iter().map(Uuid::to_string).collect(),
-                has_all_outlets: person.has_all_outlets,
+                has_all_outlets,
                 subscription_status,
             },
         }

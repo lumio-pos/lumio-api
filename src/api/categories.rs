@@ -16,13 +16,13 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
-        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused,
-        TenantSettingWriteRefused, database_error, invalid_field, response_examples, response_type,
+        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused, StaffReadRefused,
+        StaffTenantWriteRefused, database_error, invalid_field, response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::Principal,
+    principal::{Principal, StaffPrincipal},
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -236,20 +236,20 @@ fn sort_order_field(value: i32) -> Result<i32, Response> {
     operation_id = "listCategories",
     tag = super::CATALOGUE_TAG,
     summary = "List the categories of the tenant",
-    description = "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device does not call it: it gets the categories that are on in its pull.",
-    params(CategoryListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the categories of the tenant, the archived ones included unless `isActive` says otherwise. It needs `catalogue.view`. The order is `sort`, then the name. A name sorts without regard to letter case. A cashier device calls it for its staff member. The categories that it sells with come in its pull.",
+    params(CategoryListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of categories.", body = CategoryListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_categories(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<CategoryListQuery>, Response>,
 ) -> Result<Json<CategoryListBody>, Response> {
@@ -267,7 +267,7 @@ pub(super) async fn list_categories(
     }
     let select = sort.apply(select, &[category::Column::Name, category::Column::Id]);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -284,7 +284,8 @@ pub(super) async fn list_categories(
     operation_id = "createCategory",
     tag = super::CATALOGUE_TAG,
     summary = "Create a category",
-    description = "Creates a category with the `id` the client made. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A name that another category has, ignoring letter case, answers 409 `E-210003`, an archived category included. A category that is on reaches the tills at their next pull, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored category and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `category.create`.",
+    description = "Creates a category with the `id` the client made. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A cashier device calls it for its staff member. A name that another category has, ignoring letter case, answers 409 `E-210003`, an archived category included. A category that is on reaches the tills at their next pull, and one that is created archived reaches none. A repeat of the same `id` with the same values answers 200 with the stored category and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `category.create`.",
+    params(StaffPrincipal),
     request_body(
         content = CategoryCreate,
         description = "The new category.",
@@ -295,13 +296,13 @@ pub(super) async fn list_categories(
             "isActive": true,
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The category is created.", body = CategoryBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored category is returned and nothing changed.", body = CategoryBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = CONFLICT, response = inline(CreateCategoryConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -309,7 +310,7 @@ pub(super) async fn list_categories(
     ),
 )]
 pub(super) async fn create_category(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     body: Result<ApiJson<CategoryCreate>, Response>,
 ) -> Result<(StatusCode, Json<CategoryBody>), Response> {
@@ -318,11 +319,10 @@ pub(super) async fn create_category(
     let id = body_uuid(&body.id, "id")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
     let sort_order = sort_order_field(body.sort_order)?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
     ensure_writable(&tx).await?;
     let values = create_values(&name, sort_order, body.is_active);
     let hash = create::hash(&values);
@@ -339,7 +339,7 @@ pub(super) async fn create_category(
         Created::New(row) => {
             audit::record(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "category.create",
                 "category",
                 id,
@@ -409,19 +409,22 @@ pub(super) async fn get_category(
     operation_id = "updateCategory",
     tag = super::CATALOGUE_TAG,
     summary = "Replace a category or archive it",
-    description = "Replaces the name, the position and the switch of the category: every field of the body is needed. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. Archiving a category that holds an active item answers 409 `E-210005` on `isActive`. A name that another category has, ignoring letter case, answers 409 `E-210003`, and an unknown category answers 404 `E-210004`. A change reaches the tills at their next pull: a category that is archived leaves them, and one that is turned on again returns. A body that changes nothing records no audit entry. The write is recorded as `category.update`, with the changed fields only.",
-    params(("categoryId" = String, Path, format = "uuid", description = "The category.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")),
+    description = "Replaces the name, the position and the switch of the category: every field of the body is needed. There is no delete: a manager sets `isActive` to false. It needs `catalogue.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a category applies in every outlet. A cashier device calls it for its staff member. Archiving a category that holds an active item answers 409 `E-210005` on `isActive`. A name that another category has, ignoring letter case, answers 409 `E-210003`, and an unknown category answers 404 `E-210004`. A change reaches the tills at their next pull: a category that is archived leaves them, and one that is turned on again returns. A body that changes nothing records no audit entry. The write is recorded as `category.update`, with the changed fields only.",
+    params(
+        ("categoryId" = String, Path, format = "uuid", description = "The category.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = CategoryInput,
         description = "The whole category.",
         example = json!({"name": "Hot drinks", "sortOrder": 2, "isActive": true}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The category after the change.", body = CategoryBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(CategoryMissing)),
         (status = CONFLICT, response = inline(UpdateCategoryConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -430,7 +433,7 @@ pub(super) async fn get_category(
     ),
 )]
 pub(super) async fn update_category(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(category_id): Path<String>,
     body: Result<ApiJson<CategoryInput>, Response>,
@@ -440,11 +443,10 @@ pub(super) async fn update_category(
     let category_id = path_uuid(&category_id, "categoryId")?;
     let name = display_text(body.name, "name", NAME_MAX)?;
     let sort_order = sort_order_field(body.sort_order)?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::CatalogueManage)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<category::Entity>(&tx, category_id, true, ApiError::CategoryNotFound)
@@ -480,7 +482,7 @@ pub(super) async fn update_category(
         changes
             .write(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "category.update",
                 "category",
                 category_id,

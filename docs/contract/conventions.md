@@ -60,7 +60,21 @@ Money, quantities and dates follow `../open-questions.md` items 18 and 21, and f
 
 ## Creating a record
 
-The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49). Two creates are exceptions. `createEnrolmentCode` takes no `id` (`devices.md`). For `importItems` the server makes the ids of the new items and categories, because a repeated import finds them by barcode or name. Settled by the session on 23 December 2026 (LUM-138).
+The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49). Two creates are exceptions. `createEnrolmentCode` takes no `id` (`devices.md`). For `importItems` the server makes the ids of the new items and categories, because a repeated import finds them by barcode or name. Settled by the session on 23 December 2026 (LUM-138). The options of a modifier group are records too: the client makes their ids, and the server makes the id of an option that comes without one (`catalogue.md`, "ModifierOptionInput"). Settled by the session on 25 December 2026 (LUM-296).
+
+## Replacing a record
+
+A `PUT` replaces the whole record and the last one wins. The server compares no version, so the client reads the record again right before it sends, and asks the user when it differs from what the form was opened with.
+
+A till may hold a change that a staff member made while there was no internet. It sends the change once it is online, for the person who made it (`devices.md`, "The signed person"). The last change made wins, field by field, and the till decides that before it sends. Settled by the session on 25 December 2026 (LUM-296):
+
+1. The till keeps the value that it found and the new value of each field that the person changed, and the time of the change. It takes the time from its own clock, corrected with the `serverTime` of its last sync.
+2. It reads the record again right before it sends, and decides from this one read about every change of the record that waits, whoever made it, because its own `PUT` moves `updatedAt` too.
+3. A field that still has the value that the till found gets the new value. One that has the new value already is done.
+4. A field with another value was changed by somebody else too. It gets the new value when the change on the till is later than `updatedAt`, which counts for the whole record and moves with an earlier call of the till too. Else the value of the server stays, and so it does where `updatedAt` does not move with the field, because nothing says then when it changed. The till tells the person in each case, who can make the change again.
+5. It sends one `PUT` for each person, with the fields that this person changed. Before each one it reads the record as that person, and the body is this record with only these fields changed. So a second `PUT` keeps what the first one wrote, and a cost that the person before could not see is not sent as `null`. With no field left to change, the till sends nothing.
+
+After a call without an answer the till starts at step 2 again, and finds its own values when the call was stored.
 
 ## Credentials and permissions
 
@@ -81,14 +95,18 @@ The device credential has three states. Proposal (C109). A locked device is past
 | `listStockLevels`, `getStockLevel` | yes | yes | 403 | yes |
 | `listStockAlerts`, with `x-lumio-staff` | yes | yes | 403 | yes |
 | `createStockReceipt`, `createStockAdjustment`, `createWasteEntry`, `createStockCount`, `setLowStockThreshold`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
+| `listCategories`, `listItems`, `getItem`, `listModifierGroups`, `getModifierGroup`, with `x-lumio-staff` | yes | yes | 403 | yes |
+| `createCategory`, `updateCategory`, `createItem`, `updateItem`, `createModifierGroup`, `updateModifierGroup`, `createRecipeVersion`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
 
 A device sends `x-lumio-app` on `pullChanges` and `pushOperations`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
 
-`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. The stock operations serve a device for its own outlet only too. `listStockLevels` and `getStockLevel` need no staff member and do not read `x-lumio-staff`, and the others answer 401 `E-110006` without it. Settled by the session on 24 December 2026 (LUM-294). Enrolment and the staff PIN operations are defined by blocks 16 and 17.
+`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. The stock operations serve a device for its own outlet only too. `listStockLevels` and `getStockLevel` need no staff member and do not read `x-lumio-staff`, and the others answer 401 `E-110006` without it. Settled by the session on 24 December 2026 (LUM-294). The catalogue operations serve a device for the whole tenant, because the catalogue belongs to no outlet ("Outlet scope"). Enrolment and the staff PIN operations are defined by blocks 16 and 17.
 
 ## Outlet scope
 
 An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110). The scope of a device, and of a staff member on it, is the outlet of the device. Settled by the session on 24 December 2026 (LUM-294).
+
+A write that applies in every outlet, such as one of the catalogue, needs a person who works in all outlets, else 403 `E-180002`. The profile decides that, also on a till: its scope stays its own outlet, and a manager who works in all outlets can change an item there. Settled by the session on 25 December 2026 (LUM-296).
 
 ## Read-only tenant
 

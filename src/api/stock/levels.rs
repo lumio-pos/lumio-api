@@ -420,7 +420,7 @@ response_examples!(
 
 response_examples!(
     StockAlertReadRefused,
-    "The user or the staff member of a device lacks `stock.view` (`E-110011`), the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`), the device is revoked (`E-170005`), or the staff member of a device is not one who can sign in on it (`E-160007`) or is locked (`E-160006`).",
+    "The user or the staff member of a device lacks `stock.view` (`E-110011`), or the outlet is outside the outlets the user works in or is not the one of the device (`E-180002`).",
     [
         (
             "permission",
@@ -432,22 +432,8 @@ response_examples!(
             "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
-        (
-            "deviceRevoked",
-            "The cashier device is revoked.",
-            ApiError::DeviceRevoked
-        ),
-        (
-            "staffNotInOutlet",
-            "The staff member is unknown, deactivated, without a PIN or not in the outlet of the device.",
-            ApiError::StaffNotInOutlet
-        ),
-        (
-            "staffPinLocked",
-            "The staff member is locked.",
-            ApiError::StaffPinLocked
-        ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(
@@ -728,7 +714,7 @@ pub(in crate::api) async fn list_stock_alerts(
     if let Some(outlet_id) = outlet_id {
         values.push(outlet_id.into());
         sql.push_str(&format!(" and l.outlet_id = ${}", values.len()));
-    } else if !person.has_all_outlets {
+    } else if !person.has_all_outlets() {
         values.push(person.outlet_ids.clone().into());
         sql.push_str(&format!(
             " and l.outlet_id = any(${}::uuid[])",

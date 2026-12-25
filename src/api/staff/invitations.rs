@@ -639,7 +639,7 @@ pub(in crate::api) async fn list_invitations(
     let now = now();
 
     let mut select = invitation::Entity::find();
-    if !session.has_all_outlets {
+    if !session.has_all_outlets() {
         select =
             select.filter(invitation::Column::StaffId.in_subquery(scope::visible_ids(session)));
     }
