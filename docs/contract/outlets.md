@@ -114,7 +114,7 @@ The first build of `pullChanges` (LUM-48) sent these fields without `address` an
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`, 500, 503): "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record". Outlet scope: "Outlet scope". Read-only tenant: "Read-only tenant". The 401 and 403 for a missing sign-in or permission are in `auth.md`, "Operations".
-- Reads accept `session` or `bearer`, so the owner app can show outlets. Writes accept `session` with `csrf` only. A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
+- Reads accept `session` or `bearer`, so the owner app can show outlets. Writes accept `session` with `csrf`. `getOutlet` and `updateOutlet` also serve a till for its staff member, for the outlet of the till only (`conventions.md`, "Credentials and permissions"). Settled by the session on 25 December 2026 (LUM-297). A credential the route does not take answers 401 `E-110006` (`auth.md`, "Credentials").
 - Tags: `tenant` for the tenant operations, `outlets` for the outlet and legal entity operations.
 - Every write records its audit entry (`conventions.md`, "Credentials and permissions"). The actions are under "Audit actions".
 
@@ -152,7 +152,7 @@ Rules for every operation below, unless the operation says otherwise:
 ### getOutlet
 
 - Method and path: `GET /outlets/{outletId}`
-- Security: `session`, or `bearer`.
+- Security: `session`, `bearer`, or `device` with `x-lumio-staff`.
 - Permission: `outlets.view`.
 - Request: path `outletId` (uuid).
 - Response: 200, `result` is `Outlet`.
@@ -173,12 +173,12 @@ Rules for every operation below, unless the operation says otherwise:
 ### updateOutlet
 
 - Method and path: `PATCH /outlets/{outletId}`
-- Security: `session` with `csrf`.
+- Security: `session` with `csrf`, or `device` with `x-lumio-staff`.
 - Permission: `outlets.manage`.
 - Request: path `outletId`. Body `OutletUpdate`.
 - Response: 200, `result` is `Outlet`.
 - Errors: 403 `E-180002`. 403 `tenant_read_only`. 404 `E-180001`. 409 `E-180004`. A `legalEntityId` that does not exist is `invalid_body` on that field.
-- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so a business date around the change can be shorter or longer than 24 hours. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124).
+- Rules: a change to `timeZone` or `businessDayCutoff` takes effect at T2. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. Between T1 and T2 the old values stay, so a business date around the change can be shorter or longer than 24 hours. Until then `businessDayEffectiveFrom` holds T2. A second change before it replaces the first. A sale, refund or shift whose instant is before it keeps the earlier values for its business date, even when it syncs later. The business date of a stored record never changes (team item 21). A change whose first new business date would be earlier than the date running just before T2 is refused as `invalid_body` on `businessDayCutoff`. That happens only when a move to a zone further west comes with a cut-off late in the evening, and it can be made in two steps: the zone, then the cut-off after its T2. Settled by the session on 19 December 2026 (C124). A till changes only `name`, `address` and `phone`: `legalEntityId`, `timeZone` or `businessDayCutoff` in its body, also as `null`, is `E-100005` on that field.
 - Status: Decided for the cut-off rule (PRD LUM-A-34). Proposal for the time zone (C124).
 
 ### archiveOutlet

@@ -8,6 +8,7 @@ pub mod fixture;
 pub mod platform;
 pub mod stock;
 pub mod sync;
+pub mod till;
 pub mod turnstile;
 
 use std::{

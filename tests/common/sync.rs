@@ -377,11 +377,15 @@ pub fn changed(mut payload: Value, changes: &[(&str, Value)]) -> Value {
     payload
 }
 
-// The ids of a cash tender, which every tenant has, and of a QRIS tender made for the test.
+// The id of the cash tender, which every tenant has.
+pub async fn cash_id(f: &mut Fixture) -> String {
+    f.scalar("select id::text from tender where kind = 'cash'")
+        .await
+}
+
+// The ids of the cash tender and of a QRIS tender made for the test.
 pub async fn cash_and_qris(f: &mut Fixture) -> (String, String) {
-    let cash: String = f
-        .scalar("select id::text from tender where kind = 'cash'")
-        .await;
+    let cash = cash_id(f).await;
     let qris: String = f
         .scalar(
             "insert into tender (tenant_id, kind, name)

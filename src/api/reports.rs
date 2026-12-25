@@ -25,14 +25,15 @@ use super::{
         invalid_query, response_examples,
     },
     fields::uuid_param,
+    outlets::StaffOutletReadRefused,
     paging::Paging,
-    principal::Principal,
+    principal::{Principal, StaffPrincipal},
     query::ApiQuery,
     stock::Costs,
     subscription::utc_text,
     till_close::report_tx,
 };
-use crate::{db::Database, identity::Session, permission::Permission};
+use crate::{db::Database, identity::Person, permission::Permission};
 
 pub(in crate::api) mod cash;
 mod csv;
@@ -496,11 +497,11 @@ response_examples!(
 
 // Every outlet of the caller, or the one asked for, which the caller must work in. An unknown or
 // foreign outlet is the same refusal, so the answer never says whether an outlet exists.
-fn outlets_of(session: &Session, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, ApiError> {
+fn outlets_of(person: &Person, outlet_id: Option<Uuid>) -> Result<Vec<Uuid>, ApiError> {
     match outlet_id {
-        Some(id) if session.outlet_ids.contains(&id) => Ok(vec![id]),
+        Some(id) if person.outlet_ids.contains(&id) => Ok(vec![id]),
         Some(_) => Err(ApiError::OutletOutOfScope),
-        None => Ok(session.outlet_ids.clone()),
+        None => Ok(person.outlet_ids.clone()),
     }
 }
 
@@ -594,20 +595,20 @@ fn item_total(line: ItemTotalLine, costs: Costs) -> ItemSalesTotal {
     operation_id = "getSalesSummaryReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Get the sales summary of a range of business dates",
-    description = "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. `grossProfitAmount` is the sales without PBJT and after refunds, less the cost of the goods as it was at the time of the sale, so a later cost changes no past figure. A sale line whose cost is unknown is in `uncostedAmount` and never in the profit. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in six cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale or a refund of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, the money that only passes through, which the tender totals hold, and a refund that the server could not store, whose cash is only in the cash refunds of its shift. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(ReportQuery),
-    security(("session" = [])),
+    description = "Returns the sales of the outlets the user works in as one row for each outlet and business date from `businessDateFrom` to `businessDateTo`, both required and both included, and the sum of all the rows. It needs `reports.view`, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A sale counts on its own business date, the one `listSales` filters by, and a refund counts on the business date on which it was made, which can be later than the date of its sale, so a date with only a refund has a row with a `salesCount` of 0. Net sales are `totalAmount` minus `refundAmount`. `grossProfitAmount` is the sales without PBJT and after refunds, less the cost of the goods as it was at the time of the sale, so a later cost changes no past figure. A sale line whose cost is unknown is in `uncostedAmount` and never in the profit. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. The current business date is included. A sale is in the report once its push is acknowledged, so a sale on a till that has not synced is missing, and `dataAsOf` says when the figures were read. The report and `getDayCloseReport` count a sale and a refund by different dates, so their figures differ in six cases: a sale made on a shift that opened on another business date, a refund that names a shift that opened on an earlier business date than the refund, a sale or a refund of a shift the server does not hold, which the day close leaves out, a sale flagged `totals_mismatch`, because the day close adds the payments and this report adds the amount of the sale, the money that only passes through, which the tender totals hold, and a refund that the server could not store, whose cash is only in the cash refunds of its shift. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(ReportQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The sales summary.", body = SalesSummaryReportBody),
         (status = BAD_REQUEST, response = inline(ReportBadRange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn get_sales_summary_report(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<ReportQuery>, Response>,
 ) -> Result<Json<SalesSummaryReportBody>, Response> {
@@ -615,15 +616,15 @@ pub(in crate::api) async fn get_sales_summary_report(
     let ApiQuery(query) = query?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
-    let session = &principal.session;
-    let outlet_ids = outlets_of(session, outlet_id)?;
+    let person = principal.person_for_read();
+    let outlet_ids = outlets_of(person, outlet_id)?;
 
     // Taken before the snapshot, so every figure is at least as new as the time it states.
     let data_as_of = TimeDateTimeWithTimeZone::now_utc();
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let lines = query::summary_lines(&tx, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let report = summary_report(range, &lines, Costs::of(session), data_as_of)?;
+    let report = summary_report(range, &lines, Costs::of(person), data_as_of)?;
     Ok(Json(SalesSummaryReportBody::new(report, Meta::default())))
 }
 
@@ -633,20 +634,20 @@ pub(in crate::api) async fn get_sales_summary_report(
     operation_id = "listItemSalesReport",
     tag = crate::api::REPORTS_TAG,
     summary = "List what each item sold in a range of business dates",
-    description = "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`. Refunds are not taken off `quantity`, `itemsAmount` and `discountAmount`. `passThroughAmount`, `costAmount`, `grossProfitAmount` and `uncostedAmount` are after the refunds made on the date, so the lines add up to the summary, and a date on which an item was only refunded has a line with a `quantity` of 0. The last three are null without `costs.view`. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(ItemSalesQuery),
-    security(("session" = [])),
+    description = "Returns one page of lines, each the sales of one item at one outlet on one business date, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view`, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the business date, the outlet and the item, so lines that tie never skip or repeat across pages. `meta.total` is the number of lines in the range. The lines come from the same sales and the same dates as `getSalesSummaryReport`. Refunds are not taken off `quantity`, `itemsAmount` and `discountAmount`. `passThroughAmount`, `costAmount`, `grossProfitAmount` and `uncostedAmount` are after the refunds made on the date, so the lines add up to the summary, and a date on which an item was only refunded has a line with a `quantity` of 0. The last three are null without `costs.view`. A line of a recipe or an option is counted under the item sold, and its ingredients are not listed. A sale on a till that has not synced is missing, as in the summary. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(ItemSalesQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of item sales.", body = ItemSalesListBody),
         (status = BAD_REQUEST, response = inline(ReportBadRange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn list_item_sales_report(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<ItemSalesQuery>, Response>,
 ) -> Result<Json<ItemSalesListBody>, Response> {
@@ -656,13 +657,13 @@ pub(in crate::api) async fn list_item_sales_report(
     let order_by = query::item_order(query.sort.as_deref())?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
-    let session = &principal.session;
-    let outlet_ids = outlets_of(session, outlet_id)?;
+    let person = principal.person_for_read();
+    let outlet_ids = outlets_of(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let (lines, total) = query::item_lines(&tx, paging, &order_by, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let costs = Costs::of(session);
+    let costs = Costs::of(person);
     let rows = lines
         .into_iter()
         .map(|line| item_row(line, costs))
@@ -676,20 +677,20 @@ pub(in crate::api) async fn list_item_sales_report(
     operation_id = "listItemSalesTotals",
     tag = crate::api::REPORTS_TAG,
     summary = "List what each item sold in total in a range of business dates",
-    description = "Returns one page of lines, one for each item, with the sales of the item added up over the business dates from `businessDateFrom` to `businessDateTo`, both required and both included, and over the outlets. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the item, so items that tie never skip or repeat across pages. `meta.total` is the number of items in the range. The figures of an item are the sums of its lines of `listItemSalesReport` for the same dates and outlets, and are before or after refunds as there. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. It is not in `exportReport`. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(ItemSalesTotalQuery),
-    security(("session" = [])),
+    description = "Returns one page of lines, one for each item, with the sales of the item added up over the business dates from `businessDateFrom` to `businessDateTo`, both required and both included, and over the outlets. It needs `reports.view`, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. The order is `sort`, then the item, so items that tie never skip or repeat across pages. `meta.total` is the number of items in the range. The figures of an item are the sums of its lines of `listItemSalesReport` for the same dates and outlets, and are before or after refunds as there. `costAmount`, `grossProfitAmount` and `uncostedAmount` are null without `costs.view`. It is not in `exportReport`. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(ItemSalesTotalQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of item sales totals.", body = ItemSalesTotalListBody),
         (status = BAD_REQUEST, response = inline(ReportBadRange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn list_item_sales_totals(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<ItemSalesTotalQuery>, Response>,
 ) -> Result<Json<ItemSalesTotalListBody>, Response> {
@@ -699,14 +700,14 @@ pub(in crate::api) async fn list_item_sales_totals(
     let order_by = query::item_total_order(query.sort.as_deref())?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
-    let session = &principal.session;
-    let outlet_ids = outlets_of(session, outlet_id)?;
+    let person = principal.person_for_read();
+    let outlet_ids = outlets_of(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let (lines, total) =
         query::item_total_lines(&tx, paging, &order_by, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
-    let costs = Costs::of(session);
+    let costs = Costs::of(person);
     let rows = lines
         .into_iter()
         .map(|line| item_total(line, costs))

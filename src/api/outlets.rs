@@ -32,7 +32,7 @@ use super::{
     fields::{body_uuid, display_text, path_uuid},
     json::ApiJson,
     paging::{Paging, Sort},
-    principal::{AnyPrincipal, Principal},
+    principal::{AnyPrincipal, Principal, StaffPrincipal},
     query::ApiQuery,
     read_only::{ensure_can_create_outlet, ensure_writable},
     receipt_settings,
@@ -279,6 +279,52 @@ response_examples!(
             ApiError::OutletOutOfScope
         ),
     ]
+);
+
+response_examples!(
+    pub(super) StaffOutletReadRefused,
+    "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`), or the outlet is outside the outlets the user works in, or another one than that of the device (`E-180002`).",
+    [
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+    ],
+    staff_on_till
+);
+
+response_examples!(
+    pub(super) StaffOutletWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`), an outlet outside the outlets the user works in, or another one than that of the device (`E-180002`), or a tenant whose subscription is read-only (`E-100010`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "permission",
+            "The user or the staff member lacks the permission.",
+            ApiError::PermissionDenied
+        ),
+        (
+            "outOfScope",
+            "The outlet is outside the caller's outlets.",
+            ApiError::OutletOutOfScope
+        ),
+        (
+            "readOnly",
+            "The tenant is read-only.",
+            ApiError::TenantReadOnly
+        ),
+    ],
+    staff_on_till
 );
 
 response_examples!(
@@ -592,30 +638,34 @@ pub(super) async fn list_outlets(
     operation_id = "getOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Get an outlet",
-    description = "Returns one outlet, archived or not. It needs `outlets.view`. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns one outlet, archived or not. It needs `outlets.view`. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`. A cashier device calls it for its staff member, in its own outlet only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The outlet.", body = OutletBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletReadRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_outlet(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
 ) -> Result<Json<OutletBody>, Response> {
     principal.require(Permission::OutletsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id, false).await?;
+    let row = find_in_scope(&tx, person, outlet_id, false).await?;
     let outlet = one(&tx, row).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(OutletBody::new(outlet, Meta::default())))
@@ -781,19 +831,22 @@ impl OutletUpdate {
     operation_id = "updateOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Change an outlet",
-    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = OutletUpdate,
         description = "The fields to change.",
         example = json!({"businessDayCutoff": "05:00", "phone": null}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The outlet after the change.", body = OutletBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -802,7 +855,7 @@ impl OutletUpdate {
     ),
 )]
 pub(super) async fn update_outlet(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<OutletUpdate>, Response>,
@@ -810,13 +863,18 @@ pub(super) async fn update_outlet(
     principal.require(Permission::OutletsManage)?;
     let ApiJson(body) = body?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
+    principal.refuse_from_till(&[
+        ("legalEntityId", body.legal_entity_id.is_some()),
+        ("timeZone", body.time_zone.is_some()),
+        ("businessDayCutoff", body.business_day_cutoff.is_some()),
+    ])?;
     let change = body.check()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::OutletsManage)
+        .await?;
     ensure_writable(&tx).await?;
-    let row = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let row = find_in_scope(&tx, &person, outlet_id, true).await?;
     if row.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -875,13 +933,7 @@ pub(super) async fn update_outlet(
         }
         let updated = active.update(&tx).await.map_err(database_error)?;
         changes
-            .write(
-                &tx,
-                principal.session.actor(),
-                "outlet.update",
-                "outlet",
-                outlet_id,
-            )
+            .write(&tx, person.actor(), "outlet.update", "outlet", outlet_id)
             .await
             .map_err(database_error)?;
         // The stamp is the last statement, so the read comes before it.

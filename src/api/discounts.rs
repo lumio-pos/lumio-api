@@ -22,7 +22,7 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, TenantSettingWriteRefused, database_error, invalid_field,
+        StaffReadRefused, StaffTenantWriteRefused, database_error, invalid_field,
         response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid},
@@ -30,7 +30,7 @@ use super::{
     json::ApiJson,
     outlets::present,
     paging::{Paging, Sort},
-    principal::Principal,
+    principal::StaffPrincipal,
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -663,20 +663,20 @@ fn check_period(starts_on: Option<TimeDate>, ends_on: Option<TimeDate>) -> Resul
     operation_id = "listDiscounts",
     tag = super::DISCOUNTS_TAG,
     summary = "List the discounts of the tenant",
-    description = "Returns one page of the discounts of the tenant, the ones that are off included unless `isActive` says otherwise. It needs `selling-settings.view`. The order is `sort`, then `id`. A cashier device does not call it: it gets the discounts that are on in its pull.",
-    params(DiscountListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the discounts of the tenant, the ones that are off included unless `isActive` says otherwise. It needs `selling-settings.view`. The order is `sort`, then `id`. A cashier device calls it for its staff member.",
+    params(DiscountListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of discounts.", body = DiscountListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_discounts(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<DiscountListQuery>, Response>,
 ) -> Result<Json<DiscountListBody>, Response> {
@@ -701,7 +701,7 @@ pub(super) async fn list_discounts(
         discount::Column::Id,
     );
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -719,7 +719,8 @@ pub(super) async fn list_discounts(
     operation_id = "createDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Create a discount",
-    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A `buy_get` discount takes `buyQuantity`, `getQuantity` and `itemIds` instead, its `scope` is `line`, and `requiresBeneficiary` is false. The till gives it by itself, for each item apart: with buy 2 get 1, one unit of every 3 of an item is free. An item that does not exist, or is not sold as goods, answers 400 `E-210007` on its place in `itemIds`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `discount.create`.",
+    description = "Creates a discount with the `id` the client made. It needs `discounts.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A `percent` discount takes `percent` and no `amount`, and an `amount` discount takes `amount` and no `percent`. A `buy_get` discount takes `buyQuantity`, `getQuantity` and `itemIds` instead, its `scope` is `line`, and `requiresBeneficiary` is false. The till gives it by itself, for each item apart: with buy 2 get 1, one unit of every 3 of an item is free. An item that does not exist, or is not sold as goods, answers 400 `E-210007` on its place in `itemIds`. A value that does not fit the `kind`, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. Nothing else limits the value: `percent` can be 100. `startsOn` and `endsOn` are the first and the last day the cashier can pick it, and an `endsOn` before the `startsOn` answers 400 `E-100005` on `endsOn`. The till checks the days, also offline, and the server refuses no sale for them. A name that another discount has, ignoring letter case, answers 409 `E-140007`, a discount that is off included. A discount that is on reaches the tills at their next pull, and one that is created off reaches none. A repeat of the same `id` with the same values answers 200 with the stored discount and changes nothing, and the same `id` with other values answers 409 `E-100009`. A cashier device calls it for its staff member. The write is recorded as `discount.create`.",
+    params(StaffPrincipal),
     request_body(
         content = DiscountCreate,
         description = "The new discount.",
@@ -731,13 +732,13 @@ pub(super) async fn list_discounts(
             "scope": "order",
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The discount is created.", body = DiscountBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored discount is returned and nothing changed.", body = DiscountBody),
         (status = BAD_REQUEST, response = inline(CreateDiscountInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = CONFLICT, response = inline(CreateDiscountConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -745,7 +746,7 @@ pub(super) async fn list_discounts(
     ),
 )]
 pub(super) async fn create_discount(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     body: Result<ApiJson<DiscountCreate>, Response>,
 ) -> Result<(StatusCode, Json<DiscountBody>), Response> {
@@ -775,12 +776,11 @@ pub(super) async fn create_discount(
         .map(|date| body_date(date, "endsOn"))
         .transpose()?;
     check_period(starts_on, ends_on)?;
-    principal.require_all_outlets()?;
     let is_active = body.is_active.unwrap_or(true);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::DiscountsManage)
+        .await?;
     ensure_writable(&tx).await?;
     let item_ids = given.sorted_items();
     // The percent is written from the parsed value, so `10` and `10.00` are one body.
@@ -835,7 +835,7 @@ pub(super) async fn create_discount(
         Created::New(row) => {
             audit::record(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "discount.create",
                 "discount",
                 id,
@@ -868,27 +868,30 @@ pub(super) async fn create_discount(
     operation_id = "getDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Get a discount",
-    description = "Returns one discount, whether it is on or off. It needs `selling-settings.view`. A discount that does not exist, or belongs to another tenant, answers 404 `E-140009`.",
-    params(("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
-    security(("session" = [])),
+    description = "Returns one discount, whether it is on or off. It needs `selling-settings.view`. A discount that does not exist, or belongs to another tenant, answers 404 `E-140009`. A cashier device calls it for its staff member.",
+    params(
+        ("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The discount.", body = DiscountBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = NOT_FOUND, response = inline(DiscountMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_discount(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(discount_id): Path<String>,
 ) -> Result<Json<DiscountBody>, Response> {
     principal.require(Permission::SellingSettingsView)?;
     let discount_id = path_uuid(&discount_id, "discountId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let row = create::find_locked::<discount::Entity>(
@@ -908,19 +911,22 @@ pub(super) async fn get_discount(
     operation_id = "updateDiscount",
     tag = super::DISCOUNTS_TAG,
     summary = "Change a discount or turn it on or off",
-    description = "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A value that the `kind` of the discount does not have, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. The write is recorded as `discount.update`, with the changed fields only.",
-    params(("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")),
+    description = "Changes the fields that the body names and leaves the others. A null `startsOn` or `endsOn` removes that day, and an `endsOn` before the `startsOn`, counting the day that stays, answers 400 `E-100005` on `endsOn`. The `kind` never changes, and there is no delete: a manager sets `isActive` to false. It needs `discounts.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a discount applies in every outlet. A value that the `kind` of the discount does not have, or a `percent` of 0, answers 400 `E-140008` on the field that is wrong. A name that another discount has, ignoring letter case, answers 409 `E-140007`, and an unknown discount answers 404 `E-140009`. A change reaches the tills at their next pull: a discount that is turned off leaves them, and one that is turned on again returns. A sale that a till made offline with the old values is still accepted. A body that changes nothing records no audit entry. A cashier device calls it for its staff member. The write is recorded as `discount.update`, with the changed fields only.",
+    params(
+        ("discountId" = String, Path, format = "uuid", description = "The discount.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = DiscountUpdate,
         description = "The fields to change.",
         example = json!({"name": "Member 15 percent", "percent": "15"}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The discount after the change.", body = DiscountBody),
         (status = BAD_REQUEST, response = inline(UpdateDiscountInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(DiscountMissing)),
         (status = CONFLICT, response = inline(UpdateDiscountConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -929,7 +935,7 @@ pub(super) async fn get_discount(
     ),
 )]
 pub(super) async fn update_discount(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(discount_id): Path<String>,
     body: Result<ApiJson<DiscountUpdate>, Response>,
@@ -954,11 +960,10 @@ pub(super) async fn update_discount(
     };
     let starts_on = new_date(body.starts_on, "startsOn")?;
     let ends_on = new_date(body.ends_on, "endsOn")?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::DiscountsManage)
+        .await?;
     ensure_writable(&tx).await?;
     let row =
         create::find_locked::<discount::Entity>(&tx, discount_id, true, ApiError::DiscountNotFound)
@@ -1048,7 +1053,7 @@ pub(super) async fn update_discount(
         changes
             .write(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "discount.update",
                 "discount",
                 discount_id,

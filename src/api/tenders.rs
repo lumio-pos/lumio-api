@@ -23,17 +23,17 @@ use super::{
     envelope::{Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        PermissionRefused, TenantSettingWriteRefused, database_error, invalid_field, invalid_query,
+        StaffReadRefused, StaffTenantWriteRefused, database_error, invalid_field, invalid_query,
         response_examples, response_type,
     },
     fields::{body_uuid, display_text, path_uuid, uuid},
     json::ApiJson,
     outlets::{
-        OutletMissing, OutletReadRefused, OutletSettingWriteRefused, UpdateOutletConflict,
+        OutletMissing, StaffOutletReadRefused, StaffOutletWriteRefused, UpdateOutletConflict,
         find_in_scope,
     },
     paging::{Paging, sort_key},
-    principal::Principal,
+    principal::StaffPrincipal,
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -502,20 +502,20 @@ async fn holders(tx: &TenantTx, tender_id: Uuid) -> Result<Vec<Uuid>, ApiError> 
     operation_id = "listTenders",
     tag = super::TENDERS_TAG,
     summary = "List the tenders of the tenant",
-    description = "Returns one page of the tenders of the tenant, the ones that are off included unless `isActive` says otherwise. It needs `selling-settings.view`. The order is `sort`, then `id`. A cashier device does not call it: it gets the tenders of its outlet in the pull of the outlet.",
-    params(TenderListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the tenders of the tenant, the ones that are off included unless `isActive` says otherwise. It needs `selling-settings.view`. The order is `sort`, then `id`. A cashier device calls it for its staff member.",
+    params(TenderListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of tenders.", body = TenderListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_tenders(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<TenderListQuery>, Response>,
 ) -> Result<Json<TenderListBody>, Response> {
@@ -534,7 +534,7 @@ pub(super) async fn list_tenders(
         .order_by(sort_key(column), order)
         .order_by_asc(tender::Column::Id);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, principal.person_for_read().tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -548,7 +548,8 @@ pub(super) async fn list_tenders(
     operation_id = "createTender",
     tag = super::TENDERS_TAG,
     summary = "Create a tender",
-    description = "Creates a tender with the `id` the client made. It needs `tenders.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a tender belongs to the tenant. `kind` is one of `edc_card`, `edc_qris`, `static_qris` and `bank_transfer`: every tenant has its `cash` tender already, so `cash` answers 400 `E-140002`. A name that another tender has, ignoring letter case, answers 409 `E-140001`. A new tender is not offered at any outlet until `replaceOutletTenders` adds it. A repeat of the same `id` with the same values answers 200 with the stored tender and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `tender.create`.",
+    description = "Creates a tender with the `id` the client made. It needs `tenders.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a tender belongs to the tenant. `kind` is one of `edc_card`, `edc_qris`, `static_qris` and `bank_transfer`: every tenant has its `cash` tender already, so `cash` answers 400 `E-140002`. A name that another tender has, ignoring letter case, answers 409 `E-140001`. A new tender is not offered at any outlet until `replaceOutletTenders` adds it. A repeat of the same `id` with the same values answers 200 with the stored tender and changes nothing, and the same `id` with other values answers 409 `E-100009`. A cashier device calls it for its staff member. The write is recorded as `tender.create`.",
+    params(StaffPrincipal),
     request_body(
         content = TenderCreate,
         description = "The new tender.",
@@ -558,13 +559,13 @@ pub(super) async fn list_tenders(
             "name": "BCA EDC",
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The tender is created.", body = TenderBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored tender is returned and nothing changed.", body = TenderBody),
         (status = BAD_REQUEST, response = inline(CreateTenderInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = CONFLICT, response = inline(CreateTenderConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -572,7 +573,7 @@ pub(super) async fn list_tenders(
     ),
 )]
 pub(super) async fn create_tender(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     body: Result<ApiJson<TenderCreate>, Response>,
 ) -> Result<(StatusCode, Json<TenderBody>), Response> {
@@ -584,12 +585,11 @@ pub(super) async fn create_tender(
     }
     let name = display_text(body.name, "name", NAME_MAX)?;
     let sent_sort_order = body.sort_order.map(sort_order_field).transpose()?;
-    principal.require_all_outlets()?;
     let is_active = body.is_active.unwrap_or(true);
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::TendersManage)
+        .await?;
     ensure_writable(&tx).await?;
     let sort_order = match sent_sort_order {
         Some(sort_order) => sort_order,
@@ -627,7 +627,7 @@ pub(super) async fn create_tender(
         Created::New(_) => {
             audit::record(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "tender.create",
                 "tender",
                 id,
@@ -661,19 +661,22 @@ pub(super) async fn create_tender(
     operation_id = "updateTender",
     tag = super::TENDERS_TAG,
     summary = "Rename, turn on or off, or move a tender",
-    description = "Changes the fields that the body names and leaves the others. The `kind` never changes. It needs `tenders.manage`, and a user who works in some outlets only gets 403 `E-180002`, because a tender belongs to the tenant. A name that another tender has, ignoring letter case, answers 409 `E-140001`, and an unknown tender answers 404 `E-140003`. Turning the `cash` tender off answers 409 `E-140004`. Turning a tender off takes it out of the list of every outlet in the same transaction, and the tills lose it at their next pull. Turning it on again does not put it back: `replaceOutletTenders` does. A sale that a till made offline with the tender is still accepted. A rename reaches the tills of the outlets that accept the tender. A body that changes nothing records no audit entry. The write is recorded as `tender.update`, with the changed fields only.",
-    params(("tenderId" = String, Path, format = "uuid", description = "The tender.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01")),
+    description = "Changes the fields that the body names and leaves the others. The `kind` never changes. It needs `tenders.manage`, and a person who works in some outlets only gets 403 `E-180002`, because a tender belongs to the tenant. A name that another tender has, ignoring letter case, answers 409 `E-140001`, and an unknown tender answers 404 `E-140003`. Turning the `cash` tender off answers 409 `E-140004`. Turning a tender off takes it out of the list of every outlet in the same transaction, and the tills lose it at their next pull. Turning it on again does not put it back: `replaceOutletTenders` does. A sale that a till made offline with the tender is still accepted. A rename reaches the tills of the outlets that accept the tender. A body that changes nothing records no audit entry. A cashier device calls it for its staff member, and `isActive` in its body is refused as `E-100005` on that field. The write is recorded as `tender.update`, with the changed fields only.",
+    params(
+        ("tenderId" = String, Path, format = "uuid", description = "The tender.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"),
+        StaffPrincipal,
+    ),
     request_body(
         content = TenderUpdate,
         description = "The fields to change.",
         example = json!({"name": "BCA EDC 2", "isActive": true}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The tender after the change.", body = TenderBody),
         (status = BAD_REQUEST, response = inline(UpdateTenderInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(TenantSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffTenantWriteRefused)),
         (status = NOT_FOUND, response = inline(TenderMissing)),
         (status = CONFLICT, response = inline(UpdateTenderConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -682,7 +685,7 @@ pub(super) async fn create_tender(
     ),
 )]
 pub(super) async fn update_tender(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(tender_id): Path<String>,
     body: Result<ApiJson<TenderUpdate>, Response>,
@@ -690,16 +693,16 @@ pub(super) async fn update_tender(
     principal.require(Permission::TendersManage)?;
     let ApiJson(body) = body?;
     let tender_id = path_uuid(&tender_id, "tenderId")?;
+    principal.refuse_from_till(&[("isActive", body.is_active.is_some())])?;
     let name = body
         .name
         .map(|name| display_text(name, "name", NAME_MAX))
         .transpose()?;
     let sort_order = body.sort_order.map(sort_order_field).transpose()?;
-    principal.require_all_outlets()?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_tenant_write(&database, Permission::TendersManage)
+        .await?;
     ensure_writable(&tx).await?;
     let row = create::find_locked::<tender::Entity>(&tx, tender_id, true, ApiError::TenderNotFound)
         .await?;
@@ -747,13 +750,7 @@ pub(super) async fn update_tender(
                 .map_err(database_error)?;
         }
         changes
-            .write(
-                &tx,
-                principal.session.actor(),
-                "tender.update",
-                "tender",
-                tender_id,
-            )
+            .write(&tx, person.actor(), "tender.update", "tender", tender_id)
             .await
             .map_err(database_error)?;
         // The stamp is the last statement.
@@ -770,24 +767,25 @@ pub(super) async fn update_tender(
     operation_id = "listOutletTenders",
     tag = super::TENDERS_TAG,
     summary = "List the tenders an outlet accepts",
-    description = "Returns one page of the tenders the outlet accepts, in the order a cashier sees them. It needs `selling-settings.view`, and the outlet must be one the user works in. A tender that is off is never listed. A new outlet accepts the `cash` tender only. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
+    description = "Returns one page of the tenders the outlet accepts, in the order a cashier sees them. It needs `selling-settings.view`, and the outlet must be one the user works in. A tender that is off is never listed. A new outlet accepts the `cash` tender only. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`. A cashier device calls it for its staff member, in its own outlet only.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
-        OutletTenderListQuery
+        OutletTenderListQuery,
+        StaffPrincipal,
     ),
-    security(("session" = [])),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of tenders.", body = TenderListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletReadRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn list_outlet_tenders(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     query: Result<ApiQuery<OutletTenderListQuery>, Response>,
@@ -796,11 +794,12 @@ pub(super) async fn list_outlet_tenders(
     let ApiQuery(query) = query?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let paging = Paging::new(query.page, query.page_size)?;
+    let person = principal.person_for_read();
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    find_in_scope(&tx, &principal.session, outlet_id, false).await?;
+    find_in_scope(&tx, person, outlet_id, false).await?;
     let tenders = outlet_tenders(&tx, outlet_id).await?;
     tx.commit().await.map_err(database_error)?;
     let (page, total) = paging.slice(&tenders);
@@ -839,19 +838,22 @@ fn selected_ids(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     operation_id = "replaceOutletTenders",
     tag = super::TENDERS_TAG,
     summary = "Replace the tenders an outlet accepts",
-    description = "Replaces the whole list of the outlet. The order of `tenderIds` is the order a cashier sees. It needs `tenders.manage`, and the outlet must be one the user works in. The list holds 1 to 20 ids, none twice, and a malformed id is refused as `E-100005` on its position. A list that lacks the `cash` tender, or holds an unknown tender or one that is off, answers 400 `E-140005`. An archived outlet answers 409 `E-180004`. The same list in the same order changes nothing and records no audit entry. The change reaches the tills of the outlet at their next pull. The write is recorded as `outlet_tenders.replace`, with the ids before and after.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Replaces the whole list of the outlet. The order of `tenderIds` is the order a cashier sees. It needs `tenders.manage`, and the outlet must be one the user works in. The list holds 1 to 20 ids, none twice, and a malformed id is refused as `E-100005` on its position. A list that lacks the `cash` tender, or holds an unknown tender or one that is off, answers 400 `E-140005`. An archived outlet answers 409 `E-180004`. The same list in the same order changes nothing and records no audit entry. The change reaches the tills of the outlet at their next pull. A cashier device calls it for its staff member, in its own outlet only. The write is recorded as `outlet_tenders.replace`, with the ids before and after.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = OutletTenderSelection,
         description = "The tenders the outlet accepts, in cashier order.",
         example = json!({"tenderIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e00", "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e01"]}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The tenders of the outlet after the change, in cashier order.", body = TenderListBody),
         (status = BAD_REQUEST, response = inline(ReplaceOutletTendersInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -860,7 +862,7 @@ fn selected_ids(raw: &[String]) -> Result<Vec<Uuid>, Response> {
     ),
 )]
 pub(super) async fn replace_outlet_tenders(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<OutletTenderSelection>, Response>,
@@ -870,11 +872,11 @@ pub(super) async fn replace_outlet_tenders(
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     let ids = selected_ids(&body.tender_ids)?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::TendersManage)
+        .await?;
     ensure_writable(&tx).await?;
-    let outlet = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let outlet = find_in_scope(&tx, &person, outlet_id, true).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -917,7 +919,7 @@ pub(super) async fn replace_outlet_tenders(
         let texts = |ids: &[Uuid]| ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
         audit::record(
             &tx,
-            principal.session.actor(),
+            person.actor(),
             "outlet_tenders.replace",
             "outlet_tenders",
             outlet_id,

@@ -638,7 +638,7 @@ fn base_document() -> OpenApi {
                 .build(),
             TagBuilder::new()
                 .name(REPORTS_TAG)
-                .description(Some("The reports of the back office: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills and the net profit, which have no CSV. A range covers at most 93 days."))
+                .description(Some("The reports of the back office, some of which a cashier device reads too: the sales summary per outlet and business date, what each item sold, and their CSV export, with a list of every sale and refund line. Also the cash records of the tills and the net profit, which have no CSV. A range covers at most 93 days."))
                 .build(),
             TagBuilder::new()
                 .name(ROLES_TAG)

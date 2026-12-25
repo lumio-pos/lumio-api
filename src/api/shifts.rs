@@ -32,7 +32,7 @@ use super::{
     fields::{display_text, path_uuid, rupiah, stored_name, uuid_param},
     json::ApiJson,
     paging::{Paging, SortBy},
-    principal::{AnyPrincipal, Principal},
+    principal::{AnyPrincipal, Principal, StaffPrincipal},
     query::ApiQuery,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -44,7 +44,7 @@ use crate::{
         Database, TenantTx,
         entity::{cash_movement, device, shift, staff},
     },
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -672,19 +672,20 @@ pub(super) struct CashMovementListQuery {
 
 response_examples!(
     ListShiftsRefused,
-    "The user lacks `shifts.view` (`E-110011`), or `outletId` is not an outlet the user works in (`E-180002`).",
+    "The signed-in user or the staff member of a cashier device lacks `shifts.view` (`E-110011`), or `outletId` is not an outlet the user works in, or not the one of the device (`E-180002`).",
     [
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_type!(
@@ -703,12 +704,12 @@ response_type!(
 // same moment waits for this one.
 async fn find(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     shift_id: Uuid,
     lock: bool,
 ) -> Result<shift::Model, ApiError> {
     let mut select = shift::Entity::find_by_id((tx.tenant_id(), shift_id))
-        .filter(session.outlet_filter(shift::Column::OutletId));
+        .filter(person.outlet_filter(shift::Column::OutletId));
     if lock {
         select = select.lock(LockType::NoKeyUpdate);
     }
@@ -838,9 +839,9 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     operation_id = "listShifts",
     tag = crate::api::SHIFTS_TAG,
     summary = "List the shifts of the outlets the user can see",
-    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. `hasCashDifference` lists by `cashDifference`: `true` not 0, `false` 0, and a shift with no difference is in neither. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
-    params(ShiftListQuery),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns one page of shifts of the outlets the user works in, as the tills have pushed them, so a shift on a till that has not synced is missing or still open. It needs `shifts.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. `hasCashDifference` lists by `cashDifference`: `true` not 0, `false` 0, and a shift with no difference is in neither. The filters combine with and, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort` or `status` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so shifts opened at the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether shifts follow, and `meta.nextCursor` is the `cursor` of the next page. It works when the tenant is `read_only`.",
+    params(ShiftListQuery, StaffPrincipal),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of shifts.", body = ShiftListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryOrCursorRequest)),
@@ -851,7 +852,7 @@ async fn detail_of(tx: &TenantTx, row: shift::Model) -> Result<ShiftDetail, ApiE
     ),
 )]
 pub(super) async fn list_shifts(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     query: Result<ApiQuery<ShiftListQuery>, Response>,
 ) -> Result<Json<ShiftListBody>, Response> {
@@ -861,12 +862,12 @@ pub(super) async fn list_shifts(
     let order = order_of(query.sort.as_deref(), "openedAt")?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let device_id = uuid_param(query.device_id.as_deref(), "deviceId")?;
-    let session = &principal.session;
-    if outlet_id.is_some_and(|id| !session.outlet_ids.contains(&id)) {
+    let person = principal.person_for_read();
+    if outlet_id.is_some_and(|id| !person.outlet_ids.contains(&id)) {
         return Err(ApiError::OutletOutOfScope.into());
     }
 
-    let mut select = shift::Entity::find().filter(session.outlet_filter(shift::Column::OutletId));
+    let mut select = shift::Entity::find().filter(person.outlet_filter(shift::Column::OutletId));
     if let Some(outlet_id) = outlet_id {
         select = select.filter(shift::Column::OutletId.eq(outlet_id));
     }
@@ -891,7 +892,7 @@ pub(super) async fn list_shifts(
     )?;
     let select = paging.page(select, order, shift::Column::OpenedAt, shift::Column::Id);
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     let mut rows = select.all(&tx).await.map_err(database_error)?;

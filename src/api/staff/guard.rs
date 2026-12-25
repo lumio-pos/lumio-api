@@ -12,15 +12,15 @@ use crate::{
         TenantTx,
         entity::{role, staff},
     },
-    identity::Session,
+    identity::Person,
     permission,
 };
 
 /// Refuses a caller who lacks a permission that `role` holds. The Owner role holds every one, as
 /// `roles::held` computes, so only a user with every permission passes for it
 /// (`docs/contract/roles.md`, "Scope").
-pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Result<(), ApiError> {
-    if permission::exceeds(&roles::held(role), &session.permissions) {
+pub(super) fn ensure_within_rights(person: &Person, role: &role::Model) -> Result<(), ApiError> {
+    if permission::exceeds(&roles::held(role), &person.permissions) {
         Err(ApiError::RoleExceedsOwnPermissions)
     } else {
         Ok(())
@@ -29,14 +29,25 @@ pub(super) fn ensure_within_rights(session: &Session, role: &role::Model) -> Res
 
 /// Refuses a caller who does not work in every outlet of `target`, because its role and its login
 /// hold in all of them.
-pub(super) fn ensure_within_outlets(session: &Session, target: &Target) -> Result<(), ApiError> {
-    if !session.has_all_outlets()
+pub(super) fn ensure_within_outlets(person: &Person, target: &Target) -> Result<(), ApiError> {
+    if !person.has_all_outlets()
         && target
             .outlet_ids
             .iter()
-            .any(|outlet_id| !session.outlet_ids.contains(outlet_id))
+            .any(|outlet_id| !person.outlet_ids.contains(outlet_id))
     {
         Err(ApiError::OutletOutOfScope)
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses a person on a till who gives a profile with a back-office account a new role or takes it
+/// out of use. The new role would hold in the back office too, and a login that ends is given back
+/// only there.
+pub(super) fn ensure_no_login_on_till(person: &Person, target: &Target) -> Result<(), ApiError> {
+    if person.device_id.is_some() && target.row.account_id.is_some() {
+        Err(ApiError::RoleExceedsOwnPermissions)
     } else {
         Ok(())
     }

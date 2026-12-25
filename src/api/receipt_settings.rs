@@ -20,10 +20,10 @@ use super::{
     fields::path_uuid,
     json::ApiJson,
     outlets::{
-        OutletMissing, OutletReadRefused, OutletSettingWriteRefused, UpdateOutletConflict,
+        OutletMissing, StaffOutletReadRefused, StaffOutletWriteRefused, UpdateOutletConflict,
         find_in_scope,
     },
-    principal::Principal,
+    principal::StaffPrincipal,
     read_only::ensure_writable,
     subscription::utc_text,
     sync::change::{SyncChangeAction, stamp_outlet},
@@ -263,30 +263,34 @@ fn receipt_text(raw: Option<String>, field: &'static str) -> Result<Option<Strin
     operation_id = "getOutletReceiptSettings",
     tag = super::RECEIPT_SETTINGS_TAG,
     summary = "Get the receipt settings of an outlet",
-    description = "Returns the header, the footer, the paper width and the order ticket switch of one outlet. A new outlet has no header and no footer, paper `mm58` and the order ticket on. It needs `selling-settings.view`, and the outlet must be one the user works in. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
-    security(("session" = [])),
+    description = "Returns the header, the footer, the paper width and the order ticket switch of one outlet. A new outlet has no header and no footer, paper `mm58` and the order ticket on. It needs `selling-settings.view`, and the outlet must be one the user works in. An archived outlet is returned as well. An outlet that exists but is not among the outlets the user works in answers 403 `E-180002`, and an unknown outlet, or one of another tenant, answers 404 `E-180001`. A cashier device calls it for its staff member, in its own outlet only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The receipt settings of the outlet.", body = ReceiptSettingsBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletReadRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_outlet_receipt_settings(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
 ) -> Result<Json<ReceiptSettingsBody>, Response> {
     principal.require(Permission::SellingSettingsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    find_in_scope(&tx, &principal.session, outlet_id, false).await?;
+    find_in_scope(&tx, person, outlet_id, false).await?;
     let row = outlet_row(&tx, outlet_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(ReceiptSettingsBody::new(
@@ -301,8 +305,11 @@ pub(super) async fn get_outlet_receipt_settings(
     operation_id = "updateOutletReceiptSettings",
     tag = super::RECEIPT_SETTINGS_TAG,
     summary = "Replace the receipt settings of an outlet",
-    description = "Replaces the header, the footer, the paper width and the order ticket switch of one outlet, so the body names all four. A text that is not null is 1 to 300 characters, with line breaks allowed and no other control character, and an empty text answers 400 `E-100005` on that field: null is how to print nothing. It needs `receipt-settings.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. The change reaches the tills of the outlet at their next pull. Turning the order ticket off stops the second slip and does not touch the daily order number of an order. A body that changes nothing records no audit entry. The write is recorded as `receipt_settings.update`, with the changed fields only.",
-    params(("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
+    description = "Replaces the header, the footer, the paper width and the order ticket switch of one outlet, so the body names all four. A text that is not null is 1 to 300 characters, with line breaks allowed and no other control character, and an empty text answers 400 `E-100005` on that field: null is how to print nothing. It needs `receipt-settings.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. The change reaches the tills of the outlet at their next pull. Turning the order ticket off stops the second slip and does not touch the daily order number of an order. A body that changes nothing records no audit entry. A cashier device calls it for its staff member, in its own outlet only. The write is recorded as `receipt_settings.update`, with the changed fields only.",
+    params(
+        ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
+        StaffPrincipal,
+    ),
     request_body(
         content = ReceiptSettingsUpdate,
         description = "The new receipt settings. Every key is needed.",
@@ -313,12 +320,12 @@ pub(super) async fn get_outlet_receipt_settings(
             "orderTicketEnabled": true,
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The receipt settings of the outlet after the change.", body = ReceiptSettingsBody),
         (status = BAD_REQUEST, response = inline(UpdateReceiptSettingsInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(OutletSettingWriteRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletWriteRefused)),
         (status = NOT_FOUND, response = inline(OutletMissing)),
         (status = CONFLICT, response = inline(UpdateOutletConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -327,7 +334,7 @@ pub(super) async fn get_outlet_receipt_settings(
     ),
 )]
 pub(super) async fn update_outlet_receipt_settings(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     body: Result<ApiJson<ReceiptSettingsUpdate>, Response>,
@@ -338,11 +345,11 @@ pub(super) async fn update_outlet_receipt_settings(
     let header_text = receipt_text(body.header_text, "headerText")?;
     let footer_text = receipt_text(body.footer_text, "footerText")?;
 
-    let tx = TenantTx::begin(&database, principal.session.tenant_id)
-        .await
-        .map_err(database_error)?;
+    let (tx, person) = principal
+        .begin_write(&database, Permission::ReceiptSettingsManage)
+        .await?;
     ensure_writable(&tx).await?;
-    let outlet = find_in_scope(&tx, &principal.session, outlet_id, true).await?;
+    let outlet = find_in_scope(&tx, &person, outlet_id, true).await?;
     if outlet.archived_at.is_some() {
         return Err(ApiError::OutletArchived.into());
     }
@@ -382,7 +389,7 @@ pub(super) async fn update_outlet_receipt_settings(
         changes
             .write(
                 &tx,
-                principal.session.actor(),
+                person.actor(),
                 "receipt_settings.update",
                 "receipt_settings",
                 outlet_id,
