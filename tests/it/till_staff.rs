@@ -20,6 +20,7 @@ use crate::{
         device::{KEY_A, KEY_B, Till, refresh_proof, staff_claims, staff_proof},
         fixture::{Fixture, ITEMS, column, created, id, item, ok},
         out_of_scope, run, send,
+        stock::records,
         sync::till_shop,
     },
 };
@@ -48,57 +49,37 @@ pub struct Call {
 
 // Those of the stock, in the outlet. The ids of the writes start at `first`.
 fn calls(outlet: u32, first: u32) -> Vec<Call> {
-    let post = |name: &str, body: Value, action| Call {
-        method: Method::POST,
-        path: format!("/outlets/{}/{name}", id(outlet)),
-        body: Some(body),
-        action: Some(action),
-    };
-    vec![
-        post(
-            "stock-receipts",
-            json!({
-                "id": id(first),
-                "lines": [{"itemId": id(SUGAR), "quantity": "10", "unitCostAmount": "1000"}],
-            }),
-            "stock_receipt.create",
-        ),
-        post(
-            "stock-adjustments",
-            json!({
-                "id": id(first + 1), "itemId": id(SUGAR), "quantityDelta": "2",
-                "reason": "correction",
-            }),
-            "stock_adjustment.create",
-        ),
-        post(
-            "waste-entries",
-            json!({
-                "id": id(first + 2), "itemId": id(SUGAR), "quantity": "1", "reason": "expired",
-            }),
-            "waste_entry.create",
-        ),
-        post(
-            "stock-counts",
-            json!({
-                "id": id(first + 3),
-                "lines": [{"itemId": id(SUGAR), "countedQuantity": "8"}],
-            }),
-            "stock_count.create",
-        ),
-        Call {
-            method: Method::PUT,
-            path: format!("{}/low-stock-threshold", level(outlet)),
-            body: Some(json!({"lowStockThreshold": first.to_string()})),
-            action: Some("stock_level.update"),
-        },
-        Call {
-            method: Method::GET,
-            path: ALERTS.to_owned(),
-            body: None,
-            action: None,
-        },
-    ]
+    let actions = [
+        "stock_receipt.create",
+        "stock_adjustment.create",
+        "waste_entry.create",
+        "stock_count.create",
+    ];
+    let records = records(first, SUGAR)
+        .into_iter()
+        .zip(actions)
+        .map(|((name, body), action)| Call {
+            method: Method::POST,
+            path: format!("/outlets/{}/{name}", id(outlet)),
+            body: Some(body),
+            action: Some(action),
+        });
+    records
+        .chain([
+            Call {
+                method: Method::PUT,
+                path: format!("{}/low-stock-threshold", level(outlet)),
+                body: Some(json!({"lowStockThreshold": first.to_string()})),
+                action: Some("stock_level.update"),
+            },
+            Call {
+                method: Method::GET,
+                path: ALERTS.to_owned(),
+                body: None,
+                action: None,
+            },
+        ])
+        .collect()
 }
 
 pub struct Shop {
@@ -323,19 +304,12 @@ async fn a_person_acts_only_in_the_outlet_of_the_till_whatever_the_profile_says(
 }
 
 #[tokio::test]
-async fn the_state_of_the_tenant_and_of_the_till_counts_as_for_everyone() {
+async fn the_state_of_the_tenant_counts_as_for_everyone() {
     let mut s = shop().await;
     let proof = s.till.acts_for(&s.cashier, &KEY_A);
-    let calls = calls(1, 500);
-
-    // The till that counts holds operations itself, so the count can be off by them.
-    ok(&s.f.push(&s.till, &[], 3).await);
-    let count = s.by_till(&calls[3], Some(&proof)).await;
-    assert_eq!(created(&count)["pendingDeviceCount"], 1);
-
     s.f.run("update subscription set trial_ends_at = now() - interval '8 days'")
         .await;
-    for call in &calls {
+    for call in &calls(1, 500) {
         let reply = s.by_till(call, Some(&proof)).await;
         if call.body.is_some() {
             assert_error(&reply, StatusCode::FORBIDDEN, "E-100010", "_root");

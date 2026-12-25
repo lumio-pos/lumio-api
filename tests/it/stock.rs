@@ -12,6 +12,7 @@ use crate::common::{
     device::KEY_A,
     fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
     id_conflict, invalid_query, out_of_scope, query_refused,
+    stock::{adjustment, count, receipt, wasted},
     sync::{statuses, till_shop},
 };
 
@@ -61,58 +62,6 @@ fn counts(outlet: u32) -> String {
 
 fn count_path(outlet: u32, number: u32) -> String {
     format!("{}/{}", counts(outlet), id(number))
-}
-
-// A count body. A line is the item number and the counted quantity.
-fn count(number: u32, lines: &[(u32, &str)]) -> Value {
-    json!({
-        "id": id(number),
-        "name": null,
-        "lines": lines
-            .iter()
-            .map(|(item, quantity)| json!({
-                "itemId": id(*item),
-                "countedQuantity": quantity,
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
-// A receipt body. A line is the item number, the quantity and the unit cost.
-fn receipt(number: u32, lines: &[(u32, &str, &str)]) -> Value {
-    json!({
-        "id": id(number),
-        "reference": null,
-        "note": null,
-        "lines": lines
-            .iter()
-            .map(|(item, quantity, cost)| json!({
-                "itemId": id(*item),
-                "quantity": quantity,
-                "unitCostAmount": cost,
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
-fn adjustment(number: u32, item: u32, delta: &str, reason: &str) -> Value {
-    json!({
-        "id": id(number),
-        "itemId": id(item),
-        "quantityDelta": delta,
-        "reason": reason,
-        "note": null,
-    })
-}
-
-fn wasted(number: u32, item: u32, quantity: &str, reason: &str) -> Value {
-    json!({
-        "id": id(number),
-        "itemId": id(item),
-        "quantity": quantity,
-        "reason": reason,
-        "note": null,
-    })
 }
 
 async fn shop() -> (Fixture, SignedIn) {

@@ -3404,11 +3404,6 @@ async fn the_schema_holds_the_rules_of_stock() {
             "stock_count_line_difference_milli_check",
         ),
         (
-            "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 6000, 1000, 0, null from stock_count_line where tenant_id = $1".to_owned(),
-            "23514",
-            "stock_count_line_movement_id_check",
-        ),
-        (
             "insert into stock_count_line (tenant_id, stock_count_id, item_id, item_name, expected_milli, counted_milli, difference_milli, difference_cost_e4, movement_id) select tenant_id, stock_count_id, gen_random_uuid(), 'Item', 5000, 5000, 0, 0, gen_random_uuid() from stock_count_line where tenant_id = $1".to_owned(),
             "23514",
             "stock_count_line_movement_id_check",

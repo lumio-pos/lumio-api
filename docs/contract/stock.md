@@ -7,8 +7,8 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
 - Stock is kept per outlet and per item, with an on-hand quantity, a moving-average cost and an optional low-stock threshold. Basis: owner decision Q20 (10 December 2026) and the release 1 scope (11 December 2026). The field set is a proposal (O1.STK).
 - One append-only stock ledger holds every change. Movement types: `sale`, `refund_return`, `goods_in`, `adjustment`, `waste`, `count`. A row is never edited or deleted. Basis: Q20 and `client-needs.md`, "Stock ledger". The type list is a proposal (O1.STK).
 - Stock is kept for an item or for an ingredient, under one `itemId`. Proposal (C52): an ingredient is an `Item` with a flag that hides it from the cashier grid, so stock needs no second resource.
-- Moving-average cost: a goods receipt and a refund return recompute the average, other movements use it and never change it. Until goods are received the typed cost of the item counts ("Cost of a unit"). Basis: Q20 (moving-average cost) and C61. The formulas are a proposal (O1.STK).
-- Goods in, manual adjustments, the waste log with reasons and the stock count are written in the back office, and on a till that is online, for the staff member who is signed in on it. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). `pushOperations` holds no stock operation (C13).
+- Moving-average cost: goods received at a price and a refund return recompute the average, other movements use it and never change it. Until goods are received the typed cost of the item counts ("Cost of a unit"). Basis: Q20 (moving-average cost) and C61. The formulas are a proposal (O1.STK).
+- Goods in, manual adjustments, the waste log with reasons and the stock count are written in the back office, and on a till for the staff member who is signed in on it. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). A till without internet keeps the record and sends it later ("Records that waited"). `pushOperations` holds no stock operation (C13).
 - Stock is deducted at payment, through the recipe version when the item has a recipe. Negative stock is allowed and flagged, never refused. Basis: Q20 and release 1 recipes mixed per order (11 December 2026). The server effect is described below and has no HTTP operation of its own.
 - Low-stock thresholds per outlet and item, a list of low and negative items for the owner, and one push event when an item falls to its threshold. Basis: `client-needs.md`, "Push alerts to the owner app", and team item 24.
 - Transfers between outlets are not in release 1. Proposal (C40): record goods in at one outlet and an adjustment at the other.
@@ -20,9 +20,9 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
   - Every write needs `isStocked`, an ingredient or not. An archived item is accepted, because the leftovers of a delisted item are real. `unavailableOutletIds` of the catalogue is ignored. A write in an archived outlet answers 409 `E-180004`, and a read works.
   - An item whose `isStocked` is switched off keeps its level and its ledger, which the lists and the get still show. Writes, including the threshold, answer `E-220002` for it, and the alerts leave it out. A recipe that names such an ingredient can only take it down (LUM-60).
   - One write locks the levels it touches in ascending order of item, whatever the order of its lines, so two writes never wait on each other in a cycle. Goods in, adjustments, waste and the count, and later the sale and the refund, all go through the one helper that does it.
-  - The ids of the `goods_in` movements are made by the server. The `id` of a receipt is only the anchor of a repeat, and its hash covers the outlet, the reference, the note and the lines in ascending order of item. An adjustment and a waste entry keep a hash on the movement, so the same `id` under another type, outlet or value is `id_conflict`, and so is the id of a movement that a receipt wrote.
+  - The ids of the `goods_in` movements are made by the server. The `id` of a receipt is only the anchor of a repeat, and its hash covers the outlet, the reference, the note, the lines in ascending order of item and `occurredAt` when it was sent. An adjustment and a waste entry keep a hash on the movement, so the same `id` under another type, outlet or value is `id_conflict`, and so is the id of a movement that a receipt wrote.
   - A repeat of a receipt is told from a new one by the unit costs too, so a user who holds `stock.manage` but not `costs.view` could find a price by resending the same `id` with guesses, 200 for the right one and 409 for the others. The contract wants those two answers, so this is accepted. A caller who knows an `id` made it or can read the ledger already knows the rest of the receipt.
-  - A movement of a sale has the time of the sale, so a till that was offline adds movements days back. A client that keeps a copy of the ledger reads the last days again, whatever the order.
+  - A movement from a till has the time it happened there, so a till that was offline adds movements days back. A client that keeps a copy of the ledger reads the last days again, whatever the order.
   - A write is recorded in the audit log with the quantities and never a cost: `stock_receipt.create`, `stock_adjustment.create`, `waste_entry.create` and, when the threshold changes, `stock_level.update`.
   - An `opening_balance` adjustment costs the typed cost while no goods were received. The next receipt averages its price with that stock at its typed cost, or takes the price paid as the average when the cost is unknown.
 - Built in LUM-58 (the stock count). Settled by the session on 21 December 2026 (LUM-58), as the following points:
@@ -32,8 +32,8 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
   - A count locks the levels it names in ascending order of item, as every stock write does, and reads `expectedQuantity` from the locked rows. A line with no difference writes no movement and leaves its level alone. The header of the count is written after the levels, because it holds the total and the number of pending devices, which only the locked rows give. A twin request with the same `id` waits for the levels, finds the stored header and answers it, having written nothing.
   - `differenceCostAmount` is `difference` times the unit cost, `"0"` when that is unknown, rounded half away from zero to 4 decimals as `totalCostAmount` of a movement is. The total is the sum of the rounded lines, so it equals the sum of the lines shown. Both are stored, so a list shows the total without reading the lines. They are null without `costs.view`.
   - `itemName` of a line is the name when the count was made. A repeat and the get answer from the stored lines and never recompute, also when an item was unstocked since. The lines of a response are ordered by item name, then item id.
-  - A repeat is told from a new count by the outlet, the name and the lines in ascending order of item with the numbers as the API writes them, so the lines in another order or `1.50` for `1.5` are still a repeat.
-  - `countedAt` and `businessDate` are those of the `count` movements, from the clock of the server after the locks. A count that waited for a lock can therefore commit after a count with a later `countedAt`, and a client that follows the list with an open cursor can miss it, as for the ledger.
+  - A repeat is told from a new count by the outlet, the name, `occurredAt` when it was sent and the lines in ascending order of item with the numbers as the API writes them, so the lines in another order or `1.50` for `1.5` are still a repeat.
+  - `countedAt` and `businessDate` are those of the `count` movements, from the clock of the server after the locks, or the `occurredAt` of a count from a till. A count that waited for a lock or on a till can therefore commit after a count with a later `countedAt`, and a client that follows the list with an open cursor can miss it, as for the ledger.
   - `pendingDeviceCount` counts the devices that may still hold unsent operations and have been enrolled in the outlet: those with an unsent outbox at their last push (`pendingOperationCount` plus the operations the push skipped, sync.md), and those with an open shift of the outlet whose `lastSyncAt` is more than 30 minutes old, because an online till pushes at least every 15 minutes (settled by the session on 23 December 2026, LUM-124). So a till that moved to another outlet and still holds sales of this one is counted. A revoked device counts while its push window is open, and not after it drained or the window ended, because its operations can no longer arrive. A till that went offline less than 30 minutes ago with a drained outbox is not counted, and neither is one whose shift the server does not hold as open, because it was opened offline or force closed.
   - `E-220001` for a count that is not in the outlet names `stockCountId`. A count of another outlet of the tenant is not found either.
   - The write is recorded as `stock_count.create` with the counted quantities, the differences and the number of pending devices, and no cost.
@@ -41,7 +41,7 @@ Release 1, built. Paths, envelope, errors, paging, money and quantity formats, r
 - Opened to a till in LUM-294. Settled by the session on 24 December 2026 (LUM-294), as the following points:
   - A till calls goods in, adjustments, waste, the count, the threshold and the alerts for its staff member, whom it names in `x-lumio-staff` (`devices.md`, "The signed person"). The rules of each operation are the same as for the back office: the role of the person needs the permission, `staffId` of a movement and `countedBy` of a count are the person, and the audit entry names the person and the till.
   - The till itself reads the levels of its outlet, with no staff member and with the costs, because it keeps them for the time without internet and shows them by the role of whoever is signed in then.
-  - `pendingDeviceCount` of a count from a till counts that till like any other. A till pushes what it holds before it counts.
+  - `pendingDeviceCount` of a count from a till leaves that till out (`StockCount`). Settled by the session on 25 December 2026 (LUM-295).
   - The ledger and the list of the counts stay in the back office.
 
 ## Cost of a unit
@@ -61,6 +61,7 @@ The cost of a sale line is worked out when the server stores the sale and never 
 
 - A sale below zero stock uses the same unit cost and does not change the average.
 - Goods receipt: the unit cost of the level is the old average that is mixed with the price paid. So stock on hand from an opening balance or a count keeps its typed cost: 8 on hand at a typed cost of 2,800 and 5 received at 3,000 give an average of 2,876.9231. When the unit cost is unknown, or on hand is 0 or below, the price paid becomes the average.
+- Goods received with no price (`unitCostAmount` null): the movement has the unit cost of the level, `"0"` when it is unknown, and the average stays as it is, also at 0. So the typed cost never becomes the average, and a person who does not know the price changes no cost. Settled by the session on 25 December 2026 (LUM-295).
 - Refund line: its cost is its share of the cost of the sale line, for both stock actions and also when no stock row is written. With `C` the cost of the sale line, the refunds of the line so far plus this one have `floor((2 * C * k + Q) / (2 * Q))` for `k` of `Q` units, and this refund has the difference, so the refunds of a line add up to its cost. It is null when the cost of the sale line is null. A pushed refund moves stock only for the units that were left, at the time of the till (LUM-140).
 - Return to stock: the average stays as it is when on hand is below 0, because the cost of the old sale would replace it (LUM-124), when the average is 0, because a return never gives an item its first average, and when the item had no average at the sale (`averageCostAfterAmount` of the `sale` row is 0), because its cost was typed or unknown and not the price of goods received. Else it is mixed in as goods received are.
 - Goods sold before they were received keep the cost known at the sale. With a typed cost of 2,800, 5 sold from an empty shelf cost 14,000. When 10 then come in at 3,000, the 5 on hand are worth 15,000, and 1,000 of the 30,000 paid is in no profit figure.
@@ -95,6 +96,43 @@ sync.md owns the sale operation and its request. This is what the server does to
 
 Stock deltas that sync carries come from the sale and refund, never from a stock operation of the device.
 
+## Records that waited
+
+A till without internet keeps goods in, an adjustment, waste or a count and sends it later, with the time it happened. Settled by the session on 25 December 2026 (LUM-295), as the following points:
+
+The time:
+
+- A till sends `occurredAt` with every stock record, also with one that it sends at once, so the body is the same at every try. It is the time when the person saved the record, by the one clock of the till (`sync.md`, "Scope"): an instant in UTC, written as `soldAt` is. A record without it gets the time of the server. From the back office it is `invalid_body` on `occurredAt`.
+- The server takes a time of at most 5 minutes ahead of its own. A count is at most 7 days back, the window outside of which a sale is flagged (C68). Goods in, an adjustment and waste are at most 14 days back: a till that is locked after 7 days without contact records no stock either, so nothing in its queue is more than 7 days older than a count in it. The movement gets that time and the business date that holds it.
+- With any other time, goods in, an adjustment and a waste entry get the time of the server, which the answer shows. A count is refused with `invalid_body` on `occurredAt`, because at the time of the server it would wipe out what moved since. The shelf is counted again.
+- The average cost and `isNegativeAfter` follow the order in which the records arrive, as point 7 of "Sale deduction at payment" says.
+
+A count from a till:
+
+- `expectedQuantity` is the quantity on hand at `occurredAt`: the one now less every movement of the item in the outlet after that time. `difference` is `countedQuantity` minus it, and it is added to the quantity on hand now, which can end below 0. Example: 10 are on hand. The count of 11:00 finds 8, a delivery of 13:00 brings 5, and the count arrives at 14:00, when 15 are on hand. It expects 15 - 5 = 10, the difference is -2, and 13 are on hand after it.
+- A movement with the very same time counts as before the count, and so does one that the server held more than 5 minutes before the count, whatever its own time says.
+- An item that has a count with a later `countedAt` in the outlet keeps its quantity on hand. Its line shows `expectedQuantity` and `difference`, `movementId` is null and `differenceCostAmount` is `"0"`, because the later count found the same loss.
+
+The queue of the till:
+
+- A till has one queue for its operations and its stock records, in the order things happened. It pushes the operations before a stock record, sends the record, and goes on with the push. A record made while others wait goes behind them. The order matters in two cases:
+  - A sale that arrives before its delivery can keep an unknown cost for good ("Cost of a unit").
+  - A sale or a stock record of 10:50 that arrives after the count of 11:00 counts twice until the next count.
+- A record that gets no answer, a 401, a 429 or a 503 is sent again as any call is, before what is behind it. A 409 `E-100009` says that an earlier call was stored, and the record is done.
+- Any other refusal stores nothing of that call. The till takes the record out of the queue, so it does not hold up what is behind it, and keeps it. It never drops one by itself. The table below says what happens then.
+- An earlier call that got no answer may have stored a refused record all the same. So before a person enters it in the back office under a new `id`, they look in the stock movements of that time.
+- A count waits on the till while a refused receipt, adjustment or waste entry that was ahead of it and has one of its items is neither sent nor deleted. Else the count finds the loss of that waste, and the waste is taken off again when somebody sends it. Nothing else waits. The count is still right when it goes later, because it has its own time. Only when the refused record was older than 14 days by then, so that the server gave it another time, the till takes its items out of the counts that waited, and a person counts them again.
+- The stock records in the queue count in `pendingOperationCount` of a push (`sync.md`). A refused one has left the queue and does not count, and neither does a count that waits for it, or no day would be complete (`isComplete`, `shifts-till-close.md`) before somebody looked at them.
+- A till keeps a stored record for 14 days, as it keeps an operation. After a pull that answers `reset: true` it puts these records back into the queue with the operations ("Restore" in `sync.md`, "pullChanges"), because a restore of the database loses them too. A repeat of a record that the server still holds changes nothing. A repeat that is refused for its person goes again in the name of the next person on the till who may record stock, and the till asks nobody: the restore may have lost the person together with the record. One that is refused for its outlet is ignored.
+
+| Answer | What the till does |
+|---|---|
+| 403 `E-160006`, `E-160007` or `E-110011`, for the person (`devices.md`, "The signed person") | The till sends the record again when a lock ends. Or a person on the till who may record stock looks at it and sends it in their own name: the same `id`, body and `occurredAt` with the header of that person. `staffId` is then the person who sent it, and the till writes the name of the first person into `note` when that field is free. |
+| 403 `E-100010` | The tenant is read-only. The till sends the record again when the tenant may write. |
+| 400, 404 or 409, such as `E-220002` for an item that is not stocked any more | A person on the till looks at the record, corrects it or takes the line out, and sends it with the same `id` and `occurredAt`, or deletes it. |
+| 403 `E-170005` or `E-180002` | The till was revoked, or is enrolled to another outlet now, and can never send a record of the old outlet. It takes them all out of the queue, or a revoked till would never confirm an empty one, and shows them to a person, who can enter them in the back office at the time of the server, but not a count: the shelf is counted again. |
+| 500 | The till sends the record again later. |
+
 ## Resources
 
 ### StockLevel
@@ -119,7 +157,7 @@ Stock of one item in one outlet. A row exists once the item has had a movement, 
 
 - `sale`: a paid sale took stock out. Negative delta.
 - `refund_return`: a refund put stock back. Positive delta. Recomputes the average cost as `goods_in` does, except in the three cases that keep it (C61).
-- `goods_in`: goods received. Positive delta. Recomputes the average cost.
+- `goods_in`: goods received. Positive delta. Recomputes the average cost, but not when the line had no price.
 - `adjustment`: a manual correction. Positive or negative delta.
 - `waste`: stock lost. Negative delta. Always has a reason. A refund with `stockAction` `waste` writes it with reason `refund` and a delta of 0, because the sale already deducted the goods (C87).
 - `count`: the difference found by a stock count. Positive or negative delta.
@@ -152,7 +190,7 @@ One row of the ledger.
 | `type` | StockMovementType | required | | Why stock moved. |
 | `quantityDelta` | string, decimal | required | non-zero except on the `waste` row of a refund, where it is `"0"`. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Signed change in the base unit. |
 | `wastedQuantity` | string, decimal | nullable | greater than 0, up to 3 decimals | Quantity lost by a refund line with `stockAction` `waste`. Set only on that `waste` row, null on every other row. Proposal (C116). |
-| `unitCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid. For `refund_return` and for the `waste` row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For others it is the unit cost at apply time, `"0"` when it is unknown. |
+| `unitCostAmount` | string, decimal | nullable | pattern `^[0-9]{1,9}(\.[0-9]{1,4})?$` | Cost per base unit used for this movement, rupiah. For `goods_in` it is the price paid, or the unit cost at apply time when the line had no price. For `refund_return` and for the `waste` row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For others it is the unit cost at apply time, `"0"` when it is unknown. |
 | `totalCostAmount` | string, decimal | nullable | pattern `^-?[0-9]+(\.[0-9]{1,4})?$` | `quantityDelta` times `unitCostAmount`, rupiah, signed, rounded half away from zero to 4 decimals. A loss reads negative. On the `waste` row of a refund it is `wastedQuantity` times `unitCostAmount`, negative. |
 | `averageCostAfterAmount` | string, decimal | nullable | | Average cost of the level after this movement. |
 | `isNegativeAfter` | boolean | required | | True when on-hand was below zero after this movement was applied. |
@@ -166,9 +204,9 @@ One row of the ledger.
 | `recipeVersionId` | string, uuid | nullable | | Recipe version used, when the line had a recipe. |
 | `staffId` | string, uuid | nullable | | Staff member who did it. Null for a system write. |
 | `refundId` | string, uuid | nullable | | Refund that wrote the row, when one did. |
-| `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened. Server time for the stock operations, the sale time for sales. |
+| `occurredAt` | string, date-time | required | RFC 3339 with offset | When it happened: the time that the till sent with a sale, a refund or a stock record, or server time for the back office. |
 | `businessDate` | string, date | required | `YYYY-MM-DD` | Business day of the outlet for `occurredAt`. |
-| `createdAt` | string, date-time | required | | When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`. |
+| `createdAt` | string, date-time | required | | When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`, and a record that waited on a till one after it. |
 
 ### StockReceiptCreate
 
@@ -177,6 +215,7 @@ One row of the ledger.
 | `id` | string, uuid | required | | Client-made receipt id. |
 | `reference` | string | nullable | max 100 | Supplier invoice or delivery note number. |
 | `note` | string | nullable | max 500 | Free text. |
+| `occurredAt` | string, date-time | nullable | instant in UTC, only from a till | When the goods came in. A till sends it with every receipt ("Records that waited"). |
 | `lines` | array of StockReceiptLineCreate | required | 1 to 200 items, one line per item | Goods received. |
 
 ### StockReceiptLineCreate
@@ -185,7 +224,7 @@ One row of the ledger.
 |---|---|---|---|---|
 | `itemId` | string, uuid | required | stocked item or ingredient | Item received. |
 | `quantity` | string, decimal | required | greater than 0. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Received quantity in the base unit. |
-| `unitCostAmount` | string, decimal | required | 0 or more. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,4})?$` | Price paid per base unit, rupiah. |
+| `unitCostAmount` | string, decimal | nullable | 0 or more. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,4})?$` | Price paid per base unit, rupiah. Null or absent when it is not known, and `"0"` when the goods were free ("Cost of a unit"). |
 
 ### StockAdjustmentCreate
 
@@ -196,6 +235,7 @@ One row of the ledger.
 | `quantityDelta` | string, decimal | required | non-zero. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Signed change. |
 | `reason` | StockReason | required | `opening_balance`, `correction` or `other` | Why. |
 | `note` | string | nullable | max 500 | Required for `other`. |
+| `occurredAt` | string, date-time | nullable | instant in UTC, only from a till | When the stock was corrected. A till sends it with every adjustment ("Records that waited"). |
 
 ### WasteEntryCreate
 
@@ -206,6 +246,7 @@ One row of the ledger.
 | `quantity` | string, decimal | required | greater than 0. Pattern `^-?[0-9]{1,9}(\.[0-9]{1,3})?$` | Quantity lost, positive. Stored as a negative delta. |
 | `reason` | StockReason | required | `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`. `refund` is not accepted. | Why. |
 | `note` | string | nullable | max 500 | Required for `other`. |
+| `occurredAt` | string, date-time | nullable | instant in UTC, only from a till | When the stock was lost. A till sends it with every waste entry ("Records that waited"). |
 
 ### StockCountCreate
 
@@ -213,6 +254,7 @@ One row of the ledger.
 |---|---|---|---|---|
 | `id` | string, uuid | required | | Client-made count id. |
 | `name` | string | nullable | max 100 | Label, such as `Weekly count`. |
+| `occurredAt` | string, date-time | nullable | instant in UTC, only from a till | When the shelf was counted. A till sends it with every count ("Records that waited"). |
 | `lines` | array of StockCountLineCreate | required | 1 to 500 items, one line per item | Counted items. Items not listed are not counted and not changed (a partial count). |
 
 ### StockCountLineCreate
@@ -232,10 +274,10 @@ A stored count. It is final once created.
 | `outletId` | string, uuid | required | | Outlet. |
 | `name` | string | nullable | | Label. |
 | `countedBy` | string, uuid | required | | Staff member who counted. |
-| `countedAt` | string, date-time | required | | When the server applied it. |
+| `countedAt` | string, date-time | required | | The `occurredAt` of a count from a till, else when the server applied it. |
 | `businessDate` | string, date | required | | Business day of `countedAt`. |
 | `totalDifferenceCostAmount` | string, decimal | nullable | | Sum of `differenceCostAmount` of the lines, rupiah, signed. |
-| `pendingDeviceCount` | integer, int32 | required | min 0 | Devices of the outlet that may still have held unsynced ops when the count was applied: from the `pendingOperationCount` of their last push (sync.md), or an open shift and no sync for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count may be off by it. The back office can warn. Proposal. |
+| `pendingDeviceCount` | integer, int32 | required | min 0 | Devices of the outlet that may still have held unsynced ops when the count was applied: from the `pendingOperationCount` of their last push (sync.md), or an open shift and no sync for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count may be off by it. The till that sends the count is left out, because what it still holds came after the count. The back office can warn. Proposal. |
 | `lineCount` | integer, int32 | required | 1 to 500 | How many items the count holds, also in the list. |
 | `lines` | array of StockCountLine | required | | Result per item. Empty in the list operation, full in the get and create operations. |
 
@@ -245,11 +287,11 @@ A stored count. It is final once created.
 |---|---|---|---|---|
 | `itemId` | string, uuid | required | | Item. |
 | `itemName` | string | required | | Name when counted. |
-| `expectedQuantity` | string, decimal | required | | On-hand at the moment the count was applied. |
+| `expectedQuantity` | string, decimal | required | | On-hand at `countedAt`. |
 | `countedQuantity` | string, decimal | required | | Quantity entered. |
 | `difference` | string, decimal | required | | `countedQuantity` minus `expectedQuantity`. Fixed at apply time. A sale or a refund that syncs later does not change it. |
-| `differenceCostAmount` | string, decimal | nullable | | `difference` times the unit cost then, `"0"` when it is unknown, rupiah, signed. |
-| `movementId` | string, uuid | nullable | | The `count` movement. Null when `difference` is zero (no movement is written). |
+| `differenceCostAmount` | string, decimal | nullable | | `difference` times the unit cost at apply time, `"0"` when it is unknown or no movement is written, rupiah, signed. |
+| `movementId` | string, uuid | nullable | | The `count` movement. Null when no movement is written: `difference` is zero, or the item already had a count with a later `countedAt`. |
 
 ### LowStockThresholdUpdate
 
@@ -337,7 +379,7 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Request: path `outletId`. Body `StockReceiptCreate`.
 - Response: 201, `result` is an array of `StockMovement`, one per line, type `goods_in`. 200 with the stored movements on a repeat of the same `id`.
 - Errors: `invalid_body`, `id_conflict`, 404 `E-220001` an item is unknown, 409 `E-220002` an item is not stocked, 400 `E-220003` bad quantity, 400 `E-220004` bad unit cost, 400 `E-220006` lines empty, duplicated or over 200.
-- Rules: one transaction for all lines. Per line, with the level row locked: if on-hand is above zero, new average = (onHand x unit cost + quantity x unitCostAmount) / (onHand + quantity), rounded half up to 4 decimals, where the unit cost is the old average or, while that is 0, the typed cost. If on-hand is zero or below, or the unit cost is unknown, new average = unitCostAmount. Proposal (C59). Each movement stores `documentId` = the receipt `id`, and the `reference` and `note` of the receipt. All errors are field errors with a path such as `lines.0.quantity`. A repeat answers the stored movements in the order of this request's lines, and a repeat with the lines in another order or the numbers written another way (`1.50` for `1.5`) is still a repeat.
+- Rules: one transaction for all lines. Per line with a price, with the level row locked: if on-hand is above zero, new average = (onHand x unit cost + quantity x unitCostAmount) / (onHand + quantity), rounded half up to 4 decimals, where the unit cost is the old average or, while that is 0, the typed cost. If on-hand is zero or below, or the unit cost is unknown, new average = unitCostAmount. Proposal (C59). A line with no price leaves the average ("Cost of a unit"). Each movement stores `documentId` = the receipt `id`, and the `reference` and `note` of the receipt. All errors are field errors with a path such as `lines.0.quantity`. A repeat answers the stored movements in the order of this request's lines, and a repeat with the lines in another order or the numbers written another way (`1.50` for `1.5`) is still a repeat.
 - Status: Proposal (O1.STK, C59).
 
 ### createStockAdjustment
@@ -369,8 +411,8 @@ All operations carry the tag `stock`. Envelope, `x-request-id`, 401, 403 and the
 - Permission: `stock.manage`
 - Request: path `outletId`. Body `StockCountCreate`.
 - Response: 201, `result` is the `StockCount` with its lines. 200 on a repeat.
-- Errors: `invalid_body`, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003`, 400 `E-220006`.
-- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, which is 0 for a stocked item with no stock level in the outlet yet, so the first stock of an item can come in by a count, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. The recorded difference is fixed: sales and refunds that sync late change the stock afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale or a refund made before the count and synced after it counts after it.
+- Errors: `invalid_body`, also on `occurredAt` when it is too old or ahead, `id_conflict`, 404 `E-220001`, 409 `E-220002`, 400 `E-220003`, 400 `E-220006`.
+- Rules: in one transaction, per line: read on-hand as `expectedQuantity`, which is 0 for a stocked item with no stock level in the outlet yet, so the first stock of an item can come in by a count, compute `difference` = counted minus expected, and write one `count` movement of that delta at the unit cost, `"0"` when it is unknown. The average does not change. A zero difference writes no movement. After the transaction on-hand equals the counted quantity. A count from a till compares with the on-hand of its own time instead, and leaves what moved since ("Records that waited"). The recorded difference is fixed: sales and refunds that sync late change the stock afterwards and do not alter it. A count is a single step with no saved draft (C71). `pendingDeviceCount` is the number of devices of the outlet that may still hold unsynced ops at that time, so the back office can warn that a sale or a refund made before the count and synced after it counts after it.
 - Status: Proposal (O1.STK, C71).
 
 ### listStockCounts

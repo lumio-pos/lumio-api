@@ -55,7 +55,7 @@ pub(super) struct Device {
     /// The last push that left nothing unsent. Null before the first.
     #[schema(required = true, format = DateTime, examples("2026-12-20T10:30:00.000Z"))]
     last_sync_at: Option<String>,
-    /// How many operations the device still held after its last push, as that push said, and those the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.
+    /// How many operations and stock records the device still held after its last push, as that push said, and the operations the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.
     #[schema(format = Int32, minimum = 0, examples(0))]
     pending_operation_count: i32,
     /// When the device was revoked. Null unless `state` is `revoked`.

@@ -63,6 +63,7 @@ mod staff_pin;
 mod staff_pin_logs;
 mod startup;
 mod stock;
+mod stock_late;
 mod stock_sales;
 mod subscription;
 mod sync_pull;

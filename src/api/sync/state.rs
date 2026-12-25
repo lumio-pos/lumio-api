@@ -38,7 +38,7 @@ pub(in crate::api) struct SyncDeviceState {
     /// False when the device is revoked or `subscription.sellingAllowed` is false. A version below `minClientVersion` does not change it.
     #[schema(examples(true))]
     device_selling_allowed: bool,
-    /// The last contact of the device plus 7 days. The device locks selling at this instant on its monotonic clock, not on its wall clock.
+    /// The last contact of the device plus 7 days. The device locks selling and the recording of stock at this instant on its monotonic clock, not on its wall clock.
     #[schema(format = DateTime, examples("2026-12-27T09:00:00.000Z"))]
     offline_lock_at: String,
     /// The lowest version of the app that the server asks for, as it is configured.

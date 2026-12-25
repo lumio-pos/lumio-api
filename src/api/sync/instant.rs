@@ -1,6 +1,17 @@
 // The time of an operation is the device clock. The server stores it only after this check says it
 // is an instant in UTC, so the cast in SQL never reads `now`, `epoch` or `infinity`.
 
+/// The most a till clock runs ahead of the server, as an interval of the database. A little is
+/// normal.
+pub(in crate::api) const CLOCK_AHEAD: &str = "5 minutes";
+/// The oldest time a till sends, as an interval of the database: the lock of an offline till. An
+/// older one is a wrong clock.
+pub(in crate::api) const CLOCK_BEHIND: &str = "7 days";
+/// The same for goods in, an adjustment and waste: twice the lock. One can be 7 days older than the
+/// count behind it in the queue of a till, and at the time of the server it would count as after
+/// that count.
+pub(in crate::api) const STOCK_BEHIND: &str = "14 days";
+
 /// Whether `text` is an RFC 3339 instant in UTC with a fixed shape: `2026-12-20T09:00:00Z`, with an
 /// optional fraction of 1 to 9 digits, before year 9999. It does not say the date exists: the
 /// database does.

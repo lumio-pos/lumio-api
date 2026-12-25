@@ -22,8 +22,12 @@ use sea_orm::{
     prelude::{TimeDate, TimeDateTimeWithTimeZone, Uuid},
 };
 
+use super::not_an_instant;
 use crate::{
-    api::error::{ApiError, database_error},
+    api::{
+        error::{ApiError, database_error, sqlstate},
+        sync::instant::{CLOCK_AHEAD, STOCK_BEHIND},
+    },
     db::{TenantTx, entity::item},
     push::{self, PushAlertType},
 };
@@ -220,24 +224,69 @@ pub(in crate::api) async fn clock(tx: &TenantTx, outlet_id: Uuid) -> Result<Cloc
     })
 }
 
-/// The time that a till gave, and the business day of the outlet that holds it.
+/// The time that a till gave, the business day of the outlet that holds it, and whether the time is
+/// in the window: at most `CLOCK_AHEAD` ahead and `behind` back.
 pub(in crate::api) async fn clock_at(
     tx: &TenantTx,
     outlet_id: Uuid,
     at: &str,
-) -> Result<Clock, DbErr> {
+    behind: &str,
+) -> Result<(Clock, bool), DbErr> {
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "select $1::timestamptz as at, business_date($1::timestamptz, $2) as business_date",
-            [at.into(), outlet_id.into()],
+            "select at, business_date(at, $2) as business_date,
+                    at between now() - $3::interval and now() + $4::interval as in_window
+             from (select $1::timestamptz as at) t",
+            [
+                at.into(),
+                outlet_id.into(),
+                behind.into(),
+                CLOCK_AHEAD.into(),
+            ],
         ))
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("the business date of a till clock".to_owned()))?;
-    Ok(Clock {
+    let clock = Clock {
         at: row.try_get("", "at")?,
         business_date: row.try_get("", "business_date")?,
-    })
+    };
+    Ok((clock, row.try_get("", "in_window")?))
+}
+
+/// The time that a till gave a stock record, and None outside the window. `check_occurred_at` has
+/// read the text, so the only thing left for the database to refuse is a date that does not exist.
+pub(super) async fn till_clock(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    at: &str,
+    behind: &str,
+) -> Result<Option<Clock>, Response> {
+    let (clock, in_window) =
+        clock_at(tx, outlet_id, at, behind)
+            .await
+            .map_err(|error| match sqlstate(&error) {
+                // Class 22 is a data exception.
+                Some(state) if state.starts_with("22") => not_an_instant(),
+                _ => database_error(error).into(),
+            })?;
+    Ok(in_window.then_some(clock))
+}
+
+/// The time of goods in, an adjustment or waste: the one its till gave, or the time of the write
+/// when it gave none or one outside the window. A count takes no such second choice
+/// (`counts::apply`).
+pub(super) async fn record_clock(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    occurred_at: Option<&str>,
+) -> Result<Clock, Response> {
+    if let Some(at) = occurred_at
+        && let Some(given) = till_clock(tx, outlet_id, at, STOCK_BEHIND).await?
+    {
+        return Ok(given);
+    }
+    Ok(clock(tx, outlet_id).await?)
 }
 
 /// What a stock write needs of a catalogue item.

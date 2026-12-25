@@ -15417,7 +15417,7 @@
           "stock"
         ],
         "summary": "Correct the stock of an item in an outlet",
-        "description": "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, and the average cost does not change. With neither, the movement costs 0. The reason is `opening_balance`, `correction` or `other`. Another listed reason, such as `expired` or `refund`, answers 400 `E-220005` on `reason`, and so does `other` with no `note`, on `note`. A value that is not a listed reason answers 400 `E-100005`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost. From a cashier device the entry names the device too.",
+        "description": "Adds or takes off a quantity of one item or ingredient with a reason, and writes one `adjustment` movement. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, and the average cost does not change. With neither, the movement costs 0. With `occurredAt` the movement has that time and its business day. The reason is `opening_balance`, `correction` or `other`. Another listed reason, such as `expired` or `refund`, answers 400 `E-220005` on `reason`, and so does `other` with no `note`, on `note`. A value that is not a listed reason answers 400 `E-100005`. A change of 0, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantityDelta`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `stock_adjustment.create`, without any cost. From a cashier device the entry names the device too.",
         "operationId": "createStockAdjustment",
         "parameters": [
           {
@@ -15867,7 +15867,7 @@
           "stock"
         ],
         "summary": "List the stock counts of an outlet",
-        "description": "Returns one page of the counts of the outlet, the newest first, each with an empty `lines`. Read one count to see its lines. It needs `stock.view`, and the outlet must be one the user works in. The date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, and a date that is not written `YYYY-MM-DD` or does not exist, answer 400 `E-100008`. The order is `countedAt`, then `id` in the same direction, so counts with the same time never skip or repeat across pages. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether counts follow, and `meta.nextCursor` is the `cursor` of the next page. `totalDifferenceCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
+        "description": "Returns one page of the counts of the outlet, the newest first, each with an empty `lines`. Read one count to see its lines. It needs `stock.view`, and the outlet must be one the user works in. The date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, and a date that is not written `YYYY-MM-DD` or does not exist, answer 400 `E-100008`. The order is `countedAt`, then `id` in the same direction, so counts with the same time never skip or repeat across pages. A count from a cashier device has the time it was made there, so a till that was offline adds counts days back. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether counts follow, and `meta.nextCursor` is the `cursor` of the next page. `totalDifferenceCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
         "operationId": "listStockCounts",
         "parameters": [
           {
@@ -16105,7 +16105,7 @@
           "stock"
         ],
         "summary": "Record a stock count of an outlet",
-        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, the one that calls included, so the client can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
+        "description": "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. A cashier device sends `occurredAt`, which becomes `countedAt`. Then `expectedQuantity` is the quantity on hand at that time, which is the one now less every movement after it, and the difference is added to the quantity on hand now. So what was sold or came in since stays, and the quantity on hand can end below 0. An item that has a count with a later `countedAt` keeps its quantity on hand, and its line has no movement and a cost of 0. An `occurredAt` more than 5 minutes ahead of the server or more than 7 days back answers 400 `E-100005`, and the shelf has to be counted again. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. `pendingDeviceCount` says how many devices of the outlet, the one that calls left out, may still hold unsent operations, so the client can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name, `occurredAt` and lines, the lines in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
         "operationId": "createStockCount",
         "parameters": [
           {
@@ -17660,7 +17660,7 @@
           "stock"
         ],
         "summary": "List the stock ledger of an outlet",
-        "description": "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A movement of a sale has the time of the sale, so a till that was offline adds movements days back. A client that keeps a copy reads the last days again, whatever the order. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
+        "description": "Returns one page of the ledger of the outlet, which holds every change of every stock level and is never edited. It needs `stock.view`, and the outlet must be one the user works in. This is also the waste log: filter `type` `waste`, and a `reason` if wanted. The filters combine with and. An `itemId` that no item has lists nothing, and the date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, a date that is not written `YYYY-MM-DD` or does not exist, and a `sort`, `type` or `reason` that is not listed answer 400 `E-100008`. The order is `sort`, then `id` in the same direction, so movements with the same time never skip or repeat across pages. Send a `cursor` only with the `sort` it came from. A movement from a cashier device has the time it happened there, so a till that was offline adds movements days back. A client that keeps a copy reads the last days again, whatever the order. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether movements follow, and `meta.nextCursor` is the `cursor` of the next page. The cost fields of a movement are null without `costs.view`. It works when the tenant is `read_only`.",
         "operationId": "listStockMovements",
         "parameters": [
           {
@@ -17725,7 +17725,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+              "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again, but not for a line with no price.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
               "enum": [
                 "sale",
                 "refund_return",
@@ -17968,7 +17968,7 @@
           "stock"
         ],
         "summary": "Record goods received in an outlet",
-        "description": "Records one delivery in one step: for each line the quantity on hand goes up and the average cost is worked out again, and one `goods_in` movement is written. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` is the id of the receipt, and every movement carries it as `documentId`. The server makes the ids of the movements. With a quantity on hand above 0, the new average cost is the weighted mean of the old average and the price paid, rounded half up to 4 decimals. While the average is 0, the `costAmount` of the item takes its place in that mean. With 0 or less on hand, or when neither is known, the new average is the price paid. The `reference` and the `note` are kept on every movement. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A quantity of zero or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `lines.<n>.quantity`. A negative unit cost answers 400 `E-220004` on `lines.<n>.unitCostAmount`. Lines that are empty, more than 200, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, reference, note and lines answers 200 with the stored movements, in the order of this request, and changes nothing. The same `id` with other values answers 409 `E-100009`. Each movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `stock_receipt.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
+        "description": "Records one delivery in one step: for each line the quantity on hand goes up and the average cost is worked out again, and one `goods_in` movement is written. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` is the id of the receipt, and every movement carries it as `documentId`. The server makes the ids of the movements. With a quantity on hand above 0, the new average cost is the weighted mean of the old average and the price paid, rounded half up to 4 decimals. While the average is 0, the `costAmount` of the item takes its place in that mean. With 0 or less on hand, or when neither is known, the new average is the price paid. A line with no `unitCostAmount` leaves the average as it is, and its movement costs that average, or the `costAmount` of the item while the average is 0, or 0 when neither is known. The `reference` and the `note` are kept on every movement. With `occurredAt` the movements have that time and its business day. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A quantity of zero or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `lines.<n>.quantity`. A negative unit cost answers 400 `E-220004` on `lines.<n>.unitCostAmount`. Lines that are empty, more than 200, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, reference, note, `occurredAt` and lines answers 200 with the stored movements, in the order of this request, and changes nothing. The same `id` with other values answers 409 `E-100009`. Each movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `stock_receipt.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
         "operationId": "createStockReceipt",
         "parameters": [
           {
@@ -18931,7 +18931,7 @@
           "stock"
         ],
         "summary": "Record stock lost as waste in an outlet",
-        "description": "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, so `totalCostAmount` is the value lost, and the average cost does not change. With neither, the movement costs 0. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only. A listed reason that does not fit a waste entry, `refund` included, answers 400 `E-220005` on `reason`, and `other` with no note answers it on `note`. A value that is not a listed reason answers 400 `E-100005`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost. From a cashier device the entry names the device too.",
+        "description": "Takes a quantity of one item or ingredient off the stock with a reason, and writes one `waste` movement with a negative change. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. The `id` becomes the id of the movement. The movement costs the quantity at the average cost of the level, or at the `costAmount` of the item while the average is 0, so `totalCostAmount` is the value lost, and the average cost does not change. With neither, the movement costs 0. With `occurredAt` the movement has that time and its business day. The reason is `expired`, `spoiled`, `damaged`, `mistake`, `staff_meal` or `other`, and `other` needs a `note`. `refund` is written by the server only. A listed reason that does not fit a waste entry, `refund` included, answers 400 `E-220005` on `reason`, and `other` with no note answers it on `note`. A value that is not a listed reason answers 400 `E-100005`. A quantity of 0 or below, or one that would take the quantity on hand past 999999999999999 in either direction, answers 400 `E-220003` on `quantity`. The quantity on hand may go below 0, and the movement then shows `isNegativeAfter` true: waste is recorded, not refused. The item must be stocked: an item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `itemId`. An archived item is accepted. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. A repeat of the same `id` with the same values answers 200 with the stored movement and changes nothing. The same `id` with other values, or the `id` of any other kind of movement, answers 409 `E-100009`. The movement shows the cost fields only to a person with `costs.view`, and they are null otherwise. The write is recorded as `waste_entry.create`, without any cost. From a cashier device the entry names the device too.",
         "operationId": "createWasteEntry",
         "parameters": [
           {
@@ -32307,7 +32307,7 @@
           "sync"
         ],
         "summary": "Push the queued operations of the device",
-        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. One tenant can have at most 64 MiB of operations kept aside in 24 hours. Past that, an operation that would be kept aside and every later one answer `not_processed` with `E-200005`, and when it is the first operation of the request the answer is 429 `E-100007` with a `Retry-After` of 15 minutes. Nothing is stored and no sequence is used up, so the device keeps its operations and sends them again after the wait. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an `applied` answer has no `unknown_reference` or the 14 days end. A `duplicate` does not end it, because it has no flags. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
+        "description": "Stores the operations a till queued and returns one result per operation. An operation is known by its `id` and by its `sequence` in the `createdEpoch` it was made under, so a retry, a replay and a lost response change nothing: an operation the server already holds answers `duplicate`. The server takes the operations of one `createdEpoch` in `sequence` order and expects the sequence after the highest it acknowledged. An operation at a gap and every later operation of the request answer `not_processed` with `E-200005`, and nothing of them is stored. The sales and refunds of one request write at most 20,000 stock movements: the first one that would pass that and every later operation answer the same way, and a sale or a refund is stored whatever it writes when nothing earlier in the request wrote a movement. An operation the server cannot read, or whose `id` or `sequence` it already holds with other content, answers `quarantined`. It is kept aside and its sequence is acknowledged. One tenant can have at most 64 MiB of operations kept aside in 24 hours. Past that, an operation that would be kept aside and every later one answer `not_processed` with `E-200005`, and when it is the first operation of the request the answer is 429 `E-100007` with a `Retry-After` of 15 minutes. Nothing is stored and no sequence is used up, so the device keeps its operations and sends them again after the wait. The device keeps an operation for 14 days after an `applied` or `duplicate` answer, and a quarantined one at least as long. It does not send these again, except when a pull answers `reset` true, which can follow a database restore: then it sends again every operation it still keeps that it made under its current `deviceId`, unchanged and in order, and its stock records with them. When an app update can send a parked `E-200002` or `E-200003` op correctly, the till queues it as a new op with a new `id`, the same `createdEpoch` with the next `sequence` of that epoch, and the same sale, shift, movement or refund id. Not so for `E-200003` on `createdEpoch`. A `refund.create` is never refused for a business rule, because the customer has the money: the cash of a refund that the server cannot store still leaves the shift, and the result has `unknown_reference`. The till then queues the refund again once a day as a new op, with the same refund id and values, until an `applied` answer has no `unknown_reference` or the 14 days end. A `duplicate` does not end it, because it has no flags. Store the JSON of an operation when it is queued and resend it unchanged, because a `null` in place of an absent field inside the payload is other content. `lastAckedSequence` is the highest acknowledged sequence of the `createdEpoch` of the last operation. When `pendingOperationCount` is 0 and no operation is `not_processed`, the server records the time as the last sync of the device. The server also keeps `pendingOperationCount`, plus one for each `not_processed` operation, as the number of operations and stock records the device has not sent yet, so that a stock count can warn when a till still holds sales. The `deviceState.status` of a revoked device is `revoked`. It pushes until it confirms that its outbox is empty, or for 7 days after the revoke. It confirms with an empty `operations` and `pendingOperationCount` 0, sent after an answer with `status` `revoked` to an earlier call that left nothing unsent. So from the first answer with `status` `revoked` the till stops the timer ping and sends an empty batch only when it has no open shift and is ready to wipe. After the confirmation, or those 7 days, it gets 403 `E-170005`, also with an access token that has not expired. A call that gets 200 is contact, and so is a 429 unless the same device has a push running, which leaves the contact to that push: the server writes `lastContactAt` of the device at most once a minute. The call works when the tenant is `read_only` and when the device is locked. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion`. A device has one push at a time, and a second one gets 429 `E-100007` with `Retry-After` at once. 2 bodies are parsed at once in all. A push whose body is read waits up to 5 seconds, in the order the pushes came, for one of those 2 places, so its answer can come 5 seconds after the batch alone would take, and a client sets a read timeout of at least 30 seconds for this call. A push that timed out on the client is safe to resend. It gets 429 `E-100007` with `Retry-After` at once when its body does not fit in the 8 MiB of bodies that may wait, and after the 5 seconds when no place came free. A body is at most 1 MiB with at most 50 operations. A batch is stored whole or not at all, so after a 500 or a 503 the device sends the same batch again.",
         "operationId": "pushOperations",
         "parameters": [
           {
@@ -36467,7 +36467,7 @@
           "pendingOperationCount": {
             "type": "integer",
             "format": "int32",
-            "description": "How many operations the device still held after its last push, as that push said, and those the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.",
+            "description": "How many operations and stock records the device still held after its last push, as that push said, and the operations the push skipped. 0 before the first push, so 0 says nothing while `lastSyncAt` is null.",
             "examples": [
               0
             ],
@@ -55656,6 +55656,17 @@
             "maxLength": 500,
             "minLength": 1
           },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the stock was corrected, as an RFC 3339 instant in UTC. A cashier device sends it with every adjustment, by the same clock as `soldAt`. The back office never sends it. Null or absent means now, and so does a time more than 5 minutes ahead of the server or more than 14 days back.",
+            "examples": [
+              "2026-12-21T04:00:00.000Z"
+            ]
+          },
           "quantityDelta": {
             "type": "string",
             "description": "The signed change of the quantity on hand, not 0, with up to 9 whole digits and 3 decimals.",
@@ -55924,7 +55935,7 @@
           "countedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the server applied the count.",
+            "description": "When the shelf was counted: the `occurredAt` that the cashier device sent, or the time when the server applied the count.",
             "examples": [
               "2026-12-21T09:00:00.000Z"
             ]
@@ -56001,7 +56012,7 @@
           "pendingDeviceCount": {
             "type": "integer",
             "format": "int32",
-            "description": "How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count can be off by it.",
+            "description": "How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count can be off by it. The cashier device that sends the count is left out, because what it still holds came after the count.",
             "examples": [
               0
             ],
@@ -56196,6 +56207,17 @@
             ],
             "maxLength": 100,
             "minLength": 1
+          },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the shelf was counted, as an RFC 3339 instant in UTC. A cashier device sends it with every count, by the same clock as `soldAt`. The back office never sends it. Null or absent means now. It is at most 5 minutes ahead of the server and at most 7 days back.",
+            "examples": [
+              "2026-12-21T04:00:00.000Z"
+            ]
           }
         }
       },
@@ -56233,7 +56255,7 @@
               "string",
               "null"
             ],
-            "description": "`difference` times the average cost of the item at that time, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.",
+            "description": "`difference` times the average cost of the item when the count was applied, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. `0` when no movement is written. Null without `costs.view`.",
             "examples": [
               "-1650"
             ],
@@ -56241,7 +56263,7 @@
           },
           "expectedQuantity": {
             "type": "string",
-            "description": "The quantity on hand at the moment the count was applied.",
+            "description": "The quantity on hand at `countedAt`.",
             "examples": [
               "10"
             ],
@@ -56271,7 +56293,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The `count` movement of the difference in the stock ledger. Null when `difference` is 0, because no movement is written then.",
+            "description": "The `count` movement of the difference in the stock ledger. Null when no movement is written: `difference` is 0, or the item already had a count with a later `countedAt`.",
             "examples": [
               "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8a01"
             ],
@@ -56840,7 +56862,7 @@
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`.",
+            "description": "When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`, and a record that waited on a cashier device one after it.",
             "examples": [
               "2026-12-21T09:00:00.000Z"
             ]
@@ -56906,7 +56928,7 @@
           "occurredAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the change happened: the server clock for goods in, an adjustment, a waste entry and a count.",
+            "description": "When the change happened: the time that a cashier device sent with a sale, a refund or a stock record, or the server clock for a change made in the back office.",
             "examples": [
               "2026-12-21T09:00:00.000Z"
             ]
@@ -57037,7 +57059,7 @@
           },
           "type": {
             "type": "string",
-            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
+            "description": "Why stock moved.\n\n- `sale`: a paid sale took stock out. The change is negative.\n- `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.\n- `goods_in`: goods were received. The change is positive, and the average cost is worked out again, but not for a line with no price.\n- `adjustment`: a manual correction. The change is positive or negative.\n- `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.\n- `count`: the difference a stock count found. The change is positive or negative.",
             "enum": [
               "sale",
               "refund_return",
@@ -57063,7 +57085,7 @@
               "string",
               "null"
             ],
-            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.",
+            "description": "Cost per unit in rupiah, up to 4 decimals. For goods in with a price it is that price. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.",
             "examples": [
               "1100"
             ],
@@ -57420,6 +57442,17 @@
             "maxLength": 500,
             "minLength": 1
           },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the goods came in, as an RFC 3339 instant in UTC. A cashier device sends it with every receipt, by the same clock as `soldAt`. The back office never sends it. Null or absent means now, and so does a time more than 5 minutes ahead of the server or more than 14 days back.",
+            "examples": [
+              "2026-12-21T04:00:00.000Z"
+            ]
+          },
           "reference": {
             "type": [
               "string",
@@ -57439,8 +57472,7 @@
         "description": "One line of a goods receipt.",
         "required": [
           "itemId",
-          "quantity",
-          "unitCostAmount"
+          "quantity"
         ],
         "properties": {
           "itemId": {
@@ -57461,8 +57493,11 @@
             "pattern": "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$"
           },
           "unitCostAmount": {
-            "type": "string",
-            "description": "The price paid for one unit in rupiah, 0 or more, with up to 9 whole digits and 4 decimals.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The price paid for one unit in rupiah, 0 or more, with up to 9 whole digits and 4 decimals. Null or absent when it is not known: the goods then come in at what one unit costs in the outlet, and the average cost stays. Send 0 for goods that were free.",
             "examples": [
               "1000"
             ],
@@ -57921,7 +57956,7 @@
           "offlineLockAt": {
             "type": "string",
             "format": "date-time",
-            "description": "The last contact of the device plus 7 days. The device locks selling at this instant on its monotonic clock, not on its wall clock.",
+            "description": "The last contact of the device plus 7 days. The device locks selling and the recording of stock at this instant on its monotonic clock, not on its wall clock.",
             "examples": [
               "2026-12-27T09:00:00.000Z"
             ]
@@ -58756,7 +58791,7 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts every operation it still keeps that it made under its current `deviceId` back into its outbox, as `pushOperations` says.",
+            "description": "True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts back into its outbox every stock record it still keeps, and every operation it still keeps that it made under its current `deviceId`, as `pushOperations` says.",
             "examples": [
               false
             ]
@@ -58764,7 +58799,7 @@
           "serverTime": {
             "type": "string",
             "format": "date-time",
-            "description": "The server clock when the answer was made.",
+            "description": "The server clock when the answer was made. The till counts on from it for every time it sends, `soldAt` and the `occurredAt` of a stock record included.",
             "examples": [
               "2026-12-20T09:00:00.000Z"
             ]
@@ -58949,7 +58984,7 @@
           "pendingOperationCount": {
             "type": "integer",
             "format": "int32",
-            "description": "How many operations stay in the outbox after this request. 0 means the device holds nothing unsent.",
+            "description": "How many operations stay in the outbox after this request, plus the stock records that wait in the same queue. A stock record that was refused is not one of them, and neither is a count that waits for it. 0 means that nothing waits to be sent.",
             "examples": [
               0
             ],
@@ -59013,7 +59048,7 @@
           "serverTime": {
             "type": "string",
             "format": "date-time",
-            "description": "The server clock when the answer was made.",
+            "description": "The server clock when the answer was made. The till counts on from it for every time it sends, `soldAt` and the `occurredAt` of a stock record included.",
             "examples": [
               "2026-12-20T09:00:00.000Z"
             ]
@@ -59741,6 +59776,17 @@
             ],
             "maxLength": 500,
             "minLength": 1
+          },
+          "occurredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the stock was lost, as an RFC 3339 instant in UTC. A cashier device sends it with every waste entry, by the same clock as `soldAt`. The back office never sends it. Null or absent means now, and so does a time more than 5 minutes ahead of the server or more than 14 days back.",
+            "examples": [
+              "2026-12-21T04:00:00.000Z"
+            ]
           },
           "quantity": {
             "type": "string",

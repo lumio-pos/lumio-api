@@ -19,6 +19,7 @@ use utoipa::ToSchema;
 
 use super::{
     ingest::Effect,
+    instant::{CLOCK_AHEAD, CLOCK_BEHIND},
     push::{Reader, Refusal, SyncOperationFlag},
     refund::PushedRefund,
 };
@@ -43,10 +44,6 @@ pub(super) const OPEN_FIELD: &str = "shiftOpen";
 pub(super) const CLOSE_FIELD: &str = "shiftClose";
 pub(super) const MOVEMENT_FIELD: &str = "cashMovementCreate";
 
-// A till clock that runs a little ahead of the server is normal, and one that is older than the
-// lock of an offline till is wrong.
-const CLOCK_AHEAD: &str = "5 minutes";
-const CLOCK_BEHIND: &str = "7 days";
 // The most the server stores of a note. A note longer than that is a payload the server cannot
 // read, because a megabyte of text would sit in every movement page. The note a till is meant to
 // send is `NOTE_MAX`.
