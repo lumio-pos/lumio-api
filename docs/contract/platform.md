@@ -662,7 +662,7 @@ What stays from 23 December 2026: no sign-up, the set-up link as invitation and 
 | Set-up link | the factor that the link sets up | 1 |
 
 - A passkey as the second step is the same call as a passkey alone. It is a complete sign-in, and the session belongs to the person of the passkey, whoever took the first step. A first step of the same person goes into the log as `firstStep`, and one with Google is bound ("Google").
-- A person "has access" when they have an authenticator app, a passkey or both. `hasAccess` and `E-700005` use this rule from part 1 on, and no longer the password. Without access nobody signs in: every operation that proves a first step and `completePlatformSignIn` ask for it, the last one under the lock of the staff row, and answer `E-700001`. So recovery codes and a bound Google account alone are worth nothing.
+- A person "has access" when they have an authenticator app, a passkey or both. `hasAccess` and `E-700005` use this rule from part 1 on, and no longer the password. Without access nobody signs in: `confirmPlatformEmailSignIn`, `confirmPlatformGoogleSignIn` and `completePlatformSignIn` ask for it, the last one under the lock of the staff row, and answer `E-700001`. So recovery codes and a bound Google account alone are worth nothing.
 - A recovery code stands in for the second step only, so it needs an email code or Google before it. The console always shows the code field in the second step, also when `hasAuthenticator` is false, because everybody can have recovery codes.
 
 ### The state between the two steps
@@ -675,7 +675,7 @@ What stays from 23 December 2026: no sign-up, the set-up link as invitation and 
 - **Not carried to another person.** The row names the person from the first step on. `completePlatformSignIn` takes no email and no id, and checks the code of that person only.
 - A new set-up link, `owner-link`, `deletePlatformStaff` and a restore delete the pending sign-ins of the person.
 - A browser has one pending sign-in. All tabs share its cookie, so after a new first step in another tab, a code typed in the older tab is checked for the person of the newer sign-in. Only a Google answer for the older one gets `E-700026`, because its `state` does not fit.
-- `startPlatformPasskeySignIn` replaces nothing. When the cookie names a live pending sign-in with a first step, the challenge goes into that row, and the first step, its end and the cookie stay. Otherwise it makes a new row and cookie, also when the live row has no first step. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works.
+- `startPlatformPasskeySignIn` replaces no first step. When the cookie names a live pending sign-in with a first step, the challenge goes into that row, and the first step, its end and the cookie stay. Otherwise it makes a new row and cookie. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works.
 
 ### Operations
 
@@ -686,7 +686,7 @@ The rules of "Operations" above hold, with these differences. There is no CSRF t
 | `startPlatformEmailSignIn` | `POST /platform/auth/sign-in/email/start` | none | `PlatformEmailSignInStart` | none | 1 |
 | `confirmPlatformEmailSignIn` | `POST /platform/auth/sign-in/email` | none | `PlatformEmailSignInConfirm` | `PlatformSignInStep` and the cookie `platformSignIn` | 1 |
 | `completePlatformSignIn` | `POST /platform/auth/sign-in/second-step` | `platformSignIn` | `PlatformSignInComplete` | `PlatformSession` and its cookie | 1 |
-| `startPlatformPasskeySignIn` | `POST /platform/auth/sign-in/passkey/start` | none | no body | `PlatformPasskeyRequest`, and the cookie `platformSignIn` when none is live | 2 |
+| `startPlatformPasskeySignIn` | `POST /platform/auth/sign-in/passkey/start` | none | no body | `PlatformPasskeyRequest`, and the cookie `platformSignIn` when no live one has a first step | 2 |
 | `completePlatformPasskeySignIn` | `POST /platform/auth/sign-in/passkey` | `platformSignIn` | `PlatformPasskeySignIn` | `PlatformSession` and its cookie | 2 |
 | `listPlatformPasskeys` | `GET /platform/auth/passkeys` | `platformSession` | query `page`, `pageSize` | array of `PlatformPasskey`, offset paging, oldest first | 2 |
 | `startPlatformPasskeyCreation` | `POST /platform/auth/passkeys/start` | `platformSession` and `csrf` | no body | `PlatformPasskeyCreation` | 2 |
