@@ -309,7 +309,7 @@ grant execute on function operator_invoices(uuid, uuid, text, text) to lumio_ope
 
 -- The suspension that runs now, or no row.
 create function operator_tenant_suspension(p_tenant uuid)
-returns table (at timestamptz, actor_name text, reason text)
+returns table (at text, actor_name text, reason text)
 language plpgsql
 security definer
 set search_path = pg_catalog, public, pg_temp
@@ -317,7 +317,7 @@ as $$
 begin
     perform set_config('app.tenant_id', p_tenant::text, true);
     return query
-    select s.suspended_at, t.actor::text, t.reason::text
+    select identity_utc_text(s.suspended_at), t.actor::text, t.reason::text
     from subscription s
     join tenant_suspension t on t.tenant_id = s.tenant_id
     where s.tenant_id = p_tenant;

@@ -92,6 +92,23 @@ response_examples!(
     ]
 );
 
+response_examples!(
+    OwnerWriteRefused,
+    "A request from another site or without a matching CSRF token (`E-110007`), or a staff member who is not an Owner (`E-110011`).",
+    [
+        (
+            "crossSite",
+            "The request comes from another site.",
+            ApiError::CrossSiteRequest
+        ),
+        (
+            "notOwner",
+            "The staff member is not an Owner.",
+            ApiError::PermissionDenied
+        ),
+    ]
+);
+
 // The tag and the security scheme are in `base_document`, next to those of the other routes.
 fn schemas() -> OpenApi {
     OpenApiBuilder::new()

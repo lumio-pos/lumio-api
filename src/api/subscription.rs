@@ -285,16 +285,13 @@ pub(super) fn status(
 ) -> SubscriptionStatus {
     let mut dates = by_dates(row, now);
     if let Some(suspended_at) = row.suspended_at {
-        let changed_at = if dates.state == SubscriptionState::ReadOnly {
+        dates.changed_at = if dates.state == SubscriptionState::ReadOnly {
             dates.changed_at.min(suspended_at)
         } else {
             suspended_at
         };
-        dates = ByDates {
-            state: SubscriptionState::ReadOnly,
-            ends_at: None,
-            changed_at,
-        };
+        dates.state = SubscriptionState::ReadOnly;
+        dates.ends_at = None;
     }
     with_suspension(row, dates)
 }

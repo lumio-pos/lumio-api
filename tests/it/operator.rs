@@ -55,7 +55,7 @@ const OPERATOR_FUNCTIONS: [&str; 9] = [
     "operator_suspend_tenant: text",
     "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
     "operator_tenant_owners: TABLE(name text, email text)",
-    "operator_tenant_suspension: TABLE(at timestamp with time zone, actor_name text, reason text)",
+    "operator_tenant_suspension: TABLE(at text, actor_name text, reason text)",
     "operator_tenants: \
      TABLE(name text, created_at timestamp with time zone, subscription_tenant_id uuid, \
      subscription_trial_ends_at timestamp with time zone, \

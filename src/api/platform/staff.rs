@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
-    ConsoleMissing, ReadRefused,
+    ConsoleMissing, OwnerWriteRefused, ReadRefused,
     principal::PlatformPrincipal,
     session::{PlatformRoleRef, role_example},
 };
@@ -194,23 +194,6 @@ response_examples!(
             "invalidEmail",
             "The email is not a plain ASCII address.",
             ApiError::InvalidEmail
-        ),
-    ]
-);
-
-response_examples!(
-    StaffWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), or a staff member who is not an Owner (`E-110011`).",
-    [
-        (
-            "crossSite",
-            "The request comes from another site.",
-            ApiError::CrossSiteRequest
-        ),
-        (
-            "notOwner",
-            "The signed-in staff member is not an Owner.",
-            ApiError::PermissionDenied
         ),
     ]
 );
@@ -490,7 +473,7 @@ pub(super) async fn list_platform_staff(
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored staff member is returned and no email is sent.", body = PlatformStaffBody),
         (status = BAD_REQUEST, response = inline(CreateStaffInvalid)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StaffWriteRefused)),
+        (status = FORBIDDEN, response = inline(OwnerWriteRefused)),
         (status = NOT_FOUND, response = inline(ConsoleMissing)),
         (status = CONFLICT, response = inline(CreateStaffConflict)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -583,7 +566,7 @@ pub(super) async fn create_platform_staff(
         (status = OK, description = "The staff member after the change.", body = PlatformStaffBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StaffWriteRefused)),
+        (status = FORBIDDEN, response = inline(OwnerWriteRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = CONFLICT, response = inline(LastOwnerRefused)),
         (status = PAYLOAD_TOO_LARGE, response = PayloadTooLarge),
@@ -657,7 +640,7 @@ pub(super) async fn update_platform_staff(
         (status = OK, description = "The staff member is removed.", body = EmptySuccessBody, example = EmptySuccessBody::ok),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StaffWriteRefused)),
+        (status = FORBIDDEN, response = inline(OwnerWriteRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = CONFLICT, response = inline(LastOwnerRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
@@ -707,7 +690,7 @@ pub(super) async fn delete_platform_staff(
         (status = OK, description = "The staff member with the end of the new link, whose email is on its way.", body = PlatformStaffBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(StaffWriteRefused)),
+        (status = FORBIDDEN, response = inline(OwnerWriteRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = CONFLICT, response = inline(LastOwnerRefused)),
         (status = TOO_MANY_REQUESTS, response = RateLimited),

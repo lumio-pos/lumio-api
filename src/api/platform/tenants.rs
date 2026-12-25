@@ -104,7 +104,7 @@ pub(super) struct PlatformTenantOwner {
 }
 
 /// Why a shop is suspended, and by whom.
-#[derive(Serialize, ToSchema)]
+#[derive(FromQueryResult, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PlatformTenantSuspension {
     /// When the suspension started.
@@ -116,24 +116,6 @@ pub(super) struct PlatformTenantSuspension {
     /// Why, in the words of that person. The shop never gets it.
     #[schema(min_length = 1, max_length = 200, examples("Transfer was reversed"))]
     reason: String,
-}
-
-// A row of `operator_tenant_suspension`.
-#[derive(FromQueryResult)]
-struct SuspensionRow {
-    at: TimeDateTimeWithTimeZone,
-    actor_name: String,
-    reason: String,
-}
-
-impl From<SuspensionRow> for PlatformTenantSuspension {
-    fn from(row: SuspensionRow) -> Self {
-        Self {
-            at: utc_text(row.at),
-            actor_name: row.actor_name,
-            reason: row.reason,
-        }
-    }
 }
 
 /// A shop with what Lumio staff need to answer it.
@@ -373,7 +355,7 @@ pub(super) async fn read_detail(
     .all(tx)
     .await
     .map_err(database_error)?;
-    let suspension = SuspensionRow::find_by_statement(of_tenant(
+    let suspension = PlatformTenantSuspension::find_by_statement(of_tenant(
         "select * from operator_tenant_suspension($1)",
         tenant_id,
     ))
@@ -391,7 +373,7 @@ pub(super) async fn read_detail(
         subscription: billing::subscription_of(tenant.subscription, status, active as u64)?,
         outlets,
         owners,
-        suspension: suspension.map(Into::into),
+        suspension,
     })
 }
 

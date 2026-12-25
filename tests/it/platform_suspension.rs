@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::common::{
     self, BUSINESS, EMAIL, Reply, SUBSCRIPTION_STATUS, SignedIn, assert_error, billing,
     device::Till,
-    fixture::{Fixture, ITEMS, column, created, id, item, ok},
+    fixture::{Fixture, ITEMS, column, commit_once_waiting, created, id, item, ok},
     platform::{AUDIT_ENTRIES, Platform, Staff},
     run, scalar, send,
     sync::{COFFEE, Ctx, bill, cash_and_qris, statuses, till_shop},
@@ -460,10 +460,7 @@ async fn a_suspension_and_a_deletion_at_the_same_time_leave_the_shop_whole_or_go
     let mut held = shop.f.db.connect("postgres").await;
     run(&mut held, "begin").await;
     assert!(scalar::<bool>(&mut held, &delete).await);
-    let (reply, ()) = tokio::join!(shop.suspend(), async {
-        until_waiting(&mut watch, 1).await;
-        run(&mut held, "commit").await;
-    });
+    let (reply, ()) = tokio::join!(shop.suspend(), commit_once_waiting(&shop.f, &mut held, 1));
     assert_error(&reply, StatusCode::NOT_FOUND, "E-700011", "_root");
     let left: i64 = common::scalar(&mut watch, "select count(*) from tenant_suspension").await;
     assert_eq!(left, 0);

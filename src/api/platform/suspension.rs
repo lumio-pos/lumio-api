@@ -8,6 +8,7 @@ use serde::Deserialize;
 use utoipa::ToSchema;
 
 use super::{
+    OwnerWriteRefused,
     principal::PlatformPrincipal,
     tenants::{PlatformTenantDetailBody, PlatformTenantMissing, read_detail},
 };
@@ -16,7 +17,7 @@ use crate::{
         envelope::Meta,
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, NotSignedIn,
-            PayloadTooLarge, database_error, response_examples, response_type, sqlstate,
+            PayloadTooLarge, database_error, response_type, sqlstate,
         },
         fields::{display_text, not_an_instant, path_uuid},
         json::ApiJson,
@@ -48,23 +49,6 @@ pub(super) struct PlatformTenantUnsuspend {
     reason: String,
 }
 
-response_examples!(
-    OwnerWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), or a staff member who is not an Owner (`E-110011`).",
-    [
-        (
-            "crossSite",
-            "The request comes from another site.",
-            ApiError::CrossSiteRequest
-        ),
-        (
-            "notOwner",
-            "The staff member is not an Owner.",
-            ApiError::PermissionDenied
-        ),
-    ]
-);
-
 response_type!(
     AlreadySuspended,
     ApiError::TenantSuspended,
@@ -93,8 +77,9 @@ async fn outcome(
     .try_get("", "outcome")
 }
 
-fn refusal(outcome: &str) -> ApiError {
-    match outcome {
+fn check(outcome: &str) -> Result<(), ApiError> {
+    Err(match outcome {
+        "suspended" | "ended" => return Ok(()),
         "not_found" => ApiError::PlatformTenantNotFound,
         "already_suspended" => ApiError::TenantSuspended,
         "not_suspended" => ApiError::TenantNotSuspended,
@@ -102,7 +87,7 @@ fn refusal(outcome: &str) -> ApiError {
             tracing::error!(outcome, "unknown outcome of a suspension");
             ApiError::Internal
         }
-    }
+    })
 }
 
 #[utoipa::path(
@@ -156,9 +141,7 @@ pub(super) async fn suspend_platform_tenant(
     )
     .await
     .map_err(database_error)?;
-    if outcome != "suspended" {
-        return Err(refusal(&outcome).into());
-    }
+    check(&outcome)?;
     let tenant = read_detail(&tx, tenant_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(PlatformTenantDetailBody::new(tenant, Meta::default())))
@@ -223,9 +206,7 @@ pub(super) async fn unsuspend_platform_tenant(
         Some(state) if state.starts_with("22") => not_an_instant("suspendedAt"),
         _ => database_error(error).into(),
     })?;
-    if outcome != "ended" {
-        return Err(refusal(&outcome).into());
-    }
+    check(&outcome)?;
     let tenant = read_detail(&tx, tenant_id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(PlatformTenantDetailBody::new(tenant, Meta::default())))

@@ -23917,7 +23917,7 @@
                     }
                   },
                   "notOwner": {
-                    "summary": "The signed-in staff member is not an Owner.",
+                    "summary": "The staff member is not an Owner.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -24157,7 +24157,7 @@
                     }
                   },
                   "notOwner": {
-                    "summary": "The signed-in staff member is not an Owner.",
+                    "summary": "The staff member is not an Owner.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -24418,7 +24418,7 @@
                     }
                   },
                   "notOwner": {
-                    "summary": "The signed-in staff member is not an Owner.",
+                    "summary": "The staff member is not an Owner.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
@@ -24648,7 +24648,7 @@
                     }
                   },
                   "notOwner": {
-                    "summary": "The signed-in staff member is not an Owner.",
+                    "summary": "The staff member is not an Owner.",
                     "value": {
                       "success": false,
                       "message": "The signed-in user lacks the permission this operation needs.",
