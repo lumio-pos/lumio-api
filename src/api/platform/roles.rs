@@ -69,8 +69,8 @@ pub(super) struct PlatformRole {
     created_at: String,
 }
 
-// The derive drops the description and the example of a list of references, so the three lists are
-// built here.
+// The derive drops the description and the example of a list of references, so the lists are built
+// here.
 fn permission_array(description: &'static str, nullable: bool) -> Schema {
     let types = if nullable {
         SchemaType::from_iter([Type::Array, Type::Null])
@@ -105,6 +105,13 @@ fn new_permissions() -> Schema {
 fn changed_permissions() -> Schema {
     permission_array(
         "The whole new list, none twice. It replaces the old one.",
+        true,
+    )
+}
+
+fn shown_permissions() -> Schema {
+    permission_array(
+        "The permissions of the role that the person saw when they made the change, in any order. When they are not those of the role any more, `permissions` is refused. Absent, the last change wins.",
         true,
     )
 }
@@ -177,6 +184,8 @@ pub(super) struct PlatformRoleUpdate {
     name: Option<String>,
     #[schema(schema_with = changed_permissions)]
     permissions: Option<Vec<String>>,
+    #[schema(schema_with = shown_permissions)]
+    shown_permissions: Option<Vec<String>>,
 }
 
 response_examples!(
@@ -235,10 +244,21 @@ response_examples!(
     ]
 );
 
-response_type!(
+response_examples!(
     UpdateRoleConflict,
-    ApiError::PlatformRoleNameTaken,
-    "Another role has this name, ignoring letter case (`E-700008`)."
+    "Another role has this name, ignoring letter case (`E-700008`), or the role has other permissions than `shownPermissions` (`E-700018`).",
+    [
+        (
+            "nameTaken",
+            "Another role has this name.",
+            ApiError::PlatformRoleNameTaken
+        ),
+        (
+            "permissionsChanged",
+            "Somebody else changed the permissions of the role.",
+            ApiError::PlatformRolePermissionsChanged
+        ),
+    ]
 );
 
 response_type!(
@@ -453,12 +473,16 @@ pub(super) async fn create_platform_role(
     operation_id = "updatePlatformRole",
     tag = crate::api::PLATFORM_TAG,
     summary = "Change a role of the Lumio staff",
-    description = "Changes the fields that the body names and leaves the others. It needs the Owner role. Everyone with the role gets the change at their next request. The Owner role answers 403 `E-700010`. A permission that `PlatformPermission` does not list and one given twice are refused as in `createPlatformRole`. A `name` that another role has, ignoring letter case, answers 409 `E-700008`. A body that changes nothing, a list with the same permissions in another order included, writes nothing and records nothing. The write is recorded in the log as `role.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. It needs the Owner role. Everyone with the role gets the change at their next request. The Owner role answers 403 `E-700010`. A name in `permissions` that `PlatformPermission` does not list, and one given twice there, are refused as in `createPlatformRole`. A `name` that another role has, ignoring letter case, answers 409 `E-700008`. When `permissions` would change the role and `shownPermissions` is not the list that it has now, somebody else changed the role in between: the answer is 409 `E-700018` and nothing is written, so the console reads the role again and asks the person. A body that changes nothing, a list with the same permissions in another order included, writes nothing and records nothing. The write is recorded in the log as `role.update`, with the changed fields only.",
     params(("roleId" = String, Path, format = "uuid", description = "The role.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d02")),
     request_body(
         content = PlatformRoleUpdate,
         description = "The fields to change.",
-        example = json!({"name": "Finance", "permissions": ["invoices.view", "audit.view"]}),
+        example = json!({
+            "name": "Finance",
+            "permissions": ["invoices.view", "audit.view"],
+            "shownPermissions": ["invoices.view", "invoices.mark-paid"],
+        }),
     ),
     security(("platformSession" = [], "csrf" = [])),
     responses(
@@ -497,6 +521,12 @@ pub(super) async fn update_platform_role(
         changed.name = Set(name);
     }
     if let Some(permissions) = permissions.filter(|list| *list != role.permissions) {
+        // Checked only for a change, so a repeat after a lost answer succeeds.
+        if let Some(shown) = body.shown_permissions
+            && permission::held(false, &shown) != permission::held(false, &role.permissions)
+        {
+            return Err(ApiError::PlatformRolePermissionsChanged.into());
+        }
         changes.record("permissions", role.permissions.clone(), permissions.clone());
         changed.permissions = Set(permissions);
     }
