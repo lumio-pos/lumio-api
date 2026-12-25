@@ -1,8 +1,8 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::{Router, http::StatusCode};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::{net::TcpListener, sync::mpsc};
 
 use crate::common::{
     API_KEY, CONFIRM, EMAIL, Logs, NEW_PASSWORD, PASSWORD, REQUEST_RESET, RESET, Received, SENDER,
@@ -174,4 +174,50 @@ async fn a_ninth_concurrent_send_waits_for_a_slot_and_is_sent_without_slowing_an
         .await
         .expect("the ninth mail was dropped")
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_the_email_that_is_under_way() {
+    // Unlike `stand_in`, it records an email only once it has accepted it, which takes a while.
+    let (accepted, mut emails) = mpsc::unbounded_channel();
+    let slow_resend = Router::new().fallback(move || async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        accepted.send(()).unwrap();
+    });
+    let resend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/emails", resend.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(resend, slow_resend).await });
+    let db = TestDb::start().await;
+    let mail = resend_to(&endpoint);
+    let app = app_with_transport(db.database(), mail.clone());
+
+    assert_ok(&post_json(&app, START, json!({"email": EMAIL})).await);
+    mail.wait_for_sends(Duration::from_secs(8)).await;
+
+    emails.try_recv().expect("the stop did not wait");
+}
+
+#[tokio::test]
+async fn a_resend_that_never_answers_holds_a_stop_for_the_limit_only() {
+    let (logs, _default) = capture_logs();
+    let (endpoint, _requests) = stand_in(StatusCode::OK, Duration::from_secs(300)).await;
+    let db = TestDb::start().await;
+    let mail = resend_to(&endpoint);
+    let app = app_with_transport(db.database(), mail.clone());
+
+    assert_ok(&post_json(&app, START, json!({"email": EMAIL})).await);
+    let started = Instant::now();
+    mail.wait_for_sends(Duration::from_millis(200)).await;
+    let elapsed = started.elapsed();
+
+    // Well under the 10 s the send itself may take.
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let text = logs.text();
+    let given_up = text
+        .lines()
+        .find(|line| line.contains("emails given up"))
+        .expect("no warning");
+    assert!(given_up.contains("WARN"), "{given_up}");
+    assert!(given_up.contains(r#""count":1"#), "{given_up}");
+    assert!(!text.contains(EMAIL), "a log line holds the address");
 }

@@ -23,6 +23,10 @@ const DATABASE_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(6).unwrap();
 // Long enough for a normal request, short enough that a stalled client cannot hold a restart.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
 
+// The emails under way get this long after the drain. The two together stay under
+// TimeoutStopSec=15s of deploy/systemd/lumio-api.service, after which systemd kills the process.
+const EMAIL_WAIT: Duration = Duration::from_secs(4);
+
 // The hourly jobs start up to this long after their interval.
 const JOB_TICK: Duration = Duration::from_secs(60);
 
@@ -133,12 +137,12 @@ async fn serve(config: Config) -> io::Result<()> {
             tracing::error!(%error, "the job runner failed");
         }
     };
-    lumio_api::serve(
+    let served = lumio_api::serve(
         listener,
         lumio_api::app(AppParts {
             database,
             web_origin: config.web_origin,
-            mail,
+            mail: mail.clone(),
             turnstile,
             pin_iterations: config.pin_iterations,
             min_versions: config.min_versions,
@@ -149,5 +153,7 @@ async fn serve(config: Config) -> io::Result<()> {
         shutdown,
         SHUTDOWN_DRAIN,
     )
-    .await
+    .await;
+    mail.wait_for_sends(EMAIL_WAIT).await;
+    served
 }
