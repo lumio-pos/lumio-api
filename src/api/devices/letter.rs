@@ -27,7 +27,10 @@ async fn lock(tx: &TenantTx, outlet_id: Uuid) -> Result<(), ApiError> {
 /// comes back: one whose devices sold nothing first, then the one given out the longest ago.
 ///
 /// The device row has only the letter of today. The letters of devices that moved away are in the
-/// audit entries of the enrolments, which are kept as long as the tenant.
+/// audit entries of the enrolments, which are kept as long as the tenant. An enrolment and its entry
+/// have the same instant, the start of their transaction, so the entry is found by the index on
+/// `at` and not by reading the whole log, where every sale writes too. The look for a sale is
+/// ordered by the receipt number for the same reason: it makes PostgreSQL take the index of a device.
 pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String>, ApiError> {
     tx.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -37,20 +40,22 @@ pub(super) async fn next(tx: &TenantTx, outlet_id: Uuid) -> Result<Option<String
              from device d
              where d.tenant_id = $1 and d.outlet_id = $2
              union all
-             select a.after ->> 'deviceLetter', a.entity_id, a.at, false
-             from audit_event a
-             where a.tenant_id = $1 and a.action in ('device.enrol', 'device.reenrol')
-               and a.after ->> 'outletId' = $2::text
+             select a.after ->> 'deviceLetter', e.device_id, e.enrolled_at, false
+             from device_enrolment e
+             join audit_event a on a.tenant_id = e.tenant_id and a.at = e.enrolled_at
+                  and a.entity_id = e.device_id and a.action in ('device.enrol', 'device.reenrol')
+             where e.tenant_id = $1 and e.outlet_id = $2
          )
          select l.letter
          from (select chr(64 + n) as letter from generate_series(1, 26) n) l
          left join held h on h.letter = l.letter
          group by l.letter
          having bool_or(h.in_use) is not true
-         order by bool_or(exists (
-                      select from sale s
+         order by bool_or((
+                      select true from sale s
                       where s.tenant_id = $1 and s.device_id = h.device_id and s.outlet_id = $2
-                  )),
+                      order by s.receipt_number limit 1
+                  )) is true,
                   max(h.at) nulls first, l.letter
          limit 1",
         [tx.tenant_id().into(), outlet_id.into()],
