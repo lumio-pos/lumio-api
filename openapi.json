@@ -17580,7 +17580,7 @@
           "stock"
         ],
         "summary": "List the stock levels of an outlet",
-        "description": "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. `averageCostAmount` is null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+        "description": "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
         "operationId": "listStockLevels",
         "parameters": [
           {
@@ -17841,7 +17841,7 @@
           "stock"
         ],
         "summary": "Get the stock level of an item in an outlet",
-        "description": "Returns the level of one item in the outlet. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the cost, as in `listStockLevels`. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. `averageCostAmount` is null for a user without `costs.view`. It works when the tenant is `read_only`.",
+        "description": "Returns the level of one item in the outlet. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the cost, as in `listStockLevels`. An item that does not exist, belongs to another tenant, or has no level in the outlet answers 404 `E-220001`. An item whose `isStocked` was switched off later keeps its level and shows here. The costs are null for a user without `costs.view`. It works when the tenant is `read_only`.",
         "operationId": "getStockLevel",
         "parameters": [
           {
@@ -58490,6 +58490,7 @@
           "isStocked",
           "onHand",
           "averageCostAmount",
+          "unitCostAmount",
           "lowStockThreshold",
           "isLow",
           "isNegative",
@@ -58581,6 +58582,17 @@
               "g"
             ],
             "minLength": 1
+          },
+          "unitCostAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What one unit costs in the outlet now, in rupiah with up to 4 decimals: the moving average, or the `costAmount` of the item while the average is 0. The value of the stock is `onHand` times this, and 0 for a level below 0 or with `isStocked` false. `0` is known to cost nothing. Null when no cost is known, and without `costs.view`, but not for a cashier device that reads the levels of its outlet.",
+            "examples": [
+              "1100"
+            ],
+            "pattern": "^[0-9]{1,9}(\\.[0-9]{1,4})?$"
           },
           "updatedAt": {
             "type": "string",
@@ -58696,6 +58708,7 @@
                 "isStocked": true,
                 "onHand": "12.5",
                 "averageCostAmount": "1100",
+                "unitCostAmount": "1100",
                 "lowStockThreshold": "5",
                 "isLow": false,
                 "isNegative": false,
@@ -58818,6 +58831,7 @@
                   "isStocked": true,
                   "onHand": "12.5",
                   "averageCostAmount": "1100",
+                  "unitCostAmount": "1100",
                   "lowStockThreshold": "5",
                   "isLow": false,
                   "isNegative": false,

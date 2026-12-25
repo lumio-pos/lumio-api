@@ -1301,6 +1301,37 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
 }
 
 #[tokio::test]
+async fn a_level_says_what_a_unit_costs_now() {
+    let (f, owner) = shop().await;
+    f.type_cost(&owner, SUGAR, "2800").await;
+    f.type_cost(&owner, MILK, "0").await;
+    for (number, item) in [(10, SUGAR), (11, MILK), (12, BEANS)] {
+        let opening = adjustment(number, item, "8", "opening_balance");
+        created(&f.post(&adjustments(1), &owner, &opening).await);
+    }
+    let costs = async |item| {
+        let reply = f.get(&level(1, item), &owner).await;
+        let read = ok(&reply);
+        (
+            read["averageCostAmount"].clone(),
+            read["unitCostAmount"].clone(),
+        )
+    };
+    // No goods came in, so the typed cost counts. A cost of 0 is known, and nobody typed one for
+    // the beans.
+    assert_eq!(costs(SUGAR).await, (json!("0"), json!("2800")));
+    assert_eq!(costs(MILK).await, (json!("0"), json!("0")));
+    assert_eq!(costs(BEANS).await, (json!("0"), Value::Null));
+
+    let goods = receipt(1, &[(SUGAR, "5", "3000"), (BEANS, "2", "90")]);
+    created(&f.post(&receipts(1), &owner, &goods).await);
+    f.type_cost(&owner, SUGAR, "9000").await;
+    // 8 at 2800 and 5 at 3000. The cost typed later does not count any more.
+    assert_eq!(costs(SUGAR).await, (json!("2876.9231"), json!("2876.9231")));
+    assert_eq!(costs(BEANS).await, (json!("90"), json!("90")));
+}
+
+#[tokio::test]
 async fn the_threshold_is_set_changed_and_removed() {
     let (mut f, owner) = shop().await;
     assert_eq!(f.count("stock_level").await, 0);
