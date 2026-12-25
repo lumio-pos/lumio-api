@@ -262,7 +262,7 @@ Everything in `PlatformFailedOperation`, plus what the server could read of the 
 | `totalAmount` | integer, int64 | nullable | read-only | The total of the sale, or the sum of the lines of the refund, in rupiah. `null` for any other type. |
 | `tenders` | array of `SaleTender` | required | read-only | How the sale was paid. Empty when one of the payments cannot be read, and for any other type. |
 | `changeAmount` | integer, int64 | nullable | read-only | The change that was given for the sale, in rupiah. |
-| `staffName` | string | nullable | read-only | The name that the staff member of the shop has now. `null` when the operation names nobody whom the shop has. |
+| `staffName` | string | nullable | read-only | The name that the staff member of the shop has now. `null` when the operation names nobody whom the shop has, and for an operation that is stored as text ("Failed operations"). |
 | `problemField` | string | nullable | read-only | The path of the field that the server could not take, such as `saleCreate.lines.0.quantity`. `null` when it is the operation as a whole, and when the server put it aside before it kept the path ("Failed operations"). |
 
 ### SupportAccessState
@@ -589,10 +589,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /platform/tenants/{tenantId}/support-access/sales`
 - Permission: `support-access.request`, and a running access of the caller.
-- Request: query `cursor`, `limit`, `outletId` (uuid), `businessDateFrom`, `businessDateTo` (dates, both inclusive).
+- Request: query `cursor`, `limit`, `outletId` (uuid), `businessDateFrom`, `businessDateTo` (dates, both required and inclusive).
 - Response: 200, `result` is an array of `SaleSummary` (`sales-refunds.md`), cursor paging.
 - Errors, in the order of the checks: 404 `E-700011`. 403 `E-700033`. 400 `E-600001`. 400 `E-600002`.
-- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead, or, when that is later, the latest business date of a sale that is at most 7 days after it, because the clock of a till can be ahead. A sale beyond that is found with its own dates. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
+- Rules: newest first, by `soldAt` and then `id`. Both dates are required, so all pages of a list have the same days and the entry names them: a missing one answers 400 `invalid_query`. They cover at most 93 days, the longest range of `reports-owner-app.md` (C56). The clock of a till can be ahead, so the console asks for a few days after today as well. An `outletId` that the shop does not have gives an empty page.
 - Status: Decided (PRD, story 11). Proposal for the shape (LUM-360).
 
 ### getPlatformSupportSale
@@ -769,6 +769,7 @@ The release that brings support access also changes `docs/runbook.md`:
 - "Rotating secrets", a password of `lumio_operator` that leaked: the step also ends every request and access, as `db/after_restore.sql` does, and checks the `support_access` entries since the leak, so that those shops are told.
 - "Real restore", "After a restore": the look at the operations of tills that were enrolled again leaves out the content too. A new step asks the staff which shops they read since the restore point, and tells those shops, because the entries are gone.
 - "One tenant's data, while production runs": the rows of requests and of the history are not copied back, so an access that the shop ended does not come back and no entry is replaced.
+- "Rollback": the older version ends no request when a person is removed or gets a new set-up link. So every request and access is ended before the newer version starts again, as `db/after_restore.sql` does. The step for new permission names also gets `support-access.manage`. A failed operation that a till sent again to the older version stays in the list.
 
 ### Audit actions
 
