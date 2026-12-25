@@ -6,7 +6,7 @@
 // photo row never committed is removed by the cleanup job. The writers lock the item, then the
 // photo row, then the counter of the sync stamp, and the stamp is the last statement.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, time::Duration};
 
 use axum::{
     Json,
@@ -21,10 +21,12 @@ use sea_orm::{
 };
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::Semaphore;
 use utoipa::{
-    PartialSchema, ToSchema,
-    openapi::{KnownFormat, ObjectBuilder, RefOr, Schema, Type, schema::SchemaFormat},
+    PartialSchema, ToResponse, ToSchema,
+    openapi::{
+        KnownFormat, ObjectBuilder, RefOr, Response as OpenApiResponse, Schema, Type,
+        schema::SchemaFormat,
+    },
 };
 
 use super::{
@@ -33,10 +35,13 @@ use super::{
     },
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        TenantSettingWriteRefused, database_error, invalid_body, response_examples, response_type,
+        TenantSettingWriteRefused, busy_retry_after_header, database_error,
+        error_examples_response, invalid_body, photo_uploads_full, response_examples,
+        response_type,
     },
     fields::path_uuid,
     items::{ItemMissing, is_sellable},
+    places::{Limits, Places},
     principal::Principal,
     read_only::ensure_writable,
     subscription::utc_text,
@@ -58,15 +63,22 @@ use crate::{
 /// The body limit of `uploadItemPhoto`, above the largest file so that a file over the cap
 /// answers with its own message and not with the limit of the transport.
 pub(super) const ROUTE_BODY_LIMIT: usize = 6 * 1024 * 1024;
-/// Uploads that hold a file at once, over all of the process: at most 48 MiB of bodies.
-const UPLOADS_AT_ONCE: usize = 8;
+/// Uploads that hold a file at once: at most 48 MiB of bodies in the process. A user picks one file
+/// for each item, so 4 are room for somebody who goes on to the next item while a photo is sent.
+const UPLOAD_LIMITS: Limits = Limits {
+    process: 8,
+    tenant: 6,
+    user: 4,
+};
+/// What a refused upload is told to wait. One of 5 MiB takes a few seconds on a usual line.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub(super) struct UploadRoom(Arc<Semaphore>);
+pub(super) struct UploadRoom(Places);
 
 impl UploadRoom {
     pub(super) fn new() -> Self {
-        Self(Arc::new(Semaphore::new(UPLOADS_AT_ONCE)))
+        Self(Places::new(UPLOAD_LIMITS))
     }
 }
 
@@ -247,22 +259,33 @@ response_examples!(
     ]
 );
 
-response_examples!(
-    UploadPhotoUnavailable,
-    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or 8 other uploads are in progress (`E-210019`, and nothing is stored).",
-    [
-        (
-            "databaseUnavailable",
-            "The database cannot be reached.",
-            ApiError::DatabaseUnavailable
-        ),
-        (
-            "storageUnavailable",
-            "The photo storage cannot take the file.",
-            ApiError::PhotoStorageUnavailable
-        ),
-    ]
-);
+// The 503 of `uploadItemPhoto`. Written by hand, because the limit on uploads sends a header.
+pub(super) struct UploadPhotoUnavailable;
+
+impl<'r> ToResponse<'r> for UploadPhotoUnavailable {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        let response = error_examples_response(
+            "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or a limit on uploads in progress is reached: 8 in all, 6 of one tenant or 4 of one user (`E-210019`, and nothing is stored). Only the limit sends `Retry-After`.",
+            [
+                (
+                    "databaseUnavailable",
+                    "The database cannot be reached.",
+                    ApiError::DatabaseUnavailable,
+                ),
+                (
+                    "storageUnavailable",
+                    "The photo storage cannot take the file, or every place for an upload is taken.",
+                    ApiError::PhotoStorageUnavailable,
+                ),
+            ],
+        )
+        .header(
+            header::RETRY_AFTER.as_str(),
+            busy_retry_after_header("E-210019").build(),
+        );
+        ("UploadPhotoUnavailable", response.build().into())
+    }
+}
 
 fn view(row: &item_photo::Model, urls: &PhotoUrls) -> Result<ItemPhoto, ApiError> {
     let status = PhotoStatus::from_name(&row.status).ok_or_else(|| {
@@ -381,7 +404,7 @@ async fn read_body(request: Request) -> Result<Bytes, Response> {
     operation_id = "uploadItemPhoto",
     tag = super::CATALOGUE_TAG,
     summary = "Upload the photo of an item",
-    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. The stored file is the upload without its metadata, such as the place and the camera in EXIF, XMP, IPTC and comments, and without any bytes after the image. The picture itself is not encoded again, and the colour profile and the orientation are kept. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, and one more answers 503 `E-210019` before its body is read. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
+    description = "Stores the image in the body as the photo of the item and replaces the one it has. The body is the file itself, not multipart, and its `Content-Type` must be `image/jpeg`, `image/png` or `image/webp`. The file is at most 5 MiB and at most 8000 pixels on a side and 16 megapixels. The API reads the bytes to know the format, so a file that is a valid image of one of the three formats is accepted under a wrong `Content-Type`, and it is stored with the type of its bytes. The stored file is the upload without its metadata, such as the place and the camera in EXIF, XMP, IPTC and comments, and without any bytes after the image. The picture itself is not encoded again, and the colour profile and the orientation are kept. It needs `catalogue.manage`, and a user who works in some outlets only gets 403 `E-180002`, because an item applies in every outlet. A content type that is not allowed answers 415 `E-210010`, a file over 5 MiB answers 413 `E-100006` (from 6 MiB up the proxy refuses it with a 413 that has no body, so a client checks the size before it sends), bytes that are not a readable image answer 400 `E-210011`, and an image that is too large answers 400 `E-210018`. The API takes 8 uploads at once, 6 of one tenant and 4 of one user, and one more answers 503 `E-210019` with `Retry-After` before its body is read: send it again after that time. An unknown item answers 404 `E-210009`. The answer has `status` `processing`: a background job makes the thumbnails within a few minutes, and the photo is then `ready`, or `failed` when the file cannot be decoded, which says to upload another. The item reaches the tills with its thumbnails at their next pull after the job ends, and until then they keep the thumbnails of the earlier photo. A till that pulls the item before that for another reason, such as a new price or a full download, gets it with no thumbnails until the job ends. The file keeps a URL that never changes what it serves, and a new upload has new URLs. The photo that was replaced is deleted from the storage two hours later. When the photo storage is not set up or cannot take the file, the answer is 503 `E-210019` and nothing is stored. The write is recorded as `item_photo.upload`.",
     params(("itemId" = String, Path, format = "uuid", description = "The item.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f01")),
     request_body(
         description = "The image file, with its own `Content-Type`.",
@@ -418,10 +441,10 @@ pub(super) async fn upload_item_photo(
     let storage = storage.ok_or(ApiError::PhotoStorageUnavailable)?;
     ensure_declared_type(request.headers())?;
     // Taken before the body is read and held to the end of the request.
-    let _room = room
+    let _place = room
         .0
-        .try_acquire_owned()
-        .map_err(|_| ApiError::PhotoStorageUnavailable)?;
+        .take(principal.session.tenant_id, principal.session.account_id)
+        .ok_or_else(|| photo_uploads_full(RETRY_AFTER))?;
     let upload = read_body(request).await?;
     if upload.len() > MAX_FILE_BYTES {
         return Err(ApiError::PayloadTooLarge.into());

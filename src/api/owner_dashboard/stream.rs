@@ -28,12 +28,12 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::{
     ClosingReason, DashboardStreamClosing, OwnerDashboard, OwnerDashboardEventName,
     hub::{Hub, Signal},
-    places::Place,
     read, read_first,
 };
 use crate::{
     api::{
         error::{Internal, NotSignedIn, PermissionRefused, StreamUnavailable},
+        places::Place,
         principal::AppPrincipal,
     },
     db::Database,
