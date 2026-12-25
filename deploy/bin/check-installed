@@ -21,6 +21,7 @@ differs() {
 for unit in "$src"/systemd/*.service "$src"/systemd/*.timer; do
 	differs "systemd/${unit##*/}" "/etc/systemd/system/${unit##*/}"
 done
+differs systemd/apt-daily-upgrade.timer.d/lumio.conf /etc/systemd/system/apt-daily-upgrade.timer.d/lumio.conf
 differs caddy/lumio.conf /etc/systemd/system/caddy.service.d/lumio.conf
 differs caddy/Caddyfile /etc/caddy/Caddyfile
 differs journald/zz-lumio.conf /etc/systemd/journald.conf.d/zz-lumio.conf

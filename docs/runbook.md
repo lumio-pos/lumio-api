@@ -171,6 +171,7 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    install -d -o postgres -g postgres -m 750 /var/spool/pgbackrest
    D=/root/lumio-X.Y.Z/deploy
    install -m 644 $D/systemd/lumio-*.service $D/systemd/lumio-*.timer -t /etc/systemd/system
+   install -D -m 644 $D/systemd/apt-daily-upgrade.timer.d/lumio.conf -t /etc/systemd/system/apt-daily-upgrade.timer.d
    install -d -m 755 /etc/systemd/system/lumio-api.service.d /etc/systemd/system/caddy.service.d /etc/systemd/journald.conf.d /etc/caddy/sites
    install -m 644 $D/caddy/lumio.conf -t /etc/systemd/system/caddy.service.d
    install -m 644 $D/journald/zz-lumio.conf -t /etc/systemd/journald.conf.d
@@ -179,7 +180,9 @@ Steps 1, 2 and 16 run on your own machine with the Azure CLI, after `az login`. 
    install -m 640 -o root -g postgres $D/pgbackrest/pgbackrest.conf -t /etc/pgbackrest
    install -m 640 -o root -g postgres $D/pgbackrest/azure.conf -t /etc/pgbackrest/conf.d
    systemctl daemon-reload && systemctl restart systemd-journald
+   systemctl restart apt-daily-upgrade.timer
    ```
+   The drop-in moves Ubuntu's unattended upgrades, which can restart PostgreSQL, Caddy and the API, to 04:00 to 04:30 Jakarta time, when shops are closed. `systemctl list-timers apt-daily-upgrade.timer` shows the next run, 21:00 to 21:30 UTC.
 7. **SSH guard.** SSH takes keys only, so a failed sign-in is a scanner. fail2ban 1.1.0 comes from Ubuntu. `deploy/fail2ban/lumio.local` bans an address for a day after three failed sign-ins within a day, doubles the ban each time the same address comes back (up to 5 weeks), and sets `mode = aggressive`, which adds the `ddos` and `extra` filters to the default (`filter.d/sshd.conf`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/config/filter.d/sshd.conf>, checked 22 December 2026). It bans port 22 only on purpose: many phones and shops share one carrier address, so a ban on every port could cut tills off from the API. The admin address goes in a second file that stays out of the repository, so you cannot ban yourself while you keep that address (`ignoreip`, <https://github.com/fail2ban/fail2ban/blob/1.1.0/man/jail.conf.5>, checked 22 December 2026). Three failed sign-ins from one address were banned on the VM on 22 December 2026.
    ```
    apt-get install -y fail2ban
@@ -334,6 +337,7 @@ Each line `differs: <installed file> (deploy/<file>)` is a warning in the run. I
 |---|---|
 | `systemd/lumio-api.service`, `systemd/lumio-api.service.d/fcm.conf` | `systemctl daemon-reload`, `systemctl restart lumio-api` |
 | other `systemd/*.service` and `*.timer` | `systemctl daemon-reload`, and `systemctl enable --now <timer>` for a new timer |
+| `systemd/apt-daily-upgrade.timer.d/lumio.conf` | `systemctl daemon-reload`, `systemctl restart apt-daily-upgrade.timer` |
 | `caddy/lumio.conf` | `systemctl daemon-reload`, `systemctl restart caddy` |
 | `caddy/Caddyfile` | `install -d -m 755 /etc/caddy/sites`, the `caddy validate` of "Alerts", `systemctl reload caddy`. CI does not know the other sites of this VM, so the check can fail. Then install the older file again (`/opt/lumio/previous/deploy`). |
 | `journald/zz-lumio.conf` | `rm -f /etc/systemd/journald.conf.d/lumio.conf`, `systemctl restart systemd-journald` |

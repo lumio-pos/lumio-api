@@ -11,6 +11,9 @@
 			# about 400 kbit/s. No write timeout, so event streams and the CSV export are never cut.
 			read_header 10s
 			read_body 2m
+			# Cloudflare reuses a connection for up to 900 seconds and answers 520 when the server has
+			# closed it.
+			idle 16m
 		}
 		# Cloudflare is the only peer whose Cf-Connecting-Ip header counts. For any other peer
 		# {client_ip} is the peer itself, so a client cannot forge its address. The ranges are
