@@ -17580,7 +17580,7 @@
           "stock"
         ],
         "summary": "List the stock levels of an outlet",
-        "description": "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+        "description": "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. Both leave out an item that is archived or not stocked, as `listStockAlerts` does. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
         "operationId": "listStockLevels",
         "parameters": [
           {
@@ -17612,7 +17612,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Which levels a list shows.\n\n- `all`: every level.\n- `low`: the levels at or below their threshold, and the negative ones.\n- `negative`: the levels below 0.",
+              "description": "Which levels a list shows.\n\n- `all`: every level.\n- `low`: the levels at or below their threshold, and the negative ones, of active, stocked items.\n- `negative`: the levels below 0 of active, stocked items.",
               "enum": [
                 "all",
                 "low",
