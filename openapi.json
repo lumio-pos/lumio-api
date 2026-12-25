@@ -29229,7 +29229,7 @@
           "refunds"
         ],
         "summary": "Refund part or all of a sale",
-        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device does not need it: it records every refund as `refund.create` of `pushOperations`, with and without internet and without a PIN. One that checks a PIN with the server may call it first, online and for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund`, with the id of the refund, is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A till that called it queues `refund.create` with the same `id` and values after a 200 or 201, and when no answer or a 5xx came. An answer from 400 to 499 is a no, so nothing is paid back and nothing is queued, except a 429, after which the till waits, and a 401, after which it refreshes its token. After both it sends the same call again. The same refund by both ways is stored once and takes the cash once. A device names its shift for every tender, and the back office names one for another tender only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a missing `shiftId` 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, or the `id` of another cash movement, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
+        "description": "Pays back the lines of one sale by one tender, in one step. The back office calls it with `sales.refund`, for a sale of an outlet the user works in, an archived one included. A cashier device does not need it: it records every refund as `refund.create` of `pushOperations`, with and without internet and without a PIN. One that checks a PIN with the server may call it first, online and for a sale of its own outlet, and then `staffId` and `staffPin` name and prove the staff member, whose role needs `sales.refund`. The back office sends neither. For a device the checks run in this order: the shape of the body, the state of the device and of the tenant, the PIN, the staff member, then every other rule. A wrong PIN counts whatever else the refund is refused for, and a profile that does not exist, has no PIN or does not work in the outlet is not told apart from one (403 `E-160005`). The fifth wrong PIN in a row locks the profile for 15 minutes and the tenth until a manager sets a new PIN, and a locked profile answers 403 `E-160006` even for the right PIN. Too many checks from one device answer 429 `E-100007` or `E-110009`, and nothing is counted. The `id` is the id of the refund. Each line names a sale line, a whole `quantity` and a `stockAction`, and the server works out the amount: the line total times all units refunded so far, these included, over the units sold, rounded half up, less the `refundedAmount` of the line, so the refunds of one line add up to the line total exactly. A line that was free pays back 0 and can still go back to stock. The tax inside the amount follows from it. `tenderId` is a tender that is on and accepted at the outlet of the sale, which need not be the one the sale was paid with. Cash needs a `shiftId`, an open shift of that outlet, and the cash is taken out of it so its expected cash falls and a cash movement of the kind `cash_refund`, with the id of the refund, is listed for it. From a device the shift must be an open shift of that device, and the device gets the movement with its next pull, not in this answer. The device that made the sale gets the refund, whatever the tender, with its next pull as `saleRefund`. The till pulls right after a cash refund it made and, while online, before it shows the difference at a close. A till that called it queues `refund.create` with the same `id` and values after a 200 or 201, and when no answer or a 5xx came. An answer from 400 to 499 is a no, so nothing is paid back and nothing is queued, except a 429, after which the till waits, and a 401, after which it refreshes its token. After both it sends the same call again. The same refund by both ways is stored once and takes the cash once. A device names its shift for every tender, and the back office names one for another tender only if the refund should count in that shift. `reason` is `customer_returned`, `wrong_item`, `quality_issue`, `cashier_error` or `other`, and `other` needs a `note`. Each line goes back to stock or is written off as waste, and `costAmount` shows the cost only to a user with `costs.view`, never to a device. The status of the sale becomes `partially_refunded` or `refunded`, and `refundedQuantity` and `refundedAmount` of its lines go up. A line is named once, and a quantity above what remains answers 409 `E-400004` on `lines.<n>.quantity`. A line that is not on the sale answers 400 `E-400003` on `lines.<n>.saleLineId`, a tender that cannot be used 400 `E-400005`, a missing `shiftId` 400 `E-400006`, a shift that is unknown, closed, of another outlet or, from a device, of another device 409 `E-400007`, and `other` without a note 400 `E-400008`. A shift that the back office closed counts as closed, and no pull tells the till: the cashier closes it on the till and opens a new one. A tenant in `read_only` answers 403 `E-100010`. Nothing of the refund is written when a rule fails, but the count of a PIN stays. A repeat of the same `id` with the same values answers 200 with the stored refund and changes nothing, and from a device it needs the right PIN again. The same `id` with other values, or for another sale, or another `staffId`, or the `id` of another cash movement, answers 409 `E-100009`. The write is recorded as `refund.create`, without any cost, and never with a PIN.",
         "operationId": "createRefund",
         "parameters": [
           {
@@ -33870,7 +33870,7 @@
           "sync"
         ],
         "summary": "Pull the reference data of the outlet of the device",
-        "description": "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet and the cash refunds paid out of the shifts of the device, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
+        "description": "Returns the outlet of the device, every role of the tenant, every active discount, category and modifier group of the tenant, the active options of the active modifier groups, the active items that the outlet sells, the active staff profiles that work in the outlet, the cash refunds paid out of the shifts of the device and the refunds of the sales that the device made in the outlet, and for `cashier-desktop` the active ingredients, as the changes after `cursor`, in pages of at most `limit`. A null or refused cursor starts a full download, whose first page has `reset` true and whose rows all have the version the download was fixed at. A record that was deleted, archived, deactivated or taken out of the outlet arrives as `delete`. A cash refund arrives only as `upsert`, once, to the device whose shift it was paid from, in `cashRefund`, and the full download holds the cash refunds of the open shifts of the device. A refund of a sale that the device made arrives as `upsert` in `saleRefund`, whatever its tender, and the full download holds those of the sales of the last 14 days. A refund that the device itself pushed for its own sale is in no page of changes. Send each `nextCursor` back until `hasMore` is false, and store it in the same local transaction as the page. A cursor older than the 30 days deletions are kept starts a full download. The call is contact: the server writes `lastContactAt` of the device at most once a minute, and `deviceState.offlineLockAt` is that time plus 7 days. It works when the tenant is `read_only` and when the device is locked, and it unlocks the device. A revoked device gets 403 `E-170005`. A `deviceEpoch` that is not the current enrolment gets 409 `E-200001`, and nothing is written. The `x-lumio-app` header says which app calls, which decides `minClientVersion` and what is sent: only `cashier-desktop` gets the entity `ingredient` and the `costAmount` and `recipeLines` of an item, and the header is taken as sent. A `clientVersion` below it gets `updateRequired` true and the pull works as usual.",
         "operationId": "pullChanges",
         "parameters": [
           {
@@ -40033,6 +40033,88 @@
               "a1c3e5f70b2d4a6c8e0f1a3b5d7c9e2f4a6b8d0c1e3f5a799d1f3a5c7e2b4086"
             ],
             "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "DeviceSaleRefund": {
+        "type": "object",
+        "description": "A refund of a sale that this device made, so the till knows what is left of each line.",
+        "required": [
+          "id",
+          "saleId",
+          "createdAt",
+          "lines"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.",
+            "examples": [
+              "2026-12-21T09:30:00.000Z"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the refund.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceSaleRefundLine"
+            },
+            "description": "The lines refunded, in the order of the receipt.",
+            "examples": [
+              [
+                {
+                  "saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01",
+                  "quantity": 1
+                }
+              ]
+            ],
+            "maxItems": 200
+          },
+          "saleId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The sale refunded.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "DeviceSaleRefundLine": {
+        "type": "object",
+        "description": "One line of a refund of a sale that this device made.",
+        "required": [
+          "saleLineId",
+          "quantity"
+        ],
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The units that the refund took back. The refunds of a line can add up to more than was sold, and then nothing is left of it.",
+            "examples": [
+              1
+            ],
+            "minimum": 1
+          },
+          "saleLineId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line of the sale.",
+            "examples": [
+              "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01"
+            ],
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         }
       },
@@ -60390,7 +60472,7 @@
                     "cashRefund": null
                   }
                 ],
-                "nextCursor": "v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
+                "nextCursor": "v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42",
                 "hasMore": false,
                 "serverTime": "2026-12-20T09:00:00.000Z",
                 "deviceState": {
@@ -60486,7 +60568,7 @@
           },
           "entity": {
             "type": "string",
-            "description": "The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier, a cash refund or an ingredient. Only the desktop cashier gets an ingredient.",
+            "description": "The kind of record a change is about: an outlet, a role, a staff profile, a discount, a category, an item, a modifier group, a modifier, a cash refund, an ingredient or a refund of a sale. Only the desktop cashier gets an ingredient. A client skips a kind that it does not know.",
             "enum": [
               "outlet",
               "role",
@@ -60497,7 +60579,8 @@
               "modifier_group",
               "modifier",
               "cash_refund",
-              "ingredient"
+              "ingredient",
+              "sale_refund"
             ],
             "examples": [
               "outlet"
@@ -60592,6 +60675,20 @@
               }
             ],
             "description": "Filled when `entity` is `role` and `action` is `upsert`, else null. It has the version of the role, so permission checks work offline.",
+            "examples": [
+              null
+            ]
+          },
+          "saleRefund": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceSaleRefund"
+              }
+            ],
+            "description": "Filled when `entity` is `sale_refund` and `action` is `upsert`, else absent. It is a refund of a sale that this device made, whoever refunded and by any tender. The device counts what is left of each line from its own refunds and these, each once by `id`. A refund of the sale of another device is never sent, and a refund is never a `delete`.",
             "examples": [
               null
             ]
@@ -60731,7 +60828,7 @@
             "type": "string",
             "description": "Store it in the same local transaction as `changes`, and send it as `cursor` in the next call.",
             "examples": [
-              "v7.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
+              "v8.3f9a21c4.0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d30.c.42"
             ],
             "maxLength": 512,
             "minLength": 1

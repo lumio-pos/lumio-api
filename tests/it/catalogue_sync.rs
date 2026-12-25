@@ -675,6 +675,7 @@ async fn desktop_sync(
                 "staff_profile" => "staffProfile",
                 "modifier_group" => "modifierGroup",
                 "cash_refund" => "cashRefund",
+                "sale_refund" => "saleRefund",
                 other => other,
             };
             if change["action"] == "delete" {

@@ -9,8 +9,9 @@
 // refund that is stored already changes nothing here.
 //
 // The locks are those of `createRefund`, in the same order: the sale, the shift, the stock of the
-// outlet. `refunds/create.rs` says which cycles remain. A refund stamps no change: a till names
-// its own shift, so it knows the cash already.
+// outlet. `refunds/create.rs` says which cycles remain. A till names its own shift, so it knows the
+// cash already and no `cash_refund` is stamped. A refund of a sale that another till made is stamped
+// for that till, after everything else in the push.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -281,7 +282,8 @@ struct Facts {
 
 /// Applies a `refund.create`. A refund the server holds already with the same values is left as it
 /// is, and one with other values is a clash. `movements` is what the request has written so far, and
-/// a refund that would pass the budget of the request is `Deferred`.
+/// a refund that would pass the budget of the request is `Deferred`. A stored refund of a sale that
+/// another till made goes into `refunded_elsewhere` with its outlet.
 pub(super) async fn apply(
     tx: &TenantTx,
     device_id: Uuid,
@@ -289,6 +291,7 @@ pub(super) async fn apply(
     op_id: Uuid,
     refund: &PushedRefund,
     movements: &mut usize,
+    refunded_elsewhere: &mut BTreeSet<(Uuid, Uuid)>,
 ) -> Result<Effect, DbErr> {
     let values = &refund.values;
     // `read_staff` flags a time outside the window.
@@ -364,6 +367,9 @@ pub(super) async fn apply(
     let closed = shift.map(|shift| shift.closed);
     mark_refund(tx, device_id, outlet_id, op_id, refund, closed).await?;
     *movements += stock.movement_count();
+    if sale.device_id != device_id {
+        refunded_elsewhere.insert((stored.id, outlet_id));
+    }
     Ok(Effect::Applied {
         flags: flags.into_iter().map(Into::into).collect(),
         locked: None,

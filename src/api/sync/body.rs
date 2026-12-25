@@ -2,9 +2,13 @@
 // "DeviceOutletConfig, fields of this area", `docs/contract/staff.md`, "DeviceStaffProfile", and
 // `docs/contract/catalogue.md`, "What the sync pull carries for the catalogue").
 
+use std::collections::HashMap;
+
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, Statement, prelude::Uuid, sea_query::Query,
+    QuerySelect, Select, Statement,
+    prelude::Uuid,
+    sea_query::{Expr, ExprTrait, Query},
 };
 use serde::Serialize;
 use serde_json::json;
@@ -17,7 +21,7 @@ use crate::{
         business_day::{self, OutletTimeZone},
         categories::Category,
         discounts::Discount,
-        envelope::array_result,
+        envelope::{array_result, capped_array_result},
         error::{ApiError, database_error},
         fields::stored_name,
         item_photos::{PhotoThumbnail, photo_rows, thumbnails_of, thumbnails_schema},
@@ -27,6 +31,7 @@ use crate::{
         quantity::{self, IngredientQuantity, quantities_schema},
         receipt_settings::{self, PaperWidth},
         recipe_versions,
+        refunds::create::LINES_MAX,
         roles::Role,
         shifts::{CashMovement, ShiftStatus, staff_names},
         staff::StaffLockState,
@@ -38,7 +43,7 @@ use crate::{
         TenantTx,
         entity::{
             cash_movement, category, discount, item, item_unavailable_outlet, modifier_group,
-            modifier_option, outlet, role, shift, staff,
+            modifier_option, outlet, refund, role, sale, shift, staff,
         },
     },
     photos::PhotoUrls,
@@ -362,6 +367,56 @@ fn modifier_deltas_schema() -> Schema {
     )
 }
 
+/// A refund of a sale that this device made, so the till knows what is left of each line.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceSaleRefund {
+    /// Id of the refund.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7ba001")
+    )]
+    id: String,
+    /// The sale refunded.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9a01")
+    )]
+    sale_id: String,
+    /// When the refund was made, in UTC: the server clock for `createRefund`, and the till clock for one that a till pushed.
+    #[schema(format = DateTime, examples("2026-12-21T09:30:00.000Z"))]
+    created_at: String,
+    #[schema(schema_with = sale_refund_lines_schema)]
+    lines: Vec<DeviceSaleRefundLine>,
+}
+
+/// One line of a refund of a sale that this device made.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::api) struct DeviceSaleRefundLine {
+    /// The line of the sale.
+    #[schema(
+        format = "uuid",
+        pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01")
+    )]
+    sale_line_id: String,
+    /// The units that the refund took back. The refunds of a line can add up to more than was sold, and then nothing is left of it.
+    #[schema(format = Int32, minimum = 1, examples(1))]
+    quantity: i32,
+}
+
+fn sale_refund_lines_schema() -> Schema {
+    capped_array_result(
+        "DeviceSaleRefundLine",
+        "The lines refunded, in the order of the receipt.",
+        json!([{"saleLineId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b9b01", "quantity": 1}]),
+        LINES_MAX,
+    )
+}
+
 /// The body of one pulled record.
 pub(super) enum Body {
     Outlet(DeviceOutletConfig),
@@ -374,6 +429,7 @@ pub(super) enum Body {
     Modifier(DeviceModifier),
     CashRefund(CashMovement),
     Ingredient(DeviceIngredient),
+    SaleRefund(DeviceSaleRefund),
 }
 
 /// The device that pulls, which decides what it may see.
@@ -417,6 +473,7 @@ pub(super) async fn load(
             ClientApp::CashierDesktop => ingredients(tx, which).await,
             ClientApp::CashierAndroid => Ok(Vec::new()),
         },
+        SyncEntityType::SaleRefund => sale_refunds(tx, puller, which).await,
     }
 }
 
@@ -718,6 +775,80 @@ async fn cash_refunds(
             Ok((id, Body::CashRefund(CashMovement::of(row, &names)?)))
         })
         .collect()
+}
+
+// A refund of a sale of the outlet goes to the device that made the sale, whoever refunded and by
+// any tender. For every other device the pull drops its change. A page of a full download holds only
+// the refunds of the sales of the last 14 days, and a page of changes holds those of older sales too.
+async fn sale_refunds(
+    tx: &TenantTx,
+    puller: &Puller,
+    which: Which<'_>,
+) -> Result<Vec<(Uuid, Body)>, ApiError> {
+    let mut sales = Query::select()
+        .column(sale::Column::Id)
+        .from(sale::Entity)
+        .and_where(sale::Column::DeviceId.eq(puller.device_id))
+        .and_where(sale::Column::OutletId.eq(puller.outlet_id))
+        .to_owned();
+    if matches!(which, Which::After { .. }) {
+        sales.and_where(
+            Expr::col(sale::Column::SoldAt).gt(Expr::cust("now() - interval '14 days'")),
+        );
+    }
+    let select = refund::Entity::find().filter(refund::Column::SaleId.in_subquery(sales));
+    let rows = pick(select, refund::Column::Id, which)
+        .all(tx)
+        .await
+        .map_err(database_error)?;
+    let mut lines = sale_refund_lines(tx, rows.iter().map(|row| row.id).collect()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                Body::SaleRefund(DeviceSaleRefund {
+                    id: row.id.to_string(),
+                    sale_id: row.sale_id.to_string(),
+                    created_at: utc_text(row.created_at),
+                    lines: lines.remove(&row.id).unwrap_or_default(),
+                }),
+            )
+        })
+        .collect())
+}
+
+// The lines of each of the refunds, in the order of the receipt.
+async fn sale_refund_lines(
+    tx: &TenantTx,
+    refund_ids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, Vec<DeviceSaleRefundLine>>, ApiError> {
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select r.refund_id, r.sale_line_id, r.quantity
+             from refund_line r
+             join sale_line l
+                 on l.tenant_id = r.tenant_id and l.sale_id = r.sale_id and l.id = r.sale_line_id
+             where r.tenant_id = $1 and r.refund_id = any($2)
+             order by l.position, l.id",
+            [tx.tenant_id().into(), refund_ids.into()],
+        ))
+        .await
+        .map_err(database_error)?;
+    let mut lines: HashMap<Uuid, Vec<DeviceSaleRefundLine>> = HashMap::new();
+    for row in &rows {
+        let refund_id = row.try_get("", "refund_id").map_err(database_error)?;
+        let sale_line_id: Uuid = row.try_get("", "sale_line_id").map_err(database_error)?;
+        lines
+            .entry(refund_id)
+            .or_default()
+            .push(DeviceSaleRefundLine {
+                sale_line_id: sale_line_id.to_string(),
+                quantity: row.try_get("", "quantity").map_err(database_error)?,
+            });
+    }
+    Ok(lines)
 }
 
 impl DeviceItem {
