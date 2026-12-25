@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console", stories 1 to 7. Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio, and from slice 2 extending and suspending a shop. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet (LUM-357): `extendPlatformTenant`, `suspendPlatformTenant`, `unsuspendPlatformTenant` and everything below that names an extension or a suspension, with the codes `E-700019` to `E-700025` and the filter `state` of `listPlatformTenants`. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console". Error codes use block `70`.
 
 ## Scope
 
@@ -9,10 +9,10 @@ Slice 1 of the platform console, for the staff of Lumio. Built: the tables, `lum
 - Staff accounts are separate from tenant accounts, and there is no sign-up. One email may have both, and nothing of one works in the other. Basis: owner decision of 23 December 2026.
 - Every staff member signs in with a password and a second factor, whatever the role. Basis: owner decision of 23 December 2026. The second factor is a 6-digit code from an authenticator app, with recovery codes. Basis: team choice in the PRD, section 13, question 8.
 - Owner is the only built-in role, and several people can have it. The Owner creates every other role and picks its permissions. Basis: owner decision of 23 December 2026. Each staff member has exactly one role. Basis: proposal of the PRD, section 7.
-- Managing staff and roles belongs to the Owner role and is not in the permission list, so no role can be given it. Basis: owner decision of 23 December 2026. Suspending a shop and extending it beyond the limit are Owner only as well and come with slice 2.
+- Managing staff and roles belongs to the Owner role and is not in the permission list, so no role can be given it. Basis: owner decision of 23 December 2026. Suspending a shop, ending a suspension and extending a shop beyond the limit of a role are Owner only as well.
 - No response holds a sales figure. Basis: owner decision of 23 December 2026.
 - Every action of a staff member goes to a log that nobody can change, kept for 3 years. Basis: owner decision of 23 December 2026.
-- Not in this draft: extending and suspending a shop (slice 2), till health and support access (slice 3), and what the PRD puts out of scope, such as editing an invoice, a partial payment or acting as a user of a shop.
+- Not in this draft: till health and support access (slice 3), and what the PRD puts out of scope, such as editing an invoice, a partial payment or acting as a user of a shop.
 
 ## Resources
 
@@ -37,9 +37,10 @@ The enum `PlatformPermission`. A new permission is added by the release that bui
 |---|---|
 | `invoices.view` | See the invoices of every shop, with their amounts. |
 | `invoices.mark-paid` | Mark an invoice paid. It works only together with `invoices.view`, because the dialog shows the invoice. |
+| `tenants.extend` | Extend a trial or a grace period, within the limit of `extendPlatformTenant`. It works only together with `invoices.view`, because the dialog shows the open invoice. |
 | `audit.view` | Read the log of staff actions. It works only together with `invoices.view`, because the entry of a payment shows its total. |
 
-Every signed-in staff member sees the shops, their outlets and their subscription state, and no permission is named for it. The Owner role holds every permission. Managing staff and roles has no permission name, so a request that puts such a name in a role is refused like any unknown name.
+Every signed-in staff member sees the shops, their outlets and their subscription state, and no permission is named for it. The Owner role holds every permission. Managing staff and roles, and suspending a shop, have no permission name, so a request that puts such a name in a role is refused like any unknown name.
 
 ### PlatformSession
 
@@ -169,6 +170,10 @@ Any of these fields. A field that is absent stays as it is.
 | `permissions` | array of string, enum `PlatformPermission` | optional | unique values | The whole new list. It replaces the old one. |
 | `shownPermissions` | array of string, enum `PlatformPermission` | optional | unique values | The permissions that the person saw when they made the change, in any order. |
 
+### Subscription state of a shop
+
+`SubscriptionStatus` and `Subscription` in the schemas below are those of `billing.md`, with one difference. The console gets the status of a suspended shop as its dates give it, so staff see what the shop returns to, while the shop itself sees `read_only`. Only `sellingAllowed` is `false` and `deletionScheduledAt` is `null` for both. Settled by the session on 25 December 2026 (LUM-357).
+
 ### PlatformTenant (list row)
 
 | Field | Type and format | Required / nullable | Constraints | Meaning |
@@ -189,10 +194,31 @@ Any of these fields. A field that is absent stays as it is.
 | `subscription` | `Subscription` | required | read-only | As in `billing.md`: the state, the interval, the trial, the paid period, the end of grace, the date of deletion and the number of active outlets. It holds no amount. |
 | `outlets` | array of `PlatformTenantOutlet` | required | read-only | Active outlets first, then the archived ones, each by name. |
 | `owners` | array of `PlatformTenantOwner` | required | read-only | Whom to contact: the active staff profiles with the Owner role and a back-office account. |
+| `lastExtension` | `PlatformTenantExtension` | nullable | read-only | The latest extension of a trial or a grace period. `null` when the shop was never extended. |
+| `graceEndsBefore` | string, date-time | nullable | read-only | An extended grace period has to end before this instant (`billing.md`, "Extension and suspension"). `null` unless the dates give `grace`. |
+| `suspension` | `PlatformTenantSuspension` | nullable | read-only | The suspension that runs now. `null` while the shop is not suspended. |
 
 `PlatformTenantOutlet` has `id` (uuid), `name` (string) and `isActive` (boolean). `PlatformTenantOwner` has `name` (string) and `email` (string).
 
+`PlatformTenantExtension` has `days` (integer, minimum 1), `at` (date-time) and `actorName` (string). `PlatformTenantSuspension` has `at` (date-time), `actorName` (string) and `reason` (string), so every staff member who opens the shop sees why it is suspended. `actorName` is the name of the person at that time, which outlives the account. Both are stored apart from the log, which is purged after 3 years.
+
 The detail never holds an invoice. The console reads the invoices of the shop with `listPlatformInvoices` and `tenantId`, which needs `invoices.view`.
+
+### PlatformTenantExtend (request body)
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `days` | integer | required | 1 to 365 | How many days of 24 hours to add to the end. |
+| `stateEndsAt` | string, date-time | required | | The `stateEndsAt` that the console showed to the person who confirms. It is compared as the API shows it, in milliseconds. |
+| `reason` | string | required | 1 to 200 characters, no blank at either end and no control character | Why. It is in the log only. |
+
+### PlatformTenantSuspend and PlatformTenantUnsuspend (request bodies)
+
+`PlatformTenantUnsuspend` has one more field than the table, `suspendedAt` (date-time, required): the start of the suspension that the console showed to the person who confirms, compared in milliseconds.
+
+| Field | Type and format | Required / nullable | Constraints | Meaning |
+|---|---|---|---|---|
+| `reason` | string | required | 1 to 200 characters, no blank at either end and no control character | Why. That of a suspension is in `PlatformTenantDetail` too, and that of its end is in the log only. |
 
 ### PlatformInvoice
 
@@ -254,7 +280,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Origin check: on every method, before any other check but the host, a request whose `Origin` is not the console, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, answers 403 `E-110007`. The web back office is another origin, so it is refused here, and the console is refused on every path outside `/platform`. A read is checked as well, because it moves `idleExpiresAt`: the browser sends the cookie of the console with a request from any host of the same site, so a page there could keep the session of an unattended computer alive.
 - CSRF: an unsafe request with `platformSession` must carry `x-csrf-token` equal to `csrfToken`, or it answers 403 `E-110007`.
 - Rate limit: `createPlatformSession`, `startPlatformSetup` and `completePlatformSetup` share 20 requests in 10 minutes for one client address, counted as in `auth.md`, "Operations". Over that they answer 429 `rate_limited`, before the body is read. The operations that send a set-up link have a limit of their own ("Set-up link").
-- A tenant in any state is served the same: the state of a shop never limits Lumio staff.
+- The state of a shop limits nothing for Lumio staff, except in the three operations that extend and suspend a shop.
 - Tag: `platform`, for all of them.
 - Audit: a write that changes something records its entry in the same transaction. A write that changes nothing records none. `startPlatformSetup` records none either, because nobody's access changes before `completePlatformSetup`.
 
@@ -399,10 +425,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /platform/tenants`
 - Permission: none besides the sign-in.
-- Request: query `search`, `page`, `pageSize`, `sort` (`name`, `-name`, `createdAt`, `-createdAt`, default `name`).
+- Request: query `search`, `state`, `page`, `pageSize`, `sort` (`name`, `-name`, `createdAt`, `-createdAt`, default `name`).
 - Response: 200, `result` is an array of `PlatformTenant`, offset paging.
-- Rules: `search` is a part of the name of the shop or of the number of one of its invoices, in any letter case, and `%` and `_` mean themselves. An empty `search` is no filter. A staff member without `invoices.view` can search by an invoice number too. It tells them which shop has the number and nothing else of the invoice: no amount, no date, no state. The numbers come from one sequence, so an exact match would hide nothing more (assessment). A deleted tenant is not listed.
-- Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape.
+- Rules: `search` is a part of the name of the shop or of the number of one of its invoices, in any letter case, and `%` and `_` mean themselves. An empty `search` is no filter. A staff member without `invoices.view` can search by an invoice number too. It tells them which shop has the number and nothing else of the invoice: no amount, no date, no state. The numbers come from one sequence, so an exact match would hide nothing more (assessment). `state` is a `SubscriptionState` (`billing.md`) or `suspended`, at the time of the request. A suspended shop is in `suspended` only, whatever its dates give. The filters combine with and. A deleted tenant is not listed.
+- Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape, and on 25 December 2026 for `state` (LUM-357, not built yet).
 
 ### getPlatformTenant
 
@@ -412,6 +438,36 @@ Rules for every operation below, unless the operation says otherwise:
 - Response: 200, `result` is `PlatformTenantDetail`.
 - Errors: 404 `E-700011`.
 - Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape.
+
+### extendPlatformTenant
+
+- Method and path: `POST /platform/tenants/{tenantId}/extend`
+- Permission: `invoices.view` and `tenants.extend`.
+- Request: body `PlatformTenantExtend`.
+- Response: 200, `result` is `PlatformTenantDetail` with the new end.
+- Errors, in the order of the checks: 404 `E-700011`. 409 `E-700023` suspended. 409 `E-700019` nothing to extend. 409 `E-700020` `stateEndsAt`. 403 `E-700021` extended before. 403 `E-700022` `days`. 409 `E-700025` `days`.
+- Rules: it moves the end of the unpaid trial or of the grace period that runs now. What moves with it, and the last end of a grace period, is in `billing.md`, "Extension and suspension". A role with the permission extends a shop once, by up to 30 days on a trial or 14 on a grace period. Any earlier extension of the shop counts, of either kind and by anybody. The Owner role extends again and by more days. The session and the role are checked again inside the transaction. `stateEndsAt` guards against two people who extend at the same time, and a repeat after a lost answer adds nothing: it answers `E-700020`, and the console then reads the shop again. `E-700025` is for a new end that is not before `graceEndsBefore`.
+- Status: Settled by the session on 25 December 2026 (LUM-357). Not built yet.
+
+### suspendPlatformTenant
+
+- Method and path: `POST /platform/tenants/{tenantId}/suspend`
+- Permission: Owner role only.
+- Request: body `PlatformTenantSuspend`.
+- Response: 200, `result` is `PlatformTenantDetail` with `suspension`.
+- Errors: 404 `E-700011`. 409 `E-700023` already suspended.
+- Rules: a shop can be suspended in every state. What it means for the shop is in `billing.md`, "Extension and suspension". After `E-700023` the console reads the shop again, because the first answer may have been lost. A repeat that comes after another Owner ended the suspension starts a new one. That is accepted: an Owner can end it again, and the log shows both.
+- Status: Settled by the session on 25 December 2026 (LUM-357). Not built yet.
+
+### unsuspendPlatformTenant
+
+- Method and path: `POST /platform/tenants/{tenantId}/unsuspend`
+- Permission: Owner role only.
+- Request: body `PlatformTenantUnsuspend`.
+- Response: 200, `result` is `PlatformTenantDetail` with `suspension` `null`.
+- Errors: 404 `E-700011`. 409 `E-700024` not suspended, or another suspension than `suspendedAt`.
+- Rules: `suspendedAt` keeps an old dialog from ending a newer suspension that the person never saw. After `E-700024` the console reads the shop again. The shop can still be unable to sell, when its dates give `read_only`. The console says so before the person confirms.
+- Status: Settled by the session on 25 December 2026 (LUM-357). Not built yet.
 
 ### listPlatformInvoices
 
@@ -501,9 +557,12 @@ The entry shape is `PlatformAuditEntry`. `before` and `after` hold the changed f
 | `role.update` | `updatePlatformRole` | `roleId`, `name`, `before` and `after` with `name`, `permissions` |
 | `role.delete` | `deletePlatformRole` | `roleId`, `name`, `permissions` |
 | `invoice.mark_paid` | `markPlatformInvoicePaid` and `lumio-admin mark-invoice-paid` | `total`, `paidOn`, `reference`, which is null when none was entered. None in an entry written before the console existed |
+| `tenant.extend` | `extendPlatformTenant` | `state` (`trial` or `grace`), `days`, `endsAt` (the new end), `reason` |
+| `tenant.suspend` | `suspendPlatformTenant` | `reason` |
+| `tenant.unsuspend` | `unsuspendPlatformTenant` | `reason` |
 | `tenant.deleted` | the job that deletes a lapsed tenant (`billing.md`, "Data retention") | none |
 
-`clientAddress` is the address the rate limit uses: an IPv4 address, or the /48 of an IPv6 address. A sign-in with an email that no staff member has writes no entry, because the email may be anybody's. Neither does one with a password that breaks the rule of `auth.md`, because it cannot be right. When both parts were wrong, at most five entries are written for one person in 15 minutes, because anybody who knows the email can send such requests. The reason of a payment is its transfer reference. A change of staff or roles holds no reason, and the actions that need a written one come with slice 2.
+`clientAddress` is the address the rate limit uses: an IPv4 address, or the /48 of an IPv6 address. A sign-in with an email that no staff member has writes no entry, because the email may be anybody's. Neither does one with a password that breaks the rule of `auth.md`, because it cannot be right. When both parts were wrong, at most five entries are written for one person in 15 minutes, because anybody who knows the email can send such requests. The reason of a payment is its transfer reference. A change of staff or roles holds no reason.
 
 An entry goes 3 years after its `at`, by an hourly job. No other way to delete or change one exists: the database role of the console can read and add entries only.
 
@@ -527,6 +586,13 @@ An entry goes 3 years after its `at`, by an hourly job. No other way to delete o
 - `E-700016`: status 400, field `paidOn`. The date is before the invoice was issued.
 - `E-700017`: status 409. The date gives a period that has already ended (`billing.md`, "Mark invoice paid").
 - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown.
+- `E-700019`: status 409. Neither an unpaid trial nor a grace period runs, so there is nothing to extend.
+- `E-700020`: status 409, field `stateEndsAt`. The trial or the grace period does not end at the instant that was sent.
+- `E-700021`: status 403. The shop was extended before, and only the Owner role extends it again.
+- `E-700022`: status 403, field `days`. More days than a role may give (`extendPlatformTenant`). Only the Owner role gives more.
+- `E-700023`: status 409. The shop is suspended.
+- `E-700024`: status 409. The shop is not suspended, or its suspension is not the one that was sent.
+- `E-700025`: status 409, field `days`. The grace period would end too late for the shop to pay its invoice.
 
 ### Settled by the session on 23 December 2026
 

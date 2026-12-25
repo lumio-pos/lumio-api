@@ -1,6 +1,6 @@
 # Billing and subscription contract draft
 
-Release 1, built. Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
+Release 1, built, except "Extension and suspension" and the field `suspendedAt` (LUM-357). Paths, envelope, shared failures, paging and money follow [conventions.md](conventions.md). Error codes use block `12` (billing).
 
 ## Scope
 
@@ -28,7 +28,8 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 | `state` | string, enum `SubscriptionState` | required | see below | Where the tenant is in the subscription life. |
 | `sellingAllowed` | boolean | required | | The subscription's answer to "may a cashier start a sale". It covers the subscription only. A device can still be locked or revoked, see `deviceSellingAllowed` (revoked) and `offlineLockAt` (locked) in `sync.md`, "SyncDeviceState". Clients read this flag and never derive it from `state`. |
 | `stateEndsAt` | string, date-time | nullable | | When the current state ends unless the tenant pays: end of trial, end of paid period or end of grace. `null` in `read_only`. |
-| `changedAt` | string, date-time | required | | When the state last changed. |
+| `changedAt` | string, date-time | required | | When the state last changed. After a suspension ends it is the instant that the dates give again, which can be earlier than before. |
+| `suspendedAt` | string, date-time | nullable | | When Lumio staff suspended the tenant. `null` while it is not suspended. See "Extension and suspension". Not built yet (LUM-357). |
 
 `SubscriptionState` values and what each means for selling:
 
@@ -37,7 +38,7 @@ What any signed-in client needs to know. No prices, no links. The sync pull (`Sy
 - `grace`: the trial or the paid period ended unpaid. `sellingAllowed` is `true`. Proposal (C36).
 - `read_only`: `sellingAllowed` is `false`. Selling is blocked. Reports and export stay available. A device still uploads the sales it already made (sync area).
 
-Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then, unless the period would already be over, which refuses the payment (see "Mark invoice paid"). A tenant in `trial` or `active` keeps that state until the new period starts. `changedAt` of `active` is the start of the current paid run, which a payment while `active` keeps. The state is derived from the stored trial end and paid period and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid: the one route that does it is for Lumio staff (`platform.md`, "markPlatformInvoicePaid").
+Marking an invoice paid gives the tenant a new paid period. A tenant in `grace` or `read_only` is `active` from then, unless the period would already be over, which refuses the payment (see "Mark invoice paid"). A tenant in `trial` or `active` keeps that state until the new period starts. `changedAt` of `active` is the start of the current paid run, which a payment while `active` keeps. The state is derived from the stored dates and never stored (settled by the session on 19 December 2026). A tenant cannot mark its own invoice paid: the one route that does it is for Lumio staff (`platform.md`, "markPlatformInvoicePaid").
 
 ### Subscription
 
@@ -47,12 +48,12 @@ The tenant's subscription as the web back office shows it. Web only.
 |---|---|---|---|---|
 | `status` | `SubscriptionStatus` | required | | The part every client sees. |
 | `billingInterval` | string, enum `BillingInterval` | nullable | `monthly`, `yearly` | `monthly`: billed each month. `yearly`: billed each year. `null` until the tenant chooses or pays, in any state, and billed monthly until then. |
-| `trialEndsAt` | string, date-time | required | | End of the 30-day trial. Set at tenant creation by the sign-up area. |
+| `trialEndsAt` | string, date-time | required | | End of the trial. Set at tenant creation by the sign-up area to 30 days later. An extension moves it. |
 | `currentPeriodStart` | string, date-time | nullable | | Start of the paid run. A payment made while the state is `active` moves only `currentPeriodEnd`. `null` before the first payment. |
 | `currentPeriodEnd` | string, date-time | nullable | | End of the paid period. `null` before the first payment. |
 | `graceEndsAt` | string, date-time | nullable | | End of the grace period. `null` unless `state` is `grace`. |
 | `billableOutlets` | integer | required | minimum 0 | Outlets that are not archived now. What a period is billed for is on its invoice. Proposal (C105): active outlets count, and an archived outlet is billed to the end of its period with no refund and no credit. An outlet added mid-period is billed pro rata on the next invoice and is not a separate state here. |
-| `deletionScheduledAt` | string, date-time | nullable | | When a lapsed tenant's data is deleted: 12 months after `read_only` starts, counted in UTC. `null` unless `state` is `read_only`. A payment before it moves the tenant out of `read_only` and removes it. See "Data retention". Proposal (Q4b). |
+| `deletionScheduledAt` | string, date-time | nullable | | When a lapsed tenant's data is deleted. `null` unless `state` is `read_only`, and `null` while the tenant is suspended. A payment before it moves the tenant out of `read_only` and removes it. See "Data retention". Proposal (Q4b). |
 
 ### PlanPrice
 
@@ -94,7 +95,7 @@ An invoice for one paid period. Issued by an hourly job, or by `updateSubscripti
 | `buyerName` | string | required | | Tenant name frozen at issue. Proposal (C76): from the tenant. |
 | `buyerTaxId` | string | nullable | | Buyer tax number frozen at issue. `null` when none is on file. Proposal (C76): from the tenant. |
 
-Tax fields exist from the first invoice with `taxMode` `none`, so switching PPN on later adds no field and changes no client. An invoice never changes after issue, except that an open invoice is amended in place (see below) and marking it paid sets `status`, `paidAt` and `paymentReference`, clears `transfer` and, in `read_only`, moves `periodStart` and `periodEnd`.
+Tax fields exist from the first invoice with `taxMode` `none`, so switching PPN on later adds no field and changes no client. An invoice never changes after issue, except that an open invoice is amended in place or moved by an extension of the trial ("Invoice period rule" below), and marking it paid sets `status`, `paidAt` and `paymentReference`, clears `transfer` and, in `read_only`, moves `periodStart` and `periodEnd`.
 
 ### Invoice status transitions
 
@@ -110,6 +111,7 @@ Invoice period rule (Proposal, C102):
 
 - An invoice is issued 14 days before the trial or the paid period ends, for `monthly` when the tenant chose no interval.
 - An open invoice is amended in place, keeping its `number` and its transfer `reference`, when an outlet is added or archived before the later of the start of its period and its issue, or when the interval changes before it is paid. Its lines and amount change. A later outlet change does not touch it. A transfer the tenant already made against the `number` still matches it.
+- An extension of the trial (not built yet, LUM-357) moves `periodStart` and `dueAt` of the open invoice to the new end of the trial, and `periodEnd` to one interval after it. Its `number`, lines and amount stay.
 - Marking an invoice paid always applies to the tenant's open invoice. Paid while the subscription is `trial`, `active` or in `grace`, the period starts at the end of the previous period, which is the end of the trial for a trial. Paid while `read_only`, `periodStart` moves to the later of its old value and midnight in WIB of the payment date, and `periodEnd` follows. Settled by the session on 21 December 2026 (LUM-70).
 
 ### InvoiceTransfer
@@ -224,7 +226,7 @@ Every operation here has the tag `billing`. Shared failures (`invalid_body`, `in
 - No operation of this file marks an invoice paid. Lumio staff do it with `markPlatformInvoicePaid` (`platform.md`) or with the server command below. A tenant can pay but cannot mark its own invoice paid.
 - The sign-in and the routes of Lumio staff are in `platform.md`.
 - No operation is made to create an invoice. An hourly job issues and amends invoices (apalis, team item 6), so an outlet change can take an hour to show. `updateSubscriptionInterval` does both at once when the interval changes, so a client reads the invoices again after it.
-- No operation changes the subscription state by hand, for example a trial extension. The state changes only through billing (`client-needs.md`).
+- No operation of a tenant extends a trial or a grace period, or suspends the tenant. Lumio staff do it with `extendPlatformTenant`, `suspendPlatformTenant` and `unsuspendPlatformTenant` (`platform.md`, not built yet).
 - No add-on operation. Platform staff add-ons wait for phase 2, together with the support process.
 
 ### Mark invoice paid (Lumio staff)
@@ -236,7 +238,7 @@ Owner decision of 18 December 2026: Lumio staff mark the invoice paid after the 
 - It sets `status` to `paid`, `paidAt` (midnight in WIB of `--paid-on`) and `paymentReference`, and clears `transfer`.
 - It starts the paid period under the invoice period rule. In `read_only` it moves the invoice as the invoice period rule says, with `periodEnd` one interval later on the WIB calendar, so a period that starts on the 1st ends on the 1st. Settled by the session on 23 December 2026 (LUM-122). It sets `currentPeriodStart` and `currentPeriodEnd` of the subscription to the period of the invoice, except that a tenant that is `active` keeps its `currentPeriodStart`. The state, `changedAt`, `graceEndsAt` and `deletionScheduledAt` are derived from the stored dates and the time of each request, so nothing else is written.
 - An amount received that differs from the invoice `total` is for Lumio staff to settle with the tenant before they mark the invoice paid. The contract holds no partial payment.
-- Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then.
+- Devices and the back office learn the new `SubscriptionStatus` at their next pull or request. A tenant in `read_only` can sell again from then, unless it is suspended.
 
 ### Audit actions
 
@@ -291,15 +293,38 @@ The points below are the session's choices, so the owner can overturn them.
 - An outlet archived before the end of its period is billed to its archive day for the pro rata line, which differs from C105 for an outlet that the quantity already counts and bills to the end of the period (assessment: the contract text says the archive day is the end).
 - A tenant with no outlet left gets no invoice (see LUM-69), so pro rata owed from its last paid period is billed only if it adds an outlet again.
 
+### Extension and suspension
+
+Decided by the lead on the owner's behalf on 25 December 2026 (LUM-357). Not built yet. The operations, and who may call them, are in `platform.md`.
+
+Extension of a trial:
+
+- `trialEndsAt` moves, and the first paid period with it ("Invoice period rule").
+- A trial whose first invoice is paid cannot be extended, because a paid invoice never changes.
+
+Extension of a grace period:
+
+- Only the end of the grace moves. No invoice changes. A payment that is marked before the new end starts the paid period where the grace began, so the tenant pays for the extra days. One that is marked after it starts at the payment date ("Invoice period rule"), so the extra days were free, as the 7 days are today. The next grace period lasts 7 days again.
+- The new end is before the instant one month after the grace began, on the WIB calendar. That is the end of the period that a monthly payment gives, and a payment after it is refused (`platform.md`, `E-700017`). The limit is the same for a tenant that is billed yearly, because it can change its open invoice to monthly at any time.
+
+Suspension:
+
+- A suspension lies over the status that the dates give and changes no date. The tenant gets the `SubscriptionStatus` of `read_only`: `sellingAllowed` is `false` and `stateEndsAt` is `null`. `changedAt` is the start of the suspension, or the end of the grace when that came first. So what `read_only` allows and refuses applies unchanged to the tills, the owner app and the web back office, and a client that does not know `suspendedAt` stops as it does after a lapse.
+- A till hears of it at its next pull or push. One that stays offline sells until its 7-day lock. What it pushes later is stored (`sync.md`, "pushOperations", blocked devices), so an open shift can be closed. Its stock records are refused until the suspension ends, as in any `read_only` tenant, and the limits of `stock.md`, "Records that waited", count on.
+- The dates run on, and the tenant gets no time back. When the suspension ends, the status is the one that the dates give at that moment.
+- Invoices ignore a suspension: they are issued, amended and paid by the dates, so a tenant that was suspended by mistake had an invoice to pay in time. A payment does not end the suspension. When the dates give `read_only` after the suspension, paying is the only way back to selling. That holds after a suspension by mistake too: no operation gives the lost days back. An outlet that closes during a suspension stays on the invoice, because `read_only` refuses `archiveOutlet`. That is accepted: a suspension is short and rare.
+- The data is not deleted during a suspension, however long it lasts ("Data retention"). The deletion job leaves a suspended tenant out of its list, so it takes no place of another one.
+- A web client shows another text than "pay the invoice" when `suspendedAt` is set. No operation of a tenant returns the reason, or who suspended it.
+
 ### Data retention
 
 Settled by the session on 22 December 2026 (LUM-71), so the owner can overturn it. Basis: Q4b (12 months) and `docs/research/data-protection.md` (delete data when it is no longer needed).
 
-- When: 12 months after `read_only` starts, so `deletionScheduledAt` is `changedAt` of `read_only` plus 12 months, counted in UTC. 29 February goes to 28 February in a year that has no 29th. The instant belongs to the deletion: the data of a tenant is due at it, not a moment before. A tenant that pays earlier leaves `read_only` and has no `deletionScheduledAt`. The date is derived from the stored dates and the time of each request, so nothing is stored for it.
+- When: 12 months after `read_only` starts, so `deletionScheduledAt` is `changedAt` of `read_only` plus 12 months, counted in UTC. 29 February goes to 28 February in a year that has no 29th. The instant belongs to the deletion: the data of a tenant is due at it, not a moment before. A suspended tenant has no `deletionScheduledAt`. After a suspension it is the later of those 12 months and 30 days after the suspension ended, so the tenant has time to pay or to export (not built yet, LUM-357). The end of the latest suspension is stored with the subscription for this. A tenant that pays earlier leaves `read_only` and has no `deletionScheduledAt`. The date is derived from the stored dates and the time of each request, and is not stored itself.
 - What goes: every row of the tenant, its accounts and their sign-ins and reset tokens, its devices, and every photo file. What stays: its invoices and their lines, with no end date, and the `platform_audit` rows, which go 3 years after their time (`platform.md`, "Audit actions"). The invoices are Lumio's own sales records, with Lumio as the seller, and not the tenant's business data (assessment: a seller keeps its invoices for tax and accounting, and the period is not checked here, so no end date is set for them). A kept invoice carries the name the tenant had when it was issued (`buyerName`) and the id and name of an outlet that is gone. The invoices are readable only to the database owner, because no session, device or account of the tenant exists any more. The log is readable to Lumio staff as well.
 - An open invoice of a deleted tenant stays open and is never changed. `lumio-admin mark-invoice-paid` answers `not_found` for it, the same as for an unknown number, because the tenant it belongs to has no subscription any more.
 - The job `delete_lapsed_tenants` runs every 24 hours, only where photo storage is configured. It lists at most 5 due tenants, in an order that changes with each UTC day, and starts no tenant after 45 seconds. The order is not the due time: a tenant whose delete fails slowly, on the statement timeout or a lock, would otherwise be first every day and use up each run before any other tenant is started. For each tenant it deletes the photo files first, then every row in one transaction with a statement timeout of 10 minutes. A file that is gone already counts as deleted. A failure of the storage or the database leaves the tenant as it is, is logged, and the next run tries again, so a tenant that is stuck shows up as an error in the log every day until someone looks at it. Backups keep the data until they expire (LUM-72).
-- The listing and the function use the database clock, so no caller can move what counts as due. The job checks once more with the clock of the API before it deletes files, and the function decides in the end: it checks again under the lock of the subscription and does nothing when the tenant has paid since the listing. A payment between the files and the rows costs the tenant its photo files and keeps the tenant. The window is the length of the file deletion.
+- The listing and the function use the database clock, so no caller can move what counts as due. The job checks once more with the clock of the API before it deletes files, and the function decides in the end: it checks again under the lock of the subscription and does nothing when the tenant has paid, or was suspended (not built yet, LUM-357), since the listing. A payment or a suspension between the files and the rows costs the tenant its photo files and keeps the tenant. The window is the length of the file deletion.
 - The deletion writes one `platform_audit` row with action `tenant.deleted` and actor `system`, with the tenant id.
 - No real tenant is due before 8 January 2027: the database refuses a trial end or a period before 1 January 2026.
 
