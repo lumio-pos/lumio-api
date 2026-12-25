@@ -43,7 +43,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-100001`: status 500. An unexpected error in the service. The cause is logged with the request id, never returned.
 /// - `E-100002`: status 404. No route matches the path.
 /// - `E-100003`: status 405. The path exists but not for this method. The `Allow` header lists the methods it accepts.
-/// - `E-100004`: status 503. The database cannot serve the request now, or a statement ran past its time limit. Retry later.
+/// - `E-100004`: status 503. The database cannot serve the request now, a statement ran past its time limit, or the request was stopped to end a deadlock. Retry later.
 /// - `E-100005`: status 400. The request body is not JSON, is not valid JSON, does not match the schema of the operation, breaks a rule of one field, or is JSON that took more than 30 seconds to arrive, except on `pushOperations`. `field` names the field, or is `_root` when the body as a whole is refused.
 /// - `E-100006`: status 413. The request body is over the size limit of the operation.
 /// - `E-100007`: status 429. A request budget is used up: one of the client, or one of the whole service where the operation says so. The `Retry-After` header gives the whole seconds to wait. Nothing of the request was done.
@@ -1367,7 +1367,7 @@ impl<'r> ToResponse<'r> for Internal {
 fn database_unavailable_response() -> ResponseBuilder {
     error_response(
         ApiError::DatabaseUnavailable,
-        "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, or a statement ran past its time limit.",
+        "PostgreSQL could not be reached or ended the connection, no pooled connection was free in time, a statement ran past its time limit, or PostgreSQL stopped the request to end a deadlock.",
     )
 }
 
@@ -1579,6 +1579,13 @@ pub(super) fn database_error(error: DbErr) -> ApiError {
             tracing::error!(%error, "statement timed out");
             ApiError::DatabaseUnavailable
         }
+        // PostgreSQL stopped this transaction to end a deadlock (SQLSTATE 40P01), and the same
+        // request works when it is sent again. It is no `ERROR`, because every `ERROR` calls a
+        // person (docs/runbook.md, "Alerts").
+        error if sqlstate(&error).as_deref() == Some("40P01") => {
+            tracing::warn!(%error, "stopped to end a deadlock");
+            ApiError::DatabaseUnavailable
+        }
         error => {
             tracing::error!(%error, "database operation failed");
             ApiError::Internal
@@ -1651,11 +1658,13 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_that_timed_out_is_the_unavailable_database_and_any_other_failure_is_internal() {
-        assert!(matches!(
-            database_error(raised("57014")),
-            ApiError::DatabaseUnavailable
-        ));
+    fn a_timeout_and_a_deadlock_are_the_unavailable_database_and_any_other_failure_is_internal() {
+        for code in ["57014", "40P01"] {
+            assert!(matches!(
+                database_error(raised(code)),
+                ApiError::DatabaseUnavailable
+            ));
+        }
         assert!(matches!(
             database_error(raised("23505")),
             ApiError::Internal

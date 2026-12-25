@@ -6,14 +6,19 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::common::{
-    Reply, SignedIn, assert_error, bad_body, bearer, denied,
+    Reply, SignedIn, assert_error, bad_body, bearer, capture_logs, denied,
     device::KEY_B,
-    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
-    id_conflict, invalid_query, out_of_scope, query_refused, send,
+    fixture::{
+        Fixture, ITEMS, column, commit_later, commit_once_waiting, created, id, ingredient, item,
+        ok,
+    },
+    id_conflict, invalid_query, out_of_scope, query_refused, run, send,
+    stock::outlet_lock,
     sync::{
         COFFEE, Counter, Ctx, accept_tender, bill, cash_and_qris, changed, free_line, free_sale,
         refund_body as refund, shift_path, statuses, till_shop,
     },
+    until_waiting,
 };
 
 const MANAGER_EMAIL: &str = "dewi@warungsiti.example";
@@ -613,6 +618,44 @@ async fn two_refunds_of_the_last_unit_at_once_give_one_refund_and_one_refusal() 
     );
     assert_eq!(s.count("refund").await, 1);
     assert_eq!(s.on_hand(COFFEE).await, "100000");
+}
+
+// `holder` keeps the sale until the refund and then `other`, which has the stock of the outlet,
+// wait for it. So the cycle is closed when the refund gets the sale and asks for the stock, however
+// slow this test runs. PostgreSQL stops the side that looks for a cycle first, after a second, and
+// `other` looks after 10 seconds.
+#[tokio::test]
+async fn a_refund_that_is_stopped_by_a_deadlock_can_be_sent_again() {
+    let (logs, _default) = capture_logs();
+    let mut s = shop().await;
+    s.bill(1).await;
+    let body = refund(1, &[(5001, 1, "return_to_stock")], &s.cash, Some(1));
+    let before = s.totals().await;
+    let sale = format!("select 1 from sale where id = '{}' for update", sale_id(1));
+    let mut holder = s.f.hold(&sale).await;
+    let mut other = s.f.hold("set local deadlock_timeout = '10s'").await;
+    run(&mut other, &outlet_lock()).await;
+    let take_the_sale = async {
+        let mut watch = s.f.db.connect("postgres").await;
+        until_waiting(&mut watch, 1).await;
+        run(&mut other, &sale).await;
+        run(&mut other, "commit").await;
+    };
+    let (stopped, (), ()) = tokio::join!(
+        s.refund(1, &body),
+        take_the_sale,
+        commit_once_waiting(&s.f, &mut holder, 2),
+    );
+    assert_error(
+        &stopped,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "E-100004",
+        "_root",
+    );
+    // An `ERROR` sends an alert, and the client has done what is needed by sending it again.
+    assert!(!logs.text().contains(r#""level":"ERROR""#));
+    assert_eq!(s.totals().await, before);
+    created(&s.refund(1, &body).await);
 }
 
 #[tokio::test]

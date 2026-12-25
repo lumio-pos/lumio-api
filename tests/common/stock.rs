@@ -10,6 +10,14 @@ pub const ADJUSTMENTS: &str = "stock-adjustments";
 pub const WASTE: &str = "waste-entries";
 pub const COUNTS: &str = "stock-counts";
 
+// The lock that every writer of the stock of the first outlet takes.
+pub fn outlet_lock() -> String {
+    format!(
+        "select pg_advisory_xact_lock(hashtextextended('stock:' || '{}', 0))",
+        id(1)
+    )
+}
+
 // A receipt body. A line is the item number, the quantity and the unit cost.
 pub fn receipt(number: u32, lines: &[(u32, &str, &str)]) -> Value {
     json!({
