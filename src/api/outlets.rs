@@ -53,6 +53,7 @@ use crate::{
 const NAME_MAX: usize = 100;
 const ADDRESS_MAX: usize = 300;
 const PHONE_MAX: usize = 32;
+const RECEIPT_PREFIX_MAX: usize = 12;
 
 /// A place where the tenant sells, such as a shop or a stall. `timeZone` and `businessDayCutoff` are the latest saved values: after a change that has not started yet, the new ones.
 #[derive(serde::Serialize, ToSchema)]
@@ -84,6 +85,15 @@ pub(super) struct Outlet {
         examples("0541 123456")
     )]
     phone: Option<String>,
+    /// The front part of the receipt numbers of the outlet, as in `FUTURA-A-000001`. Not unique. Null means the till makes it.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 12,
+        pattern = "^[A-Z0-9]+([-/.][A-Z0-9]+)*$",
+        examples("FUTURA")
+    )]
+    receipt_prefix: Option<String>,
     /// The legal entity the outlet belongs to. Null means none.
     #[schema(
         required = true,
@@ -120,6 +130,7 @@ fn outlet_example() -> serde_json::Value {
         "name": "Kedai Pusat",
         "address": "Jl. Pahlawan No. 12, Samarinda",
         "phone": "0541 123456",
+        "receiptPrefix": "FUTURA",
         "legalEntityId": "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca2",
         "timeZone": "Asia/Makassar",
         "businessDayCutoff": "04:00",
@@ -222,6 +233,10 @@ pub(super) struct OutletUpdate {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, min_length = 1, max_length = 32, examples("0541 654321"))]
     phone: Option<Option<String>>,
+    /// New front part of the receipt numbers: 1 to 12 letters `A` to `Z` and digits, with single `-`, `/` or `.` between them. Small letters are stored as capitals. Null clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, min_length = 1, max_length = 12, pattern = "^[A-Za-z0-9]+([-/.][A-Za-z0-9]+)*$", examples("FUTURA"))]
+    receipt_prefix: Option<Option<String>>,
     /// New legal entity, an existing one of the tenant. Null clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(
@@ -469,6 +484,7 @@ fn view(
         name: row.name,
         address: row.address,
         phone: row.phone,
+        receipt_prefix: row.receipt_prefix,
         legal_entity_id: row.legal_entity_id.map(|id| id.to_string()),
         time_zone: schedule.zone,
         business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
@@ -509,6 +525,23 @@ fn cutoff(raw: &str) -> Result<TimeTime, Response> {
             "`businessDayCutoff` is a time of day in whole minutes, written `HH:MM`.".to_owned(),
         )
     })
+}
+
+fn receipt_prefix(raw: &str) -> Result<String, Response> {
+    let valid = raw.len() <= RECEIPT_PREFIX_MAX
+        && raw
+            .split(['-', '/', '.'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if valid {
+        Ok(raw.to_ascii_uppercase())
+    } else {
+        Err(invalid_field(
+            "receiptPrefix",
+            format!(
+                "`receiptPrefix` is null, or 1 to {RECEIPT_PREFIX_MAX} letters A to Z and digits, with single `-`, `/` or `.` between them."
+            ),
+        ))
+    }
 }
 
 // The values of a create request, checked.
@@ -773,6 +806,7 @@ struct OutletChange {
     cutoff: Option<TimeTime>,
     address: Option<Option<String>>,
     phone: Option<Option<String>>,
+    receipt_prefix: Option<Option<String>>,
     legal_entity_id: Option<Option<Uuid>>,
 }
 
@@ -813,6 +847,10 @@ impl OutletUpdate {
                         .transpose()
                 })
                 .transpose()?,
+            receipt_prefix: self
+                .receipt_prefix
+                .map(|text| text.as_deref().map(receipt_prefix).transpose())
+                .transpose()?,
             legal_entity_id: self
                 .legal_entity_id
                 .map(|id| {
@@ -831,7 +869,7 @@ impl OutletUpdate {
     operation_id = "updateOutlet",
     tag = super::OUTLETS_TAG,
     summary = "Change an outlet",
-    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
+    description = "Changes the fields that the body names and leaves the others. It needs `outlets.manage`, and the outlet must be one the user works in. An archived outlet answers 409 `E-180004`. A change to `timeZone` or `businessDayCutoff` does not apply at once. T1 is the next start of a business date under the values in force. T2 is the first instant at or after T1 at which the new values also start a business date. The new values apply from T2, which `businessDayEffectiveFrom` returns, and until then the old ones stay, so a business date around the change can be shorter or longer than 24 hours. A second change before T2 replaces the first. The business date of a stored sale, refund or shift never changes. `timeZone` and `businessDayCutoff` in the answer are the new values. A new `receiptPrefix` reaches the tills of the outlet at their next pull. The receipts that exist keep their number, and the counter of a till goes on. A body that changes nothing records no audit entry. A new `timeZone` and `businessDayCutoff` that would start a business date that has already run, which happens only when the zone moves west and the cut-off is late in the evening, are refused as `E-100005` on `businessDayCutoff`, and the two can be changed in two steps. A `legalEntityId` that is not a legal entity of the tenant is refused as `E-100005` on that field. A cashier device calls it for its staff member, in its own outlet only, and `timeZone`, `businessDayCutoff` or `legalEntityId` in its body is refused as `E-100005` on that field. The write is recorded as `outlet.update`, with the changed fields only.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StaffPrincipal,
@@ -895,6 +933,13 @@ pub(super) async fn update_outlet(
     if let Some(phone) = change.phone.filter(|phone| *phone != row.phone) {
         changes.record("phone", row.phone.clone(), phone.clone());
         active.phone = Set(phone);
+    }
+    if let Some(prefix) = change
+        .receipt_prefix
+        .filter(|prefix| *prefix != row.receipt_prefix)
+    {
+        changes.record("receiptPrefix", row.receipt_prefix.clone(), prefix.clone());
+        active.receipt_prefix = Set(prefix);
     }
     if let Some(legal_entity_id) = change
         .legal_entity_id

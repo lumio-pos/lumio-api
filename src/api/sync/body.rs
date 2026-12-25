@@ -72,6 +72,15 @@ pub(in crate::api) struct DeviceOutletConfig {
         examples("0541 123456")
     )]
     phone: Option<String>,
+    /// The front part of the receipt numbers: the till writes `<receiptPrefix>-<deviceLetter>-<counter>`, such as `FUTURA-A-000001`. Null means the till makes the front part itself. After a change the counter goes on.
+    #[schema(
+        required = true,
+        min_length = 1,
+        max_length = 12,
+        pattern = "^[A-Z0-9]+([-/.][A-Z0-9]+)*$",
+        examples("FUTURA")
+    )]
+    receipt_prefix: Option<String>,
     #[schema(inline)]
     time_zone: OutletTimeZone,
     /// The latest saved value, as `HH:MM`. The till uses it only to restart its daily order sequence.
@@ -512,6 +521,7 @@ async fn outlet_config(
             name: row.name,
             address: row.address,
             phone: row.phone,
+            receipt_prefix: row.receipt_prefix,
             time_zone: schedule.zone,
             business_day_cutoff: business_day::cutoff_text(schedule.cutoff),
             business_day_effective_from: changes.get(&row.id).copied().map(utc_text),

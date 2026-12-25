@@ -13,7 +13,8 @@
 // covers the first. For the second, bump by hand in the commit that adds the field, so every cursor
 // of the older shape downloads everything again: the number of the app when the bodies of one app
 // alone gain it, else the prefix. One bump covers every field added before the next release, because
-// only a deployed binary hands out a cursor.
+// only a deployed binary hands out a cursor. A field that is null for every record when it is added,
+// and whose null means the same as no field, needs no bump: a later value is stamped by its write.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
