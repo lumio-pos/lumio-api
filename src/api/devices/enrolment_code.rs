@@ -250,7 +250,7 @@ pub(in crate::api) async fn end_codes_made_by(
     operation_id = "createEnrolmentCode",
     tag = crate::api::DEVICES_TAG,
     summary = "Make an enrolment code for an outlet",
-    description = "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a free device letter in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter.",
+    description = "Makes the code that enrols a till to the outlet, and shows it once, in this response. It needs `devices.manage`, and the outlet must be one the user works in. The code is 10 characters of Crockford base32, valid 10 minutes, usable once, and ended by 5 wrong secrets. Only a hash is stored, and the code is in no log and no audit entry. There is no replay: each call makes a new code, and an older live code of the outlet stays valid. With `deviceId` the code enrols that device again, and a new code for a device ends every earlier live code of the same device. The device must be one of the tenant in an outlet the user works in, else 404 `E-170001`, and not revoked, else 403 `E-170005`. A code for a new device, or for a device that moves to another outlet, needs a device letter that no device in use holds in the outlet, else 409 `E-170006`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010` for a code for a new device, and can make a code for a device that exists. The write is recorded as `enrolment_code.create`, with the outlet, the device and the expiry only. A till whose data was cleared has no `deviceId`, so make a code for a new device, enrol it, and only then revoke the old device, so the new one gets another letter.",
     params(("outletId" = String, Path, format = "uuid", description = "The outlet the code enrols to.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0")),
     request_body(
         content = EnrolmentCodeCreate,
@@ -311,7 +311,7 @@ pub(in crate::api) async fn create_enrolment_code(
     }
     // The enrolment takes the letter under a lock, so this only refuses early.
     let needs_letter = device.as_ref().is_none_or(|row| row.outlet_id != outlet_id);
-    if needs_letter && letter::first_free(&tx, outlet_id).await?.is_none() {
+    if needs_letter && letter::next(&tx, outlet_id, None).await?.is_none() {
         return Err(ApiError::DeviceLettersUsed.into());
     }
 
