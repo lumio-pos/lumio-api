@@ -9962,6 +9962,16 @@
               "cache-control": {
                 "$ref": "#/components/headers/CacheControl"
               },
+              "retry-after": {
+                "schema": {
+                  "type": "integer",
+                  "examples": [
+                    30
+                  ],
+                  "minimum": 1
+                },
+                "description": "Only with `E-210019`. Whole seconds to wait before the same request can pass, at least 1."
+              },
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -9989,7 +9999,7 @@
                     }
                   },
                   "storageUnavailable": {
-                    "summary": "The photo storage cannot take the file.",
+                    "summary": "The photo storage cannot take the file, or every place for an upload is taken.",
                     "value": {
                       "success": false,
                       "message": "The photo storage cannot take the file now or is not set up. Nothing is stored. Retry later.",

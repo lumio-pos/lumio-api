@@ -22,8 +22,11 @@ use sea_orm::{
 use serde::Serialize;
 use serde_json::json;
 use utoipa::{
-    PartialSchema, ToSchema,
-    openapi::{KnownFormat, ObjectBuilder, RefOr, Schema, Type, schema::SchemaFormat},
+    PartialSchema, ToResponse, ToSchema,
+    openapi::{
+        KnownFormat, ObjectBuilder, RefOr, Response as OpenApiResponse, Schema, Type,
+        schema::SchemaFormat,
+    },
 };
 
 use super::{
@@ -32,8 +35,9 @@ use super::{
     },
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn, PayloadTooLarge,
-        TenantSettingWriteRefused, database_error, invalid_body, photo_uploads_full,
-        response_examples, response_type,
+        TenantSettingWriteRefused, busy_retry_after_header, database_error,
+        error_examples_response, invalid_body, photo_uploads_full, response_examples,
+        response_type,
     },
     fields::path_uuid,
     items::{ItemMissing, is_sellable},
@@ -255,22 +259,33 @@ response_examples!(
     ]
 );
 
-response_examples!(
-    UploadPhotoUnavailable,
-    "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or a limit on uploads in progress is reached: 8 in all, 6 of one tenant or 4 of one user (`E-210019`, and nothing is stored). Only the limit sends `Retry-After`.",
-    [
-        (
-            "databaseUnavailable",
-            "The database cannot be reached.",
-            ApiError::DatabaseUnavailable
-        ),
-        (
-            "storageUnavailable",
-            "The photo storage cannot take the file.",
-            ApiError::PhotoStorageUnavailable
-        ),
-    ]
-);
+// The 503 of `uploadItemPhoto`. Written by hand, because the limit on uploads sends a header.
+pub(super) struct UploadPhotoUnavailable;
+
+impl<'r> ToResponse<'r> for UploadPhotoUnavailable {
+    fn response() -> (&'r str, RefOr<OpenApiResponse>) {
+        let response = error_examples_response(
+            "The database cannot serve the request (`E-100004`), or the photo storage cannot take the file now or is not set up, or a limit on uploads in progress is reached: 8 in all, 6 of one tenant or 4 of one user (`E-210019`, and nothing is stored). Only the limit sends `Retry-After`.",
+            [
+                (
+                    "databaseUnavailable",
+                    "The database cannot be reached.",
+                    ApiError::DatabaseUnavailable,
+                ),
+                (
+                    "storageUnavailable",
+                    "The photo storage cannot take the file, or every place for an upload is taken.",
+                    ApiError::PhotoStorageUnavailable,
+                ),
+            ],
+        )
+        .header(
+            header::RETRY_AFTER.as_str(),
+            busy_retry_after_header("E-210019").build(),
+        );
+        ("UploadPhotoUnavailable", response.build().into())
+    }
+}
 
 fn view(row: &item_photo::Model, urls: &PhotoUrls) -> Result<ItemPhoto, ApiError> {
     let status = PhotoStatus::from_name(&row.status).ok_or_else(|| {

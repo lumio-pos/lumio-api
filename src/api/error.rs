@@ -1228,7 +1228,7 @@ fn retry_after_header() -> HeaderBuilder {
 }
 
 // The header of a 503 that says to wait, which has no `meta.retryAfterSeconds`.
-fn busy_retry_after_header(code: &str) -> HeaderBuilder {
+pub(super) fn busy_retry_after_header(code: &str) -> HeaderBuilder {
     HeaderBuilder::new()
         .description(Some(format!(
             "Only with `{code}`. Whole seconds to wait before the same request can pass, at least 1."
