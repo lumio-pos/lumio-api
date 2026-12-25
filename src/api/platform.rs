@@ -10,6 +10,7 @@ mod session;
 mod setup;
 mod sign_in;
 mod staff;
+mod suspension;
 mod tenants;
 
 use axum::{
@@ -33,6 +34,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_actors::list_platform_audit_actors))
         .routes(routes!(tenants::list_platform_tenants))
         .routes(routes!(tenants::get_platform_tenant))
+        .routes(routes!(suspension::suspend_platform_tenant))
+        .routes(routes!(suspension::unsuspend_platform_tenant))
         .routes(routes!(
             roles::list_platform_roles,
             roles::create_platform_role
@@ -109,6 +112,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<tenants::PlatformTenantDetail>()
                 .schema_from::<tenants::PlatformTenantOutlet>()
                 .schema_from::<tenants::PlatformTenantOwner>()
+                .schema_from::<tenants::PlatformTenantSuspension>()
                 .build(),
         ))
         .build()

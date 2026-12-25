@@ -72,6 +72,15 @@ pub(super) fn body_uuid(raw: &str, field: impl Into<Cow<'static, str>>) -> Resul
     })
 }
 
+/// The answer to a time field of a body that `is_utc_instant` refuses, or that names a date that does
+/// not exist, which only the database sees.
+pub(super) fn not_an_instant(field: &'static str) -> Response {
+    let message = format!(
+        "`{field}` must be an RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`."
+    );
+    invalid_field(field, message)
+}
+
 /// An id in the path.
 pub(super) fn path_uuid(raw: &str, name: &'static str) -> Result<Uuid, Response> {
     uuid(raw).ok_or_else(|| invalid_query(name, format!("`{name}` is not a UUID.")))

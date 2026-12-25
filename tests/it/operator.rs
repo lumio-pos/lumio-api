@@ -35,7 +35,7 @@ const WINDOW: Duration = Duration::from_secs(14 * 86_400);
 // A trial that ends in 10 days, inside the 14 days before which the job issues the invoice.
 const TRIAL_IN_10_DAYS: &str = "trial_ends_at = date_trunc('second', now()) + interval '10 days'";
 // Every function that lumio_operator may execute, with the columns it returns.
-const OPERATOR_FUNCTIONS: [&str; 6] = [
+const OPERATOR_FUNCTIONS: [&str; 9] = [
     "operator_invoice_total: bigint",
     "operator_invoices: \
      TABLE(id uuid, number text, status text, billing_interval text, \
@@ -47,18 +47,25 @@ const OPERATOR_FUNCTIONS: [&str; 6] = [
      subscription_current_period_start timestamp with time zone, \
      subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
      subscription_created_at timestamp with time zone, \
-     subscription_updated_at timestamp with time zone)",
+     subscription_updated_at timestamp with time zone, \
+     subscription_suspended_at timestamp with time zone, \
+     subscription_suspension_ended_at timestamp with time zone)",
     "operator_mark_invoice_paid: \
      TABLE(outcome text, tenant uuid, period_from text, period_to text)",
+    "operator_suspend_tenant: text",
     "operator_tenant_outlets: TABLE(id uuid, name text, is_active boolean)",
     "operator_tenant_owners: TABLE(name text, email text)",
+    "operator_tenant_suspension: TABLE(at timestamp with time zone, actor_name text, reason text)",
     "operator_tenants: \
      TABLE(name text, created_at timestamp with time zone, subscription_tenant_id uuid, \
      subscription_trial_ends_at timestamp with time zone, \
      subscription_current_period_start timestamp with time zone, \
      subscription_current_period_end timestamp with time zone, subscription_billing_interval text, \
      subscription_created_at timestamp with time zone, \
-     subscription_updated_at timestamp with time zone)",
+     subscription_updated_at timestamp with time zone, \
+     subscription_suspended_at timestamp with time zone, \
+     subscription_suspension_ended_at timestamp with time zone)",
+    "operator_unsuspend_tenant: text",
 ];
 // Every right of lumio_operator on a table, with the columns where it does not have the whole table.
 // It cannot change or delete an entry of the log, make a second Owner role or change an email.

@@ -161,6 +161,8 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
 /// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
 /// - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.
+/// - `E-700023`: status 409. The tenant is suspended.
+/// - `E-700024`: status 409. The tenant is not suspended, or its suspension is not the one that was sent. Nothing is changed.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -406,6 +408,10 @@ pub enum ApiError {
     PaidPeriodOver,
     #[serde(rename = "E-700018")]
     PlatformRolePermissionsChanged,
+    #[serde(rename = "E-700023")]
+    TenantSuspended,
+    #[serde(rename = "E-700024")]
+    TenantNotSuspended,
 }
 
 /// One reason the request failed.
@@ -846,6 +852,14 @@ impl ApiError {
             Self::PlatformRolePermissionsChanged => (
                 StatusCode::CONFLICT,
                 "The permissions of the role have changed since they were shown. Read the role again.",
+            ),
+            Self::TenantSuspended => (
+                StatusCode::CONFLICT,
+                "The tenant is suspended. Read the tenant again.",
+            ),
+            Self::TenantNotSuspended => (
+                StatusCode::CONFLICT,
+                "The tenant is not suspended, or its suspension is another one. Read the tenant again.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))

@@ -43,6 +43,7 @@ mod platform_session;
 mod platform_setup;
 mod platform_sign_in;
 mod platform_staff;
+mod platform_suspension;
 mod platform_tables;
 mod platform_tenants;
 mod push;

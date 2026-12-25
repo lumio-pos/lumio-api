@@ -111,7 +111,7 @@ pub(super) struct Subscription {
     /// End of the grace period. Null unless the state is `grace`.
     #[schema(required = true, format = DateTime, examples("2027-01-25T09:00:00.000Z"))]
     grace_ends_at: Option<String>,
-    /// When the data of the tenant is deleted: 12 months after `read_only` started. Null unless the state is `read_only`. A payment before it moves the tenant out of `read_only` and removes it.
+    /// When the data of the tenant is deleted: 12 months after `read_only` started, and not before 30 days after a suspension ended. Null unless the state is `read_only`, and null while the tenant is suspended. A payment before it moves the tenant out of `read_only` and removes it.
     #[schema(required = true, format = DateTime, examples("2028-01-25T09:00:00.000Z"))]
     deletion_scheduled_at: Option<String>,
     /// How many outlets are not archived now. An invoice counts the outlets of the period it covers, so after a period has started its count can differ from this one: an outlet archived later stays on that invoice, with no refund and no credit.
@@ -541,16 +541,17 @@ async fn read_subscription(tx: &TenantTx, row: SubscriptionRow) -> Result<Subscr
         .count(tx)
         .await
         .map_err(database_error)?;
-    subscription_of(row, billable_outlets)
+    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
+    subscription_of(row, status, billable_outlets)
 }
 
-/// The subscription of a tenant now, from its row and the number of its outlets that are not
-/// archived. The console builds it here too, so it shows what the tenant reads.
+/// The subscription of a tenant now, from its row, its state and the number of its outlets that are
+/// not archived. The console builds it here too, with the state that Lumio staff get.
 pub(super) fn subscription_of(
     row: SubscriptionRow,
+    status: SubscriptionStatus,
     billable_outlets: u64,
 ) -> Result<Subscription, ApiError> {
-    let status = subscription::status(&row, TimeDateTimeWithTimeZone::now_utc());
     Ok(Subscription {
         grace_ends_at: status.grace_ends_at(),
         deletion_scheduled_at: status.deletion_scheduled_at(),

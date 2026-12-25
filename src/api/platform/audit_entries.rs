@@ -54,7 +54,7 @@ pub(super) struct PlatformAuditEntry {
     /// The name of the person at that time, which outlives the account. For a server command it is the name typed at `--staff`, and for the job that deletes a lapsed tenant it is `system`.
     #[schema(min_length = 1, max_length = 100, examples("Rina"))]
     actor_name: String,
-    /// What was done: `staff.sign_in`, `staff.sign_in_failed`, `staff.sign_out`, `staff.set_up`, `staff.create`, `staff.update`, `staff.delete`, `staff.send_setup_link`, `staff.owner_link`, `role.create`, `role.update`, `role.delete`, `invoice.mark_paid` or `tenant.deleted`.
+    /// What was done: `staff.sign_in`, `staff.sign_in_failed`, `staff.sign_out`, `staff.set_up`, `staff.create`, `staff.update`, `staff.delete`, `staff.send_setup_link`, `staff.owner_link`, `role.create`, `role.update`, `role.delete`, `invoice.mark_paid`, `tenant.suspend`, `tenant.unsuspend` or `tenant.deleted`.
     #[schema(examples("invoice.mark_paid"))]
     action: String,
     /// The shop. Null when the action is about no shop.
@@ -89,7 +89,7 @@ fn details() -> Schema {
     ObjectBuilder::new()
         .schema_type(SchemaType::from_iter([Type::Object, Type::Null]))
         .description(Some(
-            "What changed. The keys follow from `action`: `clientAddress` and `factor` for `staff.sign_in` and `staff.sign_in_failed`; `clientAddress` for `staff.set_up`; `staffId`, `name`, `email`, `roleId` and `roleName` for `staff.create` and `staff.delete`; `staffId`, `name` and `email` for `staff.send_setup_link` and `staff.owner_link`; `roleId`, `name` and `permissions` for `role.create` and `role.delete`; `total`, `paidOn` and `reference`, which is null when none was entered, for `invoice.mark_paid`. `staff.update` and `role.update` have the id, the `name`, and `before` and `after` with the changed fields only. Null for `staff.sign_out`, for `tenant.deleted` and for an entry written before the console existed. Never a password, a code, a secret or a token.",
+            "What changed. The keys follow from `action`: `clientAddress` and `factor` for `staff.sign_in` and `staff.sign_in_failed`; `clientAddress` for `staff.set_up`; `staffId`, `name`, `email`, `roleId` and `roleName` for `staff.create` and `staff.delete`; `staffId`, `name` and `email` for `staff.send_setup_link` and `staff.owner_link`; `roleId`, `name` and `permissions` for `role.create` and `role.delete`; `total`, `paidOn` and `reference`, which is null when none was entered, for `invoice.mark_paid`; `reason` for `tenant.suspend` and `tenant.unsuspend`. `staff.update` and `role.update` have the id, the `name`, and `before` and `after` with the changed fields only. Null for `staff.sign_out`, for `tenant.deleted` and for an entry written before the console existed. Never a password, a code, a secret or a token.",
         ))
         .examples([details_example()])
         .into()

@@ -285,6 +285,38 @@ async fn a_tenant_that_paid_is_kept_with_its_files() {
 }
 
 #[tokio::test]
+async fn a_suspended_tenant_keeps_its_rows_and_its_files_until_30_days_after_the_end() {
+    let mut shop = Shop::open().await;
+    let a = shop.tenant_a.clone();
+    shop.delete_in(&a, "-1 second").await;
+    let suspend = "suspended_at = now() - interval '400 days', suspension_ended_at = null";
+    let ended = |ago: &str| format!("suspended_at = null, suspension_ended_at = now() - {ago}");
+    let before = shop.rows_of(&a).await;
+    for set in [
+        suspend.to_owned(),
+        ended("interval '30 days' + interval '1 hour'"),
+    ] {
+        shop.f
+            .run(&format!(
+                "update subscription set {set} where tenant_id = '{a}'"
+            ))
+            .await;
+        assert_eq!(shop.run_job().await, Ok(0), "{set}");
+        assert_eq!(shop.rows_of(&a).await, before);
+        assert_eq!(shop.blobs_of(&a).len(), 6);
+    }
+    let set = ended("interval '30 days' - interval '1 second'");
+    shop.f
+        .run(&format!(
+            "update subscription set {set} where tenant_id = '{a}'"
+        ))
+        .await;
+    assert_eq!(shop.run_job().await, Ok(1));
+    assert!(is_gone(&shop.rows_of(&a).await));
+    assert!(shop.blobs_of(&a).is_empty());
+}
+
+#[tokio::test]
 async fn a_storage_failure_keeps_the_rows_of_that_tenant_and_the_others_go_on() {
     let mut shop = Shop::open().await;
     let (a, b) = (shop.tenant_a.clone(), shop.tenant_b.clone());
@@ -367,9 +399,8 @@ async fn the_subscription_shows_when_a_read_only_tenant_is_deleted_and_otherwise
     let expected: String = shop
         .f
         .scalar(&format!(
-            "select identity_utc_text(identity_deletion_at(
-                 trial_ends_at, current_period_start, current_period_end, now()))
-             from subscription where tenant_id = '{a}'"
+            "select identity_utc_text(identity_deletion_at(s, now()))
+             from subscription s where tenant_id = '{a}'"
         ))
         .await;
     assert_eq!(read_only["deletionScheduledAt"], expected);

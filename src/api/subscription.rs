@@ -29,15 +29,19 @@ use crate::{
 };
 
 // Grace lasts 7 days after a lapse (`docs/contract/questions.md`, Q4b). The same 7 days is `168
-// hours` in `operator_mark_invoice_paid` and in `identity_deletion_at`. Change all three together.
+// hours` in `operator_mark_invoice_paid` and in `subscription_grace_ends_at`. Change all three
+// together.
 const GRACE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+// The data of a tenant is not deleted in the 30 days after a suspension. The same time is `720
+// hours` in `identity_deletion_at`.
+const AFTER_SUSPENSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Where the tenant is in the subscription life, and what each state means for selling.
 ///
 /// - `trial`: the 30-day trial runs. Selling is allowed.
 /// - `active`: a paid period runs. Selling is allowed.
 /// - `grace`: the trial or the paid period ended unpaid, and the 7 days of grace run. Selling is allowed.
-/// - `read_only`: the grace ended. Selling is blocked. Reports and export stay available.
+/// - `read_only`: the grace ended, or Lumio staff suspended the tenant. Selling is blocked. Reports and export stay available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("trial"))]
@@ -63,6 +67,9 @@ pub(super) struct SubscriptionStatus {
     /// When the state last changed.
     #[schema(format = DateTime, examples("2026-12-19T09:00:00.000Z"))]
     changed_at: String,
+    /// When Lumio staff suspended the tenant. Null while it is not suspended. A payment does not end a suspension, so a client shows another text than "pay the invoice" when it is set.
+    #[schema(required = true, format = DateTime, examples("2027-01-10T09:00:00.000Z"))]
+    suspended_at: Option<String>,
     // When the data of the tenant is deleted, in `read_only` only. It is not part of this object:
     // `getSubscription` shows it next to the state.
     #[serde(skip)]
@@ -135,6 +142,7 @@ pub(super) fn example() -> serde_json::Value {
         "sellingAllowed": true,
         "stateEndsAt": "2027-01-18T09:00:00.000Z",
         "changedAt": "2026-12-19T09:00:00.000Z",
+        "suspendedAt": null,
     })
 }
 
@@ -225,17 +233,21 @@ pub(super) fn missing_row(tx: &TenantTx) -> ApiError {
     ApiError::Internal
 }
 
+// What the stored dates give, without a suspension.
+struct ByDates {
+    state: SubscriptionState,
+    ends_at: Option<TimeDateTimeWithTimeZone>,
+    changed_at: TimeDateTimeWithTimeZone,
+}
+
 // The state is derived, never stored. A boundary instant belongs to the later state, so every
-// range is closed at its start and open at its end.
-pub(super) fn status(
-    row: &subscription::Model,
-    now: TimeDateTimeWithTimeZone,
-) -> SubscriptionStatus {
+// range is closed at its start and open at its end. `subscription_state` in the database, which the
+// console filters by, is its twin: change them together.
+fn by_dates(row: &subscription::Model, now: TimeDateTimeWithTimeZone) -> ByDates {
     let paid = match (row.current_period_start, row.current_period_end) {
         (Some(start), Some(end)) if start <= now && now < end => Some((start, end)),
         _ => None,
     };
-    let mut deletion_at = None;
     let (state, ends_at, changed_at) = if let Some((start, end)) = paid {
         (SubscriptionState::Active, Some(end), start)
     } else if now < row.trial_ends_at {
@@ -255,15 +267,63 @@ pub(super) fn status(
         if now < grace_ends {
             (SubscriptionState::Grace, Some(grace_ends), lapse)
         } else {
-            deletion_at = add_twelve_months_utc(grace_ends);
             (SubscriptionState::ReadOnly, None, grace_ends)
         }
     };
-    SubscriptionStatus {
+    ByDates {
         state,
-        selling_allowed: state != SubscriptionState::ReadOnly,
-        state_ends_at: ends_at.map(utc_text),
-        changed_at: utc_text(changed_at),
+        ends_at,
+        changed_at,
+    }
+}
+
+/// The state as the tenant itself gets it. A suspended tenant is in `read_only`, whatever its dates
+/// give, so everything that `read_only` stops is stopped with no check of its own.
+pub(super) fn status(
+    row: &subscription::Model,
+    now: TimeDateTimeWithTimeZone,
+) -> SubscriptionStatus {
+    let mut dates = by_dates(row, now);
+    if let Some(suspended_at) = row.suspended_at {
+        let changed_at = if dates.state == SubscriptionState::ReadOnly {
+            dates.changed_at.min(suspended_at)
+        } else {
+            suspended_at
+        };
+        dates = ByDates {
+            state: SubscriptionState::ReadOnly,
+            ends_at: None,
+            changed_at,
+        };
+    }
+    with_suspension(row, dates)
+}
+
+/// The state as Lumio staff get it: what the dates give, so they see what a suspended tenant
+/// returns to.
+pub(super) fn status_for_console(
+    row: &subscription::Model,
+    now: TimeDateTimeWithTimeZone,
+) -> SubscriptionStatus {
+    with_suspension(row, by_dates(row, now))
+}
+
+fn with_suspension(row: &subscription::Model, dates: ByDates) -> SubscriptionStatus {
+    let read_only = dates.state == SubscriptionState::ReadOnly;
+    let suspended = row.suspended_at.is_some();
+    // After a suspension the tenant has time to pay or to export.
+    let deletion_at = if read_only && !suspended {
+        add_twelve_months_utc(dates.changed_at)
+            .max(row.suspension_ended_at.map(|end| end + AFTER_SUSPENSION))
+    } else {
+        None
+    };
+    SubscriptionStatus {
+        state: dates.state,
+        selling_allowed: !read_only && !suspended,
+        state_ends_at: dates.ends_at.map(utc_text),
+        changed_at: utc_text(dates.changed_at),
+        suspended_at: row.suspended_at.map(utc_text),
         deletion_at,
     }
 }
@@ -329,6 +389,8 @@ mod tests {
             billing_interval: period.map(|_| "monthly".to_owned()),
             created_at: at(0),
             updated_at: at(0),
+            suspended_at: None,
+            suspension_ended_at: None,
         }
     }
 
@@ -342,6 +404,7 @@ mod tests {
             selling_allowed: state != SubscriptionState::ReadOnly,
             state_ends_at: ends_at.map(|seconds| utc_text(at(seconds))),
             changed_at: utc_text(at(changed_at)),
+            suspended_at: None,
             // Every test here is in 2026 or 2027, so 12 months later is 365 days later.
             deletion_at: (state == SubscriptionState::ReadOnly).then(|| at(changed_at + days(365))),
         }
@@ -476,6 +539,75 @@ mod tests {
         );
         let paid = self::row(trial_end, Some((trial_end, trial_end + days(30))));
         assert_eq!(status(&paid, at(trial_end)).deletion_scheduled_at(), None);
+    }
+
+    #[test]
+    fn a_suspended_tenant_is_read_only_and_the_console_sees_what_its_dates_give() {
+        let trial_end = days(30);
+        let grace_end = trial_end + days(7);
+        let mut row = row(trial_end, None);
+        let since = trial_end - days(1);
+        row.suspended_at = Some(at(since));
+        // The start of the suspension stays the last change when the grace ends after it.
+        for now in [since, trial_end, grace_end - 1, grace_end, days(900)] {
+            let tenant = status(&row, at(now));
+            assert_eq!(
+                tenant,
+                SubscriptionStatus {
+                    suspended_at: Some(utc_text(at(since))),
+                    deletion_at: None,
+                    ..expected(SubscriptionState::ReadOnly, None, since)
+                }
+            );
+            assert!(!deletion_due(&row, at(now)));
+
+            let console = status_for_console(&row, at(now));
+            let not_suspended = subscription::Model {
+                suspended_at: None,
+                ..row.clone()
+            };
+            assert_eq!(
+                console,
+                SubscriptionStatus {
+                    selling_allowed: false,
+                    suspended_at: Some(utc_text(at(since))),
+                    deletion_at: None,
+                    ..status(&not_suspended, at(now))
+                }
+            );
+        }
+        // The grace ended first, so the state did not change at the suspension.
+        for (since, changed_at) in [(-1, grace_end - 1), (0, grace_end), (1, grace_end)] {
+            row.suspended_at = Some(at(grace_end + since));
+            let tenant = status(&row, at(grace_end + 1));
+            assert_eq!(tenant.changed_at, utc_text(at(changed_at)), "{since}");
+        }
+    }
+
+    #[test]
+    fn the_data_stays_for_30_days_after_a_suspension() {
+        let trial_end = days(30);
+        let year_later = trial_end + days(7) + days(365);
+        let mut row = row(trial_end, None);
+        for (ended, due) in [
+            (year_later - days(30) - 1, year_later),
+            (year_later - days(30) + 1, year_later + 1),
+            (year_later + days(100), year_later + days(130)),
+        ] {
+            row.suspension_ended_at = Some(at(ended));
+            assert_eq!(
+                status(&row, at(ended)).deletion_scheduled_at(),
+                Some(utc_text(at(due)))
+            );
+            assert!(!deletion_due(&row, at(due - 1)));
+            assert!(deletion_due(&row, at(due)));
+        }
+        // It is about the deletion alone: the trial goes on as before.
+        row.suspension_ended_at = Some(at(1));
+        assert_eq!(
+            status(&row, at(2)),
+            expected(SubscriptionState::Trial, Some(trial_end), 0)
+        );
     }
 
     // 2028-02-29T10:00:00Z, the end of a grace, plus 12 months. 2029 has no 29 February.
