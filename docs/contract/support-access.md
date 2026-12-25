@@ -115,7 +115,7 @@ Rules for every operation below:
 
 The person of Lumio who was allowed reads the following, for all outlets. Nothing limits how old it is:
 
-- Every sale, as `listSales` and `getSale` show it: items, prices, discounts, taxes, notes, payments with their reference numbers, refunds, and the names of the staff and the tills. Never what an item costs.
+- Every sale, as `listSales` and `getSale` show it: items, prices, discounts, taxes, notes, payments with their reference numbers, refunds, and the names of the staff and the tills. Never what an item costs, and no recipe.
 - Every failed operation of a till, with the part of its content that is listed in `platform.md`, "PlatformFailedOperationDetail".
 
 Nothing else opens. What no read returns: `platform.md`, "How a read reaches the rows of a shop".
