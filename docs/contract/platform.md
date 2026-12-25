@@ -234,8 +234,8 @@ The state of one till. It holds nothing that the till sold.
 | `outletId` | string, uuid | required | read-only | The outlet the till is enrolled to. |
 | `outletName` | string | required | read-only | |
 | `state` | string, enum | required | read-only, `active` or `locked` | As `DeviceState` (`devices.md`), without `revoked`, because a removed till is not listed. It says nothing about the subscription: a till of a suspended shop can be `active`. |
-| `lastContactAt` | string, date-time | required | read-only | As in `Device`: the last sync call that counted as contact, written at most once a minute. |
-| `locksAt` | string, date-time | required | read-only | 7 days after `lastContactAt`: when the till locks, or since when it is locked. |
+| `lastContactAt` | string, date-time | required | read-only | As `lastContactAt` of `Device` (`devices.md`). |
+| `locksAt` | string, date-time | required | read-only | When the till locks, or since when it is locked: the instant of `offlineLockAt` (`sync.md`). |
 | `failedOperationCount` | integer, int32 | required | read-only, minimum 0 | How many rows `listPlatformTillFailedOperations` has for the till. |
 
 ### PlatformFailedOperation
@@ -592,7 +592,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: query `cursor`, `limit`, `outletId` (uuid), `businessDateFrom`, `businessDateTo` (dates, both inclusive).
 - Response: 200, `result` is an array of `SaleSummary` (`sales-refunds.md`), cursor paging.
 - Errors, in the order of the checks: 404 `E-700011`. 403 `E-700033`. 400 `E-600001`. 400 `E-600002`.
-- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range there is. So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
+- Rules: newest first, by `soldAt` and then `id`. Without `businessDateTo` the last day is the business date of now, in the outlet of the filter or in the outlet that is furthest ahead. Without `businessDateFrom` the first day is 92 days before the last day, which makes 93 days, the longest range of `reports-owner-app.md` (C56). So every list has a first and a last day, and the entry names both. An `outletId` that the shop does not have gives an empty page.
 - Status: Decided (PRD, story 11). Proposal for the shape (LUM-360).
 
 ### getPlatformSupportSale
@@ -722,7 +722,6 @@ A removal and a new set-up link end the requests in the same transaction as the 
 Two requests at the same moment:
 
 - A read holds a lock on its access until it has written its entries and read its rows. An end by the shop waits for that lock. So a read is either finished and logged before the end, or refused with `E-700033`.
-- The answers of the shop lock the request too, and the first one counts (`support-access.md`).
 - The 7 days and the 24 hours are compared after the lock, with the clock of the database.
 
 #### How a read reaches the rows of a shop
@@ -730,7 +729,7 @@ Two requests at the same moment:
 - `lumio_operator`, the database role of the console, has no right on any table of a shop, and gets none for this (`../stack.md`, layer 10). It may only call functions that `lumio_owner` owns, one for each operation, as for the list of shops.
 - `lumio_owner` is no superuser and has no `BYPASSRLS`. The tables of a shop have forced row-level security, so it counts for their owner too. The function sets the shop (`app.tenant_id`) for its own work and clears it at the end, so the policy `tenant_isolation` gives it the rows of this one shop only.
 - `sale`, its parts, `refund` and `sync_quarantine` have no policy that reads across shops, and get none. `device` and `outlet` have one, for other functions, so a function that reads them names the shop in its condition as well.
-- The function of a read under support access does three things in one transaction and cannot do the last one alone: it checks the access, writes the two entries, and reads the rows. No route can read first and check later.
+- The function of a read under support access does three things in one transaction: it checks the access, writes the two entries, and reads the rows. No route can read first and check later.
 - The functions of till health return the fixed columns of `PlatformTill` and `PlatformFailedOperation`, never the content of an operation.
 - No function returns a cost, a PIN verifier, a password hash, a key or a token.
 
@@ -738,7 +737,7 @@ Two requests at the same moment:
 
 - One entry in the log of the console and one in the history of the shop, for each answer of the four reads under support access. They have the same action and the same details.
 - Both are committed before the answer goes out. When one of them cannot be written, the request answers 500 or 503 and shows nothing. An answer that is lost on the way stays in both, and a repeat is an entry of its own.
-- A list writes for its first page only. A request with a `cursor` writes nothing when the caller has an entry for the same list, with the same outlet and the same days, under this access. Otherwise it writes one as a first page does, so nobody reads a list without an entry by making a cursor.
+- A list request without a `cursor` writes an entry. One with a `cursor` writes an entry only when the caller has none for the same list, with the same outlet and the same days, under this access, so nobody reads a list without an entry by making a cursor.
 - A refused request, an unknown sale or operation, and an `outletId` that the shop does not have write nothing, because the answer holds nothing of the shop.
 - An access that ends without the shop writes nothing. The end is in `expiresAt`, and a removal or a new set-up link has its own entry in the log of the console.
 - The entries of the shop, for its answers and ends, come into the log of the console through a function that takes the shop from the transaction. `lumio_app`, the role of the routes of a shop, gets no right on the log, and it can only read the requests and the history.
@@ -747,20 +746,17 @@ Two requests at the same moment:
 
 A failed operation is one that the server put aside: a quarantined operation (`sync.md`, "pushOperations", Quarantine).
 
-What is stored today, checked on 26 December 2026 in `migrations/20261220000005_sync_push.sql`, `migrations/20261224900000_bound_sync_quarantine.sql` and `src/api/sync/ingest.rs`:
+A row of `sync_quarantine` holds the whole operation as it was sent, and stays until the data of the shop is deleted.
 
-- Table `sync_quarantine` holds the till, the enrolment, the sequence, the id of the operation, the code, the outlet when the enrolment is known, the time on the till, the time on the server, and the whole operation as it was sent.
-- No job deletes a row. It stays until the data of the shop is deleted.
-
-What is not stored today, and has to be before this can be built:
+What the table does not hold today, and has to before this can be built:
 
 - **The path of the wrong field.** The server writes it to its journal and into the answer to the till, not into the table. It needs a column. Rows from before have none, so their `problemField` is `null`.
-- **That a till sent an operation again with success.** The till sends it with a new id and the same id of the sale, the shift, the movement or the refund (`sync.md`, `SyncOperationResult`, `status`). Nothing links the two. The row needs the id of that record and the time it was solved, which the push writes. A migration sees no row of a shop, because row-level security is forced for its role too. So the rows from before stay in the list, unless the release also runs a step that sets one shop after the other and works it out from the stored operation.
+- **That a till sent an operation again with success.** The till sends it with a new id and the same id of the sale, the shift, the movement or the refund (`sync.md`, `SyncOperationResult`, `status`). Nothing links the two. The row needs the id of that record and the time it was solved, which the push writes. The push finds the open rows by an index on that id and on the id of the operation, because it runs for every sale. A migration sees no row of a shop, because row-level security is forced for its role too. So the rows from before stay in the list, unless the release also runs a step that sets one shop after the other and works it out from the stored operation.
 
 When a failed operation leaves the list:
 
 - One with `E-200002` or `E-200003` leaves when the server later applies an operation of the shop with the same id, or one of the same type for the same sale, shift, movement or refund. The row itself stays.
-- Every other one stays in the list: one with `E-200004`, because its id or its sequence belongs to another operation, one from an enrolment that the server does not know, because a till does not send these again (`sync.md`), and one whose record id cannot be read. A `staff_lock.report` leaves only by the id of the operation, because the server does not keep the id of a report.
+- One with `E-200004` stays in the list, because its id or its sequence belongs to another operation. One from an enrolment that the server does not know stays too, because a till does not send it again (`sync.md`). A `staff_lock.report` leaves only by the id of the operation, because the server does not keep the id of a report.
 
 Settled by the session on 25 December 2026 that it leaves after a success. Proposal for what counts as one (LUM-360).
 

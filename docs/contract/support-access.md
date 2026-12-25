@@ -5,7 +5,7 @@ Not built yet (LUM-360). The side of the shop: a person of the tenant sees who o
 ## Scope
 
 - Nobody of Lumio reads the sales of a tenant before the tenant allowed it, the Owner role of the console included. Basis: owner decision of 23 December 2026 (LUM-153).
-- An answer of the tenant counts for the one person of Lumio who asked. An access lasts 24 hours, and the tenant can end it earlier. An access reaches all outlets, and nothing can be changed with it.
+- An access belongs to the one person of Lumio who asked. It reaches all outlets, and nothing can be changed with it. How long it lasts and what ends it: `platform.md`, "Support access".
 - Every read of support is in a history that the tenant can open and nobody can change.
 - The web back office only. The owner app is read-only (`CLAUDE.md`, "Fixed"), and a till has no route here.
 - The operations and the names in this file are a proposal: the proposal of the console developer leaves this side open, and the web back office has no design for it yet.
@@ -17,7 +17,7 @@ Types, formats and naming follow `conventions.md`, "Money, quantities, dates and
 
 ### Permission
 
-`support-access.manage` in `Permission` (`roles.md`, "Permission list") covers every operation of this file. Only the Owner role holds it at first. An Owner can give it to another role.
+`support-access.manage` in `Permission` (`roles.md`, "Permission list") covers every operation of this file.
 
 The person must also work in all outlets, else 403 `E-180002`, because an access reaches the sales of all of them. That counts for the reads too, because the history names receipts of every outlet.
 
@@ -63,7 +63,7 @@ Rules for every operation below:
 - Tag: `support-access`.
 - Subscription: every operation works in every state, `read_only` and a suspension included (`conventions.md`, "Read-only tenant"). A tenant that cannot sell may need support the most, and it must always be able to end an access.
 - A request of another tenant answers 404 `E-190001`, the same as an unknown id.
-- The three writes take no body. Each one locks the request, so of two answers at the same moment the first one counts.
+- Each of the three writes locks the request, so of two answers at the same moment the first one counts.
 - The three writes record their entry in the audit log of the tenant, in the history and in the log of the console, all in the transaction of the write.
 
 ### listSupportAccessRequests
@@ -99,7 +99,7 @@ Rules for every operation below:
 - Request: no body.
 - Response: 200, `result` is the `SupportAccessRequest`, now `ended`.
 - Errors: 403 `E-180002`. 404 `E-190001`. 409 `E-190003`.
-- Rules: it ends the access of this one person. The access of a colleague goes on. An access that has ended already, by anybody or by its 24 hours, answers 200 and changes nothing. After the 200 no read starts. A read that began before it is finished and is in the history.
+- Rules: it ends the access of this one person only. An access that has ended already, by anybody or by its 24 hours, answers 200 and changes nothing. A read at the same moment: `platform.md`, "Support access".
 - Status: Settled by the session on 25 December 2026 for the rules. Proposal for the shape (LUM-360).
 
 ### listSupportAccessEvents
@@ -113,12 +113,12 @@ Rules for every operation below:
 
 ### What an access opens
 
-The person of Lumio who was allowed reads the following, for all outlets. One list covers at most 93 days, and nothing limits how old they are:
+The person of Lumio who was allowed reads the following, for all outlets. Nothing limits how old it is:
 
 - Every sale, as `listSales` and `getSale` show it: items, prices, discounts, taxes, notes, payments with their reference numbers, refunds, and the names of the staff and the tills. Never what an item costs.
 - Every failed operation of a till, with the part of its content that is listed in `platform.md`, "PlatformFailedOperationDetail".
 
-Nothing else opens, and no answer holds a PIN, a password or a token.
+Nothing else opens. What no read returns: `platform.md`, "How a read reaches the rows of a shop".
 
 ### Audit actions
 
