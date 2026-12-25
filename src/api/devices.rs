@@ -121,7 +121,7 @@ pub(super) struct DeviceTokens {
     /// When the access token ends: 15 minutes after it was issued.
     #[schema(format = DateTime, examples("2026-12-20T09:15:00.000Z"))]
     access_expires_at: String,
-    /// Sent to `refreshDeviceToken`. It works once, and a pair issued from it comes with a new one.
+    /// Sent to `refreshDeviceToken`. It works until a newer pair is used.
     #[schema(
         min_length = 64,
         max_length = 64,

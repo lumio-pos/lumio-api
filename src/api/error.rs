@@ -643,7 +643,7 @@ impl ApiError {
             ),
             Self::InvalidDeviceProof => (
                 StatusCode::UNAUTHORIZED,
-                "The device proof is invalid, or the refresh token is unknown, expired or reused. Enrol the device again.",
+                "The device proof is invalid, or the refresh token is unknown, expired or reused. Try once more after a minute, then enrol the device again.",
             ),
             Self::DeviceRevoked => (StatusCode::FORBIDDEN, "The device is revoked."),
             Self::DeviceLettersUsed => (

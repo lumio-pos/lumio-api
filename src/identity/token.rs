@@ -96,8 +96,8 @@ secret_token!(
 );
 
 secret_token!(
-    /// The token a cashier device swaps for a new pair, which works once. Only its hash is stored.
-    /// `Debug` hides it, so no log line can print it.
+    /// The token a cashier device swaps for a new pair, which works until a newer pair is used.
+    /// Only its hash is stored. `Debug` hides it, so no log line can print it.
     hashed DeviceRefreshToken
 );
 
