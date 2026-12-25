@@ -675,8 +675,8 @@ What stays from 23 December 2026: no sign-up, the set-up link as invitation and 
 - **Not carried to another person.** The row names the person from the first step on. `completePlatformSignIn` takes no email and no id, and checks the code of that person only.
 - A new set-up link, `owner-link`, `deletePlatformStaff` and a restore delete the pending sign-ins of the person.
 - A browser has one pending sign-in. All tabs share its cookie, so after a new first step in another tab, a code typed in the older tab is checked for the person of the newer sign-in. Only a Google answer for the older one gets `E-700026`, because its `state` does not fit.
-- `startPlatformPasskeySignIn` replaces no first step. When the cookie names a live pending sign-in with a first step, the challenge goes into that row, and the first step, its end and the cookie stay. Otherwise it makes a new row and cookie.
-- Whatever makes a new row deletes the row that the cookie of the request names, in the same transaction. So the challenge of an abandoned start is dead, and a late answer to it gets `E-700026` and never reaches the signature counter. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works.
+- `startPlatformPasskeySignIn` replaces no first step. When the cookie names a live pending sign-in with a first step, the challenge goes into that row, and the first step, its end and the cookie stay. So after a passkey dialog that was cancelled or failed, the code of the authenticator app still works. Otherwise it makes a new row and cookie.
+- Whatever makes a new row deletes the row that the cookie of the request names, in the same transaction. So the challenge of an abandoned start is dead, and a late answer to it gets `E-700026` and never reaches the signature counter.
 
 ### Operations
 
