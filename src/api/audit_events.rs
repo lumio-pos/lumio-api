@@ -227,7 +227,7 @@ fn is_date_time(text: &str) -> bool {
     rest == "Z" || (rest.len() == 6 && rest.starts_with(['+', '-']) && rest[1..] == *"99:99")
 }
 
-fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
+pub(super) fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response> {
     if is_date_time(text) {
         Ok(Expr::value(text.to_owned()).cast_as(Alias::new("timestamptz")))
     } else {
@@ -245,11 +245,14 @@ fn instant_bound(text: &str, field: &'static str) -> Result<SimpleExpr, Response
 // the edges, such as `T24:00:00Z`, which it accepts. The check is its own statement so that the
 // list statement does not fail on a time. The other text filters are checked before the
 // transaction, so the list statement fails only for a fault of the server.
-async fn check_instants(
-    tx: &TenantTx,
+pub(super) async fn check_instants(
+    tx: &impl ConnectionTrait,
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<(), Response> {
+    if from.is_none() && to.is_none() {
+        return Ok(());
+    }
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -345,9 +348,7 @@ pub(super) async fn list_audit_events(
     let tx = TenantTx::begin(&database, principal.session.tenant_id)
         .await
         .map_err(database_error)?;
-    if query.from.is_some() || query.to.is_some() {
-        check_instants(&tx, query.from.as_deref(), query.to.as_deref()).await?;
-    }
+    check_instants(&tx, query.from.as_deref(), query.to.as_deref()).await?;
     let mut rows = select
         .into_model::<Row>()
         .all(&tx)

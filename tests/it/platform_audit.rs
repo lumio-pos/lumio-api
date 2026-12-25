@@ -1,3 +1,4 @@
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -86,6 +87,15 @@ async fn the_log_is_newest_first_and_each_filter_is_exact() {
     let of_person = format!("actorStaffId={}", person.id);
     for (query, expected) in [
         (of_person.clone(), &newest_first[..3]),
+        // `from` is in the range and `to` is not.
+        (
+            "from=2026-12-19T00:00:00Z&to=2027-01-20T03:12:00Z".to_owned(),
+            &newest_first[3..],
+        ),
+        (
+            "from=2026-12-20T08:00:00%2B08:00".to_owned(),
+            &newest_first[..4],
+        ),
         (
             format!("tenantId={SHOP}"),
             &[PAYMENT, BEFORE_THE_CONSOLE][..],
@@ -98,6 +108,14 @@ async fn the_log_is_newest_first_and_each_filter_is_exact() {
         ),
     ] {
         assert_eq!(page(&p, &owner, &query).await.0, expected, "{query}");
+    }
+    for (query, field) in [
+        ("from=2026-12-19", "from"),
+        ("to=2026-02-30T00:00:00Z", "to"),
+    ] {
+        let reply = send(&p.app, owner.get(&format!("{AUDIT_ENTRIES}?{query}"))).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(reply.body["errors"][0]["field"], field, "{query}");
     }
 }
 
