@@ -1,6 +1,6 @@
 use axum::{Json, response::Response};
 use sea_orm::{
-    ColumnTrait, EntityTrait, FromQueryResult, Order, QueryFilter, QuerySelect,
+    ColumnTrait, EntityTrait, ExprTrait, FromQueryResult, Order, QueryFilter, QuerySelect,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
     sea_query::Expr,
 };
@@ -14,7 +14,7 @@ use utoipa::{
 use super::{ConsoleMissing, ReadRefused, principal::PlatformPrincipal};
 use crate::{
     api::{
-        audit_events::json_of,
+        audit_events::{check_instants, instant_bound, json_of},
         cursor::{Cursor, CursorPaging},
         envelope::{array_result, success_body},
         error::{
@@ -131,6 +131,12 @@ pub(super) struct PlatformAuditEntryListQuery {
     /// How many entries a page holds, 1 to 200. Default 50.
     #[param(minimum = 1, maximum = 200, example = 50)]
     limit: Option<u64>,
+    /// Only entries at or after this instant, written as an RFC 3339 date-time with its zone.
+    #[param(format = DateTime, example = "2027-01-19T17:00:00Z")]
+    from: Option<String>,
+    /// Only entries before this instant, written as an RFC 3339 date-time with its zone.
+    #[param(format = DateTime, example = "2027-01-20T17:00:00Z")]
+    to: Option<String>,
     /// Only entries of this account, a `staffId` of `listPlatformAuditActors`. It may be removed since.
     #[param(format = "uuid", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8d01")]
     actor_staff_id: Option<String>,
@@ -179,7 +185,7 @@ impl TryFrom<Row> for PlatformAuditEntry {
     operation_id = "listPlatformAuditEntries",
     tag = crate::api::PLATFORM_TAG,
     summary = "List the log of Lumio staff",
-    description = "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. Each filter is an exact match, and the filters combine with and. A failed sign-in, `staff.sign_in_failed`, is listed only for the Owner role: for any other role the page leaves it out, and is empty when `action` asks for it. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
+    description = "Returns one page of what Lumio staff did, newest first, by `at` and then `id`, so entries with the same time never skip or repeat across pages. It needs `audit.view` and `invoices.view` together, because the entry of a payment shows its total. There is no `sort`. `from` is included and `to` is not. Every other filter is an exact match, and the filters combine with and. A failed sign-in, `staff.sign_in_failed`, is listed only for the Owner role: for any other role the page leaves it out, and is empty when `action` asks for it. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether entries follow, and `meta.nextCursor` is the `cursor` of the next page.",
     params(PlatformAuditEntryListQuery),
     security(("platformSession" = [])),
     responses(
@@ -207,6 +213,13 @@ pub(super) async fn list_platform_audit_entries(
         Expr::cust("\"platform_audit\".\"details\"::text"),
         "details",
     );
+    if let Some(from) = query.from.as_deref() {
+        select =
+            select.filter(Expr::col(platform_audit::Column::At).gte(instant_bound(from, "from")?));
+    }
+    if let Some(to) = query.to.as_deref() {
+        select = select.filter(Expr::col(platform_audit::Column::At).lt(instant_bound(to, "to")?));
+    }
     if let Some(actor) = uuid_param(query.actor_staff_id.as_deref(), "actorStaffId")? {
         select = select.filter(platform_audit::Column::StaffId.eq(actor));
     }
@@ -229,6 +242,7 @@ pub(super) async fn list_platform_audit_entries(
     );
 
     let tx = console.database.begin().await.map_err(database_error)?;
+    check_instants(&tx, query.from.as_deref(), query.to.as_deref()).await?;
     let mut rows = select
         .into_model::<Row>()
         .all(&tx)

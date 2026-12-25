@@ -445,10 +445,10 @@ Rules for every operation below, unless the operation says otherwise:
 
 - Method and path: `GET /platform/audit-entries`
 - Permission: `invoices.view` and `audit.view`.
-- Request: query `cursor`, `limit`, `actorStaffId` (uuid), `tenantId` (uuid), `action`.
+- Request: query `cursor`, `limit`, `from` (inclusive, date-time), `to` (exclusive, date-time), `actorStaffId` (uuid), `tenantId` (uuid), `action`.
 - Response: 200, `result` is an array of `PlatformAuditEntry`, cursor paging.
-- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. An entry with the action `staff.sign_in_failed` is listed only for a caller with the Owner role. For any other role the list is as if there were no such entry: `meta` does not show it, and `action=staff.sign_in_failed` gives an empty page and no refusal. No operation changes or deletes an entry.
-- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape, and on 24 December 2026 for the failed sign-ins.
+- Rules: newest first, by `at` and then `id`. There is no `sort`. Each filter but `from` and `to` is an exact match and the filters combine with and. `listPlatformAuditActors` gives the values of `actorStaffId`. An entry with the action `staff.sign_in_failed` is listed only for a caller with the Owner role. For any other role the list is as if there were no such entry: `meta` does not show it, and `action=staff.sign_in_failed` gives an empty page and no refusal. No operation changes or deletes an entry.
+- Status: Decided (PRD, story 7). Settled by the session on 23 December 2026 for the shape, on 24 December 2026 for the failed sign-ins, and on 25 December 2026 for `from` and `to` (LUM-349).
 
 ### listPlatformAuditActors
 
