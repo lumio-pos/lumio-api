@@ -14,7 +14,7 @@ Release 1, built. Paths follow `conventions.md`, "Path prefix".
 - Receipt settings per outlet (header, footer, paper width), the order ticket switch per outlet, and printer records per device. No printing on the server. Basis: owner decision 11 December 2026 for the ticket and its switch. The settings shape is assessment (`client-needs.md`, "Receipt and printer settings"), so a proposal (O1.SEL).
 - Promotions in release 1 are the discounts that a manager creates and a cashier picks. Basis: owner decision of 18 December 2026 (C8), on top of the decision of 17 December 2026. A discount can have a first and a last day (owner decision, 24 December 2026, LUM-235), and the till gives a buy 2 get 1 offer by itself (LUM-236). Other automatic promotions, such as hours of the day, wait for a later phase.
 - PBJT is set per item. Each item has the flag `isTaxed`, on by default and off for a service (`ItemSaleKind` in `catalogue.md`), and the bill applies PBJT only to lines whose item is taxed. Basis: owner decision of 18 December 2026 (C107). The flag lives in the catalogue area.
-- Settings are edited online in the web back office. Devices read them through sync. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
+- Settings are edited online, in the web back office or on a till for its staff member. The desktop cashier does so by role. Decided by the owner on 24 December 2026 (LUM-288). Devices sell with the settings of their sync pull. The device computes the bill and the server stores it as sent. `sync.md` flags a sale whose totals differ from the server's own sum.
 
 ## Resources
 
@@ -211,7 +211,7 @@ Settled by the session on 20 December 2026 (LUM-52): a user with the permission 
 Rules for every operation below, unless the operation says otherwise:
 
 - Paths, envelope and error body: `conventions.md`, "Path prefix" and "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `id_conflict`, `tenant_read_only`) and the 401 and 403 cases: "Shared failures". Lists: "Paging and sorting". Creates: "Creating a record" (the three creates here take a client-made `id`). Read-only tenant: "Read-only tenant". Outlet scope: "Outlet scope". An unknown outlet answers with the outlet-not-found code of the outlets area.
-- Caller: web back office with a session and, on unsafe methods, the CSRF header (`conventions.md`, "Credentials and permissions"). The printer operations also accept the device token of the device itself, and name it below.
+- Caller: web back office with a session and, on unsafe methods, the CSRF header (`conventions.md`, "Credentials and permissions"). The printer operations also accept the device token of the device itself, and name it below. The tender, discount and receipt settings operations, `getOutletBillSettings` and `updateOutletBillSettings` also serve a till for its staff member. `getBillSettings` and `updateBillSettings` stay in the back office. Settled by the session on 25 December 2026 (LUM-297).
 - Tags: `tenders`, `bill-settings`, `discounts`, `receipt-settings`, `printers`, as the operation groups below.
 - Permission names are proposals for the roles area to settle: `selling-settings.view` for reads, and `tenders.manage`, `bill-settings.manage`, `discounts.manage`, `receipt-settings.manage`, `printers.manage` for writes.
 - Error block for this area: `14`, "Selling settings".
@@ -223,7 +223,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`sortOrder`, `name`, `createdAt`, default `sortOrder`), `isActive` (boolean filter), `kind` (`TenderKind` filter).
 - Response: 200, `result` is an array of `Tender`, offset paging.
-- Rules: returns inactive tenders unless `isActive=true`. Cashier devices do not call it. They get tenders from the outlet pull entity. The order is `sort` and then `id`, so tenders with one value never skip or repeat across pages. A `sort` or `kind` that is not in the lists above is `invalid_query`. Settled by the session on 20 December 2026 (LUM-50).
+- Rules: returns inactive tenders unless `isActive=true`. A till sells with the tenders of the outlet pull entity and not with this list. The order is `sort` and then `id`, so tenders with one value never skip or repeat across pages. A `sort` or `kind` that is not in the lists above is `invalid_query`. Settled by the session on 20 December 2026 (LUM-50).
 - Status: Proposal (O1.SEL, 20).
 
 ### createTender
@@ -243,7 +243,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: path `tenderId` (uuid). Body `TenderUpdate`: any of `name`, `isActive`, `sortOrder`. `kind` cannot change.
 - Response: 200, `result` is `Tender`.
 - Errors: 404 `E-140003` tender not found. 409 `E-140001` name taken. 409 `E-140004` the `cash` tender cannot be made inactive.
-- Rules: making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120). Settled by the session on 20 December 2026 (LUM-50): a field that is absent or null stays as it is, and a body that changes nothing writes no audit entry and stamps nothing. A user who does not work in all outlets is refused with `E-180002`. `E-140001` is on the field `name`, `E-140004` on `isActive` and `E-140003` on the body. The write locks the tender row first, so a list of an outlet that names the tender at the same moment either comes first, and the turn-off removes it from that outlet, or comes second and is refused with `E-140005`. The audit entry is `tender.update`, with the changed fields. A rename, and a turn-off, stamp the outlets that hold the tender and are not archived. The turn-off removes the tender from archived outlets too. Turning on, and a new `sortOrder`, stamp nothing.
+- Rules: a till does not turn a tender on or off: `isActive` in its body is `E-100005` on that field, because off takes the tender out of every outlet and on does not bring it back. `null` counts as left out. Making a tender inactive removes it from the outlet tender list at once and from devices at their next sync (`DeviceOutletConfig`, `sync.md`). A sale a device made offline with it is still accepted at ingest. In the same transaction the tender leaves the selection of every outlet. Making it active again does not select it again. Proposal (C120). Settled by the session on 20 December 2026 (LUM-50): a field that is absent or null stays as it is, and a body that changes nothing writes no audit entry and stamps nothing. A user who does not work in all outlets is refused with `E-180002`. `E-140001` is on the field `name`, `E-140004` on `isActive` and `E-140003` on the body. The write locks the tender row first, so a list of an outlet that names the tender at the same moment either comes first, and the turn-off removes it from that outlet, or comes second and is refused with `E-140005`. The audit entry is `tender.update`, with the changed fields. A rename, and a turn-off, stamp the outlets that hold the tender and are not archived. The turn-off removes the tender from archived outlets too. Turning on, and a new `sortOrder`, stamp nothing.
 - Status: Proposal (O1.SEL, C12).
 
 ### listOutletTenders
@@ -311,7 +311,7 @@ Settled by the session on 20 December 2026 (LUM-51): the choices in the four ope
 - Permission: `selling-settings.view`.
 - Request: query `page`, `pageSize`, `sort` (`name`, `createdAt`, default `name`), `isActive` (boolean), `kind`, `scope`.
 - Response: 200, `result` is an array of `Discount`, offset paging.
-- Rules: cashier devices get discounts through sync, not through this route. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
+- Rules: a till sells with the discounts of its sync pull and not with this list. Returns inactive discounts unless `isActive=true`. The order is `sort` and then `id`, so discounts with one value never skip or repeat across pages. A `sort`, `kind` or `scope` that is not in the lists above is `invalid_query`. A user who works in some outlets only can read it.
 - Status: Proposal (O1.SEL, C11).
 
 ### createDiscount

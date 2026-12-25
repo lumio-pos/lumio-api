@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema, openapi::Schema};
 
 use super::{
-    OUTLET_EXAMPLE, ReportBadRange, ReportQuery, ReportRefused, outlets_of,
+    OUTLET_EXAMPLE, ReportBadRange, ReportQuery, outlets_of,
     query::{RANGE_FILTER, past_range, range_values},
     range::DateRange,
 };
@@ -24,8 +24,9 @@ use crate::{
             ApiError, DatabaseUnavailable, Internal, NotSignedIn, database_error, invalid_query,
         },
         fields::{stored_name, uuid_param},
+        outlets::StaffOutletReadRefused,
         paging::Paging,
-        principal::Principal,
+        principal::StaffPrincipal,
         query::ApiQuery,
         shifts::{CashMovement, CashMovementReason, movement_example, staff_names},
         subscription::utc_text,
@@ -278,20 +279,20 @@ fn record_order(sort: Option<&str>) -> Result<&'static str, Response> {
     operation_id = "getCashSummaryReport",
     tag = crate::api::REPORTS_TAG,
     summary = "Get the cash records of a range of business dates by reason",
-    description = "Returns the cash that the tills recorded as put in and taken out of their drawers, added up by reason, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A record counts on the business date and at the outlet of its shift, whatever its own time, as in `getDayCloseReport`, so the pay-ins and pay-outs of all reasons add up to `payIns` and `payOuts` of the same days. A wrong record is taken back by the opposite one, so `netAmount` is what the reason really moved. Cash refunds are not here, because the sales reports hold the refunds. A record of a shift the server does not hold is left out until the shift arrives, and a record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(ReportQuery),
-    security(("session" = [])),
+    description = "Returns the cash that the tills recorded as put in and taken out of their drawers, added up by reason, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view`, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, and an `outletId` that is not a UUID answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. A record counts on the business date and at the outlet of its shift, whatever its own time, as in `getDayCloseReport`, so the pay-ins and pay-outs of all reasons add up to `payIns` and `payOuts` of the same days. A wrong record is taken back by the opposite one, so `netAmount` is what the reason really moved. Cash refunds are not here, because the sales reports hold the refunds. A record of a shift the server does not hold is left out until the shift arrives, and a record on a till that has not synced is missing. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(ReportQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The cash summary.", body = CashSummaryReportBody),
         (status = BAD_REQUEST, response = inline(ReportBadRange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn get_cash_summary_report(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<ReportQuery>, Response>,
 ) -> Result<Json<CashSummaryReportBody>, Response> {
@@ -299,12 +300,12 @@ pub(in crate::api) async fn get_cash_summary_report(
     let ApiQuery(query) = query?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
-    let session = &principal.session;
-    let outlet_ids = outlets_of(session, outlet_id)?;
+    let person = principal.person_for_read();
+    let outlet_ids = outlets_of(person, outlet_id)?;
 
     // Taken before the snapshot, so every figure is at least as new as the time it states.
     let data_as_of = TimeDateTimeWithTimeZone::now_utc();
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let rows = summary_rows(&tx, &range, &outlet_ids).await?;
     tx.commit().await.map_err(database_error)?;
     let report = CashSummaryReport {
@@ -322,20 +323,20 @@ pub(in crate::api) async fn get_cash_summary_report(
     operation_id = "listCashMovementReport",
     tag = crate::api::REPORTS_TAG,
     summary = "List the cash records of a range of business dates",
-    description = "Returns one page of the pay-ins and pay-outs of the tills, with their notes, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view` and the session cookie of the back office, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `reason` or a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. `reason` filters before the page is cut. The order is `sort`, then `id`. `meta.total` is the number of records that match, over all pages. The records are those that `getCashSummaryReport` adds up, on the same business dates, so cash refunds are not listed. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(CashMovementReportQuery),
-    security(("session" = [])),
+    description = "Returns one page of the pay-ins and pay-outs of the tills, with their notes, from `businessDateFrom` to `businessDateTo`, both required and both included. It needs `reports.view`, and a bearer token answers 401. Without `outletId` it covers every outlet the user works in, an archived one included. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A missing parameter, a date that is not written `YYYY-MM-DD` or that no day has, an `outletId` that is not a UUID, a `reason` or a `sort` that is not listed, and a bad `page` or `pageSize` answer 400 `E-100008`. `businessDateFrom` after `businessDateTo` answers 400 `E-600001`, and a range of more than 93 days answers 400 `E-600002`. `reason` filters before the page is cut. The order is `sort`, then `id`. `meta.total` is the number of records that match, over all pages. The records are those that `getCashSummaryReport` adds up, on the same business dates, so cash refunds are not listed. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(CashMovementReportQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of cash records.", body = CashMovementReportListBody),
         (status = BAD_REQUEST, response = inline(ReportBadRange)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(ReportRefused)),
+        (status = FORBIDDEN, response = inline(StaffOutletReadRefused)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn list_cash_movement_report(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<CashMovementReportQuery>, Response>,
 ) -> Result<Json<CashMovementReportListBody>, Response> {
@@ -345,10 +346,10 @@ pub(in crate::api) async fn list_cash_movement_report(
     let order_by = record_order(query.sort.as_deref())?;
     let outlet_id = uuid_param(query.outlet_id.as_deref(), "outletId")?;
     let range = DateRange::parse(query.business_date_from, query.business_date_to)?;
-    let session = &principal.session;
-    let outlet_ids = outlets_of(session, outlet_id)?;
+    let person = principal.person_for_read();
+    let outlet_ids = outlets_of(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let mut values = range_values(&tx, &range, &outlet_ids);
     let mut from_where =
         format!("select m.*, r.business_date, r.outlet_id {RECORDS} where {RANGE_FILTER}");

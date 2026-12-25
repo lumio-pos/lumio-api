@@ -26,7 +26,7 @@ use crate::{
         },
         fields::{path_uuid, stored_name, text_param, uuid_param},
         paging::Paging,
-        principal::Principal,
+        principal::StaffPrincipal,
         query::ApiQuery,
         shifts::totals::{DAY_REFUNDS, DAY_SALES, day_values},
         subscription::utc_text,
@@ -242,13 +242,14 @@ fn order_of(sort: Option<&str>) -> Result<String, Response> {
     operation_id = "listDayCloseTenderPayments",
     tag = crate::api::TILL_CLOSE_TAG,
     summary = "List the non-cash payments of a business day",
-    description = "Returns one page of the non-cash payments and refunds of one outlet and one business date, so the owner can check them against a bank statement or an EDC slip. It needs `day-close-reports.view` and the session cookie of the back office, and a bearer token answers 401. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet, a filter id that is not a UUID, and a `sort` that is not listed answer 400 `E-100008`. Cash is never listed. A refund is a row of kind `refund` with the amount paid out, and a refund of 0 is not listed. The rows are those behind `tenderTotals` of `getDayCloseReport`: the payments of the sales of the shifts whose business date is the day, the refunds that name one of those shifts, and the refunds made in the business day that name no shift. The filters combine with and. The order is `sort`, then the sale id and the payment id in the same direction. `meta.total` counts the rows after the filters. There is no way to mark a row as matched. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns one page of the non-cash payments and refunds of one outlet and one business date, so the owner can check them against a bank statement or an EDC slip. It needs `day-close-reports.view`, and a bearer token answers 401. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A date that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet, a filter id that is not a UUID, and a `sort` that is not listed answer 400 `E-100008`. Cash is never listed. A refund is a row of kind `refund` with the amount paid out, and a refund of 0 is not listed. The rows are those behind `tenderTotals` of `getDayCloseReport`: the payments of the sales of the shifts whose business date is the day, the refunds that name one of those shifts, and the refunds made in the business day that name no shift. The filters combine with and. The order is `sort`, then the sale id and the payment id in the same direction. `meta.total` counts the rows after the filters. There is no way to mark a row as matched. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("businessDate" = String, Path, format = Date, description = "The business date, written `YYYY-MM-DD`.", example = "2026-12-20"),
         DayCloseTenderPaymentQuery,
+        StaffPrincipal,
     ),
-    security(("session" = [])),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of non-cash payments and refunds.", body = DayCloseTenderPaymentListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -259,7 +260,7 @@ fn order_of(sort: Option<&str>) -> Result<String, Response> {
     ),
 )]
 pub(in crate::api) async fn list_day_close_tender_payments(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path((outlet_id, business_date)): Path<(String, String)>,
     query: Result<ApiQuery<DayCloseTenderPaymentQuery>, Response>,
@@ -274,10 +275,10 @@ pub(in crate::api) async fn list_day_close_tender_payments(
     let shift_id = uuid_param(query.shift_id.as_deref(), "shiftId")?;
     let reference_number = text_param(query.reference_number.as_deref(), "referenceNumber")?;
     check_date(&business_date, "businessDate")?;
-    let session = &principal.session;
-    in_scope(session, outlet_id)?;
+    let person = principal.person_for_read();
+    in_scope(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let date = read_day(&tx, outlet_id, &business_date).await?;
     let day = BusinessDay::of(&tx, outlet_id, date).await?;
 

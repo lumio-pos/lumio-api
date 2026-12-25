@@ -29,14 +29,14 @@ use super::{
     envelope::{EmptySuccessBody, Meta, array_result, object_result, success_body},
     error::{
         ApiError, DatabaseUnavailable, Internal, InvalidBodyOrPathRequest, InvalidBodyRequest,
-        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, PermissionRefused, constraint,
+        InvalidQueryRequest, NotSignedIn, PayloadTooLarge, StaffReadRefused, constraint,
         database_error, invalid_field, invalid_query, response_examples, response_type, sqlstate,
     },
     fields::{body_uuid, display_text, path_uuid, text_param, uuid},
     items::{SEARCH_MAX, contains_pattern},
     json::ApiJson,
     paging::{Paging, Sort},
-    principal::Principal,
+    principal::{Principal, StaffPrincipal},
     query::ApiQuery,
     read_only::ensure_writable,
     roles::STAFF_ROLE_KEY,
@@ -49,7 +49,7 @@ use crate::{
         Database, TenantTx,
         entity::{role, sale_line_discount, staff},
     },
-    identity::{self, Session},
+    identity::{self, Person},
     permission::Permission,
 };
 use scope::Target;
@@ -279,24 +279,25 @@ pub(super) struct StaffListQuery {
 
 response_examples!(
     StaffListRefused,
-    "The user lacks the permission the operation needs (`E-110011`), or `outletId` is not an outlet the user works in (`E-180002`).",
+    "The signed-in user or the staff member of a cashier device lacks the permission the operation needs (`E-110011`), or `outletId` is not an outlet the user works in, or not the one of the device (`E-180002`).",
     [
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(
     StaffWriteRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), an outlet the user does not work in, also one that a profile whose role changes works in, or `hasAllOutlets` set by a user who does not work in all outlets (`E-180002`), or a role that holds a permission the user lacks (`E-130005`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`), a tenant whose subscription is read-only (`E-100010`), an outlet the user does not work in, or another one than that of the device, also one that a profile whose role changes works in, `hasAllOutlets` set by a device or by a user who does not work in all outlets (`E-180002`), a role that holds a permission the caller lacks, or a new role from a device for a profile with a back-office account (`E-130005`).",
     [
         (
             "crossSite",
@@ -305,7 +306,7 @@ response_examples!(
         ),
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
@@ -315,15 +316,16 @@ response_examples!(
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
         (
             "exceedsOwn",
-            "The profile holds, or would hold, a role with a permission the user lacks.",
+            "The profile holds, or would hold, a role with a permission the caller lacks.",
             ApiError::RoleExceedsOwnPermissions
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(
@@ -355,7 +357,7 @@ response_examples!(
 
 response_examples!(
     DeactivateStaffRefused,
-    "A request from another site or without a matching CSRF token (`E-110007`), a user who lacks the permission the operation needs (`E-110011`), or a profile whose role holds a permission the user lacks (`E-130005`).",
+    "A request from another site or without a matching CSRF token (`E-110007`), a user or a staff member of a cashier device who lacks the permission the operation needs (`E-110011`), a profile whose role holds a permission the caller lacks, or one with a back-office account that a device deactivates (`E-130005`).",
     [
         (
             "crossSite",
@@ -364,15 +366,16 @@ response_examples!(
         ),
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "exceedsOwn",
-            "The role of the profile holds a permission the user lacks.",
+            "The role of the profile holds a permission the caller lacks.",
             ApiError::RoleExceedsOwnPermissions
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 response_examples!(
@@ -498,13 +501,13 @@ fn describe(row: &staff::Model, outlet_ids: &[Uuid]) -> Value {
     })
 }
 
-fn view(session: &Session, row: staff::Model, outlet_ids: &[Uuid]) -> Staff {
+fn view(person: &Person, row: staff::Model, outlet_ids: &[Uuid]) -> Staff {
     Staff {
         id: row.id.to_string(),
         name: row.name,
         role_id: row.role_id.to_string(),
         has_all_outlets: row.has_all_outlets,
-        outlet_ids: texts(&scope::shown(session, outlet_ids)),
+        outlet_ids: texts(&scope::shown(person, outlet_ids)),
         is_active: row.deactivated_at.is_none(),
         has_back_office_access: row.account_id.is_some(),
         is_pin_set: row.pin_set_at.is_some(),
@@ -514,9 +517,9 @@ fn view(session: &Session, row: staff::Model, outlet_ids: &[Uuid]) -> Staff {
     }
 }
 
-async fn one(tx: &TenantTx, session: &Session, row: staff::Model) -> Result<Staff, ApiError> {
+async fn one(tx: &TenantTx, person: &Person, row: staff::Model) -> Result<Staff, ApiError> {
     let outlet_ids = scope::outlet_ids_of(tx, row.id).await?;
-    Ok(view(session, row, &outlet_ids))
+    Ok(view(person, row, &outlet_ids))
 }
 
 // The role of a request, which must be one of the tenant.
@@ -631,9 +634,9 @@ impl StaffUpdate {
     operation_id = "listStaff",
     tag = super::STAFF_TAG,
     summary = "List the staff profiles the user can see",
-    description = "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. `search` keeps the profiles whose name holds that text, ignoring letter case. The order is `sort`, then `id`.",
-    params(StaffListQuery),
-    security(("session" = [])),
+    description = "Returns one page of the staff profiles of the tenant that the user can see, and `meta.total` counts only those. A user who works in all outlets sees every profile. A user who works in some outlets sees a profile only when it does not work in all outlets and shares an outlet with the user. A cashier device calls it for its staff member, in its own outlet only, so a profile that works in all outlets is not listed. It needs `staff.view`. `outletId` keeps the profiles that work in that outlet, those that work in all outlets included, and an outlet the user does not work in, an unknown one included, answers 403 `E-180002`. `isActive` keeps active or deactivated profiles. Without it the list holds both. `search` keeps the profiles whose name holds that text, ignoring letter case. The order is `sort`, then `id`.",
+    params(StaffListQuery, StaffPrincipal),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of staff profiles.", body = StaffListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -644,7 +647,7 @@ impl StaffUpdate {
     ),
 )]
 pub(super) async fn list_staff(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     query: Result<ApiQuery<StaffListQuery>, Response>,
 ) -> Result<Json<StaffListBody>, Response> {
@@ -657,12 +660,12 @@ pub(super) async fn list_staff(
         .as_deref()
         .map(|id| path_uuid(id, "outletId"))
         .transpose()?;
-    let session = &principal.session;
-    if outlet_id.is_some_and(|id| !session.outlet_ids.contains(&id)) {
+    let person = principal.person_for_read();
+    if outlet_id.is_some_and(|id| !person.outlet_ids.contains(&id)) {
         return Err(ApiError::OutletOutOfScope.into());
     }
 
-    let mut select = staff::Entity::find().filter(scope::visible_to(session));
+    let mut select = staff::Entity::find().filter(scope::visible_to(person));
     match query.is_active {
         Some(true) => select = select.filter(staff::Column::DeactivatedAt.is_null()),
         Some(false) => select = select.filter(staff::Column::DeactivatedAt.is_not_null()),
@@ -687,7 +690,7 @@ pub(super) async fn list_staff(
         staff::Column::Id,
     );
 
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
     let (rows, total) = paging.fetch(&tx, select).await?;
@@ -698,7 +701,7 @@ pub(super) async fn list_staff(
         .into_iter()
         .map(|row| {
             let outlet_ids = outlets.remove(&row.id).unwrap_or_default();
-            view(session, row, &outlet_ids)
+            view(person, row, &outlet_ids)
         })
         .collect();
     Ok(Json(StaffListBody::new(staff, paging.meta(total))))
@@ -710,33 +713,36 @@ pub(super) async fn list_staff(
     operation_id = "getStaff",
     tag = super::STAFF_TAG,
     summary = "Get a staff profile",
-    description = "Returns one staff profile, active or not. It needs `staff.view`. A profile that does not exist, belongs to another tenant, or that the user cannot see, because it works in all outlets or in none the user works in, answers 404 `E-160001`.",
-    params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
-    security(("session" = [])),
+    description = "Returns one staff profile, active or not. It needs `staff.view`. A profile that does not exist, belongs to another tenant, or that the user cannot see, because it works in all outlets or in none the user works in, answers 404 `E-160001`. A cashier device calls it for its staff member, in its own outlet only, so a profile that works in all outlets is not found.",
+    params(
+        ("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("device" = [])),
     responses(
         (status = OK, description = "The staff profile.", body = StaffBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = NOT_FOUND, response = inline(StaffMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(super) async fn get_staff(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(staff_id): Path<String>,
 ) -> Result<Json<StaffBody>, Response> {
     principal.require(Permission::StaffView)?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
-    let session = &principal.session;
-    let tx = TenantTx::begin(&database, session.tenant_id)
+    let person = principal.person_for_read();
+    let tx = TenantTx::begin(&database, person.tenant_id)
         .await
         .map_err(database_error)?;
-    let (row, outlet_ids) = scope::read(&tx, session, staff_id).await?;
+    let (row, outlet_ids) = scope::read(&tx, person, staff_id).await?;
     tx.commit().await.map_err(database_error)?;
-    Ok(single(view(session, row, &outlet_ids)))
+    Ok(single(view(person, row, &outlet_ids)))
 }
 
 #[utoipa::path(
@@ -745,7 +751,8 @@ pub(super) async fn get_staff(
     operation_id = "createStaff",
     tag = super::STAFF_TAG,
     summary = "Create a staff profile",
-    description = "Creates a staff profile with the `id` the client made, with no account. It needs `staff.manage`. A `roleId` or an outlet that is not one of the tenant is refused as `E-100005` on that field. A role that holds a permission the user lacks answers 403 `E-130005`, so a manager cannot create an owner. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010`. Two profiles may share a name. A repeat of the same `id` with the same values answers 200 with the stored profile and changes nothing, and the same `id` with other values answers 409 `E-100009`. The write is recorded as `staff.create`.",
+    description = "Creates a staff profile with the `id` the client made, with no account. It needs `staff.manage`. A `roleId` or an outlet that is not one of the tenant is refused as `E-100005` on that field. A role that holds a permission the user lacks answers 403 `E-130005`, so a manager cannot create an owner. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. An archived outlet answers 409 `E-180004`. A tenant in `read_only` gets 403 `E-100010`. Two profiles may share a name. A repeat of the same `id` with the same values answers 200 with the stored profile and changes nothing, and the same `id` with other values answers 409 `E-100009`. A cashier device calls it for its staff member, in its own outlet only: `outletIds` holds that outlet and `hasAllOutlets` is false, else 403 `E-180002`. The write is recorded as `staff.create`.",
+    params(StaffPrincipal),
     request_body(
         content = StaffCreate,
         description = "The new profile.",
@@ -757,7 +764,7 @@ pub(super) async fn get_staff(
             "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"],
         }),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = CREATED, description = "The profile is created.", body = StaffBody),
         (status = OK, description = "The `id` and the values repeat an earlier create, so the stored profile is returned and nothing changed.", body = StaffBody),
@@ -772,7 +779,7 @@ pub(super) async fn get_staff(
     ),
 )]
 pub(super) async fn create_staff(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     body: Result<ApiJson<StaffCreate>, Response>,
 ) -> Result<(StatusCode, Json<StaffBody>), Response> {
@@ -780,17 +787,17 @@ pub(super) async fn create_staff(
     let ApiJson(body) = body?;
     let new = body.check()?;
 
-    let (tx, session) = principal
+    let (tx, person) = principal
         .begin_access_write(&database, Permission::StaffManage, None)
         .await?;
-    let session = &session;
+    let person = &person;
     ensure_writable(&tx).await?;
-    if !session.has_all_outlets() && new.has_all_outlets {
+    if !person.has_all_outlets() && new.has_all_outlets {
         return Err(ApiError::OutletOutOfScope.into());
     }
-    let outlets = scope::lock_outlets(&tx, session, &new.outlet_ids).await?;
+    let outlets = scope::lock_outlets(&tx, person, &new.outlet_ids).await?;
     let role = find_role(&tx, new.role_id).await?;
-    guard::ensure_within_rights(session, &role)?;
+    guard::ensure_within_rights(person, &role)?;
 
     let values = new.values();
     let hash = create::hash(&values);
@@ -812,7 +819,7 @@ pub(super) async fn create_staff(
             scope::assign(&tx, new.id, &[], &new.outlet_ids).await?;
             audit::record(
                 &tx,
-                session.actor(),
+                person.actor(),
                 "staff.create",
                 "staff",
                 new.id,
@@ -823,13 +830,13 @@ pub(super) async fn create_staff(
             .map_err(database_error)?;
             let reach = Reach::of(&row, &new.outlet_ids);
             // The stamp is the last statement, so the read comes before it.
-            let staff = one(&tx, session, row).await?;
+            let staff = one(&tx, person, row).await?;
             stamp_staff(&tx, new.id, &Reach::none(), &reach)
                 .await
                 .map_err(database_error)?;
             (StatusCode::CREATED, staff)
         }
-        Created::Repeat(row) => (StatusCode::OK, one(&tx, session, row).await?),
+        Created::Repeat(row) => (StatusCode::OK, one(&tx, person, row).await?),
     };
     tx.commit().await.map_err(database_error)?;
     Ok((status, single(staff)))
@@ -841,14 +848,17 @@ pub(super) async fn create_staff(
     operation_id = "updateStaff",
     tag = super::STAFF_TAG,
     summary = "Change a staff profile",
-    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in, and cannot change the role of a profile that also works in another outlet, which answers 403 `E-180002`. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`, and so does taking the last holder that works in all outlets out of all outlets. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. The write is recorded as `staff.update`, with the changed fields only.",
-    params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
+    description = "Changes the fields that the body names and leaves the others. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. `roleId` and the outlets are refused as `E-100005` on that field when they are not ones of the tenant, and so is a result that breaks the rules of `outletIds` in `createStaff`. An outlet the user does not work in, an unknown one included, and `hasAllOutlets` true from a user who does not work in all outlets, answer 403 `E-180002`. A user who works in some outlets replaces only the part of the profile's outlets that they work in, and cannot change the role of a profile that also works in another outlet, which answers 403 `E-180002`. A profile whose current role or new role holds a permission the user lacks answers 403 `E-130005`, so a manager cannot edit or move an owner. Moving the last active holder of the Owner role to another role answers 409 `E-130007`, and so does taking the last holder that works in all outlets out of all outlets. An archived outlet that the request adds answers 409 `E-180004`, and one the profile holds already may stay or go. A tenant in `read_only` gets 403 `E-100010`. A body that changes nothing writes nothing and records no audit entry. A role change reaches a signed-in user at their next request, and cancels the pending invitation of the profile in the same transaction, recorded as `invitation.cancel`. A change of the outlets does not. A cashier device calls it for its staff member, in its own outlet only, and `hasAllOutlets` or `outletIds` in its body is refused as `E-100005` on that field. A new role from a device for a profile with a back-office account answers 403 `E-130005`. The write is recorded as `staff.update`, with the changed fields only.",
+    params(
+        ("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"),
+        StaffPrincipal,
+    ),
     request_body(
         content = StaffUpdate,
         description = "The fields to change.",
         example = json!({"name": "Agus S.", "outletIds": ["0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"]}),
     ),
-    security(("session" = [], "csrf" = [])),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The staff profile after the change.", body = StaffBody),
         (status = BAD_REQUEST, response = inline(InvalidBodyOrPathRequest)),
@@ -862,7 +872,7 @@ pub(super) async fn create_staff(
     ),
 )]
 pub(super) async fn update_staff(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(staff_id): Path<String>,
     body: Result<ApiJson<StaffUpdate>, Response>,
@@ -870,15 +880,19 @@ pub(super) async fn update_staff(
     principal.require(Permission::StaffManage)?;
     let ApiJson(body) = body?;
     let staff_id = path_uuid(&staff_id, "staffId")?;
+    principal.refuse_from_till(&[
+        ("hasAllOutlets", body.has_all_outlets.is_some()),
+        ("outletIds", body.outlet_ids.is_some()),
+    ])?;
     let change = body.check()?;
 
-    let (tx, session) = principal
+    let (tx, person) = principal
         .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
         .await?;
-    let session = &session;
+    let person = &person;
     ensure_writable(&tx).await?;
-    let target = scope::load(&tx, session, staff_id).await?;
-    if !session.has_all_outlets() && change.has_all_outlets == Some(true) {
+    let target = scope::load(&tx, person, staff_id).await?;
+    if !person.has_all_outlets() && change.has_all_outlets == Some(true) {
         return Err(ApiError::OutletOutOfScope.into());
     }
 
@@ -888,10 +902,10 @@ pub(super) async fn update_staff(
     if has_all_outlets && !requested.is_empty() {
         return Err(outlets_mismatch());
     }
-    let outlets = scope::lock_outlets(&tx, session, requested).await?;
+    let outlets = scope::lock_outlets(&tx, person, requested).await?;
     let outlet_ids = match (&change.outlet_ids, has_all_outlets) {
         (_, true) => Vec::new(),
-        (Some(requested), false) => scope::merged(session, &target.outlet_ids, requested),
+        (Some(requested), false) => scope::merged(person, &target.outlet_ids, requested),
         (None, false) => target.outlet_ids.clone(),
     };
     if !has_all_outlets && !(1..=OUTLETS_MAX).contains(&outlet_ids.len()) {
@@ -903,11 +917,12 @@ pub(super) async fn update_staff(
         _ => None,
     };
     if new_role.is_some() {
-        guard::ensure_within_outlets(session, &target)?;
+        guard::ensure_within_outlets(person, &target)?;
+        guard::ensure_no_login_on_till(person, &target)?;
     }
-    guard::ensure_within_rights(session, &target.role)?;
+    guard::ensure_within_rights(person, &target.role)?;
     if let Some(role) = &new_role {
-        guard::ensure_within_rights(session, role)?;
+        guard::ensure_within_rights(person, role)?;
     }
     if new_role.is_some() || (target.row.has_all_outlets && !has_all_outlets) {
         guard::ensure_owner_stays(&tx, &target).await?;
@@ -947,10 +962,10 @@ pub(super) async fn update_staff(
             scope::assign(&tx, staff_id, &target.outlet_ids, &outlet_ids).await?;
         }
         if new_role.is_some() {
-            invitations::cancel_pending(&tx, session.actor(), staff_id).await?;
+            invitations::cancel_pending(&tx, person.actor(), staff_id).await?;
         }
         changes
-            .write(&tx, session.actor(), "staff.update", "staff", staff_id)
+            .write(&tx, person.actor(), "staff.update", "staff", staff_id)
             .await
             .map_err(database_error)?;
         stamp_staff(
@@ -963,7 +978,7 @@ pub(super) async fn update_staff(
         .map_err(database_error)?;
         updated
     };
-    let staff = view(session, row, &outlet_ids);
+    let staff = view(person, row, &outlet_ids);
     tx.commit().await.map_err(database_error)?;
     Ok(single(staff))
 }
@@ -974,9 +989,12 @@ pub(super) async fn update_staff(
     operation_id = "deactivateStaff",
     tag = super::STAFF_TAG,
     summary = "Deactivate a staff profile",
-    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile and the pending invitations the profile made, each recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. It works when the tenant is `read_only`.",
-    params(("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1")),
-    security(("session" = [], "csrf" = [])),
+    description = "Deactivates a profile, which stays for history with its role and outlets. It needs `staff.manage`. A profile that the user cannot see answers 404 `E-160001`. A profile whose role holds a permission the user lacks answers 403 `E-130005`. The last active holder of the Owner role answers 409 `E-130007`, and a holder that works in all outlets counts only others that do too. It ends every session, owner-app access token and refresh token of the linked account at once, so the next request with one answers 401 `E-110006` (`E-110012` for a refresh token), and a new sign-in answers `E-110005`. It also cancels the pending invitation of the profile and the pending invitations the profile made, each recorded as `invitation.cancel`, and ends the enrolment codes the profile made that are still live. A profile that is deactivated already is returned as it is, so a repeat is safe, and only the first deactivation is recorded, as `staff.deactivate`. A cashier device calls it for its staff member, in its own outlet only, and a profile with a back-office account answers it 403 `E-130005`. It works when the tenant is `read_only`.",
+    params(
+        ("staffId" = String, Path, format = "uuid", description = "The staff profile.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8cd1"),
+        StaffPrincipal,
+    ),
+    security(("session" = [], "csrf" = []), ("device" = [])),
     responses(
         (status = OK, description = "The deactivated profile, with `isActive` false.", body = StaffBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -989,7 +1007,7 @@ pub(super) async fn update_staff(
     ),
 )]
 pub(super) async fn deactivate_staff(
-    principal: Principal,
+    principal: StaffPrincipal,
     State(database): State<Database>,
     Path(staff_id): Path<String>,
 ) -> Result<Json<StaffBody>, Response> {
@@ -999,12 +1017,13 @@ pub(super) async fn deactivate_staff(
 
     // No `ensure_writable`: a lapsed tenant may still lock people out (`docs/contract/conventions.md`,
     // "Read-only tenant").
-    let (tx, session) = principal
+    let (tx, person) = principal
         .begin_access_write(&database, Permission::StaffManage, Some(staff_id))
         .await?;
-    let session = &session;
-    let mut target = scope::load(&tx, session, staff_id).await?;
-    guard::ensure_within_rights(session, &target.role)?;
+    let person = &person;
+    let mut target = scope::load(&tx, person, staff_id).await?;
+    guard::ensure_no_login_on_till(person, &target)?;
+    guard::ensure_within_rights(person, &target.role)?;
     guard::ensure_owner_stays(&tx, &target).await?;
     if target.row.deactivated_at.is_none() {
         let before = Reach::of(&target.row, &target.outlet_ids);
@@ -1023,9 +1042,9 @@ pub(super) async fn deactivate_staff(
         identity::revoke_staff_access(&tx, staff_id)
             .await
             .map_err(database_error)?;
-        invitations::cancel_pending_of_or_by(&tx, session.actor(), staff_id).await?;
+        invitations::cancel_pending_of_or_by(&tx, person.actor(), staff_id).await?;
         enrolment_code::end_codes_made_by(&tx, staff_id, now).await?;
-        record_activity(&tx, session, staff_id, false).await?;
+        record_activity(&tx, person, staff_id, false).await?;
         let after = Reach::of(&target.row, &target.outlet_ids);
         stamp_staff(&tx, staff_id, &before, &after)
             .await
@@ -1035,13 +1054,13 @@ pub(super) async fn deactivate_staff(
         row, outlet_ids, ..
     } = target;
     tx.commit().await.map_err(database_error)?;
-    Ok(single(view(session, row, &outlet_ids)))
+    Ok(single(view(person, row, &outlet_ids)))
 }
 
 // The audit entry of a deactivation or a reactivation.
 async fn record_activity(
     tx: &TenantTx,
-    session: &Session,
+    person: &Person,
     staff_id: Uuid,
     is_active: bool,
 ) -> Result<(), ApiError> {
@@ -1053,7 +1072,7 @@ async fn record_activity(
     let mut changes = Changes::default();
     changes.record("isActive", !is_active, is_active);
     changes
-        .write(tx, session.actor(), action, "staff", staff_id)
+        .write(tx, person.actor(), action, "staff", staff_id)
         .await
         .map_err(database_error)
 }

@@ -311,7 +311,7 @@ Rules shared by every operation below:
 - Envelope, errors and request id: `conventions.md`, "Envelope, errors and request id". Shared failures (`invalid_body`, `invalid_query`, `invalid_cursor` and the 401 and 403 cases) are in "Shared failures". Paging and sort names: "Paging and sorting".
 - Outlet scope: "Outlet scope". A shift looked up by its id in an outlet outside the caller's scope answers `E-150001`.
 - Read-only tenant: every read here stays available, because reports and export stay available (`conventions.md`, "Read-only tenant"). `forceCloseShift` is a write and is refused with `tenant_read_only` unless it is on the allow-list there. Proposal (C1).
-- Callers: the web back office with a session cookie, or the owner app with a bearer token (`conventions.md`, "Credentials and permissions"). Permission names are a proposal (O1.ROL).
+- Callers: the web back office with a session cookie, or the owner app with a bearer token (`conventions.md`, "Credentials and permissions"). `listShifts`, `getShiftReport` and the three day-close reads also serve a till for its staff member, for the outlet of the till only. Settled by the session on 25 December 2026 (LUM-297). Permission names are a proposal (O1.ROL).
 - Tag: `shifts`, except the day-close routes, tag `till-close`. Error block for this area: `15`.
 
 Area error codes:
@@ -334,7 +334,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 ### listShifts
 
 - Method and path: `GET /shifts`
-- Caller: web back office, owner app.
+- Caller: web back office, owner app, a till for its staff member.
 - Permission: `shifts.view`.
 - Request: query `outletId` (uuid, optional), `deviceId` (uuid, optional), `status` (`open` or `closed`, optional), `hasCashDifference` (boolean, optional: `true` lists the shifts whose `cashDifference` is not 0, `false` those where it is 0, and a shift that is open or was closed without a count is in neither), `businessDateFrom` and `businessDateTo` (inclusive, optional), `limit` (1 to 200, default 50), `cursor` (opaque, optional), `sort` (`openedAt` or `-openedAt`, default `-openedAt`).
 - Response: 200, `result` is an array of `Shift`. Cursor paging with no total, because shifts keep growing.
@@ -367,7 +367,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 ### getShiftReport
 
 - Method and path: `GET /shifts/{shiftId}/report`
-- Caller: web back office, owner app. The cashier prints its own copy offline from local data.
+- Caller: web back office, owner app, a till for its staff member. The cashier prints its own copy offline from local data.
 - Permission: `shifts.view`.
 - Request: path `shiftId`.
 - Response: 200, `result` is `ShiftReport`.
@@ -390,7 +390,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 - Method and path: `GET /outlets/{outletId}/day-close-reports/{businessDate}`
 - Tag: `till-close`
-- Caller: web back office, owner app.
+- Caller: web back office, owner app, a till for its staff member.
 - Permission: `day-close-reports.view`.
 - Request: path `outletId` (uuid), `businessDate` (date).
 - Response: 200, `result` is `DayCloseReport`.
@@ -402,7 +402,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 - Method and path: `GET /outlets/{outletId}/day-close-reports/{businessDate}/non-cash-payments`
 - Tag: `till-close`
-- Caller: web back office, with the session cookie only. A bearer token answers 401. Settled by the session on 21 December 2026 (LUM-64).
+- Caller: web back office with the session cookie, and a till for its staff member. A bearer token answers 401, settled by the session on 21 December 2026 (LUM-64).
 - Permission: `day-close-reports.view`.
 - Request: path `outletId`, `businessDate`. Query `tenderId` (uuid, optional), `referenceNumber` (string, optional, exact match, for finding a bank line), `hasReference` (boolean, optional, false finds payments with no reference number), `deviceId` (optional), `shiftId` (optional), `page` (default 1), `pageSize` (default 50), `sort` (`paidAt`, `amount`, `referenceNumber`, each with optional `-`, default `paidAt`). A tie is broken by `saleId`, then `paymentId`, in the same direction, and a row with no reference number comes last in either direction of `referenceNumber`. Settled by the session on 21 December 2026 (LUM-64).
 - Response: 200, `result` is an array of `DayCloseTenderPayment`. Offset paging with a total, because one outlet day is a bounded list.
@@ -414,7 +414,7 @@ A report call has a statement limit of 10 seconds (C56), for each statement and 
 
 - Method and path: `GET /outlets/{outletId}/day-close-reports`
 - Tag: `till-close`
-- Caller: web back office, owner app.
+- Caller: web back office, owner app, a till for its staff member.
 - Permission: `day-close-reports.view`.
 - Request: path `outletId`. Query `businessDateFrom` and `businessDateTo` (inclusive, both required), `page` (default 1), `pageSize` (default 31), `sort` (`businessDate` or `-businessDate`, default `-businessDate`).
 - Response: 200, `result` is an array of `DayCloseSummary`, one per business date in the range, newest first by default. Offset paging with a total.

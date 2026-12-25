@@ -31,7 +31,7 @@ use super::{
     },
     fields::path_uuid,
     paging::Paging,
-    principal::AnyPrincipal,
+    principal::{AnyPrincipal, StaffPrincipal},
     query::ApiQuery,
     shifts::{
         Shift, ShiftCashBreakdown, TenderTotal, breakdown_example, shift_example,
@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     db::{Database, TenantTx},
-    identity::Session,
+    identity::Person,
     permission::Permission,
 };
 
@@ -325,19 +325,20 @@ pub(super) struct DayCloseListQuery {
 
 response_examples!(
     DayCloseRefused,
-    "The user lacks `day-close-reports.view` (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included (`E-180002`).",
+    "The signed-in user or the staff member of a cashier device lacks `day-close-reports.view` (`E-110011`), or `outletId` is not an outlet the user works in, an unknown one included, or not the one of the device (`E-180002`).",
     [
         (
             "permission",
-            "The user lacks the permission.",
+            "The user or the staff member lacks the permission.",
             ApiError::PermissionDenied
         ),
         (
             "outOfScope",
-            "The outlet is outside the user's outlets.",
+            "The outlet is outside the caller's outlets.",
             ApiError::OutletOutOfScope
         ),
-    ]
+    ],
+    staff_on_till
 );
 
 /// A transaction of a report. It reads one snapshot, so the totals, the shifts and the counts of a
@@ -358,8 +359,8 @@ pub(in crate::api) async fn report_tx(
 
 /// Refuses an outlet the user does not work in, an unknown or foreign one included, as `listShifts`
 /// does, so the answer never says whether an outlet exists.
-pub(super) fn in_scope(session: &Session, outlet_id: Uuid) -> Result<(), ApiError> {
-    if session.outlet_ids.contains(&outlet_id) {
+pub(super) fn in_scope(person: &Person, outlet_id: Uuid) -> Result<(), ApiError> {
+    if person.outlet_ids.contains(&outlet_id) {
         Ok(())
     } else {
         Err(ApiError::OutletOutOfScope)
@@ -461,12 +462,13 @@ fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<Ti
     operation_id = "getDayCloseReport",
     tag = crate::api::TILL_CLOSE_TAG,
     summary = "Get the day close of an outlet for a business date",
-    description = "Returns the day close of one outlet and one business date: the totals per tender, the cash of the shifts added up, the shifts opened on the date, and the devices that may still hold sales of the day. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A `businessDate` that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet answers 400 `E-100008`. The server applies the cut-off and the time zone the outlet had on that date. Every figure is computed on each read from what the tills have pushed, and there is no day lock, so the report changes when a device that was offline syncs or when a refund is made. `isComplete` false means the totals are not final. `tenderTotals`, `cash` and `shifts` cover the shifts whose `businessDate` is the day: a sale counts in the day of its shift, whatever its own date, and a refund that names a shift counts in the day of that shift. A refund that names no shift, which is a non-cash refund made without one, counts in `tenderTotals` and in the non-cash payments of the day in which it was made, and in no shift. A sale that names a shift the server does not hold is in no total, and `unknownShiftOperationCount` counts it until the shift arrives. `listDayCloseTenderPayments` lists the non-cash payments. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns the day close of one outlet and one business date: the totals per tender, the cash of the shifts added up, the shifts opened on the date, and the devices that may still hold sales of the day. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A `businessDate` that is not written `YYYY-MM-DD`, that no day has, or that is after the current business date of the outlet answers 400 `E-100008`. The server applies the cut-off and the time zone the outlet had on that date. Every figure is computed on each read from what the tills have pushed, and there is no day lock, so the report changes when a device that was offline syncs or when a refund is made. `isComplete` false means the totals are not final. `tenderTotals`, `cash` and `shifts` cover the shifts whose `businessDate` is the day: a sale counts in the day of its shift, whatever its own date, and a refund that names a shift counts in the day of that shift. A refund that names no shift, which is a non-cash refund made without one, counts in `tenderTotals` and in the non-cash payments of the day in which it was made, and in no shift. A sale that names a shift the server does not hold is in no total, and `unknownShiftOperationCount` counts it until the shift arrives. `listDayCloseTenderPayments` lists the non-cash payments. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         ("businessDate" = String, Path, format = Date, description = "The business date, written `YYYY-MM-DD`.", example = "2026-12-20"),
+        StaffPrincipal,
     ),
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The day close.", body = DayCloseReportBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -477,17 +479,17 @@ fn days_of(first: TimeDate, last: TimeDate, newest_first: bool) -> Result<Vec<Ti
     ),
 )]
 pub(in crate::api) async fn get_day_close_report(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     Path((outlet_id, business_date)): Path<(String, String)>,
 ) -> Result<Json<DayCloseReportBody>, Response> {
     principal.require(Permission::DayCloseReportsView)?;
     let outlet_id = path_uuid(&outlet_id, "outletId")?;
     check_date(&business_date, "businessDate")?;
-    let session = &principal.session;
-    in_scope(session, outlet_id)?;
+    let person = principal.person_for_read();
+    in_scope(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let date = read_day(&tx, outlet_id, &business_date).await?;
     let facts = day::facts(&tx, outlet_id, date).await?;
     let report = day::report(&tx, facts).await?;
@@ -501,12 +503,13 @@ pub(in crate::api) async fn get_day_close_report(
     operation_id = "listDayCloseReports",
     tag = crate::api::TILL_CLOSE_TAG,
     summary = "List the day closes of an outlet over a range of business dates",
-    description = "Returns one summary for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, so the owner sees which days are incomplete without opening each one. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A date that is not written `YYYY-MM-DD` or that no day has, `businessDateFrom` after `businessDateTo`, a range of more than 93 days, a `businessDateTo` after the current business date of the outlet, and a `sort` that is not listed answer 400 `E-100008`. Each summary is worked out on the same basis as `getDayCloseReport`, so a past day changes when a device syncs or a refund is made. The days are cut into pages by `page` and `pageSize`, and `meta.total` is the number of days in the range. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    description = "Returns one summary for each business date from `businessDateFrom` to `businessDateTo`, both required and both included, so the owner sees which days are incomplete without opening each one. It needs `day-close-reports.view`. An `outletId` that the user does not work in, an unknown one included, answers 403 `E-180002`. A cashier device calls it for its staff member, in its own outlet only. A date that is not written `YYYY-MM-DD` or that no day has, `businessDateFrom` after `businessDateTo`, a range of more than 93 days, a `businessDateTo` after the current business date of the outlet, and a `sort` that is not listed answer 400 `E-100008`. Each summary is worked out on the same basis as `getDayCloseReport`, so a past day changes when a device syncs or a refund is made. The days are cut into pages by `page` and `pageSize`, and `meta.total` is the number of days in the range. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         DayCloseListQuery,
+        StaffPrincipal,
     ),
-    security(("session" = []), ("bearer" = [])),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "A page of day close summaries.", body = DayCloseSummaryListBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
@@ -517,7 +520,7 @@ pub(in crate::api) async fn get_day_close_report(
     ),
 )]
 pub(in crate::api) async fn list_day_close_reports(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     Path(outlet_id): Path<String>,
     query: Result<ApiQuery<DayCloseListQuery>, Response>,
@@ -533,10 +536,10 @@ pub(in crate::api) async fn list_day_close_reports(
     check_date(&query.business_date_from, "businessDateFrom")?;
     check_date(&query.business_date_to, "businessDateTo")?;
     check_order(&query.business_date_from, &query.business_date_to)?;
-    let session = &principal.session;
-    in_scope(session, outlet_id)?;
+    let person = principal.person_for_read();
+    in_scope(person, outlet_id)?;
 
-    let tx = report_tx(&database, session.tenant_id).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
     let (first, last) = read_days(
         &tx,
         outlet_id,

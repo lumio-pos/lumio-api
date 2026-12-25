@@ -1,8 +1,7 @@
-use std::marker::PhantomData;
-
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::{HeaderName, request::Parts},
+    response::Response,
 };
 use sea_orm::{
     ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, prelude::Uuid,
@@ -15,7 +14,7 @@ use super::{
         principal::{DevicePrincipal, usable_device},
         staff::{acting_person, signed_person},
     },
-    error::{ApiError, database_error, identity_error},
+    error::{ApiError, database_error, identity_error, invalid_field},
 };
 use crate::{
     db::{
@@ -66,13 +65,14 @@ pub(super) struct Principal {
 /// A route that needs a person is closed to a till until it takes this. The device token alone gets
 /// 401 `E-110006` here, so a till never acts with rights of its own. `P` is `AnyPrincipal` on a read
 /// that the owner app makes too. A read takes `person_for_read`. A write begins with `begin_write`,
-/// or with `begin_tenant_write` when it applies in every outlet, and is recorded with
-/// `Person::actor`, which names the till too.
-pub(super) struct StaffPrincipal<P = Principal> {
-    person: Person,
-    // The till that acts for the person. None for a signed-in user.
-    till: Option<DeviceSession>,
-    user: PhantomData<P>,
+/// with `begin_tenant_write` when it applies in every outlet, or with `begin_access_write` when it
+/// gives or takes access, and is recorded with `Person::actor`, which names the till too.
+pub(super) struct StaffPrincipal<P = Principal>(Caller<P>);
+
+enum Caller<P> {
+    User(P),
+    // The till, and the staff member whom it acts for.
+    Till(DeviceSession, Box<Person>),
 }
 
 impl AnyPrincipal {
@@ -121,32 +121,7 @@ impl Principal {
         permission: Permission,
         target: Option<Uuid>,
     ) -> Result<(TenantTx, Session), ApiError> {
-        let caller = self.session.staff_id;
-        let tx = TenantTx::begin(database, self.session.tenant_id)
-            .await
-            .map_err(database_error)?;
-        let locked = staff::Entity::find()
-            .filter(staff::Column::Id.is_in([caller, target.unwrap_or(caller)]))
-            .order_by_asc(staff::Column::Id)
-            .lock(LockType::NoKeyUpdate)
-            .all(&tx)
-            .await
-            .map_err(database_error)?;
-        let role_id = locked
-            .into_iter()
-            .find(|row| row.id == caller)
-            .ok_or(ApiError::NotSignedIn)?
-            .role_id;
-        // The Owner role never changes, so it needs no lock here. Two owners who both shared it
-        // would block each other in `guard::ensure_owner_stays`.
-        role::Entity::find_by_id((tx.tenant_id(), role_id))
-            .filter(role::Column::IsOwner.eq(false))
-            .lock(LockType::Share)
-            .one(&tx)
-            .await
-            .map_err(database_error)?;
-        // A statement of its own: one that waits for a lock sees the locked row as it is after the
-        // wait, but the rows it joins as they were before.
+        let tx = begin_with_caller_locked(database, &self.session, target).await?;
         let session = self
             .session
             .reread(&tx, &self.token)
@@ -158,15 +133,18 @@ impl Principal {
     }
 }
 
-impl<P> StaffPrincipal<P> {
+impl<P: AsRef<Person>> StaffPrincipal<P> {
     /// As `AnyPrincipal::require`.
     pub(super) fn require(&self, permission: Permission) -> Result<(), ApiError> {
-        require(&self.person, permission)
+        require(self.person_for_read(), permission)
     }
 
     /// The person as the request found them. A write takes the one of `begin_write` instead.
     pub(super) fn person_for_read(&self) -> &Person {
-        &self.person
+        match &self.0 {
+            Caller::User(user) => user.as_ref(),
+            Caller::Till(_, person) => person,
+        }
     }
 }
 
@@ -181,15 +159,12 @@ impl StaffPrincipal {
         database: &Database,
         permission: Permission,
     ) -> Result<(TenantTx, Person), ApiError> {
-        let tx = TenantTx::begin(database, self.person.tenant_id)
+        let tx = TenantTx::begin(database, self.person_for_read().tenant_id)
             .await
             .map_err(database_error)?;
-        let person = match &self.till {
-            Some(till) => {
-                usable_device(&tx, till).await?;
-                acting_person(&tx, till, self.person.staff_id).await?
-            }
-            None => self.person,
+        let person = match self.0 {
+            Caller::User(user) => *user.session.person,
+            Caller::Till(till, person) => person_now(&tx, &till, person.staff_id).await?,
         };
         require(&person, permission)?;
         Ok((tx, person))
@@ -206,17 +181,97 @@ impl StaffPrincipal {
         require_all_outlets(&person)?;
         Ok((tx, person))
     }
-}
 
-impl From<AnyPrincipal> for Person {
-    fn from(principal: AnyPrincipal) -> Self {
-        *principal.session.person
+    /// As `Principal::begin_access_write`. The staff member of a till is locked and read again as a
+    /// user is, with the answers of `begin_write`.
+    pub(super) async fn begin_access_write(
+        self,
+        database: &Database,
+        permission: Permission,
+        target: Option<Uuid>,
+    ) -> Result<(TenantTx, Person), ApiError> {
+        match self.0 {
+            Caller::User(user) => {
+                let (tx, session) = user
+                    .begin_access_write(database, permission, target)
+                    .await?;
+                Ok((tx, *session.person))
+            }
+            Caller::Till(till, person) => {
+                let tx = begin_with_caller_locked(database, &person, target).await?;
+                let person = person_now(&tx, &till, person.staff_id).await?;
+                require(&person, permission)?;
+                Ok((tx, person))
+            }
+        }
+    }
+
+    /// Refuses with 400 `E-100005` a body of a till that names a field which is changed in the back
+    /// office only. `fields` has each such field of the body, and whether the body names it.
+    pub(super) fn refuse_from_till(&self, fields: &[(&'static str, bool)]) -> Result<(), Response> {
+        let named = fields.iter().find(|(_, is_named)| *is_named);
+        match (&self.0, named) {
+            (Caller::Till(..), Some((field, _))) => Err(invalid_field(
+                *field,
+                format!("`{field}` is changed in the back office only."),
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
-impl From<Principal> for Person {
-    fn from(principal: Principal) -> Self {
-        *principal.session.person
+// The transaction of `begin_access_write` with its first locks: the staff rows, then the role of
+// the caller. What the caller may do is read after it, in a statement of its own: one that waits for
+// a lock sees the locked row as it is after the wait, but the rows it joins as they were before. That
+// read also refuses a caller whose row is gone.
+async fn begin_with_caller_locked(
+    database: &Database,
+    caller: &Person,
+    target: Option<Uuid>,
+) -> Result<TenantTx, ApiError> {
+    let caller_id = caller.staff_id;
+    let tx = TenantTx::begin(database, caller.tenant_id)
+        .await
+        .map_err(database_error)?;
+    let locked = staff::Entity::find()
+        .filter(staff::Column::Id.is_in([caller_id, target.unwrap_or(caller_id)]))
+        .order_by_asc(staff::Column::Id)
+        .lock(LockType::NoKeyUpdate)
+        .all(&tx)
+        .await
+        .map_err(database_error)?;
+    if let Some(caller) = locked.into_iter().find(|row| row.id == caller_id) {
+        // The Owner role never changes, so it needs no lock here. Two owners who both shared it
+        // would block each other in `guard::ensure_owner_stays`.
+        role::Entity::find_by_id((tx.tenant_id(), caller.role_id))
+            .filter(role::Column::IsOwner.eq(false))
+            .lock(LockType::Share)
+            .one(&tx)
+            .await
+            .map_err(database_error)?;
+    }
+    Ok(tx)
+}
+
+// The till and its staff member as they are now, by the rules of `signed_person`.
+async fn person_now(
+    tx: &TenantTx,
+    till: &DeviceSession,
+    staff_id: Uuid,
+) -> Result<Person, ApiError> {
+    usable_device(tx, till).await?;
+    acting_person(tx, till, staff_id).await
+}
+
+impl AsRef<Person> for AnyPrincipal {
+    fn as_ref(&self) -> &Person {
+        &self.session
+    }
+}
+
+impl AsRef<Person> for Principal {
+    fn as_ref(&self) -> &Person {
+        &self.session
     }
 }
 
@@ -332,24 +387,18 @@ where
     Identity: FromRef<S>,
     Database: FromRef<S>,
     P: FromRequestParts<S, Rejection = ApiError> + Send,
-    Person: From<P>,
 {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
-        let (person, till) = match user_or_device::<P, _>(parts, state).await? {
-            UserOrDevice::User(user) => (Person::from(user), None),
-            UserOrDevice::Device(session) => {
+        Ok(Self(match user_or_device::<P, _>(parts, state).await? {
+            UserOrDevice::User(user) => Caller::User(user),
+            UserOrDevice::Device(till) => {
                 let database = Database::from_ref(state);
-                let person = signed_person(parts, &database, &session).await?;
-                (person, Some(session))
+                let person = signed_person(parts, &database, &till).await?;
+                Caller::Till(till, Box::new(person))
             }
-        };
-        Ok(Self {
-            person,
-            till,
-            user: PhantomData,
-        })
+        }))
     }
 }
 

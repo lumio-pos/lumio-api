@@ -2,20 +2,17 @@
 // the audit log says about it, who may write what applies in every outlet, and what a person reads
 // there. What a till needs to act for a person at all is in `till_staff.rs`.
 
-use axum::http::Method;
 use serde_json::{Value, json};
 
-use crate::{
-    common::{
-        denied,
-        device::KEY_A,
-        fixture::{
-            CATEGORIES, GROUPS, ITEMS, category_path, created, group_path, id, item, item_path, ok,
-            option, recipes_path, replace_of,
-        },
-        out_of_scope, run,
+use crate::common::{
+    denied,
+    device::KEY_A,
+    fixture::{
+        CATEGORIES, GROUPS, ITEMS, category_path, created, group_path, id, item, item_path, ok,
+        option, recipes_path, replace_of,
     },
-    till_staff::{Call, Shop, done, shop},
+    out_of_scope, run,
+    till::{Call, Shop, done, manager_role, post, put, shop},
 };
 
 const MANAGER: u32 = 42;
@@ -28,22 +25,6 @@ const TABLES: [&str; 6] = [
     "recipe_version",
     "audit_event",
 ];
-
-fn post(path: String, body: Value, action: &'static str) -> Call {
-    Call {
-        method: Method::POST,
-        path,
-        body: Some(body),
-        action: Some(action),
-    }
-}
-
-fn put(path: String, body: Value, action: &'static str) -> Call {
-    Call {
-        method: Method::PUT,
-        ..post(path, body, action)
-    }
-}
 
 // Every write that a till makes in the catalogue, in an order in which each one finds the records
 // that it needs. They make the category, the item, the group with its option and the recipe version
@@ -91,24 +72,7 @@ fn reads(first: u32) -> [String; 5] {
     ]
 }
 
-// The statement that gives the permission to the Manager role (`append`) or takes it (`remove`).
-fn manager_role(change: &str, permission: &str) -> String {
-    format!(
-        "update role set permissions = array_{change}(permissions, '{permission}')
-         where name = 'Manager'"
-    )
-}
-
 impl Shop {
-    // The records of `writes`, made in the back office.
-    async fn made_by_owner(&self, first: u32) {
-        for call in writes(first) {
-            let (method, body) = (call.method.clone(), call.body.as_ref());
-            let reply = self.f.call(method, &call.path, &self.owner, body).await;
-            assert!(done(&reply), "{} {}", call.path, reply.body);
-        }
-    }
-
     // How many rows each table of `TABLES` has.
     async fn rows(&mut self) -> Vec<i64> {
         let mut rows = Vec::new();
@@ -151,7 +115,7 @@ async fn a_manager_changes_products_on_a_till_and_every_record_names_the_person_
 #[tokio::test]
 async fn a_person_on_a_till_reads_products_as_a_user_who_works_only_in_its_outlet() {
     let mut s = shop().await;
-    s.made_by_owner(500).await;
+    s.made_by_owner(&writes(500)).await;
     let mut old = item(102, "Old");
     old["isActive"] = json!(false);
     old["costAmount"] = json!("5000");
@@ -184,7 +148,7 @@ async fn a_person_on_a_till_reads_products_as_a_user_who_works_only_in_its_outle
 #[tokio::test]
 async fn only_a_person_of_all_outlets_with_the_permission_writes_what_applies_in_every_outlet() {
     let mut s = shop().await;
-    s.made_by_owner(500).await;
+    s.made_by_owner(&writes(500)).await;
     // Both outlets by name are not all outlets: a third one would not be among them.
     let of_outlet = s.profile(MANAGER, "Manager", &[1]).await;
     let of_both = s.profile(43, "Manager", &[1, 2]).await;
@@ -252,7 +216,7 @@ async fn a_person_who_may_no_longer_change_products_when_the_body_is_there_write
 #[tokio::test]
 async fn a_person_on_a_till_types_and_sees_a_cost_only_with_the_permission() {
     let mut s = shop().await;
-    s.made_by_owner(500).await;
+    s.made_by_owner(&writes(500)).await;
     let manager = s.profile(MANAGER, "Manager", &[]).await;
     let proof = s.till.acts_for(&manager, &KEY_A);
     let make = |cost: Value| {

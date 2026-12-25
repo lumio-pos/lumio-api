@@ -16,7 +16,7 @@ use crate::common::{
         replace_of,
     },
     out_of_scope, sign_up,
-    sync::{first_cursor, outlet_body, outlet_changes},
+    sync::{cash_id, first_cursor, outlet_body, outlet_changes},
 };
 
 const OTHER_EMAIL: &str = "budi@kopibudi.example";
@@ -528,11 +528,6 @@ async fn an_outlet_made_while_the_tenant_rate_changes_pulls_the_new_rate() {
 async fn add_tender(f: &Fixture, who: &common::SignedIn, number: u32, kind: &str, name: &str) {
     let body = json!({"id": id(number), "kind": kind, "name": name});
     created(&f.post(TENDERS, who, &body).await);
-}
-
-async fn cash_id(f: &mut Fixture) -> String {
-    f.scalar("select id::text from tender where kind = 'cash'")
-        .await
 }
 
 // The tender ids of the outlet in cashier order, as the list of the outlet gives them.

@@ -74,7 +74,7 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-130002`: status 409, field `name`. A role with this name exists, ignoring letter case.
 /// - `E-130003`: status 404. The role is not found. A role of another tenant is not found either.
 /// - `E-130004`: status 409. A staff profile holds the role, so it cannot be deleted.
-/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks.
+/// - `E-130005`: status 403. The caller lacks a permission that the change would give to a role, or the staff profile it changes holds, or would hold, a role with a permission the caller lacks. A cashier device gets it too when it gives a profile with a back-office account a new role or deactivates it.
 /// - `E-130007`: status 409. The change would leave the tenant without an active staff profile that holds the Owner role, works in all outlets and has a back-office account.
 /// - `E-130008`: status 400, field `permissions.<n>`, `n` counting from 0. The list holds `roles.manage`, which the Owner role alone holds.
 /// - `E-140001`: status 409, field `name`. A tender with this name exists, ignoring letter case.
@@ -558,7 +558,7 @@ impl ApiError {
             ),
             Self::RoleExceedsOwnPermissions => (
                 StatusCode::FORBIDDEN,
-                "The change involves a role that holds a permission the caller lacks.",
+                "The change involves a role that holds a permission the caller lacks, or a cashier device may not make it for a profile with a back-office account.",
             ),
             Self::LastOwner => (
                 StatusCode::CONFLICT,

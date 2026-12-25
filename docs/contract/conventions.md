@@ -62,6 +62,12 @@ Money, quantities and dates follow `../open-questions.md` items 18 and 21, and f
 
 The client sends the `id` (UUID) of every new record. A repeat with the same body returns the same record. The same `id` with another body is `id_conflict`. Proposal (C86). The server accepts any valid UUID (C49). Two creates are exceptions. `createEnrolmentCode` takes no `id` (`devices.md`). For `importItems` the server makes the ids of the new items and categories, because a repeated import finds them by barcode or name. Settled by the session on 23 December 2026 (LUM-138). The options of a modifier group are records too: the client makes their ids, and the server makes the id of an option that comes without one (`catalogue.md`, "ModifierOptionInput"). Settled by the session on 25 December 2026 (LUM-296).
 
+A till may hold a new record that a staff member made while there was no internet, such as an item, a modifier option, a recipe, a staff member, a discount or a payment method. Settled by the session on 25 December 2026 (LUM-297), as the following points:
+
+- The till sends the record before the sale, the refund, the shift, the stock record and the change that names it, and it sets the PIN of a new staff member before a call that is signed for this person. When the server refuses the record, the till still sends what names it.
+- The server keeps a sale that names an item, a payment method or a staff member that it does not know, and a shift operation that names such a staff member, with the flag `unknown_reference`. An unknown recipe, modifier option or discount raises no flag. A refund that names an unknown payment method or staff member counts only its cash until the till sends it again (`sync.md`, "How a till refunds").
+- A record that comes later changes nothing in a sale that is stored: the flag stays, an unknown item has no cost, and an unknown item or recipe took nothing out of stock.
+
 ## Replacing a record
 
 A `PUT` replaces the whole record and the last one wins. The server compares no version, so the client reads the record again right before it sends, and asks the user when it differs from what the form was opened with.
@@ -75,6 +81,8 @@ A till may hold a change that a staff member made while there was no internet. I
 5. It sends one `PUT` for each person, with the fields that this person changed. Before each one it reads the record as that person, and the body is this record with only these fields changed. So a second `PUT` keeps what the first one wrote, and a cost that the person before could not see is not sent as `null`. With no field left to change, the till sends nothing.
 
 After a call without an answer the till starts at step 2 again, and finds its own values when the call was stored.
+
+A `PATCH` follows the same steps, and its body holds only the fields that the person changed. Settled by the session on 25 December 2026 (LUM-297).
 
 ## Credentials and permissions
 
@@ -97,16 +105,22 @@ The device credential has three states. Proposal (C109). A locked device is past
 | `createStockReceipt`, `createStockAdjustment`, `createWasteEntry`, `createStockCount`, `setLowStockThreshold`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
 | `listCategories`, `listItems`, `getItem`, `listModifierGroups`, `getModifierGroup`, with `x-lumio-staff` | yes | yes | 403 | yes |
 | `createCategory`, `updateCategory`, `createItem`, `updateItem`, `createModifierGroup`, `updateModifierGroup`, `createRecipeVersion`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
+| `listStaff`, `getStaff`, with `x-lumio-staff` | yes | yes | 403 | yes |
+| `createStaff`, `updateStaff`, `setStaffPin`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
+| `deactivateStaff`, with `x-lumio-staff` | yes | yes | 403 | yes |
+| `getOutlet`, `getOutletBillSettings`, `getOutletReceiptSettings`, `listTenders`, `listOutletTenders`, `listDiscounts`, `getDiscount`, with `x-lumio-staff` | yes | yes | 403 | yes |
+| `updateOutlet`, `updateOutletBillSettings`, `updateOutletReceiptSettings`, `createTender`, `updateTender`, `replaceOutletTenders`, `createDiscount`, `updateDiscount`, with `x-lumio-staff` | yes | yes | 403 | `tenant_read_only` |
+| `getSalesSummaryReport`, `listItemSalesReport`, `listItemSalesTotals`, `getCashSummaryReport`, `listCashMovementReport`, `listDayCloseReports`, `getDayCloseReport`, `listDayCloseTenderPayments`, `listShifts`, `getShiftReport`, with `x-lumio-staff` | yes | yes | 403 | yes |
 
 A device sends `x-lumio-app` on `pullChanges` and `pushOperations`: `cashier-android` or `cashier-desktop`. It picks the minimum version that the answer compares `clientVersion` with. Settled by the session on 20 December 2026 (LUM-48).
 
-`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. The stock operations serve a device for its own outlet only too. `listStockLevels` and `getStockLevel` need no staff member and do not read `x-lumio-staff`, and the others answer 401 `E-110006` without it. Settled by the session on 24 December 2026 (LUM-294). The catalogue operations serve a device for the whole tenant, because the catalogue belongs to no outlet ("Outlet scope"). Enrolment and the staff PIN operations are defined by blocks 16 and 17.
+`listSales`, `getSale` and `createRefund` serve a device only for the outlet of the device, and only while the device is online. A till records its refunds as `refund.create` of `pushOperations`, with and without internet, and `createRefund` is for a till that checks a PIN. The stock operations serve a device for its own outlet only too. `listStockLevels` and `getStockLevel` need no staff member and do not read `x-lumio-staff`, and the others answer 401 `E-110006` without it. Settled by the session on 24 December 2026 (LUM-294). The operations of the staff, the outlet, the shifts and the reports serve a device for its own outlet only, and so do `listOutletTenders` and `replaceOutletTenders`. The other operations of the payment methods, and those of the catalogue and the discounts, serve it for the whole tenant, because these records belong to no outlet ("Outlet scope"). Settled by the session on 25 December 2026 (LUM-297). Enrolment and the staff PIN operations are defined by blocks 16 and 17.
 
 ## Outlet scope
 
 An outlet named in the path or the query that is outside the caller's scope answers 403. A record looked up by its id that sits in an outlet outside the caller's scope answers 404, the same as an unknown id. Proposal (C110). The scope of a device, and of a staff member on it, is the outlet of the device. Settled by the session on 24 December 2026 (LUM-294).
 
-A write that applies in every outlet, such as one of the catalogue, needs a person who works in all outlets, else 403 `E-180002`. The profile decides that, also on a till: its scope stays its own outlet, and a manager who works in all outlets can change an item there. Settled by the session on 25 December 2026 (LUM-296).
+A write that applies in every outlet, such as one of the catalogue, a payment method or a discount, needs a person who works in all outlets, else 403 `E-180002`. The profile decides that, also on a till: its scope stays its own outlet, and a manager who works in all outlets can change an item there. Settled by the session on 25 December 2026 (LUM-296, LUM-297).
 
 ## Read-only tenant
 

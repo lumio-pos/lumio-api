@@ -300,12 +300,14 @@ Every operation is read as described in conventions.md: "Envelope, errors and re
 
 The report and dashboard operations read only. In a read-only tenant they still work (Fixed 10 December 2026; Proposal C1: the owner dashboard and push alerts stay as reads). The two push token operations are writes and follow the allow-list in conventions.md, "Read-only tenant". Tags: `reports` for the seven report operations, `owner-dashboard` for the dashboard pair, `push-tokens` for the token pair, `client-reports` for `createBrowserError`, `expenses` for the three expense operations, of which `createExpense` and `deleteExpense` are refused in a read-only tenant.
 
+A till reads five of the reports for its staff member, for its own outlet only: `getSalesSummaryReport`, `listItemSalesReport`, `listItemSalesTotals`, `getCashSummaryReport` and `listCashMovementReport` (`conventions.md`, "Credentials and permissions"). `getProfitReport`, `exportReport` and the expenses stay in the back office. Settled by the session on 25 December 2026 (LUM-297).
+
 Proposal (C56): a report or export call covers at most 93 days, and one report query runs under a `statement_timeout` of 10 seconds. Proposal (Q4b): data is kept 12 months after read-only starts, then the whole tenant is deleted. A report has no earliest date.
 
 ### getSalesSummaryReport
 
 - Method and path: `GET /reports/sales-summary`
-- Caller: web back office, cookie session. Settled by the session on 21 December 2026 (LUM-65): the cookie only, so a bearer token answers 401.
+- Caller: web back office with the session cookie, and a till for its staff member. A bearer token answers 401, settled by the session on 21 December 2026 (LUM-65).
 - Permission: `reports.view`. Proposal (C50, O1.REP): the exact string and which templates hold it follow the roles PRD (LUM-A-32). Settled by the session on 21 December 2026 (LUM-65): the Owner and Manager templates hold it and the Cashier does not.
 - Request: query `businessDateFrom` (date, required), `businessDateTo` (date, required), `outletId` (uuid, optional). No `outletId` means every outlet in the caller's outlet scope, an archived one included.
 - Response: 200, `result` is `SalesSummaryReport`. No paging: the range is bounded.
@@ -327,7 +329,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 ### listItemSalesReport
 
 - Method and path: `GET /reports/item-sales`
-- Caller: web back office.
+- Caller: web back office, a till for its staff member.
 - Permission: as `getSalesSummaryReport`.
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `businessDate`, `-businessDate`, `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`, `passThroughAmount`, `-passThroughAmount`; default `-itemsAmount`); `page` and `pageSize`.
 - Response: 200, `result` is `ItemSalesRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`. Offset paging with total, because the range bounds the list (conventions.md, "Paging and sorting").
@@ -339,7 +341,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 ### listItemSalesTotals
 
 - Method and path: `GET /reports/item-sales/totals`
-- Caller: web back office.
+- Caller: web back office, a till for its staff member.
 - Permission: as `getSalesSummaryReport`.
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `sort` (enum `quantity`, `-quantity`, `itemsAmount`, `-itemsAmount`, `passThroughAmount`, `-passThroughAmount`; default `-itemsAmount`); `page` and `pageSize`.
 - Response: 200, `result` is `ItemSalesTotal[]`, with `meta.page`, `meta.pageSize` and `meta.total`, which counts items.
@@ -375,7 +377,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 ### getCashSummaryReport
 
 - Method and path: `GET /reports/cash-summary`
-- Caller: web back office.
+- Caller: web back office, a till for its staff member.
 - Permission: as `getSalesSummaryReport`.
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above.
 - Response: 200, `result` is `CashSummaryReport`.
@@ -391,7 +393,7 @@ Proposal (C56): a report or export call covers at most 93 days, and one report q
 ### listCashMovementReport
 
 - Method and path: `GET /reports/cash-movements`
-- Caller: web back office.
+- Caller: web back office, a till for its staff member.
 - Permission: as `getSalesSummaryReport`.
 - Request: query `businessDateFrom`, `businessDateTo`, `outletId` as above; `reason` (`CashMovementReason`, optional); `sort` (enum `createdAt`, `-createdAt`; default `-createdAt`); `page` and `pageSize`.
 - Response: 200, `result` is `CashMovementReportRow[]`, with `meta.page`, `meta.pageSize` and `meta.total`.

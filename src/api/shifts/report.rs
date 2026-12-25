@@ -23,10 +23,10 @@ use crate::{
         envelope::{Meta, array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryRequest, NotSignedIn,
-            PermissionRefused, database_error, response_type,
+            StaffReadRefused, database_error, response_type,
         },
         fields::path_uuid,
-        principal::AnyPrincipal,
+        principal::{AnyPrincipal, StaffPrincipal},
         subscription::utc_text,
         till_close::report_tx,
     },
@@ -128,30 +128,33 @@ struct SaleSums {
     operation_id = "getShiftReport",
     tag = crate::api::SHIFTS_TAG,
     summary = "Get the report of a shift",
-    description = "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund can still name the shift until the close of the till reaches the server, and it then lowers the cash and the tender totals, and a sale, a cash movement or a refund that the till pushes can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
-    params(("shiftId" = String, Path, format = "uuid", description = "The shift.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10")),
-    security(("session" = []), ("bearer" = [])),
+    description = "Returns the figures of the shift report: the shift with the parts of its expected cash and its totals per tender, the sales of the shift added up, and every cash movement. It needs `shifts.view`. A shift that does not exist, belongs to another tenant, or is in an outlet the user does not work in answers 404 `E-150001`. A cashier device calls it for its staff member, in its own outlet only. The report is computed on every read from what the tills have pushed, so it can differ from the slip the till printed when it closed: a refund can still name the shift until the close of the till reaches the server, and it then lowers the cash and the tender totals, and a sale, a cash movement or a refund that the till pushes can reach the server after the close. A refund counts in the shift it names, whatever day it is made. A sale that names this shift counts here, also when the shift was closed or opened on another till. `timeZone` is the zone the outlet had when the shift opened, and `outletName` is the name now. It works when the tenant is `read_only`. A statement that takes longer than 10 seconds answers 503 `E-100004`.",
+    params(
+        ("shiftId" = String, Path, format = "uuid", description = "The shift.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8e10"),
+        StaffPrincipal,
+    ),
+    security(("session" = []), ("bearer" = []), ("device" = [])),
     responses(
         (status = OK, description = "The report of the shift.", body = ShiftReportBody),
         (status = BAD_REQUEST, response = inline(InvalidQueryRequest)),
         (status = UNAUTHORIZED, response = NotSignedIn),
-        (status = FORBIDDEN, response = inline(PermissionRefused)),
+        (status = FORBIDDEN, response = inline(StaffReadRefused)),
         (status = NOT_FOUND, response = inline(ShiftReportMissing)),
         (status = INTERNAL_SERVER_ERROR, response = Internal),
         (status = SERVICE_UNAVAILABLE, response = DatabaseUnavailable),
     ),
 )]
 pub(in crate::api) async fn get_shift_report(
-    principal: AnyPrincipal,
+    principal: StaffPrincipal<AnyPrincipal>,
     State(database): State<Database>,
     Path(shift_id): Path<String>,
 ) -> Result<Json<ShiftReportBody>, Response> {
     principal.require(Permission::ShiftsView)?;
     let shift_id = path_uuid(&shift_id, "shiftId")?;
-    let session = &principal.session;
+    let person = principal.person_for_read();
 
-    let tx = report_tx(&database, session.tenant_id).await?;
-    let row = find(&tx, session, shift_id, false).await?;
+    let tx = report_tx(&database, person.tenant_id).await?;
+    let row = find(&tx, person, shift_id, false).await?;
     let (outlet_id, opened_at) = (row.outlet_id, row.opened_at);
     let detail = detail_of(&tx, row).await?;
     let outlet = outlet::Entity::find_by_id((tx.tenant_id(), outlet_id))
