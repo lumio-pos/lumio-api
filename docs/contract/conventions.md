@@ -124,7 +124,7 @@ A write that applies in every outlet, such as one of the catalogue, a payment me
 
 ## Read-only tenant
 
-What a tenant, its devices and its people may do while it is suspended is what `read_only` allows (`billing.md`, "Extension and suspension", not built yet).
+What a tenant, its devices and its people may do while it is suspended is what `read_only` allows (`billing.md`, "Extension and suspension").
 
 In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back office is refused with `tenant_read_only`, except these operations. The list is a proposal (C1) and lives only here.
 

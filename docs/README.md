@@ -14,7 +14,7 @@ behind both. Each file stands alone.
 - `research/indonesia-payments-and-tax.md`: QRIS and manual tenders, who may hold merchant funds, PPN and PKP, PBJT and service charge, cash rounding, tapping boxes, Google Play billing.
 - `research/fnb-and-retail-logic.md`: recipes and prep items, units, costing, stock deduction and voids, waste and counts, shifts and cash, retail prices and promotions, scale barcodes.
 - `research/client-needs.md`: what the Android cashier app, the owner app, the web back office and the later desktop cashier need from the API, by the release split the owner confirmed on 11 December 2026, and which first-slice details are still a proposal.
-- `contract/`: the rules of the HTTP contract, one file per area. All of release 1 is built, and all of `platform.md` but extending and suspending a shop (LUM-357) and the sign-in without a password (LUM-361). `openapi.json` stays the contract of what the code does.
+- `contract/`: the rules of the HTTP contract, one file per area. All of release 1 is built, and all of `platform.md` but extending a shop (LUM-357) and the sign-in without a password (LUM-361). `openapi.json` stays the contract of what the code does.
 - `contract/conventions.md`: the rules the area files share: path prefix, envelope and errors, paging, names, device credentials, outlet scope, the read-only allow-list and the error blocks.
 - `contract/catalogue.md`: categories, items, the item import, product photos, modifier groups and recipe versions.
 - `contract/stock.md`: stock levels, the stock ledger, goods in, adjustments, waste, stock counts and low-stock alerts.

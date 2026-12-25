@@ -1,6 +1,6 @@
 # Platform console contract draft
 
-Slice 1 of the platform console, for the staff of Lumio, and from slice 2 extending and suspending a shop. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet (LUM-357): `extendPlatformTenant`, `suspendPlatformTenant`, `unsuspendPlatformTenant` and everything below that names an extension or a suspension, with the codes `E-700019` to `E-700025` and the filter `state` of `listPlatformTenants`. Not built yet either (LUM-361): the sign-in without a password, which has a section of its own, with the codes `E-700026` to `E-700032`. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console". Error codes use block `70`.
+Slice 1 of the platform console, for the staff of Lumio, and from slice 2 extending and suspending a shop. Built: the tables, `lumio-admin owner-link` with its entry in the log, the purge of the log after 3 years, the end of all access after a restore, the host of the console, and the operations `createPlatformSession`, `getPlatformSession`, `deletePlatformSession`, `startPlatformSetup`, `completePlatformSetup`, `listPlatformTenants`, `getPlatformTenant`, `suspendPlatformTenant`, `unsuspendPlatformTenant`, `listPlatformInvoices`, `getPlatformInvoice`, `markPlatformInvoicePaid`, `listPlatformStaff`, `createPlatformStaff`, `updatePlatformStaff`, `deletePlatformStaff`, `createPlatformSetupLink`, `listPlatformRoles`, `createPlatformRole`, `updatePlatformRole`, `deletePlatformRole`, `listPlatformAuditEntries` and `listPlatformAuditActors`, with the emails that hold a set-up link. Not built yet (LUM-357): `extendPlatformTenant` and everything below that names an extension, with the codes `E-700019` to `E-700022` and `E-700025`. Not built yet either (LUM-361): the sign-in without a password, which has a section of its own, with the codes `E-700026` to `E-700032`. Paths follow `conventions.md`, "Path prefix". It follows the PRD "Platform console". Error codes use block `70`.
 
 ## Scope
 
@@ -428,7 +428,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Request: query `search`, `state`, `page`, `pageSize`, `sort` (`name`, `-name`, `createdAt`, `-createdAt`, default `name`).
 - Response: 200, `result` is an array of `PlatformTenant`, offset paging.
 - Rules: `search` is a part of the name of the shop or of the number of one of its invoices, in any letter case, and `%` and `_` mean themselves. An empty `search` is no filter. A staff member without `invoices.view` can search by an invoice number too. It tells them which shop has the number and nothing else of the invoice: no amount, no date, no state. The numbers come from one sequence, so an exact match would hide nothing more (assessment). `state` is a `SubscriptionState` (`billing.md`) or `suspended`, at the time of the request. A suspended shop is in `suspended` only, whatever its dates give. The filters combine with and. A deleted tenant is not listed.
-- Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape, and on 25 December 2026 for `state` (LUM-357, not built yet).
+- Status: Decided (PRD, story 4). Settled by the session on 23 December 2026 for the shape, and on 25 December 2026 for `state` (LUM-357).
 
 ### getPlatformTenant
 
@@ -457,7 +457,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Response: 200, `result` is `PlatformTenantDetail` with `suspension`.
 - Errors: 404 `E-700011`. 409 `E-700023` already suspended.
 - Rules: a shop can be suspended in every state. What it means for the shop is in `billing.md`, "Extension and suspension". After `E-700023` the console reads the shop again, because the first answer may have been lost. A repeat that comes after another Owner ended the suspension starts a new one. That is accepted: an Owner can end it again, and the log shows both.
-- Status: Settled by the session on 25 December 2026 (LUM-357). Not built yet.
+- Status: Settled by the session on 25 December 2026 (LUM-357).
 
 ### unsuspendPlatformTenant
 
@@ -467,7 +467,7 @@ Rules for every operation below, unless the operation says otherwise:
 - Response: 200, `result` is `PlatformTenantDetail` with `suspension` `null`.
 - Errors: 404 `E-700011`. 409 `E-700024` not suspended, or another suspension than `suspendedAt`.
 - Rules: `suspendedAt` keeps an old dialog from ending a newer suspension that the person never saw. After `E-700024` the console reads the shop again. The shop can still be unable to sell, when its dates give `read_only`. The console says so before the person confirms.
-- Status: Settled by the session on 25 December 2026 (LUM-357). Not built yet.
+- Status: Settled by the session on 25 December 2026 (LUM-357).
 
 ### listPlatformInvoices
 
