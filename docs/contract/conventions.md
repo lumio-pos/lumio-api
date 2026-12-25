@@ -132,6 +132,7 @@ In the state `read_only` (`CLAUDE.md`, "Fixed", billing) every write of the back
 - `revokeDevice`, `deactivateStaff`, `cancelInvitation` (settled by the session on 20 December 2026: it only removes access), and `createEnrolmentCode` with a `deviceId` (re-enrolment of an existing device).
 - `createSession`, `deleteSession`, `createAppSession`, `refreshAppSession`, `confirmPasswordReset`, `changePassword` and `acceptInvitation`, which change no business data or finish a write that a manager made before the lapse.
 - `registerPushToken`, `deletePushToken` and `createBrowserError`, which change no business data.
+- `allowSupportAccess`, `refuseSupportAccess` and `endSupportAccess`, which change no business data (`support-access.md`). Not built yet (LUM-360).
 - `createOutlet`, only while the tenant has no outlet that is not archived. Without it such a tenant could never be invoiced, because an invoice counts the active outlets, and could never pay its way back. The check runs under the lock of the subscription row, so of two creates at the same time only one passes. Selling stays blocked until the first invoice is paid. Settled by the session on 22 December 2026 (LUM-110).
 
 The device operations follow the table above. `enrolDevice` and `refreshDeviceToken` take no tenant state check. Ingest never refuses a sale with `tenant_read_only`.
@@ -159,6 +160,7 @@ Error codes are `E-<block><serial>`, as in `src/api/error.rs`. Proposal (C51).
 | 16 | Staff and PINs |
 | 17 | Devices and enrolment |
 | 18 | Outlets, legal entities and tenant |
+| 19 | Support access, the side of the shop |
 | 20 | Sync |
 | 21 | Catalogue |
 | 22 | Stock |

@@ -62,6 +62,7 @@ The enum `Permission`. The three right columns show which templates hold it (Pro
 | `billing.view` | Read the subscription, the price and invoices. Web only. | yes | no | no |
 | `billing.manage` | Change the billing interval. Web only. | yes | no | no |
 | `audit.view` | Read the audit log of the tenant, all outlets. | yes | yes | no |
+| `support-access.manage` | See who of Lumio support asks to read the sales, allow, refuse and end it, and read the history (`support-access.md`). Not built yet (LUM-360). | yes | no | no |
 
 The Manager keeps `roles.view` to pick a role when assigning one. Names in a role are exactly these strings. The area is the part before the dot. A new permission is added by a release of the API, never by a tenant. A client skips a permission name it does not know, because a release of the API can add one. `getSubscriptionStatus` and `getTenant` need only a sign-in, and no permission is named for them.
 
