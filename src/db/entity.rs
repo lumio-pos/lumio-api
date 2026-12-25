@@ -167,6 +167,7 @@ pub mod subscription {
         pub updated_at: TimeDateTimeWithTimeZone,
         pub suspended_at: Option<TimeDateTimeWithTimeZone>,
         pub suspension_ended_at: Option<TimeDateTimeWithTimeZone>,
+        pub grace_extended_to: Option<TimeDateTimeWithTimeZone>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

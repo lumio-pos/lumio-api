@@ -3,6 +3,7 @@
 
 mod audit_actors;
 mod audit_entries;
+mod extension;
 mod invoices;
 mod principal;
 mod roles;
@@ -34,6 +35,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(audit_actors::list_platform_audit_actors))
         .routes(routes!(tenants::list_platform_tenants))
         .routes(routes!(tenants::get_platform_tenant))
+        .routes(routes!(extension::extend_platform_tenant))
         .routes(routes!(suspension::suspend_platform_tenant))
         .routes(routes!(suspension::unsuspend_platform_tenant))
         .routes(routes!(
@@ -127,6 +129,7 @@ fn schemas() -> OpenApi {
                 .schema_from::<staff::PlatformStaff>()
                 .schema_from::<tenants::PlatformTenant>()
                 .schema_from::<tenants::PlatformTenantDetail>()
+                .schema_from::<tenants::PlatformTenantExtension>()
                 .schema_from::<tenants::PlatformTenantOutlet>()
                 .schema_from::<tenants::PlatformTenantOwner>()
                 .schema_from::<tenants::PlatformTenantSuspension>()

@@ -7,18 +7,14 @@ use lumio_api::sync_invoices;
 use serde_json::{Value, json};
 
 use crate::common::{
-    self, BUSINESS, EMAIL, Reply, SUBSCRIPTION_STATUS, SignedIn, assert_error, billing,
-    device::Till,
-    fixture::{Fixture, ITEMS, column, commit_once_waiting, created, id, item, ok},
-    platform::{AUDIT_ENTRIES, Platform, Staff},
+    BUSINESS, EMAIL, SUBSCRIPTION_STATUS, assert_error, billing,
+    fixture::{ITEMS, column, commit_once_waiting, created, id, item, ok},
+    platform::{AUDIT_ENTRIES, Platform},
+    platform_shop::{REASON, SUBSCRIPTION, Shop, TENANTS},
     run, scalar, send,
-    sync::{COFFEE, Ctx, bill, cash_and_qris, statuses, till_shop},
-    until_waiting,
+    sync::{COFFEE, bill, cash_and_qris, statuses, till_shop},
 };
 
-const TENANTS: &str = "/platform/tenants";
-const SUBSCRIPTION: &str = "/subscription";
-const REASON: &str = "Transfer was reversed";
 const UNKNOWN: &str = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c9e";
 // The state that the dates give, and the dates.
 const STATES: [(&str, &str); 4] = [
@@ -43,81 +39,6 @@ const STATES: [(&str, &str); 4] = [
          current_period_end = now() - interval '9 days'",
     ),
 ];
-
-// A shop with an outlet and a till, and an Owner of the console, all on one app.
-struct Shop {
-    f: Fixture,
-    owner: SignedIn,
-    till: Till,
-    ctx: Ctx,
-    tenant: String,
-    console: Staff,
-}
-
-impl Shop {
-    async fn open() -> Self {
-        let (mut f, owner, till, ctx) = till_shop(&["Pusat"]).await;
-        let tenant = f.tenant().await;
-        let mut p = Platform::on(f.db).await;
-        let console = p.owner().await;
-        let f = Fixture {
-            db: p.db,
-            app: p.app,
-            inbox: f.inbox,
-            superuser: p.superuser,
-        };
-        Self {
-            f,
-            owner,
-            till,
-            ctx,
-            tenant,
-            console,
-        }
-    }
-
-    async fn suspend(&self) -> Reply {
-        let path = format!("{TENANTS}/{}/suspend", self.tenant);
-        let body = json!({"reason": REASON});
-        send(&self.f.app, self.console.send(Method::POST, &path, body)).await
-    }
-
-    async fn unsuspend(&self, suspended_at: &Value) -> Reply {
-        let path = format!("{TENANTS}/{}/unsuspend", self.tenant);
-        let body = json!({"suspendedAt": suspended_at, "reason": "Paid in full"});
-        send(&self.f.app, self.console.send(Method::POST, &path, body)).await
-    }
-
-    async fn on_console(&self, path: &str) -> Value {
-        ok(&send(&self.f.app, self.console.get(path)).await).clone()
-    }
-
-    async fn detail(&self) -> Value {
-        self.on_console(&format!("{TENANTS}/{}", self.tenant)).await
-    }
-
-    async fn as_shop(&self, path: &str) -> Value {
-        ok(&self.f.get(path, &self.owner).await).clone()
-    }
-
-    async fn set_dates(&mut self, dates: &str) {
-        self.f
-            .run(&format!("update subscription set {dates}"))
-            .await;
-    }
-
-    // The state filters of the list that hold the shop.
-    async fn filters(&self) -> Vec<&'static str> {
-        let mut found = Vec::new();
-        for state in ["trial", "active", "grace", "read_only", "suspended"] {
-            let list = self.on_console(&format!("{TENANTS}?state={state}")).await;
-            if !list.as_array().unwrap().is_empty() {
-                found.push(state);
-            }
-        }
-        found
-    }
-}
 
 #[tokio::test]
 async fn a_shop_is_suspended_in_every_state_and_returns_to_what_its_dates_give() {
@@ -446,10 +367,10 @@ async fn a_suspension_and_a_deletion_at_the_same_time_leave_the_shop_whole_or_go
         shop.console.id
     );
     let mut held = shop.f.hold(&suspend).await;
-    let (deleted, ()) = tokio::join!(shop.f.scalar::<bool>(&delete), async {
-        until_waiting(&mut watch, 1).await;
-        run(&mut held, "commit").await;
-    });
+    let (deleted, ()) = tokio::join!(
+        scalar::<bool>(&mut watch, &delete),
+        commit_once_waiting(&shop.f, &mut held, 1)
+    );
     assert!(!deleted);
     let at = shop.detail().await["suspension"]["at"].clone();
     ok(&shop.unsuspend(&at).await);
@@ -462,6 +383,6 @@ async fn a_suspension_and_a_deletion_at_the_same_time_leave_the_shop_whole_or_go
     assert!(scalar::<bool>(&mut held, &delete).await);
     let (reply, ()) = tokio::join!(shop.suspend(), commit_once_waiting(&shop.f, &mut held, 1));
     assert_error(&reply, StatusCode::NOT_FOUND, "E-700011", "_root");
-    let left: i64 = common::scalar(&mut watch, "select count(*) from tenant_suspension").await;
+    let left: i64 = scalar(&mut watch, "select count(*) from tenant_suspension").await;
     assert_eq!(left, 0);
 }

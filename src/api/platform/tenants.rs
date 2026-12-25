@@ -1,6 +1,7 @@
 // The shops and their state (`docs/contract/platform.md`). The functions that this calls are in
-// migrations/20261224700006_read_platform_tenants.sql and 20261226000003_suspend_tenant.sql. Every member of the Lumio staff reads both
-// answers, whatever the role, so neither may hold an invoice, an amount or a sale.
+// migrations/20261224700006_read_platform_tenants.sql, 20261226000003_suspend_tenant.sql and
+// 20261226000005_extend_tenant.sql. Every member of the Lumio staff reads both answers, whatever the
+// role, so neither may hold an invoice, an amount or a sale.
 
 use axum::{Json, extract::Path, response::Response};
 use sea_orm::{
@@ -103,6 +104,21 @@ pub(super) struct PlatformTenantOwner {
     email: String,
 }
 
+/// How a trial or a grace period of a shop was extended, and by whom.
+#[derive(FromQueryResult, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PlatformTenantExtension {
+    /// How many days were added.
+    #[schema(minimum = 1, examples(7))]
+    days: i32,
+    /// When it was extended.
+    #[schema(format = DateTime, examples("2027-01-20T09:00:00.000Z"))]
+    at: String,
+    /// The name of the member of the Lumio staff at that time.
+    #[schema(min_length = 1, max_length = 100, examples("Rina"))]
+    actor_name: String,
+}
+
 /// Why a shop is suspended, and by whom.
 #[derive(FromQueryResult, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +157,11 @@ pub(super) struct PlatformTenantDetail {
     outlets: Vec<PlatformTenantOutlet>,
     #[schema(schema_with = owners)]
     owners: Vec<PlatformTenantOwner>,
+    #[schema(required = true, schema_with = last_extension)]
+    last_extension: Option<PlatformTenantExtension>,
+    /// An extended grace period has to end before this instant, so that the shop can still pay its invoice. Null unless the dates of the shop give `grace`.
+    #[schema(required = true, format = DateTime, examples("2027-02-18T09:00:00.000Z"))]
+    grace_ends_before: Option<String>,
     #[schema(required = true, schema_with = suspension)]
     suspension: Option<PlatformTenantSuspension>,
 }
@@ -180,6 +201,14 @@ fn owners_example() -> Value {
     json!([{"name": "Siti", "email": "siti@example.com"}])
 }
 
+fn last_extension() -> Schema {
+    nullable_result(
+        PlatformTenantExtension::name(),
+        "The latest extension of a trial or a grace period. Null when the shop was never extended.",
+        Value::Null,
+    )
+}
+
 fn suspension() -> Schema {
     nullable_result(
         PlatformTenantSuspension::name(),
@@ -213,6 +242,8 @@ success_body!(
             "subscription": billing::subscription_example(),
             "outlets": outlets_example(),
             "owners": owners_example(),
+            "lastExtension": null,
+            "graceEndsBefore": null,
             "suspension": null,
         })
     )
@@ -288,6 +319,7 @@ struct TenantRow {
     created_at: TimeDateTimeWithTimeZone,
     #[sea_orm(nested(prefix = "subscription_"))]
     subscription: SubscriptionRow,
+    grace_ends_before: Option<TimeDateTimeWithTimeZone>,
 }
 
 // The shops that the pattern `$1` matches, in the state `$2`. `operator_tenants` does not count the
@@ -355,6 +387,13 @@ pub(super) async fn read_detail(
     .all(tx)
     .await
     .map_err(database_error)?;
+    let last_extension = PlatformTenantExtension::find_by_statement(of_tenant(
+        "select * from operator_tenant_extension($1)",
+        tenant_id,
+    ))
+    .one(tx)
+    .await
+    .map_err(database_error)?;
     let suspension = PlatformTenantSuspension::find_by_statement(of_tenant(
         "select * from operator_tenant_suspension($1)",
         tenant_id,
@@ -366,6 +405,10 @@ pub(super) async fn read_detail(
     let active = outlets.iter().filter(|outlet| outlet.is_active).count();
     let status =
         subscription::status_for_console(&tenant.subscription, TimeDateTimeWithTimeZone::now_utc());
+    let grace_ends_before = status
+        .grace_ends_at()
+        .and(tenant.grace_ends_before)
+        .map(utc_text);
     Ok(PlatformTenantDetail {
         id: tenant_id.to_string(),
         name: tenant.name,
@@ -373,6 +416,8 @@ pub(super) async fn read_detail(
         subscription: billing::subscription_of(tenant.subscription, status, active as u64)?,
         outlets,
         owners,
+        last_extension,
+        grace_ends_before,
         suspension,
     })
 }

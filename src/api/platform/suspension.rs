@@ -26,7 +26,7 @@ use crate::{
     platform::Console,
 };
 
-const REASON_MAX: usize = 200;
+pub(super) const REASON_MAX: usize = 200;
 
 /// Request body of `suspendPlatformTenant`.
 #[derive(Deserialize, ToSchema)]
@@ -61,8 +61,8 @@ response_type!(
     "The shop is not suspended, or its suspension did not start at `suspendedAt` (`E-700024`). Nothing changed."
 );
 
-// Runs one of the two functions, which answers with one word.
-async fn outcome(
+/// Runs a function that changes a shop and answers with one word.
+pub(super) async fn outcome(
     tx: &impl ConnectionTrait,
     sql: &str,
     values: impl IntoIterator<Item = Value>,
@@ -75,6 +75,15 @@ async fn outcome(
     .await?
     .ok_or_else(|| DbErr::RecordNotFound("outcome".to_owned()))?
     .try_get("", "outcome")
+}
+
+/// The answer to a failed function that was given an instant of the body.
+pub(super) fn instant_error(error: DbErr, field: &'static str) -> Response {
+    match sqlstate(&error) {
+        // Class 22 is a data exception: a date that does not exist.
+        Some(state) if state.starts_with("22") => not_an_instant(field),
+        _ => database_error(error).into(),
+    }
 }
 
 fn check(outcome: &str) -> Result<(), ApiError> {
@@ -201,11 +210,7 @@ pub(super) async fn unsuspend_platform_tenant(
         ],
     )
     .await
-    .map_err(|error| match sqlstate(&error) {
-        // Class 22 is a data exception: a date that does not exist.
-        Some(state) if state.starts_with("22") => not_an_instant("suspendedAt"),
-        _ => database_error(error).into(),
-    })?;
+    .map_err(|error| instant_error(error, "suspendedAt"))?;
     check(&outcome)?;
     let tenant = read_detail(&tx, tenant_id).await?;
     tx.commit().await.map_err(database_error)?;

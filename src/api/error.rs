@@ -161,8 +161,13 @@ pub(super) const ROOT_FIELD: &str = "_root";
 /// - `E-700016`: status 400, field `paidOn`. The date is before the WIB date the invoice was issued.
 /// - `E-700017`: status 409. The date gives a period that has already ended. Nothing is paid.
 /// - `E-700018`: status 409, field `shownPermissions`. The permissions of the role are not the ones that were sent as shown. Nothing is changed.
+/// - `E-700019`: status 409. Neither an unpaid trial nor a grace period of the tenant runs, so there is nothing to extend.
+/// - `E-700020`: status 409, field `stateEndsAt`. The trial or the grace period does not end at the instant that was sent. Nothing is changed.
+/// - `E-700021`: status 403. The tenant was extended before, and only the Owner role of the Lumio staff extends it again.
+/// - `E-700022`: status 403, field `days`. More days than a role may give. Only the Owner role of the Lumio staff gives more.
 /// - `E-700023`: status 409. The tenant is suspended.
 /// - `E-700024`: status 409. The tenant is not suspended, or its suspension is not the one that was sent. Nothing is changed.
+/// - `E-700025`: status 409, field `days`. The grace period would end too late for the tenant to pay its invoice. Nothing is changed.
 #[derive(Serialize, ToSchema)]
 #[schema(examples("E-100002"))]
 pub enum ApiError {
@@ -408,10 +413,20 @@ pub enum ApiError {
     PaidPeriodOver,
     #[serde(rename = "E-700018")]
     PlatformRolePermissionsChanged,
+    #[serde(rename = "E-700019")]
+    TenantNothingToExtend,
+    #[serde(rename = "E-700020")]
+    TenantStateEndChanged,
+    #[serde(rename = "E-700021")]
+    TenantExtendedBefore,
+    #[serde(rename = "E-700022")]
+    TenantExtensionTooLong,
     #[serde(rename = "E-700023")]
     TenantSuspended,
     #[serde(rename = "E-700024")]
     TenantNotSuspended,
+    #[serde(rename = "E-700025")]
+    TenantGraceTooLong,
 }
 
 /// One reason the request failed.
@@ -853,6 +868,22 @@ impl ApiError {
                 StatusCode::CONFLICT,
                 "The permissions of the role have changed since they were shown. Read the role again.",
             ),
+            Self::TenantNothingToExtend => (
+                StatusCode::CONFLICT,
+                "Neither an unpaid trial nor a grace period of the tenant runs.",
+            ),
+            Self::TenantStateEndChanged => (
+                StatusCode::CONFLICT,
+                "The trial or the grace period does not end at the instant that was sent. Read the tenant again.",
+            ),
+            Self::TenantExtendedBefore => (
+                StatusCode::FORBIDDEN,
+                "The tenant was extended before. Only the Owner role extends it again.",
+            ),
+            Self::TenantExtensionTooLong => (
+                StatusCode::FORBIDDEN,
+                "A role gives at most 30 days on a trial and 14 on a grace period. Only the Owner role gives more.",
+            ),
             Self::TenantSuspended => (
                 StatusCode::CONFLICT,
                 "The tenant is suspended. Read the tenant again.",
@@ -860,6 +891,10 @@ impl ApiError {
             Self::TenantNotSuspended => (
                 StatusCode::CONFLICT,
                 "The tenant is not suspended, or its suspension is another one. Read the tenant again.",
+            ),
+            Self::TenantGraceTooLong => (
+                StatusCode::CONFLICT,
+                "The grace period would end too late for the tenant to pay its invoice.",
             ),
         };
         (status, self.body(Cow::Borrowed(message)))
@@ -916,6 +951,8 @@ impl ApiError {
             Self::InvoiceTotalChanged => "total",
             Self::PaidOnInFuture | Self::PaidOnBeforeIssue => "paidOn",
             Self::PlatformRolePermissionsChanged => "shownPermissions",
+            Self::TenantStateEndChanged => "stateEndsAt",
+            Self::TenantExtensionTooLong | Self::TenantGraceTooLong => "days",
             _ => ROOT_FIELD,
         }
     }
