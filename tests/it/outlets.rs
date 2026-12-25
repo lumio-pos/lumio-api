@@ -84,6 +84,7 @@ async fn a_first_create_gives_201_a_repeat_200_and_another_body_409() {
             "name": "Kedai Pusat",
             "address": "Jl. Pahlawan No. 12, Samarinda",
             "phone": null,
+            "receiptPrefix": null,
             "legalEntityId": id(900),
             "timeZone": "Asia/Makassar",
             "businessDayCutoff": "04:00",
