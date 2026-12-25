@@ -42,7 +42,7 @@ Who did something. Shared with the staff area.
 A flag marks a fact the server accepted but that the owner should look at.
 
 - `second_open_on_device`: a `shift.open` arrived while another shift of the same device was still open. Both shifts are kept, and sales that name either one are accepted.
-- `ops_after_close`: a `shift.close`, `cash_movement.create` or `refund.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement, and the cash of a sale or a refund that names the shift, count in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
+- `ops_after_close`: a `shift.close`, `cash_movement.create`, `sale.create` or `refund.create` arrived for a shift that was already closed, including by `forceCloseShift`. The cash movement, and the cash of a sale or a refund that names the shift, count in `expectedCash`. A second close is handled by Proposal (C82): the shift shows the device's count, both closes are kept and the shift is flagged.
 - `staff_lacked_permission`: the role of the staff member lacked the permission the op needed when the server received it, so a role changed since can cause the flag (C10). Spelled as in `SaleFlag`.
 - `clock_out_of_range`: the device time of the op is more than 5 minutes after the time the server received it, or more than 7 days before (C68). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
 - `unknown_reference`: the op names a shift or a staff member the server does not know. A close or a movement that arrives before its `shift.open` is one case, and a `shift.open` that finds such an op already kept is another. So is a `refund.create` that the server cannot store, because it does not know the sale, a line, the tender or the staff member (LUM-140). Spelled as in `SaleFlag`. Settled by the session on 20 December 2026 (LUM-56).
@@ -92,8 +92,8 @@ Totals of one tender. Shared with the sales and tender areas.
 | Field | Type | Required | Constraints | Meaning |
 |---|---|---|---|---|
 | tenderId | string, uuid | required | | Tender. |
-| tenderName | string | required | max 1000 chars | Name as the till sent it with the latest payment, and the name the tender has now for a tender that was only refunded. May be empty, because a till's text is kept as sent. Settled by the session on 21 December 2026 (LUM-64). |
-| kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. It is the kind of the latest payment, as the till sent it, which is what `cashSales` follows, and for a tender that was only refunded the kind of the refund. A row is grouped by tender id, so a till that sends one tender id with two kinds still gets one row, and the payment list uses the kind of each payment. Settled by the session on 21 December 2026 (LUM-64). |
+| tenderName | string | required | max 1000 chars | Name as the till sent it in the latest sale, by `soldAt`, that was paid with this tender, and the name the tender has now for a tender that was only refunded. May be empty, because a till's text is kept as sent. Settled by the session on 21 December 2026 (LUM-64). |
+| kind | TenderKind | required | | Kind of tender, `cash` for the cash tender. `TenderKind` is defined in `selling-settings.md`. It is the kind of the same payment, as the till sent it, which is what `cashSales` follows, and for a tender that was only refunded the kind of the refund. A row is grouped by tender id, so a till that sends one tender id with two kinds still gets one row, and the payment list uses the kind of each payment. Settled by the session on 21 December 2026 (LUM-64). |
 | paymentCount | integer | required | min 0 | Number of payments. |
 | paidAmount | integer, int64 | required | | Sum of the payments, the `amount` of each, which for cash is net of change and is never reduced by the change again. A till can send an amount below 1 and it is kept, so there is no minimum. Settled by the session on 21 December 2026 (LUM-64). |
 | refundedAmount | integer, int64 | required | min 0 | Sum paid back to this tender. |
@@ -319,7 +319,7 @@ Area error codes:
 - `E-150001`: shift not found.
 - `E-150003`: the shift is already closed.
 
-Op codes. Both are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
+Op codes. They are flag reasons with no HTTP status, and refuse nothing. Each is the reason behind a flag of an op that ingest accepted. The server keeps it with the flag. `pushOperations` reports only the flag values in `flags` of the result (`sync.md`):
 
 - `E-150010`: the shift is unknown to the server. Reported for `shift.close` and `cash_movement.create`, and for a `shift.open` whose id such an op or a `refund.create` named earlier. Flag `unknown_reference`.
 - `E-150011`: a value is out of range. Reported for `openingFloat` below 0, `countedCash` below 0, a movement `amount` below 1, a movement `note` that is empty, blank, over 200 characters or holds a control character, and a movement `reason` the server does not know. Flag `value_out_of_range`.

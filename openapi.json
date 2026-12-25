@@ -43372,7 +43372,7 @@
           },
           "isIngredient": {
             "type": "boolean",
-            "description": "True when the item is an ingredient: it is hidden from the cashier grid and is not in the pull of a till.",
+            "description": "True when the item is an ingredient: it is hidden from the cashier grid, and only the desktop cashier pulls it.",
             "examples": [
               false
             ]
@@ -61733,7 +61733,7 @@
           },
           "tenderName": {
             "type": "string",
-            "description": "The name of the tender as the till sent it with the latest payment. For a tender that was only refunded, the name the tender has now.",
+            "description": "The name of the tender as the till sent it in the latest sale, by `soldAt`, that was paid with it. For a tender that was only refunded, the name the tender has now.",
             "examples": [
               "Tunai"
             ],

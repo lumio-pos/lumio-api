@@ -348,7 +348,7 @@ pub(super) struct TenderTotal {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8f30")
     )]
     tender_id: String,
-    /// The name of the tender as the till sent it with the latest payment. For a tender that was only refunded, the name the tender has now.
+    /// The name of the tender as the till sent it in the latest sale, by `soldAt`, that was paid with it. For a tender that was only refunded, the name the tender has now.
     #[schema(max_length = 1000, examples("Tunai"))]
     tender_name: String,
     #[schema(inline)]

@@ -243,7 +243,7 @@ pub(super) struct Item {
     /// True when the item keeps its own stock level.
     #[schema(examples(false))]
     is_stocked: bool,
-    /// True when the item is an ingredient: it is hidden from the cashier grid and is not in the pull of a till.
+    /// True when the item is an ingredient: it is hidden from the cashier grid, and only the desktop cashier pulls it.
     #[schema(examples(false))]
     is_ingredient: bool,
     /// True when PBJT applies to the item, false for goods that PBJT does not cover.
