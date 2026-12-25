@@ -13,9 +13,8 @@
 // covers the first. For the second, bump by hand in the commit that adds the field, so every cursor
 // of the older shape downloads everything again: the number of the app when the bodies of one app
 // alone gain it, else the prefix. One bump covers every field added before the next release, because
-// only a deployed binary hands out a cursor. A field that is null for every record when it is added,
-// and whose null means the same as no field, needs no bump: a later value is stamped by its write.
-// A client that learns the field later drops its own cursor once.
+// only a deployed binary hands out a cursor. A field that starts as null everywhere needs its bump too:
+// after a rollback and the way forward again, a till may have pulled the body without it in between.
 
 use sea_orm::prelude::Uuid;
 use sha2::{Digest, Sha256};
@@ -26,7 +25,7 @@ use crate::{api::fields::uuid, permission};
 const PREFIX: &str = "v8";
 // The shape of the bodies that only the desktop pulls. Android has no such number, so the cursors it
 // holds stay as they are.
-const DESKTOP_SHAPE: &str = "cashier-desktop.1";
+const DESKTOP_SHAPE: &str = "cashier-desktop.2";
 
 /// Where a pull continues from.
 pub(super) enum Cursor {
