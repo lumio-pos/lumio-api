@@ -1,7 +1,8 @@
 // `createStockCount`, `listStockCounts` and `getStockCount` (`docs/contract/stock.md`,
 // "Operations"). A count is one submit with no draft: it reads what is on hand of each counted
 // item under the lock of its level, writes one `count` movement of the difference, and stores the
-// count with the difference fixed, so a sale or a refund that syncs later never changes it.
+// count with the difference fixed, so a sale or a refund that syncs later never changes it. A count
+// from a till compares with what was on hand at its own time, so it leaves alone what moved since.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +14,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, Order, QueryFilter, QueryOrder,
+    ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, Order, QueryFilter, QueryOrder,
     QuerySelect, Statement,
     prelude::{TimeDateTimeWithTimeZone, Uuid},
 };
@@ -23,9 +24,9 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::{
     Costs, StockMissing, StockMovementType, StockReadRefused, StockWriteConflict,
-    StockWriteRefused,
+    StockWriteRefused, check_occurred_at,
     ledger::{self, Clock, Level},
-    open_outlet, quantity_field, quantity_text,
+    open_outlet, quantity_field, quantity_text, record_hash,
 };
 use crate::{
     api::{
@@ -36,7 +37,8 @@ use crate::{
         envelope::{Meta, array_result, capped_array_result, object_result, success_body},
         error::{
             ApiError, DatabaseUnavailable, Internal, InvalidQueryOrCursorRequest,
-            InvalidQueryRequest, NotSignedIn, PayloadTooLarge, database_error, response_examples,
+            InvalidQueryRequest, NotSignedIn, PayloadTooLarge, database_error, invalid_field,
+            response_examples,
         },
         fields::{body_uuid, display_text, path_uuid},
         json::ApiJson,
@@ -46,6 +48,7 @@ use crate::{
         query::ApiQuery,
         read_only::ensure_writable,
         subscription::utc_text,
+        sync::instant::{CLOCK_AHEAD, CLOCK_BEHIND},
     },
     audit,
     db::{
@@ -90,6 +93,9 @@ pub(in crate::api) struct StockCountCreate {
     /// A label for the count, 1 to 100 characters with no blank at either end and no control character. Null or absent when there is none.
     #[schema(min_length = 1, max_length = 100, examples("Weekly count"))]
     name: Option<String>,
+    /// When the shelf was counted, as an RFC 3339 instant in UTC. A cashier device sends it with every count, by the same clock as `soldAt`. The back office never sends it. Null or absent means now. It is at most 5 minutes ahead of the server and at most 7 days back.
+    #[schema(format = DateTime, examples("2026-12-21T04:00:00.000Z"))]
+    occurred_at: Option<String>,
     #[schema(schema_with = count_lines)]
     lines: Vec<StockCountLineCreate>,
 }
@@ -124,7 +130,7 @@ pub(in crate::api) struct StockCountLine {
     /// The name of the item when it was counted, which a later rename does not change.
     #[schema(min_length = 1, max_length = 120, examples("Sugar"))]
     item_name: String,
-    /// The quantity on hand at the moment the count was applied.
+    /// The quantity on hand at `countedAt`.
     #[schema(pattern = "^-?[0-9]{1,12}(\\.[0-9]{1,3})?$", examples("10"))]
     expected_quantity: String,
     /// The quantity that was entered.
@@ -133,14 +139,14 @@ pub(in crate::api) struct StockCountLine {
     /// `countedQuantity` minus `expectedQuantity`. It is fixed when the count is applied, and a sale or a refund that syncs later does not change it.
     #[schema(pattern = "^-?[0-9]{1,9}(\\.[0-9]{1,3})?$", examples("-1.5"))]
     difference: String,
-    /// `difference` times the average cost of the item at that time, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. Null without `costs.view`.
+    /// `difference` times the average cost of the item when the count was applied, or times its typed cost while the average was 0, in rupiah, signed and rounded to 4 decimals, so a loss is negative. `0` when no movement is written. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^-?[0-9]+(\\.[0-9]{1,4})?$",
         examples("-1650")
     )]
     difference_cost_amount: Option<String>,
-    /// The `count` movement of the difference in the stock ledger. Null when `difference` is 0, because no movement is written then.
+    /// The `count` movement of the difference in the stock ledger. Null when no movement is written: `difference` is 0, or the item already had a count with a later `countedAt`.
     #[schema(
         required = true,
         format = "uuid",
@@ -183,7 +189,7 @@ pub(in crate::api) struct StockCount {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8c20")
     )]
     counted_by: String,
-    /// When the server applied the count.
+    /// When the shelf was counted: the `occurredAt` that the cashier device sent, or the time when the server applied the count.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     counted_at: String,
     /// The business day of the outlet that holds `countedAt`, by the cut-off and the time zone the outlet had then.
@@ -196,7 +202,7 @@ pub(in crate::api) struct StockCount {
         examples("-1650")
     )]
     total_difference_cost_amount: Option<String>,
-    /// How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count can be off by it.
+    /// How many devices of the outlet may still have held unsent operations when the count was applied: their last push said so, or they had a shift open there and had not synced for 30 minutes. A sale or a refund made on such a device before the count and synced after it changes the stock after the count, so the count can be off by it. The cashier device that sends the count is left out, because what it still holds came after the count.
     #[schema(format = Int32, minimum = 0, examples(0))]
     pending_device_count: i32,
     /// How many items the count holds, also in the list, where `lines` is empty.
@@ -310,6 +316,7 @@ struct CountLine {
 
 struct Count {
     name: Option<String>,
+    occurred_at: Option<String>,
     lines: Vec<CountLine>,
 }
 
@@ -341,15 +348,19 @@ fn read_count(body: StockCountCreate) -> Result<Count, Response> {
             counted_milli,
         });
     }
-    Ok(Count { name, lines })
+    Ok(Count {
+        name,
+        occurred_at: body.occurred_at,
+        lines,
+    })
 }
 
-// The values of a count that its hash covers: the outlet, the name and the lines in ascending
-// order of item, with the numbers as the API writes them, so `1.50` and `1.5` are one value.
+// The values of a count that its hash covers: the outlet, the name, the lines in ascending order of
+// item, with the numbers as the API writes them, so `1.50` and `1.5` are one value, and the time.
 fn count_hash(outlet_id: Uuid, count: &Count) -> Vec<u8> {
     let mut lines: Vec<&CountLine> = count.lines.iter().collect();
     lines.sort_by_key(|line| line.item_id);
-    create::hash(&json!({
+    let values = json!({
         "outletId": outlet_id.to_string(),
         "name": count.name,
         "lines": lines
@@ -359,7 +370,8 @@ fn count_hash(outlet_id: Uuid, count: &Count) -> Vec<u8> {
                 "countedQuantity": quantity_text(line.counted_milli),
             }))
             .collect::<Vec<Value>>(),
-    }))
+    });
+    record_hash(values, count.occurred_at.as_deref())
 }
 
 // A stored count with the lines it shows. The create, the repeat and the get read the lines the
@@ -448,9 +460,74 @@ struct Found {
     expected_milli: i64,
     counted_milli: i64,
     difference_milli: i64,
+    // What the count changes: the difference, or 0 for an item that has a later count.
+    delta_milli: i64,
+    on_hand_after_milli: i64,
     average_cost_e4: i64,
     unit_cost_e4: i64,
     difference_cost_e4: i64,
+}
+
+// What happened to an item after the time of a count from a till.
+#[derive(Clone, Copy, Default)]
+struct Since {
+    delta_milli: i64,
+    is_counted: bool,
+}
+
+// What happened to each item after `at`. The caller holds the lock of the outlet, which every
+// writer of stock takes, so nothing moves between the levels it read and this sum.
+//
+// A row with the very same time counts as before the count. A till sends its records in the order
+// things happened, so what the server holds already came first. A second count of one time would
+// otherwise take the difference of the first one off again.
+//
+// The time of a sale is the one of its till, however wrong. What the server held already when the
+// count was made did not happen after it, so a till whose clock runs hours ahead does not put its
+// sales after every count. The count may come from a clock that runs ahead a little itself.
+async fn since(
+    tx: &TenantTx,
+    outlet_id: Uuid,
+    item_ids: &[Uuid],
+    at: TimeDateTimeWithTimeZone,
+) -> Result<HashMap<Uuid, Since>, ApiError> {
+    let rows = tx
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "select i.item_id,
+                    coalesce((select sum(m.quantity_delta_milli)
+                              from stock_movement m
+                              where m.tenant_id = $1 and m.outlet_id = $2
+                                and m.item_id = i.item_id and m.occurred_at > $4
+                                and m.created_at > $4 - $5::interval), 0)::bigint as delta_milli,
+                    exists (select from stock_count c
+                            join stock_count_line l
+                                on l.tenant_id = c.tenant_id and l.stock_count_id = c.id
+                            where c.tenant_id = $1 and c.outlet_id = $2 and c.counted_at > $4
+                              and l.item_id = i.item_id) as is_counted
+             from unnest($3::uuid[]) as i (item_id)",
+            [
+                tx.tenant_id().into(),
+                outlet_id.into(),
+                item_ids.to_vec().into(),
+                at.into(),
+                CLOCK_AHEAD.into(),
+            ],
+        ))
+        .await
+        .map_err(database_error)?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("", "item_id")?,
+                Since {
+                    delta_milli: row.try_get("", "delta_milli")?,
+                    is_counted: row.try_get("", "is_counted")?,
+                },
+            ))
+        })
+        .collect::<Result<_, DbErr>>()
+        .map_err(database_error)
 }
 
 // The devices of the outlet that may hold unsent operations and can still send them: those that had
@@ -460,17 +537,20 @@ struct Found {
 // would warn for ever. A till moved to another outlet counts too, because its outbox keeps the
 // operations of the outlet they were made in. `push_closed` drops a revoked device that has drained
 // or can no longer push.
+//
+// `sender` is the till that sends the count, which is left out. It sends its records in the order
+// things happened, so what it still holds came after the count.
 async fn pending_device_count(
     tx: &TenantTx,
     outlet_id: Uuid,
-    now: TimeDateTimeWithTimeZone,
+    sender: Option<Uuid>,
 ) -> Result<i32, ApiError> {
     let rows = tx
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "select d.revoked_at, d.drained_at
              from device d
-             where d.tenant_id = $1
+             where d.tenant_id = $1 and d.id is distinct from $3
                and (d.last_pending_operation_count > 0
                     or (d.last_sync_at < now() - interval '30 minutes'
                         and exists (select 1 from shift h
@@ -480,10 +560,11 @@ async fn pending_device_count(
                and exists (select 1 from device_enrolment e
                            where e.tenant_id = d.tenant_id and e.device_id = d.id
                              and e.outlet_id = $2)",
-            [tx.tenant_id().into(), outlet_id.into()],
+            [tx.tenant_id().into(), outlet_id.into(), sender.into()],
         ))
         .await
         .map_err(database_error)?;
+    let now = TimeDateTimeWithTimeZone::now_utc();
     let mut open = 0_i32;
     for row in &rows {
         let revoked_at = row.try_get("", "revoked_at").map_err(database_error)?;
@@ -497,10 +578,15 @@ async fn pending_device_count(
 
 // The difference of every line and the total, in the order of the lines. A difference that a
 // movement cannot hold, or a cost that does not fit the column, refuses the count on the line.
+//
+// The level when the count was made is the level now less what happened since, and the difference
+// goes on the level now. With nothing since, the item ends at the quantity counted. An item that
+// has a later count changes nothing and costs nothing, because that count found the same loss.
 fn work_out(
     count: &Count,
     items: &HashMap<Uuid, ledger::ItemInfo>,
     levels: &HashMap<Uuid, Level>,
+    since: &HashMap<Uuid, Since>,
 ) -> Result<(Vec<Found>, i64), Response> {
     let mut found = Vec::with_capacity(count.lines.len());
     let mut total: i128 = 0;
@@ -510,15 +596,26 @@ fn work_out(
                 .into_response_in_field(format!("lines.{index}.countedQuantity"))
         };
         let level = ledger::level_of(levels, line.item_id)?;
+        let since = since.get(&line.item_id).copied().unwrap_or_default();
+        let expected_milli = level
+            .on_hand_milli
+            .checked_sub(since.delta_milli)
+            .ok_or_else(refused)?;
         let difference_milli = line
             .counted_milli
-            .checked_sub(level.on_hand_milli)
+            .checked_sub(expected_milli)
             .filter(|difference| difference.abs() <= ledger::MOVEMENT_MAX)
             .ok_or_else(refused)?;
+        let delta_milli = if since.is_counted {
+            0
+        } else {
+            difference_milli
+        };
+        let on_hand_after_milli =
+            ledger::on_hand_after(level.on_hand_milli, delta_milli).ok_or_else(refused)?;
         let unit_cost_e4 = level.unit_cost_e4().unwrap_or(0);
-        let difference_cost_e4 =
-            i64::try_from(ledger::total_cost_e4(difference_milli, unit_cost_e4))
-                .map_err(|_| refused())?;
+        let difference_cost_e4 = i64::try_from(ledger::total_cost_e4(delta_milli, unit_cost_e4))
+            .map_err(|_| refused())?;
         total += i128::from(difference_cost_e4);
         let item = items.get(&line.item_id).ok_or_else(|| {
             tracing::error!(item_id = %line.item_id, "the item of a count line is not there");
@@ -527,9 +624,11 @@ fn work_out(
         found.push(Found {
             item_id: line.item_id,
             item_name: item.name.clone(),
-            expected_milli: level.on_hand_milli,
+            expected_milli,
             counted_milli: line.counted_milli,
             difference_milli,
+            delta_milli,
+            on_hand_after_milli,
             average_cost_e4: level.average_cost_e4,
             unit_cost_e4,
             difference_cost_e4,
@@ -546,7 +645,7 @@ fn work_out(
     operation_id = "createStockCount",
     tag = crate::api::STOCK_TAG,
     summary = "Record a stock count of an outlet",
-    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. `pendingDeviceCount` says how many devices of the outlet may still hold unsent operations, the one that calls included, so the client can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name and lines, in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
+    description = "Records what was found on the shelf for the items listed, in one step with no draft. For each line the quantity on hand at that moment is `expectedQuantity`, `difference` is `countedQuantity` minus it, and afterwards the quantity on hand is `countedQuantity`. A line with a difference writes one `count` movement of that change at the average cost of the item, or at its `costAmount` while the average is 0, and the average cost does not change. A line with no difference writes no movement. Items that are not listed are not changed. A stocked item with no stock level in the outlet yet is counted from 0, so the first stock of an item can come in by a count. The difference is fixed: a sale or a refund that syncs later changes the stock afterwards and does not alter it. A cashier device sends `occurredAt`, which becomes `countedAt`. Then `expectedQuantity` is the quantity on hand at that time, which is the one now less every movement after it, and the difference is added to the quantity on hand now. So what was sold or came in since stays, and the quantity on hand can end below 0. An item that has a count with a later `countedAt` keeps its quantity on hand, and its line has no movement and a cost of 0. An `occurredAt` more than 5 minutes ahead of the server or more than 7 days back answers 400 `E-100005`, and the shelf has to be counted again. It needs `stock.manage`, and the outlet must be one the user works in. A cashier device calls it for the staff member who is signed in on it, whom `x-lumio-staff` names: the role of that person needs `stock.manage`, and the outlet is the one of the device. `pendingDeviceCount` says how many devices of the outlet, the one that calls left out, may still hold unsent operations, so the client can warn that the count may be off by sales and refunds that arrive later. Each item must be stocked and be named once. An archived item is accepted. An item that does not exist answers 404 `E-220001` and one that is not stocked answers 409 `E-220002`, each on `lines.<n>.itemId`. A counted quantity below 0 answers 400 `E-220003` on `lines.<n>.countedQuantity`, and so does one that differs from the quantity on hand by more than 999999999999 thousandths of a unit, which is the most a movement holds, or whose cost is too large to keep (on the line, or on `lines` for the total). Lines that are empty, more than 500, or name an item twice answer 400 `E-220006`, on `lines` or on the second `lines.<n>.itemId`. An archived outlet answers 409 `E-180004`, and a tenant in `read_only` answers 403 `E-100010`. Nothing is written when any line fails. A repeat of the same `id` with the same outlet, name, `occurredAt` and lines, the lines in any order, answers 200 with the stored count and changes nothing. The same `id` with other values answers 409 `E-100009`. The cost fields are null without `costs.view`. The write is recorded as `stock_count.create`, with the quantities and without any cost. From a cashier device the entry names the device too.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet that was counted.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StaffPrincipal,
@@ -593,6 +692,7 @@ pub(in crate::api) async fn create_stock_count(
     let (tx, person) = principal
         .begin_write(&database, Permission::StockManage)
         .await?;
+    check_occurred_at(&person, count.occurred_at.as_deref())?;
     let costs = Costs::of(&person);
     ensure_writable(&tx).await?;
     open_outlet(&tx, &person, outlet_id).await?;
@@ -633,9 +733,26 @@ async fn apply(
     let levels = ledger::lock_levels(tx, outlet_id, &item_ids)
         .await
         .map_err(database_error)?;
-    let clock = ledger::clock(tx, outlet_id).await?;
-    let pending_devices = pending_device_count(tx, outlet_id, clock.at).await?;
-    let (found, total_e4) = work_out(count, &items, &levels)?;
+    let (clock, since) = match count.occurred_at.as_deref() {
+        None => (ledger::clock(tx, outlet_id).await?, HashMap::new()),
+        Some(at) => {
+            // Never the time of the server in its place: the count would then wipe out what moved
+            // since the shelf was counted.
+            let clock = ledger::till_clock(tx, outlet_id, at, CLOCK_BEHIND)
+                .await?
+                .ok_or_else(|| {
+                    invalid_field(
+                        "occurredAt",
+                        "`occurredAt` of a count is at most 5 minutes ahead and 7 days back."
+                            .to_owned(),
+                    )
+                })?;
+            let since = since(tx, outlet_id, &item_ids, clock.at).await?;
+            (clock, since)
+        }
+    };
+    let pending_devices = pending_device_count(tx, outlet_id, person.device_id).await?;
+    let (found, total_e4) = work_out(count, &items, &levels, &since)?;
 
     let header = stock_count::ActiveModel {
         tenant_id: Set(tx.tenant_id()),
@@ -698,8 +815,8 @@ async fn apply(
     Ok((StatusCode::CREATED, Stored::read(tx, header).await?))
 }
 
-// The `count` movement of every line that has a difference, and the new level of its item. A line
-// with no difference writes neither. Answers the movement of each item.
+// The `count` movement of every line that changes its item, and the new level. The other lines
+// write neither. Answers the movement of each item.
 async fn write_movements(
     tx: &TenantTx,
     person: &Person,
@@ -708,10 +825,7 @@ async fn write_movements(
     clock: &Clock,
     found: &[Found],
 ) -> Result<HashMap<Uuid, Uuid>, Response> {
-    let changed: Vec<&Found> = found
-        .iter()
-        .filter(|line| line.difference_milli != 0)
-        .collect();
+    let changed: Vec<&Found> = found.iter().filter(|line| line.delta_milli != 0).collect();
     let mut movement_ids: HashMap<Uuid, Uuid> = HashMap::new();
     if changed.is_empty() {
         return Ok(movement_ids);
@@ -721,7 +835,7 @@ async fn write_movements(
         outlet_id,
         &changed
             .iter()
-            .map(|line| (line.item_id, line.counted_milli, line.average_cost_e4))
+            .map(|line| (line.item_id, line.on_hand_after_milli, line.average_cost_e4))
             .collect::<Vec<_>>(),
     )
     .await
@@ -733,11 +847,11 @@ async fn write_movements(
             item_id: Set(line.item_id),
             kind: Set(StockMovementType::Count.name().to_owned()),
             reason: Set(None),
-            quantity_delta_milli: Set(line.difference_milli),
+            quantity_delta_milli: Set(line.delta_milli),
             wasted_quantity_milli: Set(None),
             unit_cost_e4: Set(line.unit_cost_e4),
             average_cost_after_e4: Set(line.average_cost_e4),
-            is_negative_after: Set(false),
+            is_negative_after: Set(line.on_hand_after_milli < 0),
             document_id: Set(Some(count_id)),
             staff_id: Set(Some(person.staff_id)),
             occurred_at: Set(clock.at),
@@ -777,7 +891,7 @@ pub(in crate::api) struct StockCountListQuery {
     operation_id = "listStockCounts",
     tag = crate::api::STOCK_TAG,
     summary = "List the stock counts of an outlet",
-    description = "Returns one page of the counts of the outlet, the newest first, each with an empty `lines`. Read one count to see its lines. It needs `stock.view`, and the outlet must be one the user works in. The date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, and a date that is not written `YYYY-MM-DD` or does not exist, answer 400 `E-100008`. The order is `countedAt`, then `id` in the same direction, so counts with the same time never skip or repeat across pages. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether counts follow, and `meta.nextCursor` is the `cursor` of the next page. `totalDifferenceCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
+    description = "Returns one page of the counts of the outlet, the newest first, each with an empty `lines`. Read one count to see its lines. It needs `stock.view`, and the outlet must be one the user works in. The date filters bound `businessDate` and include both days. `businessDateFrom` after `businessDateTo`, and a date that is not written `YYYY-MM-DD` or does not exist, answer 400 `E-100008`. The order is `countedAt`, then `id` in the same direction, so counts with the same time never skip or repeat across pages. A count from a cashier device has the time it was made there, so a till that was offline adds counts days back. A malformed `cursor` answers 400 `E-100011`. The page holds no total: `meta.hasMore` says whether counts follow, and `meta.nextCursor` is the `cursor` of the next page. `totalDifferenceCostAmount` is null without `costs.view`. It works when the tenant is `read_only`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StockCountListQuery,

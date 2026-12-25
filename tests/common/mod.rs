@@ -6,6 +6,7 @@ pub mod device;
 pub mod fcm;
 pub mod fixture;
 pub mod platform;
+pub mod stock;
 pub mod sync;
 pub mod turnstile;
 

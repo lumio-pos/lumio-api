@@ -361,7 +361,7 @@ impl SyncPullChange {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::api) struct SyncPullResult {
-    /// True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts every operation it still keeps that it made under its current `deviceId` back into its outbox, as `pushOperations` says.
+    /// True when this page starts a full download, which replaces the reference data of the device. The device keeps selling with the data it holds, stores the pages beside it and replaces the old data in the local transaction of the page with `hasMore` false, and a new `reset` true starts over. After a new enrolment it deletes the old data first and sells only after that last page. It is sent for a null cursor, a cursor older than the 30 days that deletions are kept, and a cursor that is unknown, malformed or from another enrolment, and after a restore of the server. Only the first page of a full download has it. In the local transaction of that page the device also puts back into its outbox every stock record it still keeps, and every operation it still keeps that it made under its current `deviceId`, as `pushOperations` says.
     #[schema(examples(false))]
     reset: bool,
     #[schema(schema_with = changes)]
@@ -376,7 +376,7 @@ pub(in crate::api) struct SyncPullResult {
     /// True when another page follows. Keep pulling until it is false.
     #[schema(examples(false))]
     has_more: bool,
-    /// The server clock when the answer was made.
+    /// The server clock when the answer was made. The till counts on from it for every time it sends, `soldAt` and the `occurredAt` of a stock record included.
     #[schema(format = DateTime, examples("2026-12-20T09:00:00.000Z"))]
     server_time: String,
     #[schema(schema_with = device_state)]

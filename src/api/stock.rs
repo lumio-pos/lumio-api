@@ -24,7 +24,7 @@ use utoipa::{ToSchema, openapi::Schema};
 use self::ledger::ItemInfo;
 pub(super) use self::ledger::{Clock, clock, clock_at, lock_outlet};
 use super::{
-    decimal,
+    create, decimal,
     envelope::{array_result, nullable_result, object_result, success_body},
     error::{ApiError, internal, invalid_field, response_examples},
     fields::field_name,
@@ -32,6 +32,7 @@ use super::{
     principal,
     quantity::{field as quantity_field, text as quantity_text},
     subscription::utc_text,
+    sync::instant::is_utc_instant,
 };
 use crate::{
     db::{TenantTx, entity::stock_movement},
@@ -49,7 +50,7 @@ const COST_PLACES: u32 = 4;
 ///
 /// - `sale`: a paid sale took stock out. The change is negative.
 /// - `refund_return`: a refund put stock back. The change is positive, and the average cost is worked out as for `goods_in`, except that it stays as it is when the quantity on hand is below 0, when the average is 0, and when the item had no average at the sale.
-/// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again.
+/// - `goods_in`: goods were received. The change is positive, and the average cost is worked out again, but not for a line with no price.
 /// - `adjustment`: a manual correction. The change is positive or negative.
 /// - `waste`: stock was lost. The change is negative, or 0 on the waste row of a refund, and there is always a reason.
 /// - `count`: the difference a stock count found. The change is positive or negative.
@@ -212,6 +213,43 @@ async fn open_outlet(tx: &TenantTx, person: &Person, outlet_id: Uuid) -> Result<
     Ok(())
 }
 
+/// Refuses an `occurredAt` from the back office, which records stock while it is online, and one
+/// that is not an instant in UTC. Null counts as not sent.
+fn check_occurred_at(person: &Person, occurred_at: Option<&str>) -> Result<(), Response> {
+    let Some(at) = occurred_at else {
+        return Ok(());
+    };
+    if person.device_id.is_none() {
+        return Err(invalid_field(
+            "occurredAt",
+            "`occurredAt` is only for a cashier device.".to_owned(),
+        ));
+    }
+    if !is_utc_instant(at) {
+        return Err(not_an_instant());
+    }
+    Ok(())
+}
+
+// Also the answer to a date that does not exist, which only the database sees.
+fn not_an_instant() -> Response {
+    invalid_field(
+        "occurredAt",
+        "`occurredAt` must be an RFC 3339 instant in UTC, such as `2026-12-21T09:30:00.000Z`."
+            .to_owned(),
+    )
+}
+
+/// The hash of the create of a stock record. The time is part of it only when it was sent, so a
+/// repeat of a request from before the field existed still matches. It is the text as sent, because
+/// a till sends a record again unchanged.
+fn record_hash(mut values: Value, occurred_at: Option<&str>) -> Vec<u8> {
+    if let Some(at) = occurred_at {
+        values["occurredAt"] = json!(at);
+    }
+    create::hash(&values)
+}
+
 /// A cost in ten-thousandths of a rupiah as the API writes it.
 pub(super) fn cost_text(e4: i128) -> String {
     decimal::text(e4, COST_PLACES)
@@ -273,7 +311,7 @@ pub(super) struct StockMovement {
         examples("1.5")
     )]
     wasted_quantity: Option<String>,
-    /// Cost per unit in rupiah, up to 4 decimals. For goods in it is the price paid. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.
+    /// Cost per unit in rupiah, up to 4 decimals. For goods in with a price it is that price. For a `refund_return` row and the waste row of a refund it is the `unitCostAmount` of the `sale` row that took the goods out. For the other rows it is the average cost when the row was written, or the typed cost of the item while the average is 0, and `0` when neither is known. Null without `costs.view`.
     #[schema(
         required = true,
         pattern = "^[0-9]{1,9}(\\.[0-9]{1,4})?$",
@@ -366,13 +404,13 @@ pub(super) struct StockMovement {
         examples("0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8b04")
     )]
     refund_id: Option<String>,
-    /// When the change happened: the server clock for goods in, an adjustment, a waste entry and a count.
+    /// When the change happened: the time that a cashier device sent with a sale, a refund or a stock record, or the server clock for a change made in the back office.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     occurred_at: String,
     /// The business day of the outlet that holds `occurredAt`, by the cut-off and the time zone the outlet had then.
     #[schema(format = Date, examples("2026-12-21"))]
     business_date: String,
-    /// When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`.
+    /// When the transaction that wrote the row began. A write that waited for a lock shows a time before `occurredAt`, and a record that waited on a cashier device one after it.
     #[schema(format = DateTime, examples("2026-12-21T09:00:00.000Z"))]
     created_at: String,
 }

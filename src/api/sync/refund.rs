@@ -25,6 +25,7 @@ use utoipa::{ToSchema, openapi::Schema};
 use super::{
     budget::movements_fit,
     ingest::Effect,
+    instant::CLOCK_BEHIND,
     push::{Reader, Refusal},
     sale::{ShiftRow, read_shift, within},
     shift::{applied_or_clash, lock_shift, mark_refund, read_staff, refund_cash, statement},
@@ -290,7 +291,8 @@ pub(super) async fn apply(
     movements: &mut usize,
 ) -> Result<Effect, DbErr> {
     let values = &refund.values;
-    let clock = stock::clock_at(tx, outlet_id, &refund.refunded_at).await?;
+    // `read_staff` flags a time outside the window.
+    let (clock, _) = stock::clock_at(tx, outlet_id, &refund.refunded_at, CLOCK_BEHIND).await?;
     let sale = sale::Entity::find_by_id((tx.tenant_id(), values.sale_id))
         .filter(sale::Column::OutletId.eq(outlet_id))
         .lock(LockType::NoKeyUpdate)
