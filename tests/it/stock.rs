@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::common::{
     EMAIL, SignedIn, assert_error, bad_body, denied,
     device::KEY_A,
-    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, ok},
+    fixture::{Fixture, ITEMS, column, commit_later, created, id, ingredient, item, item_path, ok},
     id_conflict, invalid_query, out_of_scope, query_refused,
     stock::{adjustment, count, receipt, wasted},
     sync::{statuses, till_shop},
@@ -1298,6 +1298,30 @@ async fn levels_are_listed_filtered_sorted_and_paged() {
             "itemId",
         );
     }
+}
+
+#[tokio::test]
+async fn the_low_and_negative_filters_show_what_the_alerts_show() {
+    let (f, owner) = shop().await;
+    for (number, item) in [(10, SUGAR), (11, MILK), (12, BEANS)] {
+        let lost = wasted(number, item, "1", "expired");
+        created(&f.post(&waste(1), &owner, &lost).await);
+    }
+    for (item, field) in [(SUGAR, "isStocked"), (MILK, "isActive")] {
+        let mut body = ok(&f.get(&item_path(item), &owner).await).clone();
+        body[field] = json!(false);
+        ok(&f.put(&item_path(item), &owner, &body).await);
+    }
+    for path in [
+        format!("{}?status=low", levels(1)),
+        format!("{}?status=negative", levels(1)),
+        ALERTS.to_owned(),
+    ] {
+        let listed = f.get(&path, &owner).await;
+        assert_eq!(column(ok(&listed), "itemName"), ["Beans"], "{path}");
+    }
+    let all = f.get(&levels(1), &owner).await;
+    assert_eq!(column(ok(&all), "itemName"), ["Beans", "Milk", "Sugar"]);
 }
 
 #[tokio::test]

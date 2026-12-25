@@ -108,8 +108,8 @@ impl StockLevelCaller {
 /// Which levels a list shows.
 ///
 /// - `all`: every level.
-/// - `low`: the levels at or below their threshold, and the negative ones.
-/// - `negative`: the levels below 0.
+/// - `low`: the levels at or below their threshold, and the negative ones, of active, stocked items.
+/// - `negative`: the levels below 0 of active, stocked items.
 #[derive(Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(examples("low"))]
@@ -361,6 +361,10 @@ const LEVEL_COLUMNS: &str = "select l.outlet_id, l.item_id, i.name as item_name,
     from stock_level l
     join item i on i.tenant_id = l.tenant_id and i.id = l.item_id";
 
+/// What the alerts and the filters `low` and `negative` list. An ingredient that is not stocked
+/// still goes down with every sale, and nobody can correct it.
+const ALERTED: &str = "(l.is_low or l.is_negative) and i.is_active and i.is_stocked";
+
 impl LevelRow {
     fn level(&self, costs: Costs) -> StockLevel {
         StockLevel {
@@ -471,7 +475,7 @@ response_examples!(
     operation_id = "listStockLevels",
     tag = crate::api::STOCK_TAG,
     summary = "List the stock levels of an outlet",
-    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
+    description = "Returns one page of the stock levels of the outlet: the items that have had a movement or a threshold there. A user needs `stock.view`, and the outlet must be one the user works in. A cashier device needs no permission and reads its own outlet, with the costs, so it has them for the time without internet. It shows them only to a staff member whose role has `stock.view`, and the costs only with `costs.view`, because the server does not know here who is signed in on it. Another outlet answers 403 `E-180002`. An item whose `isStocked` was switched off later keeps its level and shows here. `search` finds a part of an item name, whatever the case. `status` `low` lists the levels at or below their threshold and the negative ones, and `negative` lists the ones below 0. Both leave out an item that is archived or not stocked, as `listStockAlerts` does. The order is `sort`, then the item id, so levels that tie never skip or repeat across pages. The costs are null for a user without `costs.view`. A device that is revoked answers 403 `E-170005`, and one that is locked is served. It works when the tenant is `read_only`. A `sort` or `status` that is not listed, or a page that is out of bounds, answers 400 `E-100008`.",
     params(
         ("outletId" = String, Path, format = "uuid", description = "The outlet.", example = "0196a3f0-7b3c-7d2e-9c1a-5e4f6a7b8ca0"),
         StockLevelListQuery,
@@ -516,8 +520,10 @@ pub(in crate::api) async fn list_stock_levels(
     let mut values: Vec<Value> = vec![caller.tenant_id().into(), outlet_id.into()];
     match query.status.unwrap_or(StockLevelStatus::All) {
         StockLevelStatus::All => {}
-        StockLevelStatus::Low => sql.push_str(" and (l.is_low or l.is_negative)"),
-        StockLevelStatus::Negative => sql.push_str(" and l.is_negative"),
+        StockLevelStatus::Low => sql.push_str(&format!(" and {ALERTED}")),
+        StockLevelStatus::Negative => {
+            sql.push_str(&format!(" and {ALERTED} and l.is_negative"));
+        }
     }
     let search = text_param(query.search.as_deref(), "search")?;
     if let Some(search) = search.filter(|text| !text.is_empty()) {
@@ -718,8 +724,7 @@ pub(in crate::api) async fn list_stock_alerts(
     let mut sql = format!(
         "{LEVEL_COLUMNS}
          join outlet o on o.tenant_id = l.tenant_id and o.id = l.outlet_id
-         where l.tenant_id = $1 and (l.is_low or l.is_negative)
-           and i.is_active and i.is_stocked and o.archived_at is null"
+         where l.tenant_id = $1 and {ALERTED} and o.archived_at is null"
     );
     let mut values: Vec<Value> = vec![person.tenant_id.into()];
     if let Some(outlet_id) = outlet_id {
